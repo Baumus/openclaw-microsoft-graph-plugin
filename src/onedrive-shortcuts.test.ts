@@ -1,0 +1,68 @@
+import { describe, expect, it, vi } from "vitest";
+import { driveRead, normalizeDriveSearch } from "./graph.js";
+import { followsOneDriveShortcuts, listOneDriveShortcuts, resolveOneDriveShortcutPath, searchOneDriveShortcuts } from "./onedrive-shortcuts.js";
+import type { AllowedRoot } from "./policy.js";
+
+const root: AllowedRoot = { label: "my-files", path: "/", drive_id: "personal", item_id: "root", include_descendants: true, permissions: { read: true, write: false, delete: false }, agents: {} };
+const parent = (driveId: string, id: string) => ({ driveId, id });
+const remote = (driveId: string, id: string) => ({ id, parentReference: { driveId }, folder: {} });
+const alias = (id = "library-folder") => ({ id: "shortcut", name: "Shared", parentReference: parent("personal", "root"), remoteItem: remote("library", id) });
+const manual = { id: "manual", name: "Manual.txt", parentReference: parent("library", "library-folder"), size: 5, file: { mimeType: "text/plain" } };
+function graph(options: { changed?: boolean; denied?: boolean; cycle?: boolean } = {}) {
+  const calls: string[] = [];
+  const fetchFn = vi.fn<typeof fetch>(async input => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe("https://graph.microsoft.com");
+    const path = url.pathname.replace(/^\/v1\.0/, "");
+    calls.push(path);
+    const target = options.changed ? "new-folder" : "library-folder";
+    if (path === "/drives/personal/items/root/children") return Response.json({ value: [alias()] });
+    if (path === "/drives/personal/items/root:/Shared:") return Response.json(alias(target));
+    if (path === "/drives/library/items/" + target) return options.denied ? new Response(null, { status: 403 }) : Response.json({
+      id: target, folder: {}, ...(options.cycle ? { remoteItem: remote("personal", "root") } : {}),
+    });
+    if (path === "/drives/library/items/library-folder/children") return Response.json({
+      value: [manual, { ...manual, id: "outside", name: "Outside.txt", parentReference: parent("library", "sibling") }],
+      ...(url.searchParams.has("$skiptoken") ? {} : { "@odata.nextLink": "https://graph.microsoft.com/v1.0/drives/library/items/library-folder/children?$skiptoken=next" }),
+    });
+    if (path === "/drives/library/items/library-folder:/Manual.txt:") return Response.json(manual);
+    if (path === "/drives/library/items/manual/content") return new Response("hello");
+    throw new Error("unexpected fixture request: " + path);
+  });
+  return { fetchFn, calls };
+}
+
+describe("OneDrive shortcut namespace", () => {
+  it("finds a linked file at a OneDrive path and opens it without an extra root", async () => {
+    const { fetchFn } = graph();
+    const query = normalizeDriveSearch("Manual.txt");
+    const hits = await searchOneDriveShortcuts(root, query, "fixture", 1, undefined, undefined, fetchFn);
+    expect(hits.items).toMatchObject([{ relative_path: "Shared/Manual.txt", parent: null, root_label: root.label }]);
+    const hit = hits.items[0]!;
+    if (!("relative_path" in hit)) throw new Error("missing logical path");
+    const target = await resolveOneDriveShortcutPath(root, hit.relative_path, "fixture", undefined, fetchFn);
+    await expect(driveRead(root, hit.relative_path, "fixture", "text", 1024, undefined, fetchFn, target)).resolves.toMatchObject({ content_text: "hello" });
+  });
+
+  it("lists the alias as a folder and filters items outside the resolved target", async () => {
+    const { fetchFn } = graph();
+    const top = await listOneDriveShortcuts(root, "", "fixture", 10, undefined, undefined, fetchFn);
+    expect(top.items).toMatchObject([{ relative_path: "Shared", is_folder: true }]);
+    const page = await listOneDriveShortcuts(root, "Shared", "fixture", 10, undefined, undefined, fetchFn);
+    expect(page.items.map(item => item.relative_path)).toEqual(["Shared/Manual.txt"]);
+    const changed = graph({ changed: true });
+    await expect(listOneDriveShortcuts(root, "Shared", "fixture", 10, page.continuationState, undefined, changed.fetchFn)).rejects.toThrow("invalid_continuation");
+    expect(changed.calls).not.toContain("/drives/library/items/library-folder/children");
+  });
+
+  it("marks denied branches as incomplete and rejects cyclic references", async () => {
+    const denied = graph({ denied: true });
+    const page = await searchOneDriveShortcuts(root, normalizeDriveSearch("Manual.txt"), "fixture", 10, undefined, undefined, denied.fetchFn);
+    expect(page).toMatchObject({ items: [], scan_complete: false });
+    const cyclic = graph({ cycle: true });
+    await expect(resolveOneDriveShortcutPath(root, "Shared/Manual.txt", "fixture", undefined, cyclic.fetchFn)).rejects.toThrow("invalid_provider_response");
+    expect(cyclic.calls).not.toContain("/drives/personal/items/root");
+    expect(followsOneDriveShortcuts({ ...root, path: "/scoped" })).toBe(false);
+    expect(followsOneDriveShortcuts({ ...root, include_descendants: false })).toBe(false);
+  });
+});

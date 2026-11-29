@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Follow OneDrive shortcuts under the granted My files root for listing, filename discovery, reading and downloading, without a separate SharePoint root. Ordinary indexed OneDrive search is retained; linked file content is not indexed by the plugin.
+
 ## 3.31.0
 
 - Add an opt-in sandbox copy for OneDrive and Outlook downloads while preserving the default private download.
