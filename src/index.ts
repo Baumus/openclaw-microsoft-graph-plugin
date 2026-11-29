@@ -1,3 +1,4 @@
+import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveShortcuts, resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { readTodoAggregate } from "./todo-aggregate.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AccountSelector, AccountsSchema, accountStateDir, selectAccount, type AccountConfig } from "./accounts.js";
@@ -1959,7 +1960,9 @@ const plugin = defineToolPlugin({
         let searchState: unknown;
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
           const expectedPath = driveSearchPath(root, search.query);
-          const page = await driveSearchScoped(root, search.query, token, max, searchState, bounded, undefined, {}, search.mode, search.exhaustive);
+          const page = followsOneDriveShortcuts(root)
+            ? await searchOneDriveShortcuts(root, search, token, max, searchState as Record<string, unknown> | undefined, bounded)
+            : await driveSearchScoped(root, search.query, token, max, searchState, bounded, undefined, {}, search.mode, search.exhaustive);
           return { ok: true, operation: "search", root_label: rootLabel, ...publicStatePage(page, binding, expectedPath) };
         }, (root) => { if (verified) searchState = continuationStore.continuationState(verified, driveSearchPath(root, search.query)); });
       }) }),
@@ -1969,13 +1972,26 @@ const plugin = defineToolPlugin({
         const binding = continuationBinding(toolContext.agentId, "onedrive", "list", rootLabel, criteriaFor({ rootLabel, relativePath, limit }, { relativePath: path, limit: max }));
         const verified = continuation ? continuationStore.verify(continuation, binding) : undefined;
         let providerPath: string | undefined;
+        let shortcutState: Record<string, unknown> | undefined;
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
           const expectedPath = drivePath(root, path, "/children");
+          if (followsOneDriveShortcuts(root)) {
+            const page = await listOneDriveShortcuts(root, path, token, max, shortcutState, bounded);
+            return { ok: true, operation: "list", root_label: rootLabel, ...publicStatePage(page, binding, expectedPath) };
+          }
           const page = providerPath ? await driveListContinuation(root, path, token, max, providerPath, bounded) : await driveList(root, path, token, max, bounded);
           return { ok: true, operation: "list", root_label: rootLabel, ...publicPage(page, binding, expectedPath) };
-        }, (root) => { if (verified) providerPath = continuationStore.providerPath(verified, drivePath(root, path, "/children")); });
+        }, (root) => { if (verified) {
+          const expectedPath = drivePath(root, path, "/children");
+          if (followsOneDriveShortcuts(root)) shortcutState = continuationStore.continuationState(verified, expectedPath);
+          else providerPath = continuationStore.providerPath(verified, expectedPath);
+        } });
       }) }),
-      accountTool({ name: "onedrive_read", label: "OneDrive Read", optional: true, description: "Read bounded text or stream a digest for supported files, including XLSX, in one allowlisted root. Digest mode returns metadata, byte count, and SHA-256 only.", parameters: readSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_read", readSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, mode }, signal) => withDrive(config, toolContext.agentId, rootLabel, "read", signal, (root, token, bounded) => driveRead(root, normalizeRelativePath(relativePath), token, mode, mode === "digest" ? config.maxReadBytes ?? ONEDRIVE_READ_MAX_BYTES : config.maxReadOutputBytes ?? DEFAULT_READ_OUTPUT_BYTES, bounded))) }),
+      accountTool({ name: "onedrive_read", label: "OneDrive Read", optional: true, description: "Read bounded text or stream a digest for supported files, including XLSX, in one allowlisted root. Digest mode returns metadata, byte count, and SHA-256 only.", parameters: readSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_read", readSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, mode }, signal) => withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
+        const path = normalizeRelativePath(relativePath);
+        const target = path && followsOneDriveShortcuts(root) ? await resolveOneDriveShortcutPath(root, path, token, bounded) : undefined;
+        return driveRead(root, path, token, mode, mode === "digest" ? config.maxReadBytes ?? ONEDRIVE_READ_MAX_BYTES : config.maxReadOutputBytes ?? DEFAULT_READ_OUTPUT_BYTES, bounded, fetch, target);
+      })) }),
       accountTool({ name: "onedrive_download", label: "OneDrive Download", optional: true, description: "Stream any file type from a read-authorized OneDrive root into OpenClaw's private media store without exposing bytes or host paths. Opaque transfer only: no content parsing, rendering, or execution; content-reading restrictions remain separate.", parameters: downloadSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_download", downloadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, sandboxCopy }, signal) => withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
         const downloaded = await downloadOneDriveFile({ root, relativePath: normalizeRelativePath(relativePath), token, signal: bounded });
         return { ok: true, operation: "download", ...downloaded, ...await stageDownloadedCopy(toolContext, sandboxCopy, downloaded.artifact, downloaded.sha256, bounded) };

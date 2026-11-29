@@ -1,3 +1,4 @@
+import { followsOneDriveShortcuts, resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { createHash } from "node:crypto";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 import { drivePath, graphRequest, graphStreamRequest, ONEDRIVE_READ_MAX_BYTES, OUTLOOK_ATTACHMENT_MAX_BYTES, safeDriveItem, safeId } from "./graph.js";
@@ -98,12 +99,13 @@ export async function publishPrivateMediaBytes(bytes: Uint8Array, nameValue: unk
 /** Transfer one policy-authorized OneDrive file as opaque bytes, without parsing or executing its content. */
 export async function downloadOneDriveFile(options: { root: AllowedRoot; relativePath: string; token: string; signal?: AbortSignal; fetchFn?: typeof fetch }) {
   const fetchFn = options.fetchFn ?? fetch;
-  const metadata = await graphRequest(options.token, `${drivePath(options.root, options.relativePath)}?$select=id,name,size,file,createdDateTime,lastModifiedDateTime,webUrl`, { signal: options.signal }, fetchFn);
+  const target = options.relativePath && followsOneDriveShortcuts(options.root) ? await resolveOneDriveShortcutPath(options.root, options.relativePath, options.token, options.signal, fetchFn) : undefined;
+  const metadata = target?.metadata ?? await graphRequest(options.token, `${drivePath(options.root, options.relativePath)}?$select=id,name,size,file,createdDateTime,lastModifiedDateTime,webUrl`, { signal: options.signal }, fetchFn);
   if (metadata?.folder || !metadata?.file || !Number.isSafeInteger(metadata.size) || metadata.size < 0) fail("invalid_provider_response");
   if (metadata.size > ONEDRIVE_READ_MAX_BYTES) throw new Error("provider_file_too_large");
   const name = sanitizeAttachmentName(metadata.name);
   const contentType = sanitizeAttachmentMime(metadata.file.mimeType ?? "application/octet-stream");
-  const response = await graphStreamRequest(options.token, drivePath(options.root, options.relativePath, "/content"), { signal: options.signal }, fetchFn);
+  const response = await graphStreamRequest(options.token, target ? target.pathname + "/content" : drivePath(options.root, options.relativePath, "/content"), { signal: options.signal }, fetchFn);
   const hash = createHash("sha256");
   let streamedBytes = 0;
   async function* source() {
@@ -136,7 +138,7 @@ export async function downloadOneDriveFile(options: { root: AllowedRoot; relativ
     sizeBytes: saved.size,
   };
   return {
-    item: safeDriveItem(options.root, metadata),
+    item: { ...safeDriveItem(options.root, metadata), ...(target ? { parent: null, relative_path: options.relativePath } : {}) },
     bytes: saved.size,
     sha256: hash.digest("hex"),
     artifact,

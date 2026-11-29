@@ -2,7 +2,8 @@
 
 ## 3.32.0
 
-- Add explicit OneDrive indexed full-text search with the existing delegated read grant and pinned-root containment. Results do not assert a verified body match or coverage of linked SharePoint content.
+- Follow OneDrive shortcuts under the granted My files root for listing, filename discovery, reading and downloading, without a separate SharePoint root.
+- Add explicit OneDrive indexed full-text search within the pinned OneDrive root. Results do not assert a verified body match; full-text search does not extend into linked SharePoint folders.
 
 ## 3.31.0
 
