@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 3.32.0
 
-- Follow OneDrive shortcuts under the granted My files root for listing, filename discovery, reading and downloading, without a separate SharePoint root. Ordinary indexed OneDrive search is retained; linked file content is not indexed by the plugin.
+- Follow OneDrive shortcuts under the granted My files root for listing, filename discovery, reading and downloading, without a separate SharePoint root.
+- Add explicit OneDrive indexed full-text search within the pinned OneDrive root. Results do not assert a verified body match; full-text search does not extend into linked SharePoint folders.
 
 ## 3.31.0
 

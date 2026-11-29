@@ -61,6 +61,12 @@ Wait until the Control UI confirms that the Gateway has applied your rules. Run 
 
 If this plugin is part of your Microsoft 365 workflow, [sponsor its maintenance](https://github.com/sponsors/Baumus). Sponsorship helps fund maintenance resources for compatibility checks, regression testing, bug fixes, and clearer setup documentation. The plugin remains open source and freely available. Sponsorship does not include dedicated support or guaranteed response times.
 
+## OneDrive indexed full-text search
+
+Call `onedrive_search` with the exact authorized `rootLabel`, `mode: "full_text"`, and a `query` to search the Microsoft Graph DriveItem index. This opts into indexed search even for filename-shaped queries and uses the existing delegated OneDrive read permission. It does not search across SharePoint shortcuts or download files to inspect them.
+
+Microsoft can match indexed document text, names, or metadata. Results return item metadata and `match_basis: "provider_index"`, not snippets or proof of where the match occurred. To confirm a text match, separately read the authorized file. Follow opaque continuations with the same inputs. `scan_complete` indicates that the available result pages ended; no hit does not prove the text is absent.
+
 ## OneDrive file downloads
 
 An agent with read access to a OneDrive folder in the Control UI can use `onedrive_download` for any file type in that grant, including Word, PowerPoint, custom binary, and HTML files. Locate the file with list/search, then supply the exact `rootLabel` and `relativePath`. Downloads return an opaque `media://inbound/...` file reference, byte count, and SHA-256—not inline file bytes or a host path.
