@@ -1115,19 +1115,19 @@ export function validTransferContentType(value: unknown): value is string {
   });
 }
 
-export async function driveRead(root: AllowedRoot, relativePath: string, token: string, mode: "text" | "base64" | "digest", maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
+export async function driveRead(root: AllowedRoot, relativePath: string, token: string, mode: "text" | "base64" | "digest", maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, target?: { metadata: any; pathname: string }) {
   if (!relativePath) throw new Error("invalid_relative_path");
-  const metadata = await graphRequest(token, `${drivePath(root, relativePath)}?$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
+  const metadata = target?.metadata ?? await graphRequest(token, `${drivePath(root, relativePath)}?$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
   if (metadata.folder) throw new Error("file_required");
   const mime = String(metadata.file?.mimeType ?? "application/octet-stream").toLowerCase();
   if (!contentTypeAllowed(mime)) throw new Error("unsupported_file_type");
   if (Number(metadata.size) > maxBytes) throw new Error("file_too_large");
   if (mode === "digest") {
-    const digest = await graphDigestRequest(token, drivePath(root, relativePath, "/content"), maxBytes, signal, fetchFn);
-    return { ok: true, operation: "read", item: safeDriveItem(root, metadata), bytes: digest.bytes, mode, sha256: digest.sha256 };
+    const digest = await graphDigestRequest(token, (target ? target.pathname + "/content" : drivePath(root, relativePath, "/content")), maxBytes, signal, fetchFn);
+    return { ok: true, operation: "read", item: (target ? { ...safeDriveItem(root, metadata), parent: null, relative_path: relativePath } : safeDriveItem(root, metadata)), bytes: digest.bytes, mode, sha256: digest.sha256 };
   }
-  const bytes = await graphRequest(token, drivePath(root, relativePath, "/content"), { signal, response: "bytes", maxBytes }, fetchFn);
-  const base = { ok: true, operation: "read", item: safeDriveItem(root, metadata), bytes: bytes.byteLength, mode };
+  const bytes = await graphRequest(token, (target ? target.pathname + "/content" : drivePath(root, relativePath, "/content")), { signal, response: "bytes", maxBytes }, fetchFn);
+  const base = { ok: true, operation: "read", item: (target ? { ...safeDriveItem(root, metadata), parent: null, relative_path: relativePath } : safeDriveItem(root, metadata)), bytes: bytes.byteLength, mode };
   if (mode === "base64") return { ...base, content_base64: Buffer.from(bytes).toString("base64") };
   if (!TEXT_MIME.test(mime)) throw new Error("binary_requires_base64_or_digest");
   try { return { ...base, content_text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) }; }
