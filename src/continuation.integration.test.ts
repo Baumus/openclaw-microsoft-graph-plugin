@@ -95,27 +95,28 @@ describe("opaque continuation tool integration", () => {
     }
   });
 
-  it("binds provider-search continuation to agent, action, root, and query without leaking its URL", async () => {
+  it.each([undefined, "full_text"])("binds indexed search continuation (%s) to agent, action, root, mode and query", async (mode) => {
     const factories: Array<(context: any) => any> = [];
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     entry.register({
       pluginConfig: { enabled: true, policy: graphPolicyFixture() },
       registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger,
     } as any);
-    const searchPath = "/v1.0/drives/synthetic-drive/items/synthetic-root/search(q='quarterly')";
+    const query = mode ? "marker.txt" : "quarterly";
+    const searchPath = `/v1.0/drives/synthetic-drive/items/synthetic-root/search(q='${query}')`;
     const next = `https://graph.microsoft.com${searchPath}?$skiptoken=A%2BB%252F&$top=1`;
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = new URL(String(input));
       if (url.pathname.includes("/search(")) return url.searchParams.has("$skiptoken")
-        ? new Response(JSON.stringify({ value: [{ id: "second", name: "quarterly second", file: { mimeType: "text/plain" } }] }), { status: 200 })
-        : new Response(JSON.stringify({ value: [{ id: "first", name: "quarterly first", file: { mimeType: "text/plain" } }], "@odata.nextLink": next }), { status: 200 });
+        ? new Response(JSON.stringify({ value: [{ id: "second", name: "Notes.pdf", file: { mimeType: "text/plain" } }] }), { status: 200 })
+        : new Response(JSON.stringify({ value: [{ id: "first", name: "Overview.pdf", file: { mimeType: "text/plain" } }], "@odata.nextLink": next }), { status: 200 });
       const itemId = decodeURIComponent(url.pathname.split("/").at(-1)!);
       return new Response(JSON.stringify(itemId === "synthetic-root"
         ? { id: itemId }
         : { id: itemId, parentReference: { id: "synthetic-root", driveId: "synthetic-drive" } }), { status: 200 });
     });
     try {
-      const params = { rootLabel: "synthetic_documents", query: "quarterly", limit: 1 };
+      const params = { rootLabel: "synthetic_documents", query, ...(mode ? { mode } : {}), limit: 1 };
       const tool = factories[0]({ agentId: "fixture-reader" });
       const first = await tool.execute("first", params);
       expect(first.details).toMatchObject({ ok: true, items: [expect.objectContaining({ id: "first" })], truncated: true });
@@ -124,11 +125,13 @@ describe("opaque continuation tool integration", () => {
 
       const credentialCalls = mocks.readCredential.mock.calls.length;
       const networkCalls = fetchSpy.mock.calls.length;
+      if (mode) expect(first.details).toMatchObject({ match_basis: "provider_index", scan_complete: false });
       const attacks = [
         [factories[0]({ agentId: "other-agent" }), { ...params, continuation: first.details.continuation }],
         [factories[1]({ agentId: "fixture-reader" }), { rootLabel: "synthetic_documents", relativePath: "", limit: 1, continuation: first.details.continuation }],
         [tool, { ...params, rootLabel: "other_root", continuation: first.details.continuation }],
         [tool, { ...params, query: "different", continuation: first.details.continuation }],
+        [tool, { ...params, mode: mode ? "provider" : "full_text", continuation: first.details.continuation }],
       ] as const;
       for (const [attackedTool, attackedParams] of attacks) expect((await attackedTool.execute("attack", attackedParams)).details).toMatchObject({ ok: false, error: "invalid_continuation" });
       expect(mocks.readCredential).toHaveBeenCalledTimes(credentialCalls);
@@ -233,7 +236,7 @@ describe("opaque continuation tool integration", () => {
     }
     const searchTool = metadata.tools.find((tool) => tool.name === "onedrive_search")!;
     const searchSchema = searchTool.parameters as any;
-    expect(searchSchema.properties.mode.anyOf.map((entry: any) => entry.const)).toEqual(["provider", "filename_exact", "filename_stem", "filename_contains"]);
+    expect(searchSchema.properties.mode.anyOf.map((entry: any) => entry.const)).toEqual(["provider", "full_text", "filename_exact", "filename_stem", "filename_contains"]);
     expect(searchSchema.properties.exhaustive).toMatchObject({ type: "boolean", default: false, description: expect.stringContaining("Filename modes only") });
     expect(searchTool.description).toContain("scan completion");
   });

@@ -853,7 +853,8 @@ export type DriveSearchContinuationState =
   | { kind: "provider"; nextLink: string; returnedIds: string[] }
   | { kind: "exact_fallback"; current: { folderId: string; nextLink?: string } | null; queue: string[]; seenFolderIds: string[]; seenItemIds: string[]; pendingItems?: ReturnType<typeof safeDriveItem>[]; scanIncomplete?: true };
 
-export type DriveSearchMode = "provider" | "filename_exact" | "filename_stem" | "filename_contains";
+type FilenameSearchMode = "filename_exact" | "filename_stem" | "filename_contains";
+export type DriveSearchMode = "provider" | "full_text" | FilenameSearchMode;
 
 export type NormalizedDriveSearch = {
   query: string;
@@ -879,13 +880,13 @@ export function normalizeDriveSearch(query: unknown, mode?: unknown, exhaustive?
   if (typeof query !== "string") throw new Error("invalid_search");
   const normalizedQuery = query.trim().normalize("NFC");
   if (!normalizedQuery) throw new Error("invalid_search");
-  if (mode !== undefined && !new Set<unknown>(["provider", "filename_exact", "filename_stem", "filename_contains"]).has(mode)) throw new Error("invalid_search");
+  if (mode !== undefined && !new Set<unknown>(["provider", "full_text", "filename_exact", "filename_stem", "filename_contains"]).has(mode)) throw new Error("invalid_search");
   if (exhaustive !== undefined && typeof exhaustive !== "boolean") throw new Error("invalid_search");
   const normalizedMode = mode === undefined
     ? exactFilenameQuery(normalizedQuery) ? "filename_exact" : "provider"
     : mode as DriveSearchMode;
   const normalizedExhaustive = exhaustive === true;
-  if (normalizedMode !== "provider") explicitFilenameQuery(normalizedQuery);
+  if (normalizedMode !== "provider" && normalizedMode !== "full_text") explicitFilenameQuery(normalizedQuery);
   else if (normalizedExhaustive) throw new Error("invalid_search");
   return { query: normalizedQuery, mode: normalizedMode, exhaustive: normalizedExhaustive };
 }
@@ -895,7 +896,7 @@ function filenameStem(value: string): string {
   return dot > 0 ? value.slice(0, dot) : value;
 }
 
-function filenameMatches(name: string, query: string, mode: Exclude<DriveSearchMode, "provider">): boolean {
+function filenameMatches(name: string, query: string, mode: FilenameSearchMode): boolean {
   const normalizedName = name.normalize("NFC").toLocaleLowerCase("en-US");
   const normalizedQuery = query.toLocaleLowerCase("en-US");
   if (mode === "filename_exact") return normalizedName === normalizedQuery;
@@ -947,7 +948,7 @@ function skippableExactDescendantError(error: unknown): boolean {
 
 async function exactFilenameFallback(
   root: AllowedRoot,
-  search: NormalizedDriveSearch & { mode: Exclude<DriveSearchMode, "provider"> },
+  search: NormalizedDriveSearch & { mode: FilenameSearchMode },
   token: string,
   limit: number,
   inputState: DriveSearchContinuationState | undefined,
@@ -1063,10 +1064,11 @@ export async function driveSearchScoped(
   const search = normalizeDriveSearch(query, mode, exhaustive);
   const maxStateIds = Math.max(10, Math.min(budgets.stateIds ?? DRIVE_EXACT_FALLBACK_STATE_IDS, 10000));
   const state = inputState === undefined ? undefined : validateSearchState(inputState, maxStateIds);
-  if (state && ((search.mode === "provider" && state.kind !== "provider") || (search.mode !== "provider" && state.kind !== "exact_fallback"))) throw new Error("invalid_continuation");
-  if (search.mode !== "provider") {
+  const indexed = search.mode === "provider" || search.mode === "full_text";
+  if (state && state.kind !== (indexed ? "provider" : "exact_fallback")) throw new Error("invalid_continuation");
+  if (!indexed) {
     if (state?.kind === "provider") throw new Error("invalid_continuation");
-    return exactFilenameFallback(root, search as NormalizedDriveSearch & { mode: Exclude<DriveSearchMode, "provider"> }, token, limit, state, signal, fetchFn, budgets);
+    return exactFilenameFallback(root, search as NormalizedDriveSearch & { mode: FilenameSearchMode }, token, limit, state, signal, fetchFn, budgets);
   }
 
   const pathname = driveSearchPath(root, search.query);
@@ -1093,6 +1095,7 @@ export async function driveSearchScoped(
   const continuationState = providerNextLink ? { kind: "provider" as const, nextLink: providerNextLink, returnedIds } : undefined;
   return {
     ...result,
+    ...(search.mode === "full_text" ? { match_basis: "provider_index" as const } : {}),
     scan_complete: providerNextLink === undefined,
     match_satisfied: returnedIds.length > 0,
     ...(continuationState ? { continuationState } : {}),

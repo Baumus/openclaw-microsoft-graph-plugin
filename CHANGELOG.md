@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.32.0
+
+- Add explicit OneDrive indexed full-text search with the existing delegated read grant and pinned-root containment. Results do not assert a verified body match or coverage of linked SharePoint content.
+
 ## 3.31.0
 
 - Add an opt-in sandbox copy for OneDrive and Outlook downloads while preserving the default private download.

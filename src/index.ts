@@ -1889,10 +1889,11 @@ const plugin = defineToolPlugin({
       query: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
       mode: Type.Optional(Type.Union([
         Type.Literal("provider"),
+        Type.Literal("full_text"),
         Type.Literal("filename_exact"),
         Type.Literal("filename_stem"),
         Type.Literal("filename_contains"),
-      ], { description: "Search strategy. Omit to preserve automatic routing: filename-looking queries use deterministic exact traversal; other queries use Microsoft Graph provider search." })),
+      ], { description: "Use full_text for indexed search even if the query resembles a filename. Microsoft may match contents, filenames, or metadata. Omit to keep automatic routing." })),
       exhaustive: Type.Optional(Type.Boolean({ default: false, description: "Filename modes only. When true, continue the bounded traversal to collect all matches up to limit and return a continuation if scanning remains." })),
       limit,
       continuation,
@@ -1950,7 +1951,7 @@ const plugin = defineToolPlugin({
       });
     };
     const definitions = [
-      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: "Search one exact allowlisted root using provider, filename_exact, filename_stem, or filename_contains mode. Responses distinguish scan completion from match satisfaction and expose opaque continuation only when more scanning remains.", parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, query, mode, exhaustive, limit, continuation }, signal) => {
+      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: "Search one exact allowlisted OneDrive root. Use full_text for Microsoft-indexed matches; results contain metadata, not excerpts or proof of a body match. Repeat the same criteria with any continuation. Scan completion means the available result pages ended, not that every file was indexed. Linked SharePoint content is not covered.", parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, query, mode, exhaustive, limit, continuation }, signal) => {
         const search = normalizeDriveSearch(query, mode, exhaustive);
         const max = boundedLimit(limit, 5);
         const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ rootLabel, query, mode, exhaustive, limit }, { query: search.query, mode: search.mode, exhaustive: search.exhaustive, limit: max }));
