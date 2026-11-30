@@ -258,6 +258,12 @@ async function readDigest(response: Response, maximum: number): Promise<{ bytes:
 }
 
 const responseAttempts = new WeakMap<Response, number>();
+const graphHttpErrorStatuses = new WeakMap<Error, number>();
+
+/** Read only a status recorded by the Graph JSON transport, never error text or ad hoc properties. */
+export function graphHttpErrorStatus(error: unknown): number | undefined {
+  return error instanceof Error ? graphHttpErrorStatuses.get(error) : undefined;
+}
 function providerStatusError(status: number, response?: Response): Error {
   return Object.assign(legacyProviderStatusError(status), { providerStatus: status, attempts: response ? responseAttempts.get(response) ?? 1 : 1, ...(response ? { retryAfterMs: retryAfterDelay(response, Date.now) } : {}) });
 }
@@ -440,6 +446,9 @@ export async function graphRequest(token: string, path: string, options: GraphOp
         const code = JSON.parse(new TextDecoder().decode(bytes))?.error?.code;
         if (new Set(["InvalidAuthenticationToken", "ErrorAccessDenied", "Authorization_RequestDenied", "TooManyRequests", "ServiceUnavailable", "ErrorInternalServerError", "ResourceNotFound", "ErrorItemNotFound", "BadRequest", "Request_BadRequest", "ErrorInvalidRequest", "ErrorInvalidIdMalformed", "ErrorInvalidUrlQueryFilter", "ErrorInvalidProperty", "ErrorInvalidPropertyRequest", "ErrorInvalidPropertySet", "ErrorUnsupportedQuery", "Request_UnsupportedQuery"]).has(code)) Object.assign(error, { providerCode: code });
       } catch { /* malformed/untrusted body cannot replace the original error */ }
+      if (Number.isInteger(response.status) && response.status >= 100 && response.status <= 599) {
+        graphHttpErrorStatuses.set(error, response.status);
+      }
       throw error;
     }
     if (options.response === "none" || response.status === 204) return null;
