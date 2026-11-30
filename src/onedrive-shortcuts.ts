@@ -1,8 +1,22 @@
-import { canonicalProviderContinuation, driveSearchScoped, graphRequest, safeDriveItem, safeId, type NormalizedDriveSearch } from "./graph.js";
+import { debuglog } from "node:util";
+import { canonicalProviderContinuation, driveSearchScoped, graphHttpErrorStatus, graphRequest, safeDriveItem, safeId, type NormalizedDriveSearch } from "./graph.js";
 import { normalizeRelativePath, type AllowedRoot } from "./policy.js";
 
 const SELECT = "id,name,size,file,folder,webUrl,createdDateTime,lastModifiedDateTime,parentReference,remoteItem";
 const MAX_DEPTH = 48;
+// Local opt-in: NODE_DEBUG=openclaw-onedrive-shortcuts. Never pass provider data to this logger.
+const debug = debuglog("openclaw-onedrive-shortcuts");
+type ShortcutStage = "alias_metadata" | "remote_target_metadata" | "target_children" | "root_children";
+
+async function shortcutRequest(stage: ShortcutStage, token: string, pathname: string, signal: AbortSignal | undefined, fetchFn: typeof fetch) {
+  try {
+    return await graphRequest(token, pathname, { signal }, fetchFn);
+  } catch (error) {
+    const status = graphHttpErrorStatus(error);
+    if (status !== undefined) debug("stage=%s http_status=%d", stage, status);
+    throw error; // Preserve the existing mapping and reliability metadata.
+  }
+}
 type ItemRef = { drive: string; id: string };
 type Cursor = { path: string; parent?: string; next?: string; offset?: number };
 type SearchState = { queue: Cursor[]; incomplete: boolean; providerDone?: boolean; providerState?: unknown; matched?: boolean; providerIds?: string[] };
@@ -36,9 +50,10 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
   let ref: ItemRef = { drive: root.drive_id, id: root.item_id };
   let metadata: any;
   const seen = new Set([itemPath(ref)]);
-  const load = (pathname: string) => graphRequest(token, `${pathname}?$select=${SELECT}`, { signal }, fetchFn);
+  const load = (stage: "alias_metadata" | "remote_target_metadata", pathname: string) =>
+    shortcutRequest(stage, token, `${pathname}?$select=${SELECT}`, signal, fetchFn);
   for (const [index, part] of parts.entries()) {
-    metadata = await load(`${itemPath(ref)}:/${encodeURIComponent(part)}:`);
+    metadata = await load("alias_metadata", `${itemPath(ref)}:/${encodeURIComponent(part)}:`);
     if (metadata?.parentReference?.id !== ref.id || metadata.parentReference.driveId !== ref.drive) throw new Error("invalid_provider_response");
     ref = { drive: ref.drive, id: metadata.id };
     if (seen.has(itemPath(ref))) throw new Error("invalid_provider_response");
@@ -49,7 +64,7 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
       const target = itemPath(ref);
       if (seen.has(target) || seen.size >= MAX_DEPTH * 2) throw new Error("invalid_provider_response");
       seen.add(target);
-      metadata = await load(target);
+      metadata = await load("remote_target_metadata", target);
       if (metadata?.id !== ref.id || (metadata.parentReference?.driveId && metadata.parentReference.driveId !== ref.drive)) throw new Error("invalid_provider_response");
     }
     if (!metadata?.folder && (index < parts.length - 1 || !metadata?.file)) throw new Error("item_not_found");
@@ -64,19 +79,25 @@ async function children(root: AllowedRoot, cursor: Cursor, token: string, limit:
   if (target.metadata && !target.metadata.folder) throw new Error("not_folder");
   const prefix = target.pathname + "/children";
   if (cursor.parent !== undefined && cursor.parent !== prefix) throw new Error("invalid_continuation");
-  const payload = await graphRequest(token, cursor.next ? canonicalProviderContinuation(cursor.next, prefix) : `${prefix}?$top=${limit}&$select=${SELECT}`, { signal }, fetchFn);
+  const payload = await shortcutRequest(cursor.path ? "target_children" : "root_children", token,
+    cursor.next ? canonicalProviderContinuation(cursor.next, prefix) : `${prefix}?$top=${limit}&$select=${SELECT}`, signal, fetchFn);
   if (!Array.isArray(payload?.value) || payload.value.length > limit) throw new Error("invalid_provider_response");
   const next = payload["@odata.nextLink"];
   const parsed = payload.value as any[];
   const values = parsed.map(item => item?.parentReference?.id === target.ref.id &&
     item.parentReference.driveId === target.ref.drive ? item : null);
-  return { values, prefix, next: next === undefined ? undefined : canonicalProviderContinuation(next, prefix, "invalid_provider_response") };
+  // Count before filtering so absent facets can be distinguished from dropped entries.
+  const receivedRemoteItemFacets = !cursor.path && debug.enabled ? parsed.filter(item => item?.remoteItem != null).length : 0;
+  return { values, receivedRemoteItemFacets, prefix, next: next === undefined ? undefined : canonicalProviderContinuation(next, prefix, "invalid_provider_response") };
 }
 
 export async function listOneDriveShortcuts(root: AllowedRoot, path: string, token: string, limit: number, state: Record<string, unknown> | undefined, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
   const page = await children(root, { ...(state as Partial<Cursor>), path }, token, limit, signal, fetchFn);
+  const entries = page.values.filter(item => segment(item?.name));
+  if (!path && debug.enabled) debug("stage=root_listing received=%d remote_item_facets=%d filtered=%d",
+    page.values.length, page.receivedRemoteItemFacets, page.values.length - entries.length);
   return {
-    items: page.values.filter(item => segment(item?.name)).map(item =>
+    items: entries.map(item =>
       describe(root, { ...(item.remoteItem ?? {}), ...item, file: item.file ?? item.remoteItem?.file, folder: item.folder ?? item.remoteItem?.folder }, [path, item.name].filter(Boolean).join("/"))),
     truncated: !!page.next || page.values.some(item => !segment(item?.name)),
     ...(page.next ? { continuationState: { parent: page.prefix, next: page.next } } : {}),

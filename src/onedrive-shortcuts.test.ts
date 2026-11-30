@@ -1,7 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { driveRead, normalizeDriveSearch } from "./graph.js";
 import { followsOneDriveShortcuts, listOneDriveShortcuts, resolveOneDriveShortcutPath, searchOneDriveShortcuts } from "./onedrive-shortcuts.js";
 import type { AllowedRoot } from "./policy.js";
+
+const debug = vi.hoisted(() => Object.assign(vi.fn(), { enabled: true }));
+vi.mock("node:util", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:util")>(),
+  debuglog: () => debug,
+}));
+afterEach(() => debug.mockClear());
 
 const root: AllowedRoot = { label: "my-files", path: "/", drive_id: "personal", item_id: "root", include_descendants: true, permissions: { read: true, write: false, delete: false }, agents: {} };
 const parent = (driveId: string, id: string) => ({ driveId, id });
@@ -31,6 +38,60 @@ function graph(options: { changed?: boolean; denied?: boolean; cycle?: boolean }
   });
   return { fetchFn, calls };
 }
+
+describe("OneDrive shortcut diagnostics", () => {
+  const stages = ["alias_metadata", "remote_target_metadata", "target_children"] as const;
+  for (const status of [401, 403]) {
+    it.each(stages)(`reports %s HTTP ${status} without changing authorization mapping`, async stage => {
+      const replies = [
+        () => Response.json(alias()),
+        () => Response.json({ id: "library-folder", folder: {} }),
+        () => Response.json({ value: [] }),
+      ];
+      const failedAt = stages.indexOf(stage);
+      let index = 0;
+      const fetchFn = vi.fn<typeof fetch>(async (_input, init) => {
+        expect(new Headers(init?.headers).get("authorization")).toBe("Bearer private-token");
+        const current = index++;
+        if (current === failedAt) return Response.json({
+          error: { code: "ErrorAccessDenied", message: "private-token https://private.invalid/ Shared library-folder", innerError: { requestId: "private-id" } },
+        }, { status });
+        return replies[current]!();
+      });
+      await expect(listOneDriveShortcuts(root, "Shared", "private-token", 10, undefined, undefined, fetchFn))
+        .rejects.toMatchObject({ message: "provider_access_denied", providerStatus: status, providerCode: "ErrorAccessDenied", attempts: 1 });
+      expect(fetchFn).toHaveBeenCalledTimes(failedAt + 1);
+      expect(debug.mock.calls).toEqual([["stage=%s http_status=%d", stage, status]]);
+    });
+  }
+
+  it("reports no remote facets without treating ordinary root entries as errors", async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      value: [{ ...alias(), remoteItem: null, folder: {} }],
+    }));
+    await expect(listOneDriveShortcuts(root, "", "private-token", 10, undefined, undefined, fetchFn))
+      .resolves.toMatchObject({ items: [{ relative_path: "Shared" }], truncated: false });
+    expect(debug.mock.calls).toEqual([["stage=root_listing received=%d remote_item_facets=%d filtered=%d", 1, 0, 0]]);
+  });
+
+  it("counts facets before parent and name filters without logging item data", async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      value: [alias(), { ...alias(), parentReference: parent("private-drive", "private-parent") }, { ...alias(), name: "private/path" }],
+    }));
+    const page = await listOneDriveShortcuts(root, "", "private-token", 10, undefined, undefined, fetchFn);
+    expect(page.items.map(item => item.relative_path)).toEqual(["Shared"]);
+    expect(page.truncated).toBe(true);
+    expect(debug.mock.calls).toEqual([["stage=root_listing received=%d remote_item_facets=%d filtered=%d", 3, 3, 2]]);
+  });
+
+  it("does not report a status supplied by a transport exception", async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => {
+      throw Object.assign(new Error("private URL"), { providerStatus: 403 });
+    });
+    await expect(listOneDriveShortcuts(root, "Shared", "private-token", 10, undefined, undefined, fetchFn)).rejects.toThrow();
+    expect(debug).not.toHaveBeenCalled();
+  });
+});
 
 describe("OneDrive shortcut namespace", () => {
   it("finds a linked file at a OneDrive path and opens it without an extra root", async () => {
