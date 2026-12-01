@@ -80,17 +80,17 @@
     "openclaw": ">=2026.10.5"
   },
   "dependencies": {
-    "@openclaw/fs-safe": "0.28.0",
+    "@openclaw/fs-safe": "0.28.2",
     "json5": "2.2.3",
-    "typebox": "^1.4.6"
+    "typebox": "^1.4.7"
   },
   "devDependencies": {
-    "clawhub": "0.25.1",
+    "clawhub": "0.27.0",
     "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
     "openclaw": "2026.11.10",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.5"
+    "vitest": "^5.1.2"
   },
   "openclaw": {
     "extensions": [
