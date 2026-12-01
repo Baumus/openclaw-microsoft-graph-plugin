@@ -127,3 +127,67 @@ describe("OneDrive shortcut namespace", () => {
     expect(followsOneDriveShortcuts({ ...root, include_descendants: false })).toBe(false);
   });
 });
+
+describe("indexed shortcut search", () => {
+  it.each([
+    { denied: false, sibling: false },
+    { denied: false, sibling: true },
+    { denied: true, sibling: false },
+  ])("returns only verified index hits with bounded pagination (%o)", async ({ denied, sibling }) => {
+    const query = normalizeDriveSearch("  body-marker.txt  ", "full_text");
+    const q = "/search(q='body-marker.txt')";
+    const target = "/drives/library/items/library-folder";
+    const local = "/drives/personal/items/root";
+    const direct = (drive: string, folder: string, id: string, name: string) =>
+      ({ id, name, file: {}, parentReference: parent(drive, folder) });
+    const first = direct("library", "library-folder", "manual", "Handbook.txt");
+    const nested = { id: "nested", name: "Sub Folder", folder: {}, parentReference: parent("library", "library-folder") };
+    const second = { ...direct("library", "nested", "second", "Notes.txt"), parentReference: {
+      ...parent("library", "nested"), path: "/drives/library/root:/Docs/Project/Sub%20Folder",
+    } };
+    const outside = { ...second, id: "outside", parentReference: { ...parent("library", "sibling"), path: "/drives/library/root:/Docs/Project-Sibling" } };
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      expect(init?.method ?? "GET").toBe("GET");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture");
+      const url = new URL(String(input));
+      const path = url.pathname.replace(/^\/v1\.0/, "");
+      const skip = url.searchParams.get("$skiptoken");
+      if (path === local + q) return Response.json({ value: [direct("personal", "root", "local", "Local.txt")] });
+      if (path === local) return Response.json({ id: "root" });
+      if (path === "/drives/personal/items/local") return Response.json({ id: "local", parentReference: parent("personal", "root") });
+      if (path === local + "/children") return Response.json({ value: [alias(), { ...alias(), id: "shortcut2", name: "Other", parentReference: parent("personal", "root") }, direct("personal", "root", "name-only", "body-marker.txt")] });
+      if (path === local + ":/Shared:") return Response.json(alias());
+      if (path === local + ":/Other:") return Response.json({ ...alias(), id: "shortcut2", name: "Other" });
+      if (path === target) return Response.json({ id: "library-folder", name: "Project", folder: {}, parentReference: { path: "/drives/library/root:/Docs" } });
+      if (path === target + q) {
+        if (denied) return new Response(null, { status: 403 });
+        if (skip === "second") return Response.json({ value: [sibling ? outside : first], "@odata.nextLink": `${url.origin}${url.pathname}?$skiptoken=third` });
+        if (skip === "third") return Response.json({ value: [second] });
+        return Response.json({ value: [first], "@odata.nextLink": `${url.origin}${url.pathname}?$skiptoken=second` });
+      }
+      if (path === target + ":/Handbook.txt:") return Response.json(first);
+      if (path === target + ":/Sub%20Folder:") return Response.json(nested);
+      if (path === "/drives/library/items/nested:/Notes.txt:") return Response.json(second);
+      if (path === target + "/children") return Response.json({ value: [] });
+      throw new Error("unexpected fixture request: " + path);
+    });
+    let result = await searchOneDriveShortcuts(root, query, "fixture", 1, undefined, undefined, fetchFn);
+    expect(result.items.map(item => item.id)).toEqual(["local"]);
+    const found = [...result.items];
+    for (let pages = 0; result.continuationState && pages < 12; pages++) {
+      result = await searchOneDriveShortcuts(root, query, "fixture", 1, result.continuationState, undefined, fetchFn);
+      expect(result.items.length).toBeLessThanOrEqual(1);
+      expect(result.match_satisfied).toBe(true);
+      found.push(...result.items);
+    }
+    expect(result.continuationState).toBeUndefined();
+    expect(result.scan_complete).toBe(!denied && !sibling);
+    expect(found.map(item => item.id)).toEqual(denied ? ["local"] : ["local", "manual", "second"]);
+    if (!denied) {
+      expect(found[1]).toMatchObject({ relative_path: "Shared/Handbook.txt", parent: null });
+      expect(found[2]).toMatchObject({ relative_path: "Shared/Sub Folder/Notes.txt", parent: null });
+    }
+    expect(fetchFn.mock.calls.some(([input]) => /sibling|outside/i.test(String(input)))).toBe(false);
+    expect(fetchFn.mock.calls.filter(([input]) => new URL(String(input)).pathname.endsWith(target + q))).toHaveLength(denied ? 2 : 3);
+  });
+});
