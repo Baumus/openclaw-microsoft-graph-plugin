@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Alternate bounded OneDrive and linked SharePoint index work so linked results do not wait for the local index to finish. Add opt-in, count-only search diagnostics without logging queries, paths, or provider identifiers.
+
 ## 3.32.3
 
 - Include the OneDrive indexed shortcut-search fix from 3.32.2 and integrate Dependabot updates for @openclaw/fs-safe, TypeBox, ClawHub, Vitest, and the OpenClaw development SDK.
