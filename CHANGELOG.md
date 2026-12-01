@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.32.3
+
+- Include the OneDrive indexed shortcut-search fix from 3.32.2 and integrate Dependabot updates for @openclaw/fs-safe, TypeBox, ClawHub, Vitest, and the OpenClaw development SDK.
+
 ## 3.32.2
 
 - Fix OneDrive `full_text` routing on shortcut-enabled roots. Search the local index and verified folder shortcuts with the existing read grant, and report incomplete coverage when linked targets or hits cannot be verified.
