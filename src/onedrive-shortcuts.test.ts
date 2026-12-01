@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { driveRead, normalizeDriveSearch } from "./graph.js";
-import { followsOneDriveShortcuts, listOneDriveShortcuts, resolveOneDriveShortcutPath, searchOneDriveShortcuts } from "./onedrive-shortcuts.js";
+import { followsOneDriveShortcuts, listOneDriveShortcuts, resolveOneDriveShortcutPath, searchOneDriveFolder, searchOneDriveShortcuts } from "./onedrive-shortcuts.js";
 import type { AllowedRoot } from "./policy.js";
 
 const debug = vi.hoisted(() => Object.assign(vi.fn(), { enabled: true }));
@@ -204,5 +204,44 @@ describe("indexed shortcut search", () => {
     expect(JSON.stringify(debug.mock.calls)).not.toMatch(/body-marker|fixture|Handbook|library-folder/);
     expect(fetchFn.mock.calls.some(([input]) => /sibling|outside/i.test(String(input)))).toBe(false);
     expect(fetchFn.mock.calls.filter(([input]) => new URL(String(input)).pathname.endsWith(target + q))).toHaveLength(denied ? 2 : 3);
+  });
+});
+
+describe("explicit folder search", () => {
+  const fullText = normalizeDriveSearch("body marker", "full_text");
+  const prefix = "/drives/library/items/library-folder/search(q='body%20marker')";
+  it("searches only the resolved target, verifies hits and preserves the alias path across pages", async () => {
+    const next = "https://graph.microsoft.com/v1.0" + prefix + "?$skiptoken=fixture";
+    const base = graph();
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1.0" + prefix) return Response.json(url.searchParams.has("$skiptoken")
+        ? { value: [manual] }
+        : { value: [manual, { ...manual, id: "foreign", parentReference: parent("library", "sibling") }], "@odata.nextLink": next });
+      return base.fetchFn(input, init);
+    });
+    const first = await searchOneDriveFolder(root, "Shared", fullText, { fileExtension: "txt" }, "fixture", 2, undefined, undefined, fetchFn);
+    expect(first).toMatchObject({ items: [{ relative_path: "Shared/Manual.txt" }], match_basis: "provider_index", coverage: { status: "partial" } });
+    const second = await searchOneDriveFolder(root, "Shared", fullText, { fileExtension: "txt" }, "fixture", 2, first.continuationState, undefined, fetchFn);
+    expect(second).toMatchObject({ items: [], match_satisfied: true, scan_complete: false, truncated: false });
+    expect(second.continuationState).toBeUndefined();
+    expect(base.calls.every(path => !path.includes("/search(") && !path.includes("/children"))).toBe(true);
+    await expect(searchOneDriveFolder(root, "Shared", fullText, {}, "fixture", 2, { ...first.continuationState, target: "/wrong" }, undefined, fetchFn)).rejects.toThrow("invalid_continuation");
+  });
+
+  it("uses a bounded filename traversal and never widens the start folder", async () => {
+    const { fetchFn, calls } = graph();
+    const result = await searchOneDriveFolder(root, "Shared", normalizeDriveSearch("Manual.txt", "filename_exact", true), {}, "fixture", 5, undefined, undefined, fetchFn);
+    expect(result).toMatchObject({ match_basis: "filename", items: [{ relative_path: "Shared/Manual.txt" }], scan_complete: false });
+    expect(calls).not.toContain("/drives/personal/items/root/children");
+    expect(calls.every(path => !path.includes("/search("))).toBe(true);
+  });
+
+  it("refuses a shortcut outside the existing shortcut policy and a non-descendant grant", async () => {
+    const { fetchFn } = graph();
+    await expect(searchOneDriveFolder({ ...root, path: "/pinned" }, "Shared", fullText, {}, "fixture", 1, undefined, undefined, fetchFn)).rejects.toThrow("item_not_found");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    await expect(searchOneDriveFolder({ ...root, include_descendants: false }, "Shared", fullText, {}, "fixture", 1, undefined, undefined, fetchFn)).rejects.toThrow("access_denied");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.33.0
+
+- Add opt-in folder-scoped OneDrive search with file-extension and modification-time filters, verified root-relative result paths, and explicit coverage. Keep the existing read grant and distinguish Microsoft index matches from filename matches.
+
 ## 3.32.4
 
 - Alternate bounded OneDrive and linked SharePoint index work so linked results do not wait for the local index to finish. Add opt-in, count-only search diagnostics without logging queries, paths, or provider identifiers.
