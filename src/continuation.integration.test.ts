@@ -225,7 +225,7 @@ describe("opaque continuation tool integration", () => {
     }
 
     const oneDriveSchemas = {
-      onedrive_search: ["rootLabel", "agentsInstructionAck", "query", "mode", "exhaustive", "limit", "continuation"],
+      onedrive_search: ["rootLabel", "agentsInstructionAck", "relativePath", "fileExtension", "modifiedAfter", "modifiedBefore", "query", "mode", "exhaustive", "limit", "continuation"],
       onedrive_list: ["rootLabel", "relativePath", "agentsInstructionAck", "limit", "continuation"],
       onedrive_read: ["rootLabel", "relativePath", "agentsInstructionAck", "mode"],
       onedrive_download: ["rootLabel", "relativePath", "agentsInstructionAck", "sandboxCopy"],
@@ -239,6 +239,39 @@ describe("opaque continuation tool integration", () => {
     expect(searchSchema.properties.mode.anyOf.map((entry: any) => entry.const)).toEqual(["provider", "full_text", "filename_exact", "filename_stem", "filename_contains"]);
     expect(searchSchema.properties.exhaustive).toMatchObject({ type: "boolean", default: false, description: expect.stringContaining("Filename modes only") });
     expect(searchTool.description).toContain("scan completion");
+  });
+
+  it("returns folder paths and rejects changing a scoped continuation before credentials", async () => {
+    const factories: Array<(context: any) => any> = [];
+    entry.register({
+      pluginConfig: { enabled: true, policy: graphPolicyFixture() },
+      registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : factory.create),
+      on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    } as any);
+    const folder = { id: "folder", name: "Records", folder: {}, parentReference: { driveId: "synthetic-drive", id: "synthetic-root" } };
+    const file = { id: "document", name: "Report.txt", file: {}, parentReference: { driveId: "synthetic-drive", id: "folder" } };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/items/synthetic-root:/Records:")) return Response.json(folder);
+      if (url.pathname.endsWith("/items/folder:/Report.txt:")) return Response.json(file);
+      if (url.pathname.includes("/items/folder/search(")) return Response.json(url.searchParams.has("$skiptoken") ? { value: [] } :
+        { value: [file], "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=more" });
+      throw new Error("unexpected search target");
+    });
+    try {
+      const tool = factories[0]({ agentId: "fixture-reader" });
+      const params = { rootLabel: "synthetic_documents", relativePath: "Records", mode: "full_text", query: "fixture phrase", fileExtension: "txt", limit: 1 };
+      const first = (await tool.execute("first", params)).details;
+      expect(first).toMatchObject({ ok: true, items: [{ relative_path: "Records/Report.txt" }], coverage: { relative_path: "Records", status: "partial" }, match_basis: "provider_index" });
+      const count = fetchSpy.mock.calls.length;
+      const credentialCount = mocks.readCredential.mock.calls.length;
+      for (const change of [{ relativePath: "Other" }, { fileExtension: "pdf" }]) {
+        expect((await tool.execute("wrong", { ...params, ...change, continuation: first.continuation })).details).toMatchObject({ ok: false, error: "invalid_continuation" });
+      }
+      expect(fetchSpy).toHaveBeenCalledTimes(count);
+      expect(mocks.readCredential).toHaveBeenCalledTimes(credentialCount);
+      expect((await tool.execute("next", { ...params, continuation: first.continuation })).details).toMatchObject({ ok: true, items: [], scan_complete: true, match_satisfied: true });
+    } finally { fetchSpy.mockRestore(); }
   });
 
   it("rejects ignored criterion modifiers before credentials", async () => {

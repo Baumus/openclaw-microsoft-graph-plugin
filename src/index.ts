@@ -1,4 +1,4 @@
-import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveShortcuts, resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
+import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { readTodoAggregate } from "./todo-aggregate.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AccountSelector, AccountsSchema, accountStateDir, selectAccount, type AccountConfig } from "./accounts.js";
@@ -576,8 +576,7 @@ function parentDirectory(relativePath: string): string {
 export function oneDriveInstructionDirectories(toolName: string, params: Record<string, unknown>): string[] | undefined {
   if (!INSTRUCTION_GATED_ONEDRIVE_TOOLS.has(toolName)) return undefined;
   const unique = new Set<string>();
-  if (toolName === "onedrive_search") unique.add("");
-  else if (toolName === "onedrive_list") unique.add(normalizeRelativePath(typeof params.relativePath === "string" ? params.relativePath : ""));
+  if (toolName === "onedrive_search" || toolName === "onedrive_list") unique.add(normalizeRelativePath(typeof params.relativePath === "string" ? params.relativePath : ""));
   else if (toolName === "onedrive_create_folder") unique.add(normalizeRelativePath(typeof params.parentRelativePath === "string" ? params.parentRelativePath : ""));
   else if (toolName === "onedrive_metadata_update") {
     if (typeof params.relativePath !== "string") throw new Error("invalid_relative_path");
@@ -761,7 +760,7 @@ export async function openProtectedMediaUploadSource(sourceMediaUri: string, wor
 
 const TOOL_GUIDANCE: Readonly<Record<string, string>> = {
   microsoft_graph_stage_sandbox_upload: "Pass the finished sandbox relativePath under graph-transfer/ and the existing upload target. Returns a same-session one-use sourceMediaUri; use it as attachmentMediaUri for attachments. No Microsoft write or approval occurs until the existing upload tool is called.",
-  onedrive_search: "Search an allowlisted OneDrive root. Supply its exact rootLabel; use provider search or filename modes. Results distinguish scan completion from match satisfaction; follow continuation until complete. Read matching relativePath with onedrive_read. Trusted AGENTS.md instructions may require acknowledgement first.",
+  onedrive_search: "Search an allowlisted OneDrive root or pass its exact descendant folder as relativePath; use full_text for indexed search or a filename mode. Results distinguish scan completion from match satisfaction; follow continuation until complete. Read matching relativePath with onedrive_read. Trusted AGENTS.md instructions may require acknowledgement first.",
   onedrive_list: "List one allowlisted OneDrive root or relative directory. Supply rootLabel; follow continuation for all items. Use returned relativePath for read/download/write. Trusted AGENTS.md instructions may require acknowledgement first.",
   onedrive_read: "Read bounded text or SHA-256 digest from rootLabel and exact relativePath discovered by list/search. Digest does not return bytes. Use download for private media; inspect truncation and narrow large reads.",
   onedrive_download: "Download any file type from a read-authorized rootLabel and exact relativePath to private media, never inline bytes or a host path. Locate the file by list/search first. Download transfers opaque bytes; it does not parse, render, execute, or trust file content. Content reading remains type-restricted; uploading has separate authorization and source-integrity checks. Large transfers may exceed the host's 600-second outer limit; an aborted result may need readback.",
@@ -1887,6 +1886,10 @@ const plugin = defineToolPlugin({
     const searchSchema = Type.Object({
       rootLabel,
       agentsInstructionAck,
+      relativePath: Type.Optional(Type.String({ maxLength: 1024, description: "Exact descendant folder path from listing, relative to rootLabel. Includes subfolders, not shortcuts nested inside the selected folder. Omit for root-wide search." })),
+      fileExtension: Type.Optional(Type.String({ pattern: "^[A-Za-z0-9]{1,16}$", description: "Filter to this file extension without a dot, e.g. xlsx. Requires a nonempty relativePath." })),
+      modifiedAfter: Type.Optional(Type.String({ maxLength: 40, description: "Inclusive lower last-modified bound, ISO 8601 with timezone. Requires relativePath." })),
+      modifiedBefore: Type.Optional(Type.String({ maxLength: 40, description: "Exclusive upper last-modified bound, ISO 8601 with timezone. Requires relativePath." })),
       query: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
       mode: Type.Optional(Type.Union([
         Type.Literal("provider"),
@@ -1952,19 +1955,27 @@ const plugin = defineToolPlugin({
       });
     };
     const definitions = [
-      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: "Search one exact allowlisted OneDrive root. Use full_text for Microsoft-indexed matches; results contain metadata, not excerpts or proof of a body match. Repeat the same criteria with any continuation. On roots already eligible for shortcut traversal, full_text also searches reachable folder shortcuts when Graph supports it. scan_complete=false can mean some linked content could not be verified or searched, even without a continuation. A complete scan does not prove every file was indexed.", parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, query, mode, exhaustive, limit, continuation }, signal) => {
+      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: "Search one exact allowlisted OneDrive root or its selected descendant folder. Scoped results include reusable relative_path and coverage; filtered pages may be empty with a continuation. Use full_text for Microsoft-indexed matches; results contain metadata, not excerpts or proof of a body match. Repeat the same criteria with any continuation. On roots already eligible for shortcut traversal, full_text also searches reachable folder shortcuts when Graph supports it. scan_complete=false can mean some linked content could not be verified or searched, even without a continuation. A complete scan does not prove every file was indexed.", parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, query, mode, exhaustive, limit, continuation, fileExtension, modifiedAfter, modifiedBefore }, signal) => {
+        const path = normalizeRelativePath(relativePath);
+        const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
+        if ((!path && (fileExtension || modifiedAfter || modifiedBefore)) ||
+            (modifiedAfter && !validDate(modifiedAfter)) || (modifiedBefore && !validDate(modifiedBefore)) ||
+            (modifiedAfter && modifiedBefore && Date.parse(modifiedAfter) >= Date.parse(modifiedBefore))) throw new Error("invalid_search");
+        const filters = { fileExtension: fileExtension?.toLowerCase(), modifiedAfter, modifiedBefore };
         const search = normalizeDriveSearch(query, mode, exhaustive);
         const max = boundedLimit(limit, 5);
-        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ rootLabel, query, mode, exhaustive, limit }, { query: search.query, mode: search.mode, exhaustive: search.exhaustive, limit: max }));
+        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ rootLabel, relativePath, query, mode, exhaustive, limit, fileExtension, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: search.mode, exhaustive: search.exhaustive, limit: max }));
         const verified = continuation ? continuationStore.verify(continuation, binding) : undefined;
         let searchState: unknown;
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
           const expectedPath = driveSearchPath(root, search.query);
-          const page = followsOneDriveShortcuts(root)
+          const page = path
+            ? await searchOneDriveFolder(root, path, search, filters, token, max, searchState as Record<string, unknown> | undefined, bounded)
+            : followsOneDriveShortcuts(root)
             ? await searchOneDriveShortcuts(root, search, token, max, searchState as Record<string, unknown> | undefined, bounded)
             : await driveSearchScoped(root, search.query, token, max, searchState, bounded, undefined, {}, search.mode, search.exhaustive);
           return { ok: true, operation: "search", root_label: rootLabel, ...publicStatePage(page, binding, expectedPath) };
-        }, (root) => { if (verified) searchState = continuationStore.continuationState(verified, driveSearchPath(root, search.query)); });
+        }, (root) => { if (path && !root.include_descendants) throw new Error("access_denied"); if (verified) searchState = continuationStore.continuationState(verified, driveSearchPath(root, search.query)); });
       }) }),
       accountTool({ name: "onedrive_list", label: "OneDrive List", optional: true, description: "List one exact allowlisted root with explicit continuation and truncation metadata.", parameters: listSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_list", listSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath = "", limit, continuation }, signal) => {
         const path = normalizeRelativePath(relativePath);

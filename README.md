@@ -65,6 +65,11 @@ If this plugin is part of your Microsoft 365 workflow, [sponsor its maintenance]
 
 Call `onedrive_search` with the exact authorized `rootLabel`, `mode: "full_text"`, and a `query` to search the Microsoft Graph DriveItem index. This opts into indexed search even for filename-shaped queries and uses the existing delegated OneDrive read permission. On roots already eligible for shortcut traversal, the plugin also searches Graph-discovered folder shortcuts with that same read credential, where Microsoft supports indexing the target. It verifies hits inside the linked folder and returns their OneDrive alias paths. It never searches unlinked sibling folders or downloads files to inspect them.
 
+To search one exact folder, add the root-relative `relativePath` returned by `onedrive_list`. The plugin searches that folder and its descendants, including when that folder is an eligible OneDrive shortcut. It does not follow further shortcuts inside the selected tree or fall back to the wider root. You can optionally filter by `fileExtension` (without a dot), `modifiedAfter` (inclusive), and `modifiedBefore` (exclusive, both ISO 8601 with timezone). Scoped filename modes inspect filenames directly; indexed modes return `match_basis: "provider_index"`, not a body excerpt or proof.
+
+Scoped results include reusable `items[].relative_path` values and `coverage`. Repeat the same account, root, folder, and search criteria with the opaque `continuation` if you need more results. A filtered page can be empty before the search ends. `scan_complete: true` in indexed modes means available index results were exhausted, not that every file was indexed. Partial coverage can remain even when there is no continuation.
+
+
 Microsoft can match indexed document text, names, or metadata. Results return item metadata and `match_basis: "provider_index"`, not snippets or proof of where the match occurred. To confirm a text match, separately read the authorized file. Follow opaque continuations with the same inputs. `scan_complete: false` can indicate inaccessible targets, unsupported index routes, unverified hits, or search limits, even when there is no continuation. A complete scan means the available pages ended, not that Microsoft indexed every file.
 
 ## OneDrive file downloads
