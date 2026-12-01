@@ -229,6 +229,28 @@ describe("explicit folder search", () => {
     await expect(searchOneDriveFolder(root, "Shared", fullText, {}, "fixture", 2, { ...first.continuationState, target: "/wrong" }, undefined, fetchFn)).rejects.toThrow("invalid_continuation");
   });
 
+  it("verifies nested index hits when the selected library has no parent path", async () => {
+    const nested = { ...manual, name: "Nested.txt", id: "nested",
+      parentReference: { ...parent("library", "subfolder"), path: "/drives/library/root:/Sub" } };
+    const base = graph();
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1.0" + prefix) return Response.json({ value: [nested, manual, { ...nested, id: "foreign-id" }] });
+      if (url.pathname === "/v1.0/drives/library/items/library-folder:/Sub:")
+        return Response.json({ id: "subfolder", name: "Sub", folder: {}, parentReference: parent("library", "library-folder") });
+      if (url.pathname === "/v1.0/drives/library/items/subfolder:/Nested.txt:") return Response.json(nested);
+      return base.fetchFn(input, init);
+    });
+    const recursive = await searchOneDriveFolder(root, "Shared", fullText, {}, "fixture", 5, undefined, undefined, fetchFn);
+    expect(recursive.items.map(x => x.relative_path)).toEqual(["Shared/Sub/Nested.txt", "Shared/Manual.txt"]);
+    expect(recursive.coverage).toMatchObject({ includes_descendants: true, status: "partial" });
+    fetchFn.mockClear();
+    const direct = await searchOneDriveFolder(root, "Shared", fullText, { directOnly: true }, "fixture", 5, undefined, undefined, fetchFn);
+    expect(direct.items.map(x => x.relative_path)).toEqual(["Shared/Manual.txt"]);
+    expect(direct.coverage).toMatchObject({ includes_descendants: false, status: "complete" });
+    expect(fetchFn.mock.calls.some(([input]) => String(input).includes(":/Sub:"))).toBe(false);
+  });
+
   it("uses a bounded filename traversal and never widens the start folder", async () => {
     const { fetchFn, calls } = graph();
     const result = await searchOneDriveFolder(root, "Shared", normalizeDriveSearch("Manual.txt", "filename_exact", true), {}, "fixture", 5, undefined, undefined, fetchFn);

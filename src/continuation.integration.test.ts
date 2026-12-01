@@ -225,7 +225,7 @@ describe("opaque continuation tool integration", () => {
     }
 
     const oneDriveSchemas = {
-      onedrive_search: ["rootLabel", "agentsInstructionAck", "relativePath", "fileExtension", "modifiedAfter", "modifiedBefore", "query", "mode", "exhaustive", "limit", "continuation"],
+      onedrive_search: ["rootLabel", "agentsInstructionAck", "relativePath", "directOnly", "fileExtension", "modifiedAfter", "modifiedBefore", "query", "mode", "exhaustive", "limit", "continuation"],
       onedrive_list: ["rootLabel", "relativePath", "agentsInstructionAck", "limit", "continuation"],
       onedrive_read: ["rootLabel", "relativePath", "agentsInstructionAck", "mode"],
       onedrive_download: ["rootLabel", "relativePath", "agentsInstructionAck", "sandboxCopy"],
@@ -265,7 +265,7 @@ describe("opaque continuation tool integration", () => {
       expect(first).toMatchObject({ ok: true, items: [{ relative_path: "Records/Report.txt" }], coverage: { relative_path: "Records", status: "partial" }, match_basis: "provider_index" });
       const count = fetchSpy.mock.calls.length;
       const credentialCount = mocks.readCredential.mock.calls.length;
-      for (const change of [{ relativePath: "Other" }, { fileExtension: "pdf" }]) {
+      for (const change of [{ relativePath: "Other" }, { fileExtension: "pdf" }, { directOnly: true }]) {
         expect((await tool.execute("wrong", { ...params, ...change, continuation: first.continuation })).details).toMatchObject({ ok: false, error: "invalid_continuation" });
       }
       expect(fetchSpy).toHaveBeenCalledTimes(count);
