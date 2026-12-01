@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.32.4
 
 - Alternate bounded OneDrive and linked SharePoint index work so linked results do not wait for the local index to finish. Add opt-in, count-only search diagnostics without logging queries, paths, or provider identifiers.
 
