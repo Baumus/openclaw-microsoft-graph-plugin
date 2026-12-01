@@ -152,7 +152,10 @@ describe("indexed shortcut search", () => {
       const url = new URL(String(input));
       const path = url.pathname.replace(/^\/v1\.0/, "");
       const skip = url.searchParams.get("$skiptoken");
-      if (path === local + q) return Response.json({ value: [direct("personal", "root", "local", "Local.txt")] });
+      if (path === local + q) return Response.json(skip === "local-tail" ? { value: [] } : {
+        value: [direct("personal", "root", "local", "Local.txt")],
+        "@odata.nextLink": `${url.origin}${url.pathname}?$skiptoken=local-tail`,
+      });
       if (path === local) return Response.json({ id: "root" });
       if (path === "/drives/personal/items/local") return Response.json({ id: "local", parentReference: parent("personal", "root") });
       if (path === local + "/children") return Response.json({ value: [alias(), { ...alias(), id: "shortcut2", name: "Other", parentReference: parent("personal", "root") }, direct("personal", "root", "name-only", "body-marker.txt")] });
@@ -177,6 +180,7 @@ describe("indexed shortcut search", () => {
     for (let pages = 0; result.continuationState && pages < 12; pages++) {
       result = await searchOneDriveShortcuts(root, query, "fixture", 1, result.continuationState, undefined, fetchFn);
       expect(result.items.length).toBeLessThanOrEqual(1);
+      if (pages === 0 && !denied) expect(result.items.map(item => item.id)).toEqual(["manual"]);
       expect(result.match_satisfied).toBe(true);
       found.push(...result.items);
     }
@@ -187,6 +191,17 @@ describe("indexed shortcut search", () => {
       expect(found[1]).toMatchObject({ relative_path: "Shared/Handbook.txt", parent: null });
       expect(found[2]).toMatchObject({ relative_path: "Shared/Sub Folder/Notes.txt", parent: null });
     }
+    if (!denied) {
+      expect(debug).toHaveBeenCalledWith(
+        "stage=target_index_page received=%d verified=%d rejected=%d returned=%d pending=%d", 1, 1, 0, 1, 1,
+      );
+      if (sibling) expect(debug).toHaveBeenCalledWith(
+        "stage=target_index_page received=%d verified=%d rejected=%d returned=%d pending=%d", 1, 0, 1, 0, 1,
+      );
+    } else {
+      expect(debug).toHaveBeenCalledWith("stage=%s http_status=%d", "target_index", 403);
+    }
+    expect(JSON.stringify(debug.mock.calls)).not.toMatch(/body-marker|fixture|Handbook|library-folder/);
     expect(fetchFn.mock.calls.some(([input]) => /sibling|outside/i.test(String(input)))).toBe(false);
     expect(fetchFn.mock.calls.filter(([input]) => new URL(String(input)).pathname.endsWith(target + q))).toHaveLength(denied ? 2 : 3);
   });

@@ -6,7 +6,7 @@ const SELECT = "id,name,size,file,folder,webUrl,createdDateTime,lastModifiedDate
 const MAX_DEPTH = 48;
 // Local opt-in: NODE_DEBUG=openclaw-onedrive-shortcuts. Never pass provider data to this logger.
 const debug = debuglog("openclaw-onedrive-shortcuts");
-type ShortcutStage = "alias_metadata" | "remote_target_metadata" | "target_children" | "root_children" | "target_index";
+type ShortcutStage = "alias_metadata" | "remote_target_metadata" | "target_children" | "root_children" | "target_index" | "target_hit_verification";
 
 async function shortcutRequest(stage: ShortcutStage, token: string, pathname: string, signal: AbortSignal | undefined, fetchFn: typeof fetch) {
   try {
@@ -152,7 +152,7 @@ async function verifyTargetHit(target: Awaited<ReturnType<typeof resolveOneDrive
   let ref = target.ref;
   let metadata: any;
   for (const [i, part] of parts.entries()) {
-    metadata = await shortcutRequest("target_index", token, `${itemPath(ref)}:/${encodeURIComponent(part)}:?$select=${SELECT}`, signal, fetchFn);
+    metadata = await shortcutRequest("target_hit_verification", token, `${itemPath(ref)}:/${encodeURIComponent(part)}:?$select=${SELECT}`, signal, fetchFn);
     if (metadata?.remoteItem != null || metadata?.name !== part || metadata?.parentReference?.id !== ref.id ||
         metadata.parentReference.driveId !== ref.drive || (i < parts.length - 1 && !metadata.folder)) return;
     ref = { drive: ref.drive, id: metadata.id };
@@ -164,7 +164,7 @@ async function verifyTargetHit(target: Awaited<ReturnType<typeof resolveOneDrive
 
 type IndexedState = {
   kind: "shortcut_index"; queue: Cursor[]; active?: Cursor; incomplete: boolean;
-  localDone?: boolean; localState?: unknown; seen: string[]; targets: string[];
+  localDone?: boolean; localState?: unknown; shortcutTurn?: boolean; seen: string[]; targets: string[];
 };
 const unavailableBranch = (error: unknown) => error instanceof Error && [
   "item_not_found", "not_folder", "provider_access_denied", "invalid_provider_response", "invalid_resource_id",
@@ -182,12 +182,17 @@ async function searchShortcutIndex(root: AllowedRoot, search: NormalizedDriveSea
     seen.add(key);
     return true;
   };
-  if (!current.localDone) {
+  const shortcutPending = !!current.active || current.queue.length > 0;
+  // Alternate bounded pages, keeping a full result budget for each source.
+  if (!current.localDone && !(current.shortcutTurn && shortcutPending)) {
     const page = await driveSearchScoped(root, search.query, token, limit, current.localState, signal, fetchFn, { excludeRemoteItems: true }, "full_text");
     for (const item of page.items) if (item.id && remember(itemPath({ drive: root.drive_id, id: item.id }))) items.push(item);
     current.localState = page.continuationState;
     current.localDone = !page.continuationState;
+    current.shortcutTurn = true;
+    debug("stage=local_index_page returned=%d pending=%d", items.length, Number(!current.localDone));
   } else {
+    current.shortcutTurn = false;
     for (let pages = 0; pages < 8 && (current.active || current.queue.length) && items.length < limit; pages++) {
       const cursor = current.active ?? current.queue.shift()!;
       try {
@@ -198,6 +203,7 @@ async function searchShortcutIndex(root: AllowedRoot, search: NormalizedDriveSea
           if (cursor.parent && cursor.parent !== target.pathname) throw new Error("invalid_continuation");
           if (!current.active && targets.has(target.pathname)) continue;
           if (!current.active && targets.size >= 256) { current.incomplete = true; continue; }
+          debug("stage=target_index_query");
           const prefix = driveSearchPath({ ...root, drive_id: target.ref.drive, item_id: target.ref.id }, search.query);
           // Keep the provider page size fixed across calls; never save raw hits.
           const payload = await shortcutRequest("target_index", token, cursor.next
@@ -208,13 +214,17 @@ async function searchShortcutIndex(root: AllowedRoot, search: NormalizedDriveSea
             : canonicalProviderContinuation(payload["@odata.nextLink"], prefix, "invalid_provider_response");
           targets.add(target.pathname);
           // Start each remote provider page with the entire public result budget.
+          let verifiedCount = 0;
           for (const hit of payload.value) {
             let verified;
             try { verified = await verifyTargetHit(target, hit, cursor.path, token, signal, fetchFn); }
             catch (error) { if (signal?.aborted || !unavailableBranch(error)) throw error; }
             if (!verified) { current.incomplete = true; continue; }
+            verifiedCount++;
             if (remember(verified.key)) items.push(describe(root, verified.metadata, verified.relativePath));
           }
+          debug("stage=target_index_page received=%d verified=%d rejected=%d returned=%d pending=%d",
+            payload.value.length, verifiedCount, payload.value.length - verifiedCount, items.length, Number(!!next));
           current.active = next ? { ...cursor, parent: target.pathname, next } : undefined;
           if (!next && current.queue.length < 256) current.queue.push({ path: cursor.path, edge: cursor.edge, parent: target.pathname + "/children", discover: true });
           else if (!next) current.incomplete = true;
