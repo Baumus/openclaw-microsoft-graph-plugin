@@ -63,9 +63,9 @@ If this plugin is part of your Microsoft 365 workflow, [sponsor its maintenance]
 
 ## OneDrive indexed full-text search
 
-Call `onedrive_search` with the exact authorized `rootLabel`, `mode: "full_text"`, and a `query` to search the Microsoft Graph DriveItem index. This opts into indexed search even for filename-shaped queries and uses the existing delegated OneDrive read permission. It does not search across SharePoint shortcuts or download files to inspect them.
+Call `onedrive_search` with the exact authorized `rootLabel`, `mode: "full_text"`, and a `query` to search the Microsoft Graph DriveItem index. This opts into indexed search even for filename-shaped queries and uses the existing delegated OneDrive read permission. On roots already eligible for shortcut traversal, the plugin also searches Graph-discovered folder shortcuts with that same read credential, where Microsoft supports indexing the target. It verifies hits inside the linked folder and returns their OneDrive alias paths. It never searches unlinked sibling folders or downloads files to inspect them.
 
-Microsoft can match indexed document text, names, or metadata. Results return item metadata and `match_basis: "provider_index"`, not snippets or proof of where the match occurred. To confirm a text match, separately read the authorized file. Follow opaque continuations with the same inputs. `scan_complete` indicates that the available result pages ended; no hit does not prove the text is absent.
+Microsoft can match indexed document text, names, or metadata. Results return item metadata and `match_basis: "provider_index"`, not snippets or proof of where the match occurred. To confirm a text match, separately read the authorized file. Follow opaque continuations with the same inputs. `scan_complete: false` can indicate inaccessible targets, unsupported index routes, unverified hits, or search limits, even when there is no continuation. A complete scan means the available pages ended, not that Microsoft indexed every file.
 
 ## OneDrive file downloads
 
