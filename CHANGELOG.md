@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.32.2
+
+- Fix OneDrive `full_text` routing on shortcut-enabled roots. Search the local index and verified folder shortcuts with the existing read grant, and report incomplete coverage when linked targets or hits cannot be verified.
+
 ## 3.32.1
 
 - Add opt-in OneDrive shortcut diagnostics (`NODE_DEBUG=openclaw-onedrive-shortcuts`) for request stages, HTTP status codes, and root listing counts. Diagnostics omit provider data and do not change access rules.

@@ -706,6 +706,7 @@ export type DriveSearchBudgets = {
   providerPages?: number;
   ancestryDepth?: number;
   ancestryRequests?: number;
+  excludeRemoteItems?: boolean;
 };
 
 type DriveAncestryNode = { parentId: string | null; driveMatches: boolean };
@@ -818,11 +819,14 @@ async function driveSearchPage(
   proof: DriveAncestryProof,
   signal: AbortSignal | undefined,
   fetchFn: typeof fetch,
+  excludeRemoteItems = false,
 ) {
+  if (excludeRemoteItems && !Array.isArray(payload?.value)) throw new Error("invalid_provider_response");
   const values = Array.isArray(payload?.value) ? payload.value : [];
   if (values.length > limit) throw new Error("invalid_provider_response");
   const contained: any[] = [];
-  for (const item of values) if (await searchItemInsideRoot(root, item, token, proof, signal, fetchFn)) contained.push(item);
+  for (const item of values) if ((!excludeRemoteItems || (item?.remoteItem == null &&
+    (item?.parentReference?.driveId === undefined || item.parentReference.driveId === root.drive_id))) && await searchItemInsideRoot(root, item, token, proof, signal, fetchFn)) contained.push(item);
   const items = contained.map((item: any) => safeDriveItem(root, item));
   const rawNext = payload?.["@odata.nextLink"];
   const providerNextLink = rawNext === undefined ? undefined : providerContinuationUrl(rawNext, prefix, "invalid_provider_response");
@@ -1089,8 +1093,8 @@ export async function driveSearchScoped(
   do {
     const payload = nextLink
       ? await graphContinuationRequest(token, nextLink, pathname, signal, fetchFn)
-      : await graphRequest(token, `${pathname}?$top=${limit}&$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
-    page = await driveSearchPage(root, payload, limit, pathname, token, proof, signal, fetchFn);
+      : await graphRequest(token, `${pathname}?$top=${limit}&$select=${encodeURIComponent(budgets.excludeRemoteItems ? DRIVE_SELECT + ",remoteItem" : DRIVE_SELECT)}`, { signal }, fetchFn);
+    page = await driveSearchPage(root, payload, limit, pathname, token, proof, signal, fetchFn, budgets.excludeRemoteItems);
     providerPages += 1;
     nextLink = page.providerNextLink;
   } while (!page.items.length && nextLink && providerPages < maxProviderPages);
