@@ -85,7 +85,7 @@
     "typebox": "^1.4.7"
   },
   "devDependencies": {
-    "clawhub": "0.25.1",
+    "clawhub": "0.27.0",
     "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
     "openclaw": "2026.11.5",
