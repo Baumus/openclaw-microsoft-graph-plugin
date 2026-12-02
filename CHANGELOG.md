@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.33.6
+
+- Report terminal partial coverage when scoped OneDrive search reaches a hard limit. Continue remaining parent-index pages when possible, and never label incomplete empty search results as a confirmed miss.
+
 ## 3.33.5
 
 - Run up to two eligible subfolder index searches concurrently during folder-scoped recursive OneDrive full-text search. Keep result order and continuation behavior, and report opt-in timings separately for folder resolution, index requests, and hit verification.
