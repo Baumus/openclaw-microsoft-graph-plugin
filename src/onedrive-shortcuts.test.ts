@@ -357,3 +357,104 @@ describe("explicit folder search", () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("bounded child index spike", () => {
+  function fixture({ throttle = false, retry = false, early = false, controller }: {
+    throttle?: boolean; retry?: boolean; early?: boolean; controller?: AbortController
+  } = {}) {
+    const base = graph();
+    const folder = (name: string) => ({ id: name, name, folder: {}, parentReference: parent("library", "library-folder") });
+    const hit = (name: string) => ({ ...manual, id: "file-" + name, parentReference: parent("library", name) });
+    let requests = 0, active = 0, peak = 0, failed = false, aborted = 0;
+    const fetchFn: typeof fetch = async (input, init) => {
+      requests++;
+      expect(init?.method ?? "GET").toBe("GET");
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/items/library-folder/children")) return Response.json({ value: [folder("A"), folder("B")] });
+      const child = /items\/library-folder:\/([AB]):$/.exec(path)?.[1];
+      if (child) return Response.json(folder(child));
+      const verification = /items\/([AB]):\/Manual.txt:$/.exec(path)?.[1];
+      if (verification) return Response.json(hit(verification));
+      if (/items\/library-folder\/search/.test(path)) return Response.json({ value: [] });
+      const lane = /items\/([AB])\/search/.exec(path)?.[1];
+      if (!lane) {
+        if (/items\/[AB]\/children/.test(path)) return Response.json({ value: [] });
+        return base.fetchFn(input, init);
+      }
+      active++;
+      peak = Math.max(peak, active);
+      if (controller && active === 2) queueMicrotask(() => controller.abort());
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const signal = init?.signal;
+          const onAbort = () => { clearTimeout(timer); aborted++; reject(signal?.reason); };
+          const timer = setTimeout(() => { signal?.removeEventListener("abort", onAbort); resolve(); }, 80);
+          if (signal?.aborted) onAbort();
+          else signal?.addEventListener("abort", onAbort, { once: true });
+        });
+        if (lane === "A" && !failed && (throttle || retry)) {
+          failed = true;
+          return new Response(null, { status: 429, headers: { "Retry-After": throttle ? "30" : "0" } });
+        }
+        return Response.json({ value: lane === "B" || early ? [hit(lane), hit(lane)] : [] });
+      } finally { active--; }
+    };
+    return {
+      run: (width: 1 | 2, state?: Record<string, unknown>) => searchOneDriveFolder(root, "Shared",
+        normalizeDriveSearch("body marker", "full_text", false), {}, "fixture", 5, state, controller?.signal, fetchFn, width),
+      counts: () => ({ requests, peak, active, aborted }),
+    };
+  }
+
+  it("compares the same synthetic request trace at widths one and two", async () => {
+    const summaries = [];
+    for (const width of [1, 2] as const) {
+      const runs = [];
+      for (let i = 0; i < 5; i++) {
+        debug.mockClear();
+        const f = fixture();
+        const start = performance.now();
+        const result = await f.run(width);
+        expect(result.items.map(item => item.relative_path)).toEqual(["Shared/B/Manual.txt"]);
+        expect(f.counts()).toMatchObject({ requests: 10, peak: width, active: 0 });
+        const phases = Object.fromEntries(debug.mock.calls.filter(call => call[0].includes("fetch_ms")).map(call => [call[1], { requests: call[2], ms: call[3] }]));
+        expect(phases).toMatchObject({ child_resolve: { requests: 2 }, child_index: { requests: 2 }, hit_verify: { requests: 2 } });
+        runs.push({ ms: Math.round(performance.now() - start), phases });
+      }
+      summaries.push({ width, runs });
+    }
+    console.info("synthetic phase comparison", JSON.stringify(summaries));
+  });
+
+  it("preserves throttled and uncommitted pages for continuation", async () => {
+    const f = fixture({ throttle: true });
+    const first = await f.run(2);
+    expect(first).toMatchObject({ items: [], continuation_reason: "provider_throttled" });
+    const second = await f.run(2, first.continuationState);
+    expect(second.items.map(item => item.relative_path)).toEqual(["Shared/B/Manual.txt"]);
+    expect(f.counts().requests).toBe(18);
+  });
+
+  it("retains transport retries without multiplying the retry policy", async () => {
+    const f = fixture({ retry: true });
+    expect((await f.run(2)).items).toHaveLength(1);
+    expect(f.counts()).toMatchObject({ requests: 11, peak: 2, active: 0 });
+  });
+
+  it("retains a speculative later page after an early hit", async () => {
+    for (const width of [1, 2] as const) {
+      const f = fixture({ early: true });
+      const first = await f.run(width);
+      expect(first.items.map(item => item.relative_path)).toEqual(["Shared/A/Manual.txt"]);
+      expect(f.counts().requests).toBe(width === 1 ? 8 : 12);
+      const next = await f.run(width, first.continuationState);
+      expect(next.items.map(item => item.relative_path)).toEqual(["Shared/B/Manual.txt"]);
+    }
+  });
+
+  it("cancels both lanes and returns no continuation on caller abort", async () => {
+    const f = fixture({ controller: new AbortController() });
+    await expect(f.run(2)).rejects.toMatchObject({ name: "AbortError" });
+    expect(f.counts()).toEqual({ requests: 8, peak: 2, active: 0, aborted: 2 });
+  });
+});
