@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.34.0
 
 - Let scoped OneDrive full-text search target a known exact filename without changing the Microsoft index query. Give agents an explicit next action for matches, continuation, throttling, and incomplete coverage.
 
