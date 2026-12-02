@@ -341,7 +341,7 @@ const FOLDER_INDEX_SOFT_MS = 12_000;
 // call. Descendant shortcuts are not followed: the selected physical tree is
 // the search boundary, including when the selected folder is itself an alias.
 export async function searchOneDriveFolder(root: AllowedRoot, path: string, search: NormalizedDriveSearch, filters: FolderSearchFilters,
-  token: string, limit: number, state: Record<string, unknown> | undefined, signal?: AbortSignal, fetchFn: typeof fetch = fetch, prototypeWidth: 1 | 2 = 1) {
+  token: string, limit: number, state: Record<string, unknown> | undefined, signal?: AbortSignal, fetchFn: typeof fetch = fetch, childIndexConcurrency: 1 | 2 = 2) {
   // Measure only fixed phase names, request counts and elapsed fetch time.
   type Phase = "resolve" | "parent_index" | "discover" | "child_resolve" | "child_index" | "hit_verify" | "filename";
   const metrics = new Map<Phase, { requests: number; ms: number }>();
@@ -455,7 +455,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
         }
         // Speculate only on adjacent child index pages, never across discovery
         // or a parent turn. Commit in queue order after both lanes settle.
-        if (prototypeWidth === 2 && search.mode === "full_text" &&
+        if (childIndexConcurrency === 2 && search.mode === "full_text" && !filters.directOnly &&
             current.queue.length >= 2 && current.queue.slice(0, 2).every(cursor => !cursor.discover) &&
             (current.indexDone || (current.childTurns ?? 0) === 0) &&
             steps + 2 <= MAX_FOLDER_INDEX_STEPS_PER_CALL &&
