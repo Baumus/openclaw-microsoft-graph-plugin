@@ -483,7 +483,7 @@ async function withCalendarMultiwrite<T>(config: RuntimeConfig, agentId: string 
   });
 }
 
-async function withDrive<T>(config: RuntimeConfig, agentId: string | undefined, rootLabel: string, operation: OneDriveOperation, signal: AbortSignal | undefined, action: (root: ReturnType<typeof authorizeRoot>, token: string, bounded: AbortSignal) => Promise<T>, beforeCredential?: (root: ReturnType<typeof authorizeRoot>) => void | Promise<void>, operationTimeoutMs?: number) {
+async function withDrive<T>(config: RuntimeConfig, agentId: string | undefined, rootLabel: string, operation: OneDriveOperation, signal: AbortSignal | undefined, action: (root: ReturnType<typeof authorizeRoot>, token: string, bounded: AbortSignal, libraryToken?: (signal: AbortSignal) => Promise<string>) => Promise<T>, beforeCredential?: (root: ReturnType<typeof authorizeRoot>) => void | Promise<void>, operationTimeoutMs?: number, probeLibraryIndex = false) {
   if (config.enabled !== true) throw new Error("connector_disabled");
   const requestTimeoutMs = config.requestTimeoutMs ?? 5000;
   const bounded = deadlineSignal(signal, operationTimeoutMs ?? (operation === "read" ? config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS : requestTimeoutMs), requestTimeoutMs);
@@ -493,7 +493,10 @@ async function withDrive<T>(config: RuntimeConfig, agentId: string | undefined, 
     await beforeCredential?.(root);
     const allowedScopes = SCOPES[operation === "read" ? "onedrive_read" : "onedrive_write"];
     const token = await tokenForAuthorizedOperation({ config, policy, allowedScopes, signal: bounded, stateDir: stateDirForVault(), requestTimeoutMs });
-    return action(root, token, bounded);
+    return action(root, token, bounded, operation === "read" && probeLibraryIndex
+      ? (probeSignal) => tokenForAuthorizedOperation({ config, policy, allowedScopes: ["Files.Read.All"],
+          signal: probeSignal, stateDir: stateDirForVault(), requestTimeoutMs })
+      : undefined);
   });
 }
 
@@ -1985,15 +1988,18 @@ const plugin = defineToolPlugin({
         const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ rootLabel, relativePath, query, mode, exhaustive, limit, directOnly, fileName, fileExtension, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: search.mode, exhaustive: search.exhaustive, limit: max }));
         const verified = continuation ? continuationStore.verify(continuation, binding) : undefined;
         let searchState: unknown;
-        return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
+        return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded, libraryToken) => {
           const expectedPath = driveSearchPath(root, search.query);
           const page = path
-            ? await searchOneDriveFolder(root, path, search, filters, token, max, searchState as Record<string, unknown> | undefined, bounded)
+            ? await searchOneDriveFolder(root, path, search, filters, token, max, searchState as Record<string, unknown> | undefined, bounded, undefined, undefined, libraryToken)
             : followsOneDriveShortcuts(root)
             ? await searchOneDriveShortcuts(root, search, token, max, searchState as Record<string, unknown> | undefined, bounded)
             : await driveSearchScoped(root, search.query, token, max, searchState, bounded, undefined, {}, search.mode, search.exhaustive);
           return { ok: true, operation: "search", root_label: rootLabel, ...publicStatePage(page, binding, expectedPath) };
-        }, (root) => { if (path && !root.include_descendants) throw new Error("access_denied"); if (verified) searchState = continuationStore.continuationState(verified, driveSearchPath(root, search.query)); });
+        }, (root) => { if (path && !root.include_descendants) throw new Error("access_denied"); if (verified) searchState = continuationStore.continuationState(verified, driveSearchPath(root, search.query)); }, undefined,
+          Boolean(accountContext.getStore()) &&
+          process.env.OPENCLAW_ONEDRIVE_LIBRARY_INDEX_PROBE === `${accountContext.getStore()}:${rootLabel}` &&
+          Boolean(path) && search.mode === "full_text" && !continuation);
       }) }),
       accountTool({ name: "onedrive_list", label: "OneDrive List", optional: true, description: "List one exact allowlisted root with explicit continuation and truncation metadata.", parameters: listSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_list", listSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath = "", limit, continuation }, signal) => {
         const path = normalizeRelativePath(relativePath);
