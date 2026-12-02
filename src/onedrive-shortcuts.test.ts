@@ -251,6 +251,33 @@ describe("explicit folder search", () => {
     expect(fetchFn.mock.calls.some(([input]) => String(input).includes(":/Sub:"))).toBe(false);
   });
 
+  it("continues an empty library index into physical subfolders without following shortcuts", async () => {
+    const base = graph();
+    const sub = { id: "subfolder", name: "Sub", folder: {}, parentReference: parent("library", "library-folder") };
+    const nested = { ...manual, id: "nested", name: "Nested.txt", parentReference: parent("library", "subfolder") };
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/v1.0" + prefix) return Response.json({ value: [] });
+      if (path === "/v1.0/drives/library/items/library-folder/children")
+        return Response.json({ value: [sub, { ...sub, name: "External", id: "alias", remoteItem: alias().remoteItem }] });
+      if (path === "/v1.0/drives/library/items/library-folder:/Sub:") return Response.json(sub);
+      if (path === "/v1.0/drives/library/items/subfolder/search(q='body%20marker')") return Response.json({ value: [nested] });
+      if (path === "/v1.0/drives/library/items/subfolder:/Nested.txt:") return Response.json(nested);
+      if (path === "/v1.0/drives/library/items/subfolder/children") return Response.json({ value: [] });
+      return base.fetchFn(input, init);
+    });
+    let r = await searchOneDriveFolder(root, "Shared", fullText, {}, "fixture", 5, undefined, undefined, fetchFn);
+    expect(r).toMatchObject({ items: [], scan_complete: false, truncated: true });
+    const results = [...r.items];
+    for (let i = 0; i < 8 && r.continuationState; i++) {
+      r = await searchOneDriveFolder(root, "Shared", fullText, {}, "fixture", 5, r.continuationState, undefined, fetchFn);
+      results.push(...r.items);
+    }
+    expect(results.map(x => x.relative_path)).toEqual(["Shared/Sub/Nested.txt"]);
+    expect(r).toMatchObject({ match_satisfied: true, scan_complete: false, truncated: false });
+    expect(fetchFn.mock.calls.some(([input]) => String(input).includes("External"))).toBe(false);
+  });
+
   it("uses a bounded filename traversal and never widens the start folder", async () => {
     const { fetchFn, calls } = graph();
     const result = await searchOneDriveFolder(root, "Shared", normalizeDriveSearch("Manual.txt", "filename_exact", true), {}, "fixture", 5, undefined, undefined, fetchFn);
