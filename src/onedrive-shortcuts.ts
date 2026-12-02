@@ -44,15 +44,21 @@ function describe(root: AllowedRoot, item: any, relative_path: string) {
   return { ...projected, parent: null, relative_path };
 }
 
-export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: string, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, edge?: Cursor["edge"]) {
+export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: string, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, edge?: Cursor["edge"], folderMemo?: Map<string, any>) {
   const parts = path ? path.split("/") : [];
   if (parts.length > MAX_DEPTH || !parts.every(segment)) throw new Error("invalid_relative_path");
   let ref: ItemRef = { drive: root.drive_id, id: root.item_id };
   let metadata: any;
   let canonicalName: unknown;
   const seen = new Set([itemPath(ref)]);
-  const load = (stage: "alias_metadata" | "remote_target_metadata", pathname: string) =>
-    shortcutRequest(stage, token, `${pathname}?$select=${SELECT}`, signal, fetchFn);
+  const load = async (stage: "alias_metadata" | "remote_target_metadata", pathname: string) => {
+    signal?.throwIfAborted();
+    if (stage === "alias_metadata" && folderMemo?.has(pathname)) return folderMemo.get(pathname);
+    const value = await shortcutRequest(stage, token, `${pathname}?$select=${SELECT}`, signal, fetchFn);
+    if (stage === "alias_metadata" && value?.folder && value.remoteItem == null && (folderMemo?.size ?? 0) < 256)
+      folderMemo?.set(pathname, value);
+    return value;
+  };
   for (const [index, part] of parts.entries()) {
     metadata = await load("alias_metadata", `${itemPath(ref)}:/${encodeURIComponent(part)}:`);
     if (metadata?.parentReference?.id !== ref.id || metadata.parentReference.driveId !== ref.drive) throw new Error("invalid_provider_response");
@@ -82,8 +88,8 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
   return { metadata, pathname: itemPath(ref), ref, canonicalName };
 }
 
-async function children(root: AllowedRoot, cursor: Cursor, token: string, limit: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
-  const target = await resolveOneDriveShortcutPath(root, cursor.path, token, signal, fetchFn, cursor.edge);
+async function children(root: AllowedRoot, cursor: Cursor, token: string, limit: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, folderMemo?: Map<string, any>) {
+  const target = await resolveOneDriveShortcutPath(root, cursor.path, token, signal, fetchFn, cursor.edge, folderMemo);
   if (target.metadata && !target.metadata.folder) throw new Error("not_folder");
   const prefix = target.pathname + "/children";
   if (cursor.parent !== undefined && cursor.parent !== prefix) throw new Error("invalid_continuation");
@@ -328,6 +334,8 @@ export async function searchOneDriveShortcuts(root: AllowedRoot, search: Normali
 type FolderSearchFilters = { directOnly?: boolean; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
 type FolderState = { target: string; next?: string; seen: string[]; incomplete: boolean; queue: Cursor[]; fallbackPages?: number };
 const MAX_FOLDER_INDEX_FALLBACK_PAGES = 192;
+const MAX_FOLDER_INDEX_STEPS_PER_CALL = 64;
+const FOLDER_INDEX_SOFT_MS = 12_000;
 
 // The explicit folder is resolved through the same pinned namespace on every
 // call. Descendant shortcuts are not followed: the selected physical tree is
@@ -341,6 +349,11 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
   if (saved && saved.target !== target.pathname) throw new Error("invalid_continuation");
   const current: FolderState = saved ?? { target: target.pathname, seen: [], incomplete: false, queue: [{ path: "" }] };
   const seen = new Set(current.seen);
+  // Only reuse physical folder metadata inside this call; never cache hit
+  // verification or reuse path evidence across calls or authorization checks.
+  const folderMemo = new Map<string, any>();
+  const stopAt = performance.now() + FOLDER_INDEX_SOFT_MS;
+  let budgetReached = false;
   const items: ReturnType<typeof describe>[] = [];
   const indexed = search.mode === "provider" || search.mode === "full_text";
   const narrowed = { ...root, drive_id: target.ref.drive, item_id: target.ref.id, path: "/scoped" };
@@ -376,20 +389,28 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
       : canonicalProviderContinuation(payload["@odata.nextLink"], prefix, "invalid_provider_response");
   };
   if (indexed) {
-    if (current.fallbackPages === undefined) {
-      current.next = await indexPage(target, path, current.next);
-      if (search.mode === "full_text" && !filters.directOnly && !current.next && !seen.size) {
-        current.fallbackPages = 0;
-        current.queue = [{ path: "", discover: true }];
+    for (let steps = 0; !items.length; steps++) {
+      const inFallback = current.fallbackPages !== undefined;
+      if (inFallback && (!current.queue.length || current.fallbackPages! >= MAX_FOLDER_INDEX_FALLBACK_PAGES)) break;
+      if (steps >= MAX_FOLDER_INDEX_STEPS_PER_CALL || (steps > 0 && performance.now() >= stopAt)) {
+        budgetReached = true;
+        break;
       }
-    } else for (let pages = 0; pages < 4 && current.queue.length && !items.length &&
-      current.fallbackPages < MAX_FOLDER_INDEX_FALLBACK_PAGES; pages++) {
       signal?.throwIfAborted();
+      if (!inFallback) {
+        current.next = await indexPage(target, path, current.next);
+        if (!current.next) {
+          if (search.mode !== "full_text" || filters.directOnly) break;
+          current.fallbackPages = 0;
+          current.queue = [{ path: "", discover: true }];
+        }
+        continue;
+      }
       const cursor = current.queue.shift()!;
-      current.fallbackPages++;
+      current.fallbackPages = current.fallbackPages! + 1;
       try {
         if (cursor.discover) {
-          const page = await children(narrowed, cursor, token, 25, signal, fetchFn);
+          const page = await children(narrowed, cursor, token, 25, signal, fetchFn, folderMemo);
           for (const item of page.values) {
             if (!segment(item?.name) || !segment(item.id) || item.remoteItem != null) {
               current.incomplete = true;
@@ -406,7 +427,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
           }
           if (page.next) current.queue.push({ ...cursor, parent: page.prefix, next: page.next });
         } else {
-          const scope = await resolveOneDriveShortcutPath(narrowed, cursor.path, token, signal, fetchFn, cursor.edge);
+          const scope = await resolveOneDriveShortcutPath(narrowed, cursor.path, token, signal, fetchFn, cursor.edge, folderMemo);
           if (!scope.metadata?.folder) throw new Error("not_folder");
           // A failed or paginated index request must not suppress discovery.
           if (!cursor.next) current.queue.push({ path: cursor.path, edge: cursor.edge, discover: true });
@@ -456,5 +477,5 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
   return { items, match_basis: indexed ? "provider_index" : "filename",
     truncated: pending, scan_complete: complete, match_satisfied: seen.size > 0,
     coverage: { relative_path: path, includes_descendants: !filters.directOnly, status: complete ? "complete" : "partial" },
-    ...(pending ? { continuationState: current } : {}) };
+    ...(pending ? { continuationState: current, ...(indexed ? { continuation_reason: budgetReached ? "work_budget" : "results_returned" } : {}) } : {}) };
 }

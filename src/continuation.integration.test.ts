@@ -253,6 +253,7 @@ describe("opaque continuation tool integration", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = new URL(String(input));
       if (url.pathname.endsWith("/items/synthetic-root:/Records:")) return Response.json(folder);
+      if (url.pathname.endsWith("/items/folder/children")) return Response.json({ value: [] });
       if (url.pathname.endsWith("/items/folder:/Report.txt:")) return Response.json(file);
       if (url.pathname.includes("/items/folder/search(")) return Response.json(url.searchParams.has("$skiptoken") ? { value: [] } :
         { value: [file], "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=more" });

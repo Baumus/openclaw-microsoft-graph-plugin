@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Advance empty folder-scoped index pages within one bounded search call and reuse verified folder metadata within that call. Recursive full-text searches can continue into verified subfolders even when the parent index already returned results.
+
 ## 3.33.2
 
 - Continue recursive OneDrive full-text searches into verified subfolders when the selected folder’s index returns no match. Preserve the existing read boundary and report incomplete coverage when the fallback budget is exhausted.
