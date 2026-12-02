@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.33.4
 
 - Interleave verified subfolder discovery with parent-index pagination in recursive OneDrive full-text searches. Preserve continuation when Graph throttles a search and add opt-in timing and request counts by phase without logging queries, paths, or file metadata.
 
