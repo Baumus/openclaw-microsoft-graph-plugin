@@ -332,7 +332,7 @@ export async function searchOneDriveShortcuts(root: AllowedRoot, search: Normali
 }
 
 type FolderSearchFilters = { directOnly?: boolean; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
-type FolderState = { target: string; next?: string; seen: string[]; incomplete: boolean; queue: Cursor[]; fallbackPages?: number };
+type FolderState = { target: string; next?: string; seen: string[]; incomplete: boolean; queue: Cursor[]; fallbackPages?: number; indexDone?: boolean; childTurns?: number };
 const MAX_FOLDER_INDEX_FALLBACK_PAGES = 192;
 const MAX_FOLDER_INDEX_STEPS_PER_CALL = 64;
 const FOLDER_INDEX_SOFT_MS = 12_000;
@@ -342,140 +342,200 @@ const FOLDER_INDEX_SOFT_MS = 12_000;
 // the search boundary, including when the selected folder is itself an alias.
 export async function searchOneDriveFolder(root: AllowedRoot, path: string, search: NormalizedDriveSearch, filters: FolderSearchFilters,
   token: string, limit: number, state: Record<string, unknown> | undefined, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
-  if (!root.include_descendants) throw new Error("access_denied");
-  const target = await resolveOneDriveShortcutPath(root, path, token, signal, fetchFn);
-  if (!target.metadata?.folder) throw new Error("not_folder");
-  const saved = state as FolderState | undefined;
-  if (saved && saved.target !== target.pathname) throw new Error("invalid_continuation");
-  const current: FolderState = saved ?? { target: target.pathname, seen: [], incomplete: false, queue: [{ path: "" }] };
-  const seen = new Set(current.seen);
-  // Only reuse physical folder metadata inside this call; never cache hit
-  // verification or reuse path evidence across calls or authorization checks.
-  const folderMemo = new Map<string, any>();
-  const stopAt = performance.now() + FOLDER_INDEX_SOFT_MS;
-  let budgetReached = false;
-  const items: ReturnType<typeof describe>[] = [];
-  const indexed = search.mode === "provider" || search.mode === "full_text";
-  const narrowed = { ...root, drive_id: target.ref.drive, item_id: target.ref.id, path: "/scoped" };
-  const accept = (item: any, relativePath: string, key: string) => {
-    if (!item.file || seen.has(key)) return;
-    if (filters.fileExtension && !item.name.toLowerCase().endsWith("." + filters.fileExtension)) return;
-    if (filters.modifiedAfter || filters.modifiedBefore) {
-      const ms = Date.parse(item.lastModifiedDateTime);
-      if (!Number.isFinite(ms)) { current.incomplete = true; return; }
-      if ((filters.modifiedAfter && ms < Date.parse(filters.modifiedAfter)) ||
-          (filters.modifiedBefore && ms >= Date.parse(filters.modifiedBefore))) return;
-    }
-    seen.add(key);
-    items.push(describe(root, item, relativePath));
-  };
-  const indexPage = async (scope: typeof target, scopePath: string, next?: string) => {
-    const prefix = driveSearchPath({ ...narrowed, drive_id: scope.ref.drive, item_id: scope.ref.id }, search.query);
-    const top = Math.min(limit, 20);
-    const payload = await shortcutRequest("target_index", token, next
-      ? canonicalProviderContinuation(next, prefix)
-      : `${prefix}?$top=${top}&$select=${SELECT}`, signal, fetchFn);
-    if (!Array.isArray(payload?.value) || payload.value.length > top) throw new Error("invalid_provider_response");
-    for (const hit of payload.value) {
-      signal?.throwIfAborted();
-      if (filters.directOnly && hit?.parentReference?.id !== scope.ref.id) continue;
-      let verified;
-      try { verified = await verifyTargetHit(scope, hit, scopePath, token, signal, fetchFn); }
-      catch (error) { if (signal?.aborted || !unavailableBranch(error)) throw error; }
-      if (!verified) { current.incomplete = true; continue; }
-      accept(verified.metadata, verified.relativePath, verified.key);
-    }
-    return payload["@odata.nextLink"] === undefined ? undefined
-      : canonicalProviderContinuation(payload["@odata.nextLink"], prefix, "invalid_provider_response");
-  };
-  if (indexed) {
-    for (let steps = 0; !items.length; steps++) {
-      const inFallback = current.fallbackPages !== undefined;
-      if (inFallback && (!current.queue.length || current.fallbackPages! >= MAX_FOLDER_INDEX_FALLBACK_PAGES)) break;
-      if (steps >= MAX_FOLDER_INDEX_STEPS_PER_CALL || (steps > 0 && performance.now() >= stopAt)) {
-        budgetReached = true;
-        break;
+  // Measure only fixed phase names, request counts and elapsed fetch time.
+  type Phase = "resolve" | "parent_index" | "discover" | "child_index" | "filename";
+  let phase: Phase = "resolve";
+  const metrics = new Map<Phase, { requests: number; ms: number }>();
+  const started = performance.now();
+  if (debug.enabled) {
+    const fetch = fetchFn;
+    fetchFn = async (input, init) => {
+      const bucket = metrics.get(phase) ?? { requests: 0, ms: 0 };
+      metrics.set(phase, bucket);
+      const start = performance.now();
+      bucket.requests++;
+      try { return await fetch(input, init); }
+      finally { bucket.ms += performance.now() - start; }
+    };
+  }
+  try {
+    return await run();
+  } finally {
+    if (debug.enabled) {
+      for (const [phase, { requests, ms }] of metrics) {
+        debug("stage=scoped_search phase=%s requests=%d fetch_ms=%d", phase, requests, Math.round(ms));
       }
-      signal?.throwIfAborted();
-      if (!inFallback) {
-        current.next = await indexPage(target, path, current.next);
-        if (!current.next) {
-          if (search.mode !== "full_text" || filters.directOnly) break;
-          current.fallbackPages = 0;
-          current.queue = [{ path: "", discover: true }];
+      debug("stage=scoped_search total_ms=%d", Math.round(performance.now() - started));
+    }
+  }
+
+  async function run() {
+    if (!root.include_descendants) throw new Error("access_denied");
+    const target = await resolveOneDriveShortcutPath(root, path, token, signal, fetchFn);
+    if (!target.metadata?.folder) throw new Error("not_folder");
+    const saved = state as FolderState | undefined;
+    if (saved && saved.target !== target.pathname) throw new Error("invalid_continuation");
+    const current: FolderState = saved ?? { target: target.pathname, seen: [], incomplete: false, queue: [{ path: "" }] };
+    const seen = new Set(current.seen);
+    // Only reuse physical folder metadata inside this call; never cache hit
+    // verification or reuse path evidence across calls or authorization checks.
+    const folderMemo = new Map<string, any>();
+    const stopAt = performance.now() + FOLDER_INDEX_SOFT_MS;
+    let stopReason: "work_budget" | "provider_throttled" | "results_returned" = "results_returned";
+    // A pre-upgrade fallback-only cursor had already exhausted the parent index.
+    current.indexDone ??= current.fallbackPages !== undefined;
+    const items: ReturnType<typeof describe>[] = [];
+    const indexed = search.mode === "provider" || search.mode === "full_text";
+    const narrowed = { ...root, drive_id: target.ref.drive, item_id: target.ref.id, path: "/scoped" };
+    const accept = (item: any, relativePath: string, key: string) => {
+      if (!item.file || seen.has(key)) return;
+      if (filters.fileExtension && !item.name.toLowerCase().endsWith("." + filters.fileExtension)) return;
+      if (filters.modifiedAfter || filters.modifiedBefore) {
+        const ms = Date.parse(item.lastModifiedDateTime);
+        if (!Number.isFinite(ms)) { current.incomplete = true; return; }
+        if ((filters.modifiedAfter && ms < Date.parse(filters.modifiedAfter)) ||
+            (filters.modifiedBefore && ms >= Date.parse(filters.modifiedBefore))) return;
+      }
+      seen.add(key);
+      items.push(describe(root, item, relativePath));
+    };
+    const indexPage = async (scope: typeof target, scopePath: string, next?: string) => {
+      const prefix = driveSearchPath({ ...narrowed, drive_id: scope.ref.drive, item_id: scope.ref.id }, search.query);
+      const top = Math.min(limit, 20);
+      const payload = await shortcutRequest("target_index", token, next
+        ? canonicalProviderContinuation(next, prefix)
+        : `${prefix}?$top=${top}&$select=${SELECT}`, signal, fetchFn);
+      if (!Array.isArray(payload?.value) || payload.value.length > top) throw new Error("invalid_provider_response");
+      for (const hit of payload.value) {
+        signal?.throwIfAborted();
+        if (filters.directOnly && hit?.parentReference?.id !== scope.ref.id) continue;
+        let verified;
+        try { verified = await verifyTargetHit(scope, hit, scopePath, token, signal, fetchFn); }
+        catch (error) { if (signal?.aborted || !unavailableBranch(error)) throw error; }
+        if (!verified) { current.incomplete = true; continue; }
+        accept(verified.metadata, verified.relativePath, verified.key);
+      }
+      return payload["@odata.nextLink"] === undefined ? undefined
+        : canonicalProviderContinuation(payload["@odata.nextLink"], prefix, "invalid_provider_response");
+    };
+    if (indexed) {
+      for (let steps = 0; !items.length; steps++) {
+        const childPending = current.fallbackPages !== undefined && current.queue.length > 0;
+        if (childPending && current.fallbackPages! >= MAX_FOLDER_INDEX_FALLBACK_PAGES) {
+          current.incomplete = true;
+          current.queue = [];
         }
-        continue;
-      }
-      const cursor = current.queue.shift()!;
-      current.fallbackPages = current.fallbackPages! + 1;
-      try {
-        if (cursor.discover) {
-          const page = await children(narrowed, cursor, token, 25, signal, fetchFn, folderMemo);
-          for (const item of page.values) {
-            if (!segment(item?.name) || !segment(item.id) || item.remoteItem != null) {
-              current.incomplete = true;
-              continue;
-            }
-            if (!item.folder) continue;
-            const relative = [cursor.path, item.name].filter(Boolean).join("/");
-            const qualified = path + "/" + relative;
-            if (qualified.length > 1024 || qualified.split("/").length > MAX_DEPTH || current.queue.length >= 254) {
-              current.incomplete = true;
-              continue;
-            }
-            current.queue.push({ path: relative, edge: { id: item.id } });
+        const canSearchChild = childPending && current.queue.length > 0;
+        if (current.indexDone && !canSearchChild) break;
+        if (steps >= MAX_FOLDER_INDEX_STEPS_PER_CALL || (steps > 0 && performance.now() >= stopAt)) {
+          stopReason = "work_budget";
+          break;
+        }
+        signal?.throwIfAborted();
+        // Start with the parent, then allow two child steps (discovery and
+        // search) before the next parent page. Keep the turn across calls.
+        if (!current.indexDone && (!canSearchChild || (current.childTurns ?? 0) >= 2)) {
+          phase = "parent_index";
+          try {
+            current.next = await indexPage(target, path, current.next);
+          } catch (error) {
+            if (signal?.aborted || graphHttpErrorStatus(error) !== 429) throw error;
+            stopReason = "provider_throttled";
+            break;
           }
-          if (page.next) current.queue.push({ ...cursor, parent: page.prefix, next: page.next });
-        } else {
-          const scope = await resolveOneDriveShortcutPath(narrowed, cursor.path, token, signal, fetchFn, cursor.edge, folderMemo);
-          if (!scope.metadata?.folder) throw new Error("not_folder");
-          // A failed or paginated index request must not suppress discovery.
-          if (!cursor.next) current.queue.push({ path: cursor.path, edge: cursor.edge, discover: true });
-          const next = await indexPage(scope, path + "/" + cursor.path, cursor.next);
-          if (next) current.queue.push({ ...cursor, next });
+          current.indexDone = !current.next;
+          current.childTurns = 0;
+          if (search.mode === "full_text" && !filters.directOnly && current.fallbackPages === undefined) {
+            current.fallbackPages = 0;
+            current.queue = [{ path: "", discover: true }];
+          }
+          continue;
         }
-      } catch (error) {
-        if (signal?.aborted || !unavailableBranch(error)) throw error;
-        current.incomplete = true;
+        const cursor = current.queue.shift()!;
+        phase = cursor.discover ? "discover" : "child_index";
+        let scheduleDiscovery = false;
+        try {
+          if (cursor.discover) {
+            const page = await children(narrowed, cursor, token, 25, signal, fetchFn, folderMemo);
+            for (const item of page.values) {
+              if (!segment(item?.name) || !segment(item.id) || item.remoteItem != null) {
+                current.incomplete = true;
+                continue;
+              }
+              if (!item.folder) continue;
+              const relative = [cursor.path, item.name].filter(Boolean).join("/");
+              const qualified = path + "/" + relative;
+              if (qualified.length > 1024 || qualified.split("/").length > MAX_DEPTH || current.queue.length >= 254) {
+                current.incomplete = true;
+                continue;
+              }
+              current.queue.push({ path: relative, edge: { id: item.id } });
+            }
+            if (page.next) current.queue.push({ ...cursor, parent: page.prefix, next: page.next });
+          } else {
+            const scope = await resolveOneDriveShortcutPath(narrowed, cursor.path, token, signal, fetchFn, cursor.edge, folderMemo);
+            if (!scope.metadata?.folder) throw new Error("not_folder");
+            // A failed or paginated index request must not suppress discovery.
+            scheduleDiscovery = !cursor.next;
+            const next = await indexPage(scope, path + "/" + cursor.path, cursor.next);
+            if (scheduleDiscovery) current.queue.push({ path: cursor.path, edge: cursor.edge, discover: true });
+            if (next) current.queue.push({ ...cursor, next });
+          }
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          if (graphHttpErrorStatus(error) === 429) {
+            current.queue.unshift(cursor);
+            stopReason = "provider_throttled";
+            break;
+          }
+          if (!unavailableBranch(error)) throw error;
+          if (scheduleDiscovery) current.queue.push({ path: cursor.path, edge: cursor.edge, discover: true });
+          current.incomplete = true;
+        }
+        current.fallbackPages = current.fallbackPages! + 1;
+        current.childTurns = (current.childTurns ?? 0) + 1;
+      }
+    } else {
+      phase = "filename";
+      for (let pages = 0; pages < 8 && current.queue.length && items.length < limit; pages++) {
+        signal?.throwIfAborted();
+        const cursor = current.queue.shift()!;
+        let page;
+        try { page = await children(narrowed, cursor, token, 50, signal, fetchFn); }
+        catch (error) {
+          if (!cursor.path || signal?.aborted || !unavailableBranch(error)) throw error;
+          current.incomplete = true;
+          continue;
+        }
+        let i = cursor.offset ?? 0;
+        for (; i < page.values.length && items.length < limit; i++) {
+          const item = page.values[i];
+          if (!segment(item?.name) || !segment(item.id) || item.remoteItem != null) { current.incomplete = true; continue; }
+          const relative = [cursor.path, item.name].filter(Boolean).join("/");
+          const qualified = path + "/" + relative;
+          if (qualified.length > 1024 || qualified.split("/").length > MAX_DEPTH) { current.incomplete = true; continue; }
+          if (item.folder && !filters.directOnly) {
+            if (current.queue.length < 256) current.queue.push({ path: relative, edge: { id: item.id } });
+            else current.incomplete = true;
+          }
+          if (matches(item.name, search)) accept(item, qualified, item.id);
+        }
+        if (i < page.values.length) current.queue.unshift({ ...cursor, parent: page.prefix, offset: i });
+        else if (page.next) current.queue.unshift({ ...cursor, parent: page.prefix, next: page.next, offset: 0 });
       }
     }
-  } else {
-    for (let pages = 0; pages < 8 && current.queue.length && items.length < limit; pages++) {
-      signal?.throwIfAborted();
-      const cursor = current.queue.shift()!;
-      let page;
-      try { page = await children(narrowed, cursor, token, 50, signal, fetchFn); }
-      catch (error) {
-        if (!cursor.path || signal?.aborted || !unavailableBranch(error)) throw error;
-        current.incomplete = true;
-        continue;
-      }
-      let i = cursor.offset ?? 0;
-      for (; i < page.values.length && items.length < limit; i++) {
-        const item = page.values[i];
-        if (!segment(item?.name) || !segment(item.id) || item.remoteItem != null) { current.incomplete = true; continue; }
-        const relative = [cursor.path, item.name].filter(Boolean).join("/");
-        const qualified = path + "/" + relative;
-        if (qualified.length > 1024 || qualified.split("/").length > MAX_DEPTH) { current.incomplete = true; continue; }
-        if (item.folder && !filters.directOnly) {
-          if (current.queue.length < 256) current.queue.push({ path: relative, edge: { id: item.id } });
-          else current.incomplete = true;
-        }
-        if (matches(item.name, search)) accept(item, qualified, item.id);
-      }
-      if (i < page.values.length) current.queue.unshift({ ...cursor, parent: page.prefix, offset: i });
-      else if (page.next) current.queue.unshift({ ...cursor, parent: page.prefix, next: page.next, offset: 0 });
+    current.seen = [...seen];
+    let pending = indexed
+      ? !current.indexDone || (current.fallbackPages !== undefined && current.queue.length > 0)
+      : current.queue.length > 0;
+    if (pending && seen.size >= 5000) {
+      pending = false;
+      current.incomplete = true;
     }
+    const complete = !pending && !current.incomplete;
+    return { items, match_basis: indexed ? "provider_index" : "filename",
+      truncated: pending, scan_complete: complete, match_satisfied: seen.size > 0,
+      coverage: { relative_path: path, includes_descendants: !filters.directOnly, status: complete ? "complete" : "partial" },
+      ...(pending ? { continuationState: current, ...(indexed ? { continuation_reason: stopReason } : {}) } : {}) };
   }
-  current.seen = [...seen];
-  let pending = indexed && current.fallbackPages === undefined ? !!current.next : current.queue.length > 0;
-  if (pending && (seen.size >= 5000 || (current.fallbackPages ?? 0) >= MAX_FOLDER_INDEX_FALLBACK_PAGES)) {
-    pending = false;
-    current.incomplete = true;
-  }
-  const complete = !pending && !current.incomplete;
-  return { items, match_basis: indexed ? "provider_index" : "filename",
-    truncated: pending, scan_complete: complete, match_satisfied: seen.size > 0,
-    coverage: { relative_path: path, includes_descendants: !filters.directOnly, status: complete ? "complete" : "partial" },
-    ...(pending ? { continuationState: current, ...(indexed ? { continuation_reason: budgetReached ? "work_budget" : "results_returned" } : {}) } : {}) };
 }

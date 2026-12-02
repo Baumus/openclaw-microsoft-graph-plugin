@@ -302,6 +302,45 @@ describe("explicit folder search", () => {
     expect(r).toMatchObject({ items: [{ relative_path: "Shared/Manual.txt" }], scan_complete: true, truncated: false });
   });
 
+  it.each([false, true])("reaches the child index before draining parent pages (throttle: %s)", async throttle => {
+    const base = graph();
+    const sub = { id: "subfolder", name: "Sub", folder: {}, parentReference: parent("library", "library-folder") };
+    const nested = { ...manual, id: "nested", name: "Nested.txt", parentReference: parent("library", "subfolder") };
+    let parentPages = 0, childPages = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1.0" + prefix) {
+        parentPages++;
+        return Response.json(parentPages === 14 ? { value: [] } :
+          { value: [], "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=" + parentPages });
+      }
+      if (url.pathname.endsWith("/items/library-folder/children")) return Response.json({ value: [sub] });
+      if (url.pathname.endsWith("/items/library-folder:/Sub:")) return Response.json(sub);
+      if (url.pathname.endsWith("/items/subfolder/search(q='body%20marker')")) {
+        childPages++;
+        if (throttle && childPages === 1) return new Response(null, { status: 429, headers: { "Retry-After": "30" } });
+        return Response.json({ value: [nested] });
+      }
+      if (url.pathname.endsWith("/items/subfolder:/Nested.txt:")) return Response.json(nested);
+      if (url.pathname.endsWith("/items/subfolder/children")) return Response.json({ value: [] });
+      return base.fetchFn(input, init);
+    });
+    let r = await searchOneDriveFolder(root, "Shared", fullText, {}, "fixture", 5, undefined, undefined, fetchFn);
+    if (throttle) {
+      expect(r).toMatchObject({ items: [], continuation_reason: "provider_throttled", scan_complete: false });
+      r = await searchOneDriveFolder(root, "Shared", fullText, {}, "fixture", 5, r.continuationState, undefined, fetchFn);
+    } else {
+      expect(fetchFn).toHaveBeenCalledTimes(7);
+    }
+    expect(parentPages).toBe(1);
+    expect(r).toMatchObject({ items: [{ relative_path: "Shared/Sub/Nested.txt" }], scan_complete: false, truncated: true });
+    expect(debug).toHaveBeenCalledWith("stage=scoped_search phase=%s requests=%d fetch_ms=%d", "parent_index", 1, expect.any(Number));
+    expect(JSON.stringify(debug.mock.calls)).not.toMatch(/body.marker|fixture|Nested|library-folder/);
+    const rest = await searchOneDriveFolder(root, "Shared", fullText, {}, "fixture", 5, r.continuationState, undefined, fetchFn);
+    expect(rest).toMatchObject({ items: [], scan_complete: true, match_satisfied: true });
+    expect(parentPages).toBe(14);
+  });
+
   it("uses a bounded filename traversal and never widens the start folder", async () => {
     const { fetchFn, calls } = graph();
     const result = await searchOneDriveFolder(root, "Shared", normalizeDriveSearch("Manual.txt", "filename_exact", true), {}, "fixture", 5, undefined, undefined, fetchFn);
