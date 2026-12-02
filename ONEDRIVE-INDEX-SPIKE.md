@@ -1,4 +1,4 @@
-# Experimental library index comparison (not a release)
+# Experimental library index comparison (disabled by default)
 
 Disabled by default. In a separately authorized test Gateway, set
 `OPENCLAW_ONEDRIVE_LIBRARY_INDEX_PROBE=<named-account-id>:<root-label>`
