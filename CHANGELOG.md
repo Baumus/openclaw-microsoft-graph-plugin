@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.33.3
 
 - Advance empty folder-scoped index pages within one bounded search call and reuse verified folder metadata within that call. Recursive full-text searches can continue into verified subfolders even when the parent index already returned results.
 
