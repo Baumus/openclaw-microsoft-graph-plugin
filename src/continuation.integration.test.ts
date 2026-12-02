@@ -109,7 +109,7 @@ describe("opaque continuation tool integration", () => {
       expect(details).not.toHaveProperty("continuation");
       expect(fallbackSteps).toBe(192);
       if (folderCount === 100) {
-        expect(details).toMatchObject({ ok: true, items: [], phase: "partial", code: "partial_results",
+        expect(details).toMatchObject({ ok: true, items: [], phase: "partial", code: "partial_results", nextAction: expect.stringContaining("terminal_reason"),
           scan_complete: false, noResults: false, coverage: { status: "partial", terminal_reason: "fallback_step_limit" } });
       } else {
         expect(indexed.size).toBe(95);
@@ -291,7 +291,7 @@ describe("opaque continuation tool integration", () => {
     }
 
     const oneDriveSchemas = {
-      onedrive_search: ["rootLabel", "agentsInstructionAck", "relativePath", "directOnly", "fileExtension", "modifiedAfter", "modifiedBefore", "query", "mode", "exhaustive", "limit", "continuation"],
+      onedrive_search: ["rootLabel", "agentsInstructionAck", "relativePath", "directOnly", "fileName", "fileExtension", "modifiedAfter", "modifiedBefore", "query", "mode", "exhaustive", "limit", "continuation"],
       onedrive_list: ["rootLabel", "relativePath", "agentsInstructionAck", "limit", "continuation"],
       onedrive_read: ["rootLabel", "relativePath", "agentsInstructionAck", "mode"],
       onedrive_download: ["rootLabel", "relativePath", "agentsInstructionAck", "sandboxCopy"],
@@ -316,11 +316,18 @@ describe("opaque continuation tool integration", () => {
     } as any);
     const folder = { id: "folder", name: "Records", folder: {}, parentReference: { driveId: "synthetic-drive", id: "synthetic-root" } };
     const file = { id: "document", name: "Report.txt", file: {}, parentReference: { driveId: "synthetic-drive", id: "folder" } };
+    const other = { ...file, id: "other", name: "Other.txt" };
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = new URL(String(input));
       if (url.pathname.endsWith("/items/synthetic-root:/Records:")) return Response.json(folder);
       if (url.pathname.endsWith("/items/folder/children")) return Response.json({ value: [] });
       if (url.pathname.endsWith("/items/folder:/Report.txt:")) return Response.json(file);
+      if (url.pathname.endsWith("/items/folder:/Other.txt:")) return Response.json(other);
+      if (url.pathname.includes("/items/folder/search(") && url.pathname.includes("targeted")) {
+        return Response.json(url.searchParams.has("$skiptoken") ? { value: [file],
+          "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=last" } :
+          { value: [other], "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=target" });
+      }
       if (url.pathname.includes("/items/folder/search(")) return Response.json(url.searchParams.has("$skiptoken") ? { value: [] } :
         { value: [file], "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=more" });
       throw new Error("unexpected search target");
@@ -337,7 +344,20 @@ describe("opaque continuation tool integration", () => {
       }
       expect(fetchSpy).toHaveBeenCalledTimes(count);
       expect(mocks.readCredential).toHaveBeenCalledTimes(credentialCount);
-      expect((await tool.execute("next", { ...params, continuation: first.continuation })).details).toMatchObject({ ok: true, items: [], scan_complete: true, match_satisfied: true });
+      expect((await tool.execute("next", { ...params, continuation: first.continuation })).details).toMatchObject({ ok: true, items: [], scan_complete: true, match_satisfied: true, noResults: false });
+      const targeted = { ...params, query: "targeted", fileName: "REPORT.TXT", directOnly: true };
+      const target = (await tool.execute("target", targeted)).details;
+      expect(target).toMatchObject({ ok: true, items: [{ id: "document" }], match_satisfied: true,
+        nextAction: expect.stringContaining("only if more results are needed") });
+      expect(target.continuation).toMatch(/^mgc1_/);
+      const targetRequests = fetchSpy.mock.calls.length;
+      const targetCredentials = mocks.readCredential.mock.calls.length;
+      for (const change of [{ fileName: "Other.txt" }, { fileName: undefined }]) {
+        expect((await tool.execute("wrong-target", { ...targeted, ...change, continuation: target.continuation })).details)
+          .toMatchObject({ ok: false, error: "invalid_continuation" });
+      }
+      expect(fetchSpy.mock.calls.length).toBe(targetRequests);
+      expect(mocks.readCredential.mock.calls.length).toBe(targetCredentials);
     } finally { fetchSpy.mockRestore(); }
   });
 
@@ -346,6 +366,8 @@ describe("opaque continuation tool integration", () => {
     entry.register({ pluginConfig: { enabled: true }, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
     const credentialCalls = mocks.readCredential.mock.calls.length;
     const cases = [
+      [factories[0]({ agentId: "fixture-reader" }), { rootLabel: "synthetic_documents", query: "fixture", mode: "full_text", fileName: "Report.txt" }, "invalid_search"],
+      [factories[0]({ agentId: "fixture-reader" }), { rootLabel: "synthetic_documents", query: "fixture", mode: "full_text", relativePath: "Records", fileName: "Other/Report.txt" }, "invalid_search"],
       [factories[0]({ agentId: "fixture-reader" }), { rootLabel: "synthetic_documents", query: "../README.md", mode: "filename_exact" }, "invalid_search"],
       [factories[0]({ agentId: "fixture-reader" }), { rootLabel: "synthetic_documents", query: "README", mode: "provider", exhaustive: true }, "invalid_search"],
       [factories[9]({ agentId: "main" }), { action: "search_events", startDateTime: "2026-09-07T09:00:00Z", endDateTime: "2026-09-07T10:00:00Z", searchFields: ["subject"], showAs: "busy" }, "invalid_search"],

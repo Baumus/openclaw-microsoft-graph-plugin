@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.34.0
+
+- Let scoped OneDrive full-text search target a known exact filename without changing the Microsoft index query. Give agents an explicit next action for matches, continuation, throttling, and incomplete coverage.
+
 ## 3.33.6
 
 - Report terminal partial coverage when scoped OneDrive search reaches a hard limit. Continue remaining parent-index pages when possible, and never label incomplete empty search results as a confirmed miss.
