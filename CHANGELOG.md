@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.33.1
+
+- Fix verification of nested OneDrive index hits under linked library roots. Folder-scoped search includes descendants unless `directOnly: true` is set.
+
 ## 3.33.0
 
 - Add opt-in folder-scoped OneDrive search with file-extension and modification-time filters, verified root-relative result paths, and explicit coverage. Keep the existing read grant and distinguish Microsoft index matches from filename matches.
