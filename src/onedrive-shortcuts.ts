@@ -142,10 +142,18 @@ async function verifyTargetHit(target: Awaited<ReturnType<typeof resolveOneDrive
     // canonical target name separately for comparing indexed parent paths.
     const name = target.canonicalName;
     const parent = indexPathParts(hit.parentReference.path);
-    if (!base || !segment(name) || !parent) return;
-    const prefix = [...base, name];
-    if (parent.length <= prefix.length || !prefix.every((part, i) => part === parent[i])) return;
-    folders = parent.slice(prefix.length);
+    if (!parent) return;
+    if (base && segment(name)) {
+      const prefix = [...base, name];
+      if (parent.length <= prefix.length || !prefix.every((part, i) => part === parent[i])) return;
+      folders = parent.slice(prefix.length);
+    } else {
+      // Library roots can omit their own parent path. Use the indexed path
+      // only as a candidate, walking down from the selected target and
+      // verifying every edge and the exact indexed IDs below.
+      if (!parent.length) return;
+      folders = parent;
+    }
   }
   const parts = [...folders, hit.name];
   const relativePath = [aliasPath, ...parts].join("/");
@@ -317,7 +325,7 @@ export async function searchOneDriveShortcuts(root: AllowedRoot, search: Normali
   };
 }
 
-type FolderSearchFilters = { fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
+type FolderSearchFilters = { directOnly?: boolean; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
 type FolderState = { target: string; next?: string; seen: string[]; incomplete: boolean; queue: Cursor[] };
 
 // The explicit folder is resolved through the same pinned namespace on every
@@ -358,6 +366,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
       : canonicalProviderContinuation(payload["@odata.nextLink"], prefix, "invalid_provider_response");
     for (const hit of payload.value) {
       signal?.throwIfAborted();
+      if (filters.directOnly && hit?.parentReference?.id !== target.ref.id) continue;
       let verified;
       try { verified = await verifyTargetHit(target, hit, path, token, signal, fetchFn); }
       catch (error) { if (signal?.aborted || !unavailableBranch(error)) throw error; }
@@ -382,7 +391,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
         const relative = [cursor.path, item.name].filter(Boolean).join("/");
         const qualified = path + "/" + relative;
         if (qualified.length > 1024 || qualified.split("/").length > MAX_DEPTH) { current.incomplete = true; continue; }
-        if (item.folder) {
+        if (item.folder && !filters.directOnly) {
           if (current.queue.length < 256) current.queue.push({ path: relative, edge: { id: item.id } });
           else current.incomplete = true;
         }
@@ -398,6 +407,6 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
   const complete = !pending && !current.incomplete;
   return { items, match_basis: indexed ? "provider_index" : "filename",
     truncated: pending, scan_complete: complete, match_satisfied: seen.size > 0,
-    coverage: { relative_path: path, includes_descendants: true, status: complete ? "complete" : "partial" },
+    coverage: { relative_path: path, includes_descendants: !filters.directOnly, status: complete ? "complete" : "partial" },
     ...(pending ? { continuationState: current } : {}) };
 }
