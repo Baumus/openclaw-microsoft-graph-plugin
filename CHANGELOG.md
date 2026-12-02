@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.33.2
+
+- Continue recursive OneDrive full-text searches into verified subfolders when the selected folder’s index returns no match. Preserve the existing read boundary and report incomplete coverage when the fallback budget is exhausted.
+
 ## 3.33.1
 
 - Fix verification of nested OneDrive index hits under linked library roots. Folder-scoped search includes descendants unless `directOnly: true` is set.
