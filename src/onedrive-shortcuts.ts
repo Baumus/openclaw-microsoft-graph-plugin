@@ -421,14 +421,11 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
       for (const hit of page.hits) accept(hit.metadata, hit.relativePath, hit.key);
       return page.next;
     };
+    const fallbackPending = () => current.fallbackPages !== undefined && current.queue.length > 0;
+    const fallbackLimitReached = () => fallbackPending() && current.fallbackPages! >= MAX_FOLDER_INDEX_FALLBACK_PAGES;
     if (indexed) {
       for (let steps = 0; !items.length; steps++) {
-        const childPending = current.fallbackPages !== undefined && current.queue.length > 0;
-        if (childPending && current.fallbackPages! >= MAX_FOLDER_INDEX_FALLBACK_PAGES) {
-          current.incomplete = true;
-          current.queue = [];
-        }
-        const canSearchChild = childPending && current.queue.length > 0;
+        const canSearchChild = fallbackPending() && !fallbackLimitReached();
         if (current.indexDone && !canSearchChild) break;
         if (steps >= MAX_FOLDER_INDEX_STEPS_PER_CALL || (steps > 0 && performance.now() >= stopAt)) {
           stopReason = "work_budget";
@@ -564,17 +561,21 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
       }
     }
     current.seen = [...seen];
-    let pending = indexed
-      ? !current.indexDone || (current.fallbackPages !== undefined && current.queue.length > 0)
+    const fallbackLimited = indexed && fallbackLimitReached();
+    const pending = indexed
+      ? !current.indexDone || (fallbackPending() && !fallbackLimited)
       : current.queue.length > 0;
-    if (pending && seen.size >= 5000) {
-      pending = false;
-      current.incomplete = true;
-    }
-    const complete = !pending && !current.incomplete;
+    const terminalReason = pending && seen.size >= 5000 ? "result_tracking_limit"
+      : pending ? undefined
+      : fallbackLimited ? "fallback_step_limit"
+      : current.incomplete ? "coverage_gap"
+      : undefined;
+    const resumable = pending && !terminalReason;
+    const complete = !resumable && !terminalReason;
     return { items, match_basis: indexed ? "provider_index" : "filename",
-      truncated: pending, scan_complete: complete, match_satisfied: seen.size > 0,
-      coverage: { relative_path: path, includes_descendants: !filters.directOnly, status: complete ? "complete" : "partial" },
-      ...(pending ? { continuationState: current, ...(indexed ? { continuation_reason: stopReason } : {}) } : {}) };
+      truncated: resumable, scan_complete: complete, match_satisfied: seen.size > 0,
+      coverage: { relative_path: path, includes_descendants: !filters.directOnly, status: complete ? "complete" : "partial",
+        ...(terminalReason ? { terminal_reason: terminalReason } : {}) },
+      ...(resumable ? { continuationState: current, ...(indexed ? { continuation_reason: stopReason } : {}) } : {}) };
   }
 }

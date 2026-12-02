@@ -52,6 +52,72 @@ describe("opaque continuation tool integration", () => {
     }
   });
 
+  it.each([94, 100])("reports bounded recursive coverage for %i physical folders", async folderCount => {
+    const factories: Array<(context: any) => any> = [];
+    entry.register({
+      pluginConfig: { enabled: true, policy: graphPolicyFixture() },
+      registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : factory.create),
+      on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    } as any);
+    const parentReference = (id: string) => ({ id, driveId: "synthetic-drive" });
+    const child = (n: number) => ({ name: `Folder-${n}`, id: `child-${n}`, folder: {}, parentReference: parentReference("scope") });
+    const indexed = new Set<string>();
+    let fallbackSteps = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = new URL(String(input));
+      const path = url.pathname;
+      expect(url.origin).toBe("https://graph.microsoft.com");
+      expect(path).toContain("/drives/synthetic-drive/");
+      if (path.endsWith("/items/synthetic-root:/Records:")) return Response.json({
+        id: "scope", name: "Records", folder: {}, parentReference: parentReference("synthetic-root"),
+      });
+      if (path.endsWith("/items/scope/children")) {
+        fallbackSteps++;
+        const offset = Number(url.searchParams.get("$skiptoken") ?? 0);
+        const size = Math.min(25, folderCount - offset);
+        return Response.json({
+          value: Array.from({ length: size }, (_, i) => child(offset + i)),
+          ...(offset + size < folderCount ? { "@odata.nextLink": `${url.origin}${path}?$skiptoken=${offset + size}` } : {}),
+        });
+      }
+      const n = /\/items\/scope:\/Folder-(\d+):$/.exec(path)?.[1];
+      if (n !== undefined) return Response.json(child(Number(n)));
+      if (/\/items\/child-\d+\/children$/.test(path)) {
+        fallbackSteps++;
+        return Response.json({ value: [] });
+      }
+      const scope = /\/items\/(scope|child-\d+)\/search\(/.exec(path)?.[1];
+      if (scope) {
+        if (scope !== "scope") fallbackSteps++;
+        indexed.add(scope);
+        return Response.json({ value: [] });
+      }
+      throw new Error("unexpected fixture request");
+    });
+    try {
+      const tool = factories[0]({ agentId: "fixture-reader" });
+      const params = { rootLabel: "synthetic_documents", relativePath: "Records", query: "fixture marker", mode: "full_text", limit: 5 };
+      let details = (await tool.execute("first", params)).details;
+      expect(details).toMatchObject({ ok: true, phase: "partial", continuation_reason: "work_budget" });
+      const handles = new Set<string>();
+      for (let i = 0; details.continuation && i < 50; i++) {
+        expect(details.continuation).toMatch(/^mgc1_[A-Za-z0-9_-]{43}$/);
+        expect(handles.has(details.continuation)).toBe(false);
+        handles.add(details.continuation);
+        details = (await tool.execute("resume", { ...params, continuation: details.continuation })).details;
+      }
+      expect(details).not.toHaveProperty("continuation");
+      expect(fallbackSteps).toBe(192);
+      if (folderCount === 100) {
+        expect(details).toMatchObject({ ok: true, items: [], phase: "partial", code: "partial_results",
+          scan_complete: false, noResults: false, coverage: { status: "partial", terminal_reason: "fallback_step_limit" } });
+      } else {
+        expect(indexed.size).toBe(95);
+        expect(details).toMatchObject({ ok: true, scan_complete: true, noResults: true, coverage: { status: "complete" } });
+      }
+    } finally { fetchSpy.mockRestore(); }
+  });
+
   it("round-trips exact filename fallback state under the same pinned root and criteria", async () => {
     const factories: Array<(context: any) => any> = [];
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
