@@ -331,7 +331,7 @@ export async function searchOneDriveShortcuts(root: AllowedRoot, search: Normali
   };
 }
 
-type FolderSearchFilters = { directOnly?: boolean; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
+type FolderSearchFilters = { directOnly?: boolean; fileName?: string; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
 type FolderState = { target: string; next?: string; seen: string[]; incomplete: boolean; queue: Cursor[]; fallbackPages?: number; indexDone?: boolean; childTurns?: number };
 const MAX_FOLDER_INDEX_FALLBACK_PAGES = 192;
 const MAX_FOLDER_INDEX_STEPS_PER_CALL = 64;
@@ -385,6 +385,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
     const narrowed = { ...root, drive_id: target.ref.drive, item_id: target.ref.id, path: "/scoped" };
     const accept = (item: any, relativePath: string, key: string) => {
       if (!item.file || seen.has(key)) return;
+      if (filters.fileName !== undefined && item.name.normalize("NFC").toLowerCase() !== filters.fileName) return;
       if (filters.fileExtension && !item.name.toLowerCase().endsWith("." + filters.fileExtension)) return;
       if (filters.modifiedAfter || filters.modifiedBefore) {
         const ms = Date.parse(item.lastModifiedDateTime);
