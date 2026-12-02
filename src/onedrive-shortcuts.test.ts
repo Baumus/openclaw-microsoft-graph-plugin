@@ -225,7 +225,7 @@ describe("explicit folder search", () => {
     const second = await searchOneDriveFolder(root, "Shared", fullText, { fileExtension: "txt" }, "fixture", 2, first.continuationState, undefined, fetchFn);
     expect(second).toMatchObject({ items: [], match_satisfied: true, scan_complete: false, truncated: false });
     expect(second.continuationState).toBeUndefined();
-    expect(base.calls.every(path => !path.includes("/search(") && !path.includes("/children"))).toBe(true);
+    expect(base.calls.filter(path => path.includes("/children")).every(path => path.endsWith("/items/library-folder/children"))).toBe(true);
     await expect(searchOneDriveFolder(root, "Shared", fullText, {}, "fixture", 2, { ...first.continuationState, target: "/wrong" }, undefined, fetchFn)).rejects.toThrow("invalid_continuation");
   });
 
@@ -251,13 +251,13 @@ describe("explicit folder search", () => {
     expect(fetchFn.mock.calls.some(([input]) => String(input).includes(":/Sub:"))).toBe(false);
   });
 
-  it("continues an empty library index into physical subfolders without following shortcuts", async () => {
+  it.each([false, true])("searches physical subfolders without following shortcuts (parent hit: %s)", async parentHit => {
     const base = graph();
     const sub = { id: "subfolder", name: "Sub", folder: {}, parentReference: parent("library", "library-folder") };
     const nested = { ...manual, id: "nested", name: "Nested.txt", parentReference: parent("library", "subfolder") };
     const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
       const path = new URL(String(input)).pathname;
-      if (path === "/v1.0" + prefix) return Response.json({ value: [] });
+      if (path === "/v1.0" + prefix) return Response.json({ value: parentHit ? [manual] : [] });
       if (path === "/v1.0/drives/library/items/library-folder/children")
         return Response.json({ value: [sub, { ...sub, name: "External", id: "alias", remoteItem: alias().remoteItem }] });
       if (path === "/v1.0/drives/library/items/library-folder:/Sub:") return Response.json(sub);
@@ -267,15 +267,39 @@ describe("explicit folder search", () => {
       return base.fetchFn(input, init);
     });
     let r = await searchOneDriveFolder(root, "Shared", fullText, {}, "fixture", 5, undefined, undefined, fetchFn);
-    expect(r).toMatchObject({ items: [], scan_complete: false, truncated: true });
+    expect(r).toMatchObject({ items: [{ relative_path: parentHit ? "Shared/Manual.txt" : "Shared/Sub/Nested.txt" }], scan_complete: false, truncated: true });
     const results = [...r.items];
     for (let i = 0; i < 8 && r.continuationState; i++) {
       r = await searchOneDriveFolder(root, "Shared", fullText, {}, "fixture", 5, r.continuationState, undefined, fetchFn);
       results.push(...r.items);
     }
-    expect(results.map(x => x.relative_path)).toEqual(["Shared/Sub/Nested.txt"]);
+    expect(results.map(x => x.relative_path)).toEqual(parentHit ? ["Shared/Manual.txt", "Shared/Sub/Nested.txt"] : ["Shared/Sub/Nested.txt"]);
+    expect(fetchFn.mock.calls.filter(([input]) => new URL(String(input)).pathname.endsWith("/library-folder:/Sub:"))).toHaveLength(2);
     expect(r).toMatchObject({ match_satisfied: true, scan_complete: false, truncated: false });
     expect(fetchFn.mock.calls.some(([input]) => String(input).includes("External"))).toBe(false);
+  });
+
+  it.each([14, 64])("advances %i empty index pages without repeated alias lookups or false misses", async (emptyPages) => {
+    const base = graph();
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname !== "/v1.0" + prefix) return base.fetchFn(input, init);
+      const page = Number(url.searchParams.get("$skiptoken") ?? 0);
+      return Response.json(page === emptyPages ? { value: [manual] } : {
+        value: [], "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=" + (page + 1),
+      });
+    });
+    let r = await searchOneDriveFolder(root, "Shared", fullText, { directOnly: true }, "fixture", 5, undefined, undefined, fetchFn);
+    if (emptyPages === 64) {
+      expect(r).toMatchObject({ items: [], scan_complete: false, truncated: true, continuation_reason: "work_budget" });
+      expect(fetchFn).toHaveBeenCalledTimes(66);
+      r = await searchOneDriveFolder(root, "Shared", fullText, { directOnly: true }, "fixture", 5, r.continuationState, undefined, fetchFn);
+    } else {
+      // 3.33.2: 15 index pages + 30 alias/target resolutions + 1 hit verification.
+      expect(fetchFn).toHaveBeenCalledTimes(18);
+      expect(base.calls.filter(path => path.endsWith("/root:/Shared:"))).toHaveLength(1);
+    }
+    expect(r).toMatchObject({ items: [{ relative_path: "Shared/Manual.txt" }], scan_complete: true, truncated: false });
   });
 
   it("uses a bounded filename traversal and never widens the start folder", async () => {
