@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.33.6
 
 - Report terminal partial coverage when scoped OneDrive search reaches a hard limit. Continue remaining parent-index pages when possible, and never label incomplete empty search results as a confirmed miss.
 
