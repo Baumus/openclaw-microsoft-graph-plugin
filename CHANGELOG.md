@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.35.0
+
+- Add an opt-in, account- and root-scoped Microsoft Search probe for OneDrive full-text search. Keep pinned hit verification and the existing search path for coverage. Disabled by default; live performance is not yet qualified.
+
 ## 3.34.0
 
 - Let scoped OneDrive full-text search target a known exact filename without changing the Microsoft index query. Give agents an explicit next action for matches, continuation, throttling, and incomplete coverage.

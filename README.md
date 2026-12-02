@@ -513,3 +513,7 @@ and dates that cannot be safely converted (e.g. a non-UTC timezone without an
 offset) are reported as invalid rows. `outputLimited` and
 `coverageOutputLimited` mark omissions made to fit the response byte budget.
 Use `get_task` with the same account and the exact `listId` and `taskId` to get details.
+
+### Experimental library index comparison
+
+See [the scoped benchmark guide](https://github.com/Baumus/openclaw-microsoft-graph-plugin/blob/v3.35.0/ONEDRIVE-INDEX-SPIKE.md). The probe is off unless the Gateway operator explicitly selects one named account and root.
