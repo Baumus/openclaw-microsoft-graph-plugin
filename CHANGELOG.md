@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.35.3
+
+- Guide agents through scoped OneDrive filename and full-text searches and partial results.
+- Remove the opt-in experimental library index probe and its extra OAuth token request; regular OneDrive search is unchanged.
+
 ## 3.35.2
 
 - Validate OAuth refresh prerequisites before writing a durable refresh marker, so an optional OneDrive index probe without its required scope does not block ordinary reads.
