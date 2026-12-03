@@ -318,11 +318,14 @@ export async function tokenForAuthorizedOperation(params: {
   let exchangedScopes: string[] | undefined;
   return refreshVaultCredential({
     stateDir: params.stateDir, key, signal: params.signal,
-    exchange: async (credential, binding) => {
-      const scope = selectScope(credential, params.allowedScopes);
+    preflight: (credential) => {
       exchangedCredential = credential;
-      exchangedScopes = [scope];
-      return exchangeRefreshTokenDetailed(credential, [scope], params.signal, params.fetchFn ?? fetch, {
+      exchangedScopes = [selectScope(credential, params.allowedScopes)];
+      const requestTimeoutMs = params.requestTimeoutMs ?? 10_000;
+      if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 30_000) throw new Error("invalid_request_timeout");
+    },
+    exchange: async (credential, binding) => {
+      return exchangeRefreshTokenDetailed(credential, exchangedScopes!, params.signal, params.fetchFn ?? fetch, {
         requestTimeoutMs: params.requestTimeoutMs,
         transactionalCacheIdentity: vaultCacheIdentity(binding),
         quarantineOnTransportFailure: true,

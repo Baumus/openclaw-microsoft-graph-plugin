@@ -344,7 +344,7 @@ export async function replaceVaultCredentialAfterReauthorization(stateDir: strin
   } finally { await lock.release().catch(() => undefined); }
 }
 
-export async function refreshVaultCredential(params: { stateDir: string; key: unknown; signal?: AbortSignal; exchange: (credential: VaultCredential, binding: VaultBinding) => Promise<VaultRefreshResult>; onDurableResult?: (result: VaultRefreshResult, predecessor: VaultBinding, durable: VaultBinding) => void; testHooks?: MutationHooks }): Promise<string> {
+export async function refreshVaultCredential(params: { stateDir: string; key: unknown; signal?: AbortSignal; preflight?: (credential: VaultCredential) => void; exchange: (credential: VaultCredential, binding: VaultBinding) => Promise<VaultRefreshResult>; onDurableResult?: (result: VaultRefreshResult, predecessor: VaultBinding, durable: VaultBinding) => void; testHooks?: MutationHooks }): Promise<string> {
   params.signal?.throwIfAborted(); const lock = await acquireVaultLock(params.stateDir, "refresh");
   try {
     const current = await readVaultCredential(params.stateDir, params.key);
@@ -354,16 +354,21 @@ export async function refreshVaultCredential(params: { stateDir: string; key: un
       // Legacy markers and crash/publication uncertainty cannot prove an OAuth-only failure.
       if (existing.version !== 3 || existing.state !== "quarantined" || existing.reason !== "oauth_uncertain" || existing.recoveryUsed !== 0 || !markerMatches(existing, current)) throw new Error("credential_reauthorization_required");
       if (Date.now() < Date.parse(existing.updatedAt) + REFRESH_RECOVERY_COOLDOWN_MS) throw new Error("credential_refresh_retry_later");
+    }
+    // Reject local prerequisites before arming a durable OAuth marker.
+    params.preflight?.(current.credential);
+    params.signal?.throwIfAborted();
+    if (existing) {
       // Consume the one retry durably BEFORE dispatch. A crash or failed readback cannot reset it.
       await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "in_flight", "oauth_pending", 1);
       recovering = true;
     } else await publishInitialMarker(params.stateDir, current, params.key, lock, params.testHooks, "oauth_pending");
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    if ((await readVaultCredential(params.stateDir, params.key)).digest !== current.digest) throw new Error("credential_vault_conflict");
     if (params.signal?.aborted) {
       if (!recovering) await clearMarker(params.stateDir, params.key, lock);
       params.signal.throwIfAborted();
     }
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    if ((await readVaultCredential(params.stateDir, params.key)).digest !== current.digest) throw new Error("credential_vault_conflict");
     let result: VaultRefreshResult;
     try {
       result = await params.exchange(current.credential, vaultRecordBinding(current));
