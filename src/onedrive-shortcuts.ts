@@ -340,27 +340,10 @@ const FOLDER_INDEX_SOFT_MS = 12_000;
 // The explicit folder is resolved through the same pinned namespace on every
 // call. Descendant shortcuts are not followed: the selected physical tree is
 // the search boundary, including when the selected folder is itself an alias.
-function keyQlLiteral(value: string) {
-  // Avoid accepting any caller-controlled KeyQL operators or escape syntax.
-  return /^[\p{L}\p{N}\p{M} .,_()&+'–—-]+$/u.test(value) ? `"${value}"` : undefined;
-}
-
-function sharePointSearchPath(value: unknown) {
-  if (typeof value !== "string" || value.length > 1024 || /["\\\s]/.test(value)) return;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" || !/^[a-z0-9-]+\.sharepoint\.com$/i.test(url.hostname) ||
-        url.username || url.password || url.port || url.search || url.hash ||
-        !/^\/(sites|teams)\/[^/]+\/.+/i.test(url.pathname) ||
-        /\/(?:_layouts|_api)\//i.test(url.pathname) || /%(?:22|2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i.test(url.pathname)) return;
-    return url.href;
-  } catch { return; }
-}
-
 export async function searchOneDriveFolder(root: AllowedRoot, path: string, search: NormalizedDriveSearch, filters: FolderSearchFilters,
-  token: string, limit: number, state: Record<string, unknown> | undefined, signal?: AbortSignal, fetchFn: typeof fetch = fetch, childIndexConcurrency: 1 | 2 = 2, libraryToken?: (signal: AbortSignal) => Promise<string>) {
+  token: string, limit: number, state: Record<string, unknown> | undefined, signal?: AbortSignal, fetchFn: typeof fetch = fetch, childIndexConcurrency: 1 | 2 = 2) {
   // Measure only fixed phase names, request counts and elapsed fetch time.
-  type Phase = "resolve" | "parent_index" | "discover" | "child_resolve" | "child_index" | "hit_verify" | "filename" | "library_index";
+  type Phase = "resolve" | "parent_index" | "discover" | "child_resolve" | "child_index" | "hit_verify" | "filename";
   const metrics = new Map<Phase, { requests: number; ms: number }>();
   const started = performance.now();
   const measured = (phase: Phase): typeof fetch => !debug.enabled ? fetchFn : async (input, init) => {
@@ -441,42 +424,8 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
     };
     const fallbackPending = () => current.fallbackPages !== undefined && current.queue.length > 0;
     const fallbackLimitReached = () => fallbackPending() && current.fallbackPages! >= MAX_FOLDER_INDEX_FALLBACK_PAGES;
-    // One bounded first-page probe. A miss does not replace legacy coverage.
-    if (!saved && libraryToken && search.mode === "full_text" && !filters.directOnly) {
-      const url = sharePointSearchPath(target.metadata.webUrl);
-      const phrase = keyQlLiteral(search.query);
-      const name = filters.fileName && keyQlLiteral(filters.fileName);
-      if (url && phrase && (!filters.fileName || name)) {
-        const probe = AbortSignal.timeout(3500);
-        const bounded = signal ? AbortSignal.any([signal, probe]) : probe;
-        try {
-          const scopedToken = await libraryToken(bounded);
-          const queryString = `${phrase} AND Path:"${url}"${name ? ` AND FileName=${name}` : ""}`;
-          const payload = await graphRequest(scopedToken, "/search/query", {
-            method: "POST", signal: bounded, maxBytes: 256 * 1024,
-            body: { requests: [{ entityTypes: ["driveItem"], query: { queryString }, from: 0, size: 12 }] },
-          }, measured("library_index"));
-          const hits = payload?.value?.[0]?.hitsContainers?.[0]?.hits;
-          if (Array.isArray(hits) && hits.length <= 12) {
-            for (const { resource } of hits) {
-              if (items.length >= limit) break;
-              bounded.throwIfAborted();
-              if (!resource || (filters.fileName && typeof resource.name === "string" &&
-                  resource.name.normalize("NFC").toLowerCase() !== filters.fileName)) continue;
-              const hit = await verifyTargetHit(target, resource, path, token, bounded, measured("hit_verify"));
-              if (hit) accept(hit.metadata, hit.relativePath, hit.key);
-            }
-          }
-        } catch (error) {
-          signal?.throwIfAborted();
-          const status = graphHttpErrorStatus(error);
-          if (status === 429) stopReason = "provider_throttled";
-          debug("stage=library_index result=%s", probe.aborted ? "timeout" : status === 429 ? "throttled" : "unavailable");
-        }
-      }
-    }
     if (indexed) {
-      for (let steps = 0; !items.length && stopReason !== "provider_throttled"; steps++) {
+      for (let steps = 0; !items.length; steps++) {
         const canSearchChild = fallbackPending() && !fallbackLimitReached();
         if (current.indexDone && !canSearchChild) break;
         if (steps >= MAX_FOLDER_INDEX_STEPS_PER_CALL || (steps > 0 && performance.now() >= stopAt)) {
