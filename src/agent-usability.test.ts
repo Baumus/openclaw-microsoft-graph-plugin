@@ -321,6 +321,16 @@ describe("discovery-first OneDrive journey", () => {
     } finally { provider.mockRestore(); }
   });
 
+  it("guides agents to scope OneDrive search and distinguish partial results from misses", () => {
+    const tools = getToolPluginMetadata(entry)!.tools;
+    const search = tools.find(tool => tool.name === "onedrive_search")!;
+    expect(search.description).toMatch(/onedrive_list.*relativePath/);
+    expect(search.description).toMatch(/filename_exact.*filename_contains.*full_text/);
+    expect(search.description).toMatch(/empty partial page is not a confirmed miss/);
+    expect(search.description).toMatch(/unchanged criteria and cursor.*without that cursor/);
+    expect(search.description).toMatch(/not proof of a body match/);
+  });
+
   it("keeps root discovery requirements in every OneDrive description and schema", () => {
     for (const definition of getToolPluginMetadata(entry)!.tools.filter(tool => tool.name.startsWith("onedrive_"))) {
       expect(definition.description).toMatch(/First call microsoft_graph_capabilities/);
