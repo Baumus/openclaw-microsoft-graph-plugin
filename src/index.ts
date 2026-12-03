@@ -494,8 +494,25 @@ async function withDrive<T>(config: RuntimeConfig, agentId: string | undefined, 
     const allowedScopes = SCOPES[operation === "read" ? "onedrive_read" : "onedrive_write"];
     const token = await tokenForAuthorizedOperation({ config, policy, allowedScopes, signal: bounded, stateDir: stateDirForVault(), requestTimeoutMs });
     return action(root, token, bounded, operation === "read" && probeLibraryIndex
-      ? (probeSignal) => tokenForAuthorizedOperation({ config, policy, allowedScopes: ["Files.Read.All"],
-          signal: probeSignal, stateDir: stateDirForVault(), requestTimeoutMs })
+      ? async (probeSignal) => {
+          probeSignal.throwIfAborted();
+          // The probe deadline ends the wait, not the rotating OAuth exchange.
+          // Keep the existing operation and transport bounds and let the vault
+          // finish its authenticated publication even if the probe falls back.
+          let abort!: () => void;
+          const stopped = new Promise<never>((_, reject) => {
+            abort = () => reject(probeSignal.reason);
+            probeSignal.addEventListener("abort", abort, { once: true });
+          });
+          try {
+            return await Promise.race([stopped, tokenForAuthorizedOperation({
+              config, policy, allowedScopes: ["Files.Read.All"], signal: bounded,
+              stateDir: stateDirForVault(), requestTimeoutMs,
+            })]);
+          } finally {
+            probeSignal.removeEventListener("abort", abort);
+          }
+        }
       : undefined);
   });
 }
