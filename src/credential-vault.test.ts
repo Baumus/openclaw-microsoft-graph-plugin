@@ -1,3 +1,5 @@
+import { tokenForAuthorizedOperation } from "./credential.js";
+import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 import { fork } from "node:child_process";
 import { build } from "esbuild";
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, symlink, utimes, writeFile } from "node:fs/promises";
@@ -53,6 +55,17 @@ describe("single credential vault", () => {
     const second = refreshVaultCredential({ stateDir: state, key: active, exchange: async (current) => { order.push(current.refreshToken); return { accessToken: "two" }; } });
     await new Promise((resolve) => setTimeout(resolve, 30)); expect(order).toEqual(["first"]); release(); await expect(first).resolves.toBe("one"); await expect(second).resolves.toBe("two");
     expect(order).toEqual(["first", "rotated"]); expect((await readVaultCredential(state, active)).credential.refreshToken).toBe("rotated");
+  });
+
+  it("does not quarantine normal reads when an optional probe lacks its scope", async () => {
+    const state = await stateDir(); const active = key(); await createVaultCredential(state, credential, active);
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ access_token: "synthetic-access", expires_in: 3600 }));
+    const params = { stateDir: state, config: { credentialVaultKey: active }, policy: graphPolicyFixture(), fetchFn };
+    await expect(tokenForAuthorizedOperation({ ...params, allowedScopes: ["Files.Read.All"] })).rejects.toThrow("credential_scope_missing");
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(await inspectVaultCredential(state, active)).toMatchObject({ result: "valid", generation: 1 });
+    await expect(tokenForAuthorizedOperation({ ...params, allowedScopes: ["Files.Read"] })).resolves.toBe("synthetic-access");
+    expect(fetchFn).toHaveBeenCalledOnce();
   });
 
   it("quarantines uncertain refresh outcomes durably and blocks a second exchange", async () => {

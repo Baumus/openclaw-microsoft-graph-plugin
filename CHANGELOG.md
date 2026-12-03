@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.35.2
+
+- Validate OAuth refresh prerequisites before writing a durable refresh marker, so an optional OneDrive index probe without its required scope does not block ordinary reads.
+
 ## 3.35.1
 
 - Prevent the optional OneDrive library-index deadline from interrupting an in-flight OAuth refresh and blocking subsequent reads. Existing permissions and search containment are unchanged.
