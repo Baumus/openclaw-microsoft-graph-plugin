@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.35.1
+
+- Prevent the optional OneDrive library-index deadline from interrupting an in-flight OAuth refresh and blocking subsequent reads. Existing permissions and search containment are unchanged.
+
 ## 3.35.0
 
 - Add an opt-in, account- and root-scoped Microsoft Search probe for OneDrive full-text search. Keep pinned hit verification and the existing search path for coverage. Disabled by default; live performance is not yet qualified.
