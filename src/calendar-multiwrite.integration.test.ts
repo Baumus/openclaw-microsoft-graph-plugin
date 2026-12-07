@@ -334,4 +334,32 @@ describe("Exchange text body verification (#137)", () => {
     expect(verifiedEventReceipt("update", { body: { contentType: "html", content: "<b>one</b>" } }, { id: "event", body: { contentType: "text", content: "one" } }).verification.mismatches).toEqual(["body"]);
     expect(verifiedEventReceipt("create", { subject: "expected", body: { contentType: "text", content: "Line one.\n Line two." } }, { id: "event", subject: "actual", body: { contentType: "html", content: fixture } }).verification.mismatches).toEqual(["subject"]);
   });
+  it("verifies single and batch writes without extra requests or retries", async () => {
+    const bodyText = "Line one.\n Line two.";
+    const provider = (body: any) => ({ ...body, body: { contentType: "html", content: fixture } });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const request = JSON.parse(String(init?.body));
+      if (request.requests) return Response.json({ responses: request.requests.map((entry: any) => ({
+        id: entry.id, status: entry.method === "POST" ? 201 : 200,
+        body: { id: "event-" + entry.id, ...provider(entry.body) },
+      })) });
+      return Response.json({ id: "event-single", ...provider(request) }, { status: init?.method === "POST" ? 201 : 200 });
+    });
+    try {
+      const create = { ...createOperation(3), bodyText };
+      const update = { operationId: "update-exchange", kind: "update", eventId: "event-existing", bodyText };
+      for (const operation of [create, update]) {
+        const receipt = (await calendarTool().execute("single-" + operation.kind, { ...operation, action: operation.kind, kind: undefined, operationId: undefined })).details;
+        expect(receipt.verification).toMatchObject({ matched: true, mismatches: [] });
+        expect(receipt).not.toHaveProperty("warning");
+      }
+      const batch = (await calendarTool().execute("batch-exchange", { action: "multiwrite", operations: [create, update] })).details;
+      expect(batch).toMatchObject({ ok: true, outcome: "succeeded", retryOperationIds: [] });
+      expect(batch.operations.every((entry: any) => entry.verification.matched)).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
 });
