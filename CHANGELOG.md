@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.36.0
+
+- Add opt-in recursive OneDrive folder shortcut grants with pinned alias and target identities.
+- Apply configured write and delete operations to verified original items, without changing existing grants.
+
 ## 3.35.3
 
 - Guide agents through scoped OneDrive filename and full-text searches and partial results.

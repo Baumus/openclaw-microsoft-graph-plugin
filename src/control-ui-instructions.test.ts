@@ -28,7 +28,12 @@ function mount(locale = "de", roots?: Root[]) {
       if (method === "microsoft-graph.configuration.validate") return { valid: true, requiredScopes: [] };
       if (method === "microsoft-graph.configuration.applicationStatus") return { activePolicyHash: null };
       if (method === "microsoft-graph.updateStatus") return { updateAvailable: false };
-      if (method === "microsoft-graph.configuration.resolveFolder") return { path: params.path, drive_id: "synthetic-drive", item_id: "new-item" };
+      if (method === "microsoft-graph.configuration.resolveFolder") {
+        if (params.shortcut) return { root_drive_id: "synthetic-drive", root_item_id: "Documents",
+          binding: { path: "Local/Shared", alias_drive_id: "synthetic-drive", alias_item_id: "alias", drive_id: "sp", item_id: "original" },
+          targetName: "Shared library" };
+        return { path: params.path, drive_id: "synthetic-drive", item_id: "new-item" };
+      }
       if (method === "config.patch") { const patch = JSON.parse(params.raw as string).plugins.entries["microsoft-graph"].config.policy; saved.services.onedrive.allowed_roots = patch.services.onedrive.allowed_roots; return {}; }
       throw new Error(`Unexpected RPC ${method}`);
     }, ui: { registerPage: (value: typeof page) => { page = value; return () => {}; }, registerNavigation: () => () => {} } };
@@ -212,9 +217,26 @@ it("selects the pinned drive root explicitly and stages no implicit agent grant"
   h.click("Add OneDrive root"); await h.settle();
   const candidate = await h.candidate();
   expect(candidate.services.onedrive.allowed_roots).toEqual([{
-    label: "folder_1", path: "/", drive_id: "synthetic-drive", item_id: "new-item", include_descendants: true,
+    label: "folder_1", path: "/", drive_id: "synthetic-drive", item_id: "new-item", include_descendants: true, shortcut_bindings: [],
     permissions: {read: false, write: false, delete: false}, agents: {},
   }]);
   expect(() => authorizeRoot(validatePolicy(candidate), "reader", "folder_1", "read")).toThrow("access_denied");
   expect(h.calls.some(call => call.method === "config.patch")).toBe(false);
+});
+
+it("previews an explicit shortcut, shows the original and the resulting scope before save", async () => {
+  const h = mount(); await h.settle(); h.click("OneDrive-Ordner"); await h.settle();
+  h.container.querySelector<HTMLInputElement>(".mg-shortcut-bindings input")!.value = "Local/Shared";
+  h.click("Verknüpfung prüfen"); await h.settle();
+  expect(h.container.textContent).toContain("Shared library");
+  expect(h.calls.some(call => call.method === "config.patch")).toBe(false);
+  h.click("Geprüftes Ziel übernehmen");
+  const candidate = await h.candidate();
+  expect(candidate.services.onedrive.allowed_roots[0]).toMatchObject({ shortcut_bindings: [{ path: "Local/Shared", drive_id: "sp", item_id: "original" }] });
+  expect(candidate.services.onedrive.allowed_roots[1]).toEqual(h.baseline.services.onedrive.allowed_roots[1]);
+  expect(h.container.textContent).toContain("Local/Shared → sp / original");
+  expect(h.container.textContent).toContain("Rechte gelten am Original");
+  h.container.querySelector<HTMLInputElement>(".mg-body input[type=checkbox]")!.click();
+  h.click("Speichern und anwenden"); await h.settle();
+  expect(h.saved()).toEqual(candidate);
 });

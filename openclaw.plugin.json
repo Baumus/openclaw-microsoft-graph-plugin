@@ -2,7 +2,7 @@
   "id": "microsoft-graph",
   "name": "Connect Microsoft 365 to OpenClaw",
   "description": "Bring Outlook mail, calendar, contacts, OneDrive files, and Microsoft To Do into OpenClaw with per-agent access you control.",
-  "version": "3.35.3",
+  "version": "3.36.0",
   "categories": [
     "productivity"
   ],
@@ -147,6 +147,44 @@
                         "include_descendants": {
                           "type": "boolean",
                           "const": true
+                        },
+                        "shortcut_bindings": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "alias_drive_id",
+                              "alias_item_id",
+                              "drive_id",
+                              "item_id"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024
+                              },
+                              "alias_drive_id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                              },
+                              "alias_item_id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                              },
+                              "drive_id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                              },
+                              "item_id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 64
                         },
                         "agents_instructions": {
                           "type": "string",
@@ -492,6 +530,44 @@
                             "include_descendants": {
                               "type": "boolean",
                               "const": true
+                            },
+                            "shortcut_bindings": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "path",
+                                  "alias_drive_id",
+                                  "alias_item_id",
+                                  "drive_id",
+                                  "item_id"
+                                ],
+                                "properties": {
+                                  "path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 1024
+                                  },
+                                  "alias_drive_id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                                  },
+                                  "alias_item_id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                                  },
+                                  "drive_id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                                  },
+                                  "item_id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "maxItems": 64
                             },
                             "agents_instructions": {
                               "type": "string",
@@ -843,7 +919,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/5e32be8fcec9fd784fc476f4fd23da1101436195f69eaa8a5919e2dd3c42aed9/index.js"
+    "entry": "dist/control-ui/04df35543c9fcb0e5435b07873d2ed2ad50988895abcf6514b08351838f853c0/index.js"
   },
   "contracts": {
     "tools": [

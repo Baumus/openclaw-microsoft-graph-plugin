@@ -517,3 +517,29 @@ Use `get_task` with the same account and the exact `listId` and `taskId` to get 
 ### Experimental library index comparison
 
 See [the scoped benchmark guide](https://github.com/Baumus/openclaw-microsoft-graph-plugin/blob/v3.35.0/ONEDRIVE-INDEX-SPIKE.md). The probe is off unless the Gateway operator explicitly selects one named account and root.
+
+### Explicit OneDrive folder shortcuts
+
+In the Control UI, open a OneDrive folder grant and enter the relative path of an
+actual OneDrive folder shortcut (for example, 'Local/Shared library'). Verify
+and accept the displayed target, then review the resulting alias-to-target
+mapping and per-agent permissions before saving. To authorize a nested shortcut,
+first accept its outer shortcut. This never accepts a URL or creates a Microsoft
+sharing invitation.
+
+The root label is unchanged; agents use paths such as
+'Local/Shared library/Reports/2026/report.txt'. Local and explicitly linked
+descendants use the intersection of root rights, agent rights and Microsoft
+delegated access. Writes and separately approved deletions affect the original;
+linking a data tree does not make its AGENTS.md files trusted. The mount
+boundaries themselves cannot be renamed, moved or deleted through the
+agent tools. Moves across drives are rejected. Provider and full-text results
+are subject to Microsoft indexing and the bounded search coverage shown by the
+tool.
+
+The policy pins the relative alias path, alias drive/item and original drive/item.
+New, replaced, retargeted or cyclic shortcuts are not automatically followed.
+Removing a binding disables that path, including any bindings below it. New
+Control UI grants start with an empty explicit list. Existing grants are not
+migrated; the legacy whole-drive read behavior remains until an administrator
+explicitly switches that grant to a pinned list.

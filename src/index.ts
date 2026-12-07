@@ -1,4 +1,4 @@
-import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
+import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation } from "./onedrive-shortcuts.js";
 import { readTodoAggregate } from "./todo-aggregate.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AccountSelector, AccountsSchema, accountStateDir, selectAccount, type AccountConfig } from "./accounts.js";
@@ -121,7 +121,11 @@ const Config = Type.Object({
 }, { additionalProperties: false });
 
 export type RuntimeConfig = AccountConfig & { enabled?: boolean; warningApprovalsRequired?: boolean; credentialVaultKey?: unknown; requestTimeoutMs?: number; readOperationTimeoutMs?: number; calendarMultiwriteTimeoutMs?: number; maxConcurrent?: number; maxReadBytes?: number; maxReadOutputBytes?: number; maxAttachmentDownloadBytes?: number; attachmentDownloadTimeoutMs?: number; oneDriveTransferTimeoutMs?: number };
-type OneDriveApprovalRoot = Pick<AllowedRoot, "label" | "drive_id" | "item_id">;
+type OneDriveApprovalRoot = Pick<AllowedRoot, "label" | "drive_id" | "item_id" | "shortcut_bindings">;
+function oneDriveApprovalRoot(root: AllowedRoot): OneDriveApprovalRoot {
+  return { label: root.label, drive_id: root.drive_id, item_id: root.item_id,
+    ...(root.shortcut_bindings !== undefined ? { shortcut_bindings: structuredClone(root.shortcut_bindings) } : {}) };
+}
 type Logger = { info: (message: string) => void; warn: (message: string) => void };
 // Process-local keyed correlation prevents dictionary attacks on caller identities.
 // Share only the key across module copies; never persist or log it.
@@ -372,8 +376,9 @@ function accountScopedParams(params: Record<string, unknown>, accountId = accoun
   return accountId === undefined ? params : { ...params, accountId };
 }
 
-function instructionRootPin(root: Pick<AllowedRoot, "drive_id" | "item_id">) {
+function instructionRootPin(root: Pick<AllowedRoot, "drive_id" | "item_id" | "shortcut_bindings">) {
   const accountId = accountContext.getStore();
+  if (root.shortcut_bindings !== undefined) return normalizedCriteria([root.drive_id, root.item_id, accountId ?? null, root.shortcut_bindings]);
   return JSON.stringify(accountId === undefined ? [root.drive_id, root.item_id] : [root.drive_id, root.item_id, accountId]);
 }
 
@@ -534,7 +539,7 @@ async function oneDriveAgentsInstructionsForDirectories(config: RuntimeConfig, c
   const cache = dependencies.cache ?? oneDriveAgentsSessionCache;
   const policy = policyValidator(config.policy);
   const root = authorizeRoot(policy, context.agentId, params.rootLabel, "read");
-  if (dependencies.expectedRoot && (root.label !== dependencies.expectedRoot.label || root.drive_id !== dependencies.expectedRoot.drive_id || root.item_id !== dependencies.expectedRoot.item_id)) {
+  if (dependencies.expectedRoot && normalizedCriteria(oneDriveApprovalRoot(root)) !== normalizedCriteria(dependencies.expectedRoot)) {
     throw new Error("approval_context_invalid_or_changed");
   }
   if (root.agents_instructions !== "trusted") {
@@ -570,7 +575,17 @@ async function oneDriveAgentsInstructionsForDirectories(config: RuntimeConfig, c
     signal: callerBounded,
     load: (relativePath, loadSignal) => withConcurrency(config.maxConcurrent ?? 4, async () => {
       const providerBounded = deadlineSignal(loadSignal, config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS, requestTimeoutMs);
-      return candidateReader(root, relativePath, await token(loadSignal), ONEDRIVE_AGENTS_MAX_FILE_BYTES, providerBounded);
+      // Binding an external data tree does not opt it in as an instruction source.
+      if (root.shortcut_bindings?.some(pin => relativePath.startsWith(pin.path + "/"))) return null;
+      const accessToken = await token(loadSignal);
+      if (root.shortcut_bindings !== undefined && !dependencies.candidateReader) {
+        try {
+          const target = await resolveOneDriveShortcutPath(root, relativePath, accessToken, providerBounded);
+          if (!target.metadata?.file) return null;
+          return driveReadInstructionsCandidate(root, relativePath, accessToken, ONEDRIVE_AGENTS_MAX_FILE_BYTES, providerBounded, fetch, target.pathname);
+        } catch (error) { if (error instanceof Error && error.message === "item_not_found") return null; throw error; }
+      }
+      return candidateReader(root, relativePath, accessToken, ONEDRIVE_AGENTS_MAX_FILE_BYTES, providerBounded);
     }),
   });
 }
@@ -677,7 +692,7 @@ export function authorizeOneDriveMutationPreflight(config: RuntimeConfig, agentI
   if (config.enabled !== true) return;
   if (typeof params.rootLabel !== "string") throw new Error("invalid_root_label");
   const root = authorizeRoot(validatePolicy(config.policy), agentId, params.rootLabel, operation);
-  return { label: root.label, drive_id: root.drive_id, item_id: root.item_id };
+  return oneDriveApprovalRoot(root);
 }
 
 export function validateProtectedMediaUri(sourceMediaUri: unknown): string {
@@ -1987,7 +2002,7 @@ const plugin = defineToolPlugin({
         let searchState: unknown;
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
           const expectedPath = driveSearchPath(root, search.query);
-          const page = path
+          const page = path || root.shortcut_bindings !== undefined
             ? await searchOneDriveFolder(root, path, search, filters, token, max, searchState as Record<string, unknown> | undefined, bounded)
             : followsOneDriveShortcuts(root)
             ? await searchOneDriveShortcuts(root, search, token, max, searchState as Record<string, unknown> | undefined, bounded)
@@ -2034,7 +2049,10 @@ const plugin = defineToolPlugin({
         let source: ProtectedMediaUploadSource | undefined;
         try {
           return await withDrive(config, toolContext.agentId, rootLabel, "write", signal,
-            (root, token, bounded) => driveWriteSource(root, path, token, source!, contentType, false, bounded, fetch, config.requestTimeoutMs ?? 5000),
+            async (root, token, bounded) => {
+              const target = await resolvePinnedMutation(root, path, "create", token, bounded);
+              return driveWriteSource(root, path, token, source!, contentType, false, bounded, fetch, config.requestTimeoutMs ?? 5000, undefined, undefined, target?.pathname);
+            },
             async () => {
               if (!fingerprint) throw new Error("invalid_source_fingerprint");
               source = await openVerifiedProtectedMediaUploadSource(sourceMediaUri, toolContext.workspaceDir, fingerprint);
@@ -2052,7 +2070,11 @@ const plugin = defineToolPlugin({
         let source: ProtectedMediaUploadSource | undefined;
         try {
           return await withDrive(config, toolContext.agentId, rootLabel, "write", signal,
-            (root, token, bounded) => driveWriteSource(root, path, token, source!, contentType, true, bounded, fetch, config.requestTimeoutMs ?? 5000),
+            async (root, token, bounded) => {
+              const target = await resolvePinnedMutation(root, path, "item", token, bounded);
+              if (target && !target.metadata.file) throw new Error("file_required");
+              return driveWriteSource(root, path, token, source!, contentType, true, bounded, fetch, config.requestTimeoutMs ?? 5000, undefined, undefined, target?.pathname, target?.eTag);
+            },
             async () => {
               if (!fingerprint) throw new Error("invalid_source_fingerprint");
               source = await openVerifiedProtectedMediaUploadSource(sourceMediaUri, toolContext.workspaceDir, fingerprint);
@@ -2066,18 +2088,28 @@ const plugin = defineToolPlugin({
         const path = normalizeRelativePath(relativePath);
         const changes = { ...rawChanges, ...(destinationRelativePath !== undefined ? { destinationRelativePath: normalizeRelativePath(destinationRelativePath) } : {}) };
         validateDriveMetadataInput(path, changes);
-        return withDrive(config, toolContext.agentId, rootLabel, "write", signal, (root, token, bounded) => driveMetadataUpdate(root, path, token, changes, bounded));
+        return withDrive(config, toolContext.agentId, rootLabel, "write", signal, async (root, token, bounded) => {
+          const target = await resolvePinnedMutation(root, path, "item", token, bounded);
+          const destination = target && changes.destinationRelativePath !== undefined
+            ? await resolvePinnedMutation(root, changes.destinationRelativePath, "folder", token, bounded) : undefined;
+          if (destination && target && destination.ref.drive !== target.ref.drive) throw new Error("invalid_destination");
+          return driveMetadataUpdate(root, path, token, changes, bounded, fetch, target && { ...target, destinationId: destination?.ref.id });
+        });
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "onedrive_create_folder", label: "OneDrive Create Folder", optional: true, description: "Create a folder below one exact allowlisted root.", parameters: folderSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_create_folder", folderSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, parentRelativePath = "", name, conflictBehavior = "fail" }, signal) => {
         const parentPath = normalizeRelativePath(parentRelativePath);
         validateDriveFolderInput(name);
-        return withDrive(config, toolContext.agentId, rootLabel, "write", signal, (root, token, bounded) => driveCreateFolder(root, parentPath, name, conflictBehavior, token, bounded));
+        return withDrive(config, toolContext.agentId, rootLabel, "write", signal, async (root, token, bounded) => {
+          if (root.shortcut_bindings?.some(pin => pin.path === [parentPath, name].filter(Boolean).join("/"))) throw new Error("access_denied");
+          const parent = await resolvePinnedMutation(root, parentPath, "folder", token, bounded);
+          return driveCreateFolder(root, parentPath, name, conflictBehavior, token, bounded, fetch, parent?.pathname);
+        });
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "onedrive_delete", label: "OneDrive Delete", optional: true, description: "Delete exactly one relativePath in an authorized root. Always requires OpenClaw-native critical allow-once approval bound to this call; a chat token cannot authorize it. If approval fails, including missing operator.approvals scope, nothing is deleted. Repair the approval route and request fresh approval for the exact target.", parameters: deleteSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_delete", deleteSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, agentsInstructionAck }, signal) => {
         const path = normalizeRelativePath(relativePath);
         if (!path) throw new Error("invalid_relative_path");
         await enforceOneDriveInstructionExecution(config, { agentId: toolContext.agentId, sessionId: toolContext.sessionId }, "onedrive_delete", { rootLabel, relativePath: path, agentsInstructionAck }, signal);
-        return withDrive(config, toolContext.agentId, rootLabel, "delete", signal, (root, token, bounded) => driveDelete(root, path, token, bounded));
+        return withDrive(config, toolContext.agentId, rootLabel, "delete", signal, async (root, token, bounded) => driveDelete(root, path, token, bounded, await resolvePinnedMutation(root, path, "item", token, bounded)));
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "outlook_calendar_read", label: "Outlook Calendar Read", optional: true, description: "Bounded default or explicitly authorized calendar reads, selected stable event fields, event search, free/busy, attachment metadata, and direct file downloads.", parameters: calendarReadSchema, factory: ({ config, toolContext, api }) => concrete("outlook_calendar_read", calendarReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => calendarRead(config, toolContext.agentId, params, signal, toolContext)) }),
       accountTool({ name: "outlook_calendar_write", label: "Outlook Calendar Write", optional: true, description: "Create, update, or non-atomically multiwrite stable Microsoft Graph v1.0 event settings, respond, attach private media up to 150 MB, or delete. Multiwrite is capped at 100 operations, ordered, and chunked into Graph batches of 20. Warning-level actions use configurable native approval; critical actions require native allow-once approval.", parameters: calendarWriteSchema, factory: ({ config, toolContext, api }) => concrete("outlook_calendar_write", calendarWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => calendarWrite(config, toolContext.agentId, toolContext.workspaceDir, params, signal), undefined, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
@@ -3988,6 +4020,13 @@ async function beforeAccountToolCall(
 
   if (severity === "critical") {
     const approval = mutationApprovalText(event.toolName, params);
+    if (event.toolName === "onedrive_delete" && authorizedRoot?.shortcut_bindings) {
+      const path = normalizeRelativePath(String(params.relativePath));
+      const pin = authorizedRoot.shortcut_bindings.filter(pin => path.startsWith(pin.path + "/"))
+        .sort((a, b) => b.path.length - a.path.length)[0];
+      if (pin) approval.description += " Deletes the original in the linked folder: " +
+        pin.path + " (drive " + pin.drive_id + ", folder " + pin.item_id + ").";
+    }
     try { bindOwnedLease(); } catch (error) { return { block: true, blockReason: errorCode(error) }; }
     return { params: hookParams(), requireApproval: {
       ...approval,
