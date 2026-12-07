@@ -2900,16 +2900,77 @@ function normalizedHtmlBody(value: string): string {
   }).join("").trim();
 }
 
+// Compare only the supported Exchange text representation, not arbitrary rich HTML.
+function exchangePlainText(html: string): string | null {
+  if (html.length > 1_000_000) return null;
+  const source = html.replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<head\b[^>]*>[\s\S]*?<\/head\s*>/gi, "")
+    .replace(/<!doctype\s+html\s*>/gi, "");
+  const tokens = source.match(/<(?:[^<>"']|"[^"]*"|'[^']*')*>|[^<]+/g) ?? [];
+  if (tokens.join("") !== source) return null;
+  const stack: string[] = [];
+  const output: string[] = [];
+  const blocks = new Set(["div", "p"]);
+  const allowed = new Set(["html", "body", "div", "p", "span", "font", "b", "strong", "i", "em", "u", "br"]);
+  for (const token of tokens) {
+    if (!token.startsWith("<")) {
+      // Reject unsupported named entities rather than silently equating them.
+      if (/&(?!(?:amp|apos|gt|lt|nbsp|quot|#\d{1,7}|#x[0-9a-f]{1,6});)[a-z][a-z0-9]*;/i.test(token)) return null;
+      output.push(decodeHtmlEntities(token));
+      continue;
+    }
+    const tag = /^<\s*(\/?)\s*([a-z][a-z0-9]*)\b([\s\S]*?)\s*(\/?)>$/i.exec(token);
+    if (!tag) return null;
+    const [, closing, rawName, attrs, selfClosing] = tag;
+    const name = rawName.toLowerCase();
+    if (!allowed.has(name)) return null;
+    if (closing) {
+      if (attrs.trim() || selfClosing || stack.pop() !== name) return null;
+      if (blocks.has(name)) output.push("\n");
+      continue;
+    }
+    // Only presentation attributes used by text conversion are accepted.
+    const attributePattern = /\s+([a-z][a-z0-9-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))/gi;
+    let consumed = 0;
+    for (const attr of attrs.matchAll(attributePattern)) {
+      if (attrs.slice(consumed, attr.index).trim()) return null;
+      consumed = (attr.index ?? 0) + attr[0].length;
+      const key = attr[1].toLowerCase();
+      const value = attr[2] ?? attr[3] ?? attr[4];
+      if (key === "style") {
+        if (!value.split(";").every((part) => !part.trim() || /^\s*(?:font-size|font-family|font-weight|font-style|color|margin(?:-top|-bottom)?|white-space)\s*:\s*[-\w\s.,'"]+\s*$/i.test(part))) return null;
+      } else if (key === "class") {
+        if (value.toLowerCase() !== "plaintext") return null;
+      } else if (!["size", "face", "color", "dir", "lang"].includes(key)) return null;
+    }
+    if (attrs.slice(consumed).trim()) return null;
+    if (name === "br") output.push("\n");
+    else {
+      if (selfClosing) return null;
+      if (blocks.has(name)) output.push("\n");
+      stack.push(name);
+    }
+  }
+  return stack.length ? null : output.join("");
+}
+
 function eventBodyMatches(actual: unknown, expected: unknown): boolean {
   if (!actual || typeof actual !== "object" || Array.isArray(actual) || !expected || typeof expected !== "object" || Array.isArray(expected)) return false;
   const actualBody = actual as Record<string, unknown>;
   const expectedBody = expected as Record<string, unknown>;
-  if (typeof actualBody.contentType !== "string" || typeof expectedBody.contentType !== "string" || actualBody.contentType.toLowerCase() !== expectedBody.contentType.toLowerCase()) return false;
+  if (typeof actualBody.contentType !== "string" || typeof expectedBody.contentType !== "string") return false;
   if (typeof actualBody.content !== "string" || typeof expectedBody.content !== "string") return false;
-  const html = expectedBody.contentType.toLowerCase() === "html";
-  return html
-    ? normalizedHtmlBody(actualBody.content) === normalizedHtmlBody(expectedBody.content)
-    : normalizedPlainBody(actualBody.content) === normalizedPlainBody(expectedBody.content);
+  const actualType = actualBody.contentType.toLowerCase();
+  const expectedType = expectedBody.contentType.toLowerCase();
+  if (expectedType === "text" && actualType === "html") {
+    const text = exchangePlainText(actualBody.content);
+    const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
+    return text !== null && normalize(text) === normalize(expectedBody.content);
+  }
+  if (actualType !== expectedType) return false;
+  if (expectedType === "html") return normalizedHtmlBody(actualBody.content) === normalizedHtmlBody(expectedBody.content);
+  if (expectedType === "text") return normalizedPlainBody(actualBody.content) === normalizedPlainBody(expectedBody.content);
+  return false;
 }
 
 function dateTimeTimeZoneMatches(actual: unknown, expected: unknown): boolean {
