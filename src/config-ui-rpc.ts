@@ -1,3 +1,4 @@
+import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { accountStateDir, selectAccount } from "./accounts.js";
 import { ensureDirectoryWithinRoot } from "@openclaw/fs-safe/advanced";
 import { ActivationJournal } from "./config-activation.js";
@@ -91,8 +92,8 @@ function registerConfigurationHandlers(api: GatewayApi, config?: { policy?: unkn
   }, { scope: "operator.admin" });
   api.registerGatewayMethod("microsoft-graph.configuration.resolveFolder", async ({ params, respond, accountId }) => {
     try {
-      if (!config?.policy || !stateDir || !params || typeof params !== "object" || Array.isArray(params) || Object.keys(params).length !== 1) throw new Error("invalid_rpc_parameters");
-      const raw = (params as { path?: unknown }).path;
+      if (!config?.policy || !stateDir || !params || typeof params !== "object" || Array.isArray(params) || Object.keys(params).some(key => !["path", "shortcut"].includes(key))) throw new Error("invalid_rpc_parameters");
+      const { path: raw, shortcut } = params as { path?: unknown; shortcut?: unknown };
       if (typeof raw !== "string" || raw.length > 1024 || !raw.startsWith("/") || raw.includes("\\") || /[\u0000-\u001f\u007f]/.test(raw)) throw new Error("invalid_path");
       const segments = raw.split("/").filter(Boolean);
       if (segments.some(segment => segment === "." || segment === ".." || segment.length > 255)) throw new Error("invalid_path");
@@ -109,8 +110,27 @@ function registerConfigurationHandlers(api: GatewayApi, config?: { policy?: unkn
         if (!("oneDriveRead" in status.credential) || !status.credential.oneDriveRead) throw new Error("credential_scope_missing");
         const token = await tokenForAuthorizedOperation({ config, policy, allowedScopes: ["Files.Read"], stateDir: connectionDir, signal: controller.signal, requestTimeoutMs: config.requestTimeoutMs ?? 5000 });
         const selector = segments.length ? `/me/drive/root:/${segments.map(encodeURIComponent).join("/")}:` : "/me/drive/root";
-        const item = await graphRequest(token, `${selector}?$select=id,name,folder,parentReference`, { signal: controller.signal, maxBytes: 16_384 });
+        const item = await graphRequest(token, `${selector}?$select=id,name,folder,parentReference,remoteItem`, { signal: controller.signal, maxBytes: 16_384 });
         if (typeof item?.id !== "string" || !item.id || !item.folder || typeof item?.parentReference?.driveId !== "string" || !item.parentReference.driveId) throw new Error("not_folder");
+        if (shortcut !== undefined) {
+          if (item.remoteItem != null || !shortcut || typeof shortcut !== "object" || Array.isArray(shortcut)) throw Error("not_folder");
+          const { relativePath, bindings } = shortcut as { relativePath?: unknown; bindings?: unknown };
+          if (typeof relativePath !== "string" || !relativePath || relativePath.length > 1024) throw Error("invalid_relative_path");
+          const root = validatePolicy({ ...policy, services: { ...policy.services, onedrive: { allowed_roots: [{
+            label: "preview", path, drive_id: item.parentReference.driveId, item_id: item.id, include_descendants: true,
+            permissions: { read: false, write: false, delete: false }, agents: {}, shortcut_bindings: bindings,
+          }] } } }).services.onedrive.allowed_roots[0]!;
+          if (root.shortcut_bindings === undefined) throw Error("invalid_policy");
+          let observed;
+          let targetName;
+          await resolveOneDriveShortcutPath(root, relativePath, token, controller.signal, fetch, undefined, undefined, (pin, metadata) => {
+            observed = pin;
+            targetName = typeof metadata.name === "string" ? metadata.name.slice(0, 255) : undefined;
+          });
+          if (!observed) throw Error("not_folder");
+          respond(true, { root_drive_id: root.drive_id, root_item_id: root.item_id, binding: observed, targetName });
+          return;
+        }
         respond(true, { path, drive_id: item.parentReference.driveId, item_id: item.id });
       } finally { clearTimeout(timer); }
     } catch (error) {

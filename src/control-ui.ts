@@ -1,3 +1,4 @@
+import type { ShortcutBinding } from "./policy.js";
 import { microsoftErrorCodes } from "./device-error-codes.js";
 import { defineControlUiPlugin, type ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import type { ActivationIntent } from "./config-activation.js";
@@ -10,7 +11,7 @@ import { oneDriveToolExposureSaved, planChangedToolExposure, planSelectedService
 import { validClientId, validTenant } from "./app-identifiers.js";
 
 type Grant = { operations: string[]; resources?: string[] };
-type Root = { label: string; path: string; drive_id: string; item_id: string; include_descendants: true; agents_instructions?: "trusted"; permissions: Record<"read" | "write" | "delete", boolean>; agents: Record<string, { permissions: Partial<Record<"read" | "write" | "delete", boolean>> }> };
+type Root = { label: string; path: string; drive_id: string; item_id: string; include_descendants: true; shortcut_bindings?: ShortcutBinding[]; agents_instructions?: "trusted"; permissions: Record<"read" | "write" | "delete", boolean>; agents: Record<string, { permissions: Partial<Record<"read" | "write" | "delete", boolean>> }> };
 type Policy = { version: 2; rules: { default: "deny"; warningApprovalsByService?: Partial<Record<"onedrive" | "calendar" | "mail" | "contacts" | "todo", boolean>> }; services: { onedrive: { allowed_roots: Root[] }; calendar: { agents: Record<string, Grant> }; mail: { agents: Record<string, Grant> }; contacts?: { agents: Record<string, Grant> }; todo: { agents: Record<string, Grant> } } };
 type CredentialStatus = { policyVersion: 2; credential: { result: "missing" | "valid" | "quarantined" | "unavailable"; missingScopes?: string[]; oneDriveRead?: boolean } };
 type DeviceStart = { sessionId: string; userCode: string; verificationUri: string; expiresAt: string; scopes: string[] };
@@ -1373,7 +1374,7 @@ class ConfigurationPage {
     if (roots.some(root => root.drive_id === resolved.drive_id && root.item_id === resolved.item_id)) { this.error = "Dieser Ordner ist bereits freigegeben. Wähle in der Ordnerkachel die Rechte für den Agenten."; this.render(); return; }
     let label = "folder_" + (roots.length + 1); let suffix = roots.length + 1;
     while (roots.some(root => root.label === label)) label = "folder_" + ++suffix;
-    roots.push({ label, path: resolved.path, drive_id: resolved.drive_id, item_id: resolved.item_id, include_descendants: true, permissions: { read: false, write: false, delete: false }, agents: {} });
+    roots.push({ label, path: resolved.path, drive_id: resolved.drive_id, item_id: resolved.item_id, include_descendants: true, shortcut_bindings: [], permissions: { read: false, write: false, delete: false }, agents: {} });
     this.newFolderPath = ""; this.success = "Ordner geprüft. Wähle jetzt die Rechte für den Agenten.";
     this.render();
   }
@@ -1430,6 +1431,7 @@ class ConfigurationPage {
       const identity = el("div", "mg-root-identity"); append(identity, folderHeading, el("p", "mg-root-path", root.path));
       append(header, identity, el("span", "mg-descendants", "Inkl. Unterordner")); append(card, header);
       this.renderInstructionsControl(card, root, index);
+      this.renderShortcutBindings(card, root);
       const agents = Object.entries(root.agents).filter(([, grant]) => Object.values(grant.permissions).some(Boolean));
       if (!agents.length) append(card, el("p", "mg-empty-grants", "Noch kein Agent berechtigt."));
       for (const [agentId, grant] of agents) {
@@ -1472,6 +1474,56 @@ class ConfigurationPage {
     }
     append(body, grid);
   }
+  private renderShortcutBindings(card: HTMLElement, root: Root) {
+    const section = el("div", "mg-shortcut-bindings");
+    if (root.shortcut_bindings === undefined && root.path === "/") {
+      append(section, el("p", "mg-warning", "Bestandsschutz: bisherige dynamische Verknüpfungen bleiben aktiv. Eine explizite Liste ersetzt dieses Verhalten."));
+      append(section, this.action("Auf explizite Verknüpfungsliste umstellen", () => {
+        root.shortcut_bindings = [];
+        this.confirmedRemoval = false; this.render();
+      }, "ghost"));
+    }
+    for (const binding of root.shortcut_bindings ?? []) {
+      append(section, el("p", "", this.shortcutSummary(binding)),
+        this.action("Verknüpfung entfernen", () => {
+          root.shortcut_bindings = root.shortcut_bindings!.filter(pin => pin.path !== binding.path);
+          this.confirmedRemoval = false; this.render();
+        }, "ghost"));
+    }
+    const input = el("input") as HTMLInputElement;
+    input.placeholder = "Unterordner/SharePoint-Verknüpfung";
+    input.setAttribute("aria-label", "Relativer Pfad der OneDrive-Verknüpfung");
+    const status = el("p", "mg-hint");
+    const verify = this.action("Verknüpfung prüfen", async () => {
+      const relativePath = input.value.trim();
+      const bindings = clone(root.shortcut_bindings ?? []);
+      const accountId = this.accountId;
+      verify.disabled = true;
+      try {
+        const preview = await this.read<{ root_drive_id: string; root_item_id: string; binding: ShortcutBinding; targetName?: string }>(
+          "microsoft-graph.configuration.resolveFolder", { path: root.path, shortcut: { relativePath, bindings } });
+        if (this.disposed || this.locked || accountId !== this.accountId || !section.isConnected ||
+            preview.root_drive_id !== root.drive_id || preview.root_item_id !== root.item_id ||
+            canonicalPolicy(root.shortcut_bindings ?? []) !== canonicalPolicy(bindings)) throw Error("shortcut_scope_changed");
+        status.textContent = [preview.targetName, this.shortcutSummary(preview.binding)].filter(Boolean).join(" · ");
+        const accept = this.action("Geprüftes Ziel übernehmen", () => {
+          if (this.locked || accountId !== this.accountId ||
+              canonicalPolicy(root.shortcut_bindings ?? []) !== canonicalPolicy(bindings)) return;
+          root.shortcut_bindings = [...bindings.filter(pin => pin.path !== preview.binding.path), preview.binding];
+          this.confirmedRemoval = false; this.render();
+        }, "primary");
+        append(status, accept);
+      } catch { status.textContent = "Verknüpfung oder Ziel konnte nicht verifiziert werden."; }
+      finally { verify.disabled = false; }
+    }, "ghost");
+    append(section, input, verify, status);
+    append(card, section);
+  }
+
+  private shortcutSummary(binding: ShortcutBinding): string {
+    return binding.path + " → " + binding.drive_id + " / " + binding.item_id;
+  }
+
   private agentAccessMenu(root: Root, agentId: string, agentName: string, rootIndex: number): HTMLElement {
     const wrap = el("div", "mg-agent-actions");
     const panel = el("div", "mg-agent-menu");
@@ -1689,6 +1741,20 @@ class ConfigurationPage {
     for (const label of new Set([...previousRoots, ...nextRoots].map(root => root.label))) {
       const before = previousRoots.find(root => root.label === label);
       const after = nextRoots.find(root => root.label === label);
+      if (after && (after.shortcut_bindings !== undefined || before?.shortcut_bindings !== undefined)) {
+        append(body, el("p", "mg-calendar-review", after.path + " · Lokale Unterordner rekursiv; verlinkte Unterordner nur für folgende festgebundene Ziele. Rechte gelten am Original. Microsoft prüft zusätzlich."));
+        for (const pin of after.shortcut_bindings ?? []) append(body, el("p", "", this.shortcutSummary(pin)));
+        for (const pin of before?.shortcut_bindings ?? [])
+          if (!after.shortcut_bindings?.some(candidate => canonicalPolicy(candidate) === canonicalPolicy(pin)))
+            append(body, el("p", "mg-warning", "Entzogen: " + this.shortcutSummary(pin)));
+        if (before?.path === "/" && before.shortcut_bindings === undefined && after.shortcut_bindings !== undefined)
+          append(body, el("p", "mg-warning", "Die bisher dynamische Verknüpfungsreichweite entfällt."));
+        for (const [agentId, grant] of Object.entries(after.agents)) {
+          const rights = (["read", "write", "delete"] as const).filter(op => after.permissions[op] && grant.permissions[op]);
+          if (rights.length) append(body, el("p", "", (this.host.agents.rows.find(agent => agent.id === agentId)?.name ?? agentId) +
+            " · " + rights.map(op => localize(({ read: "Lesen", write: "Schreiben", delete: "Löschen" })[op])).join(", ")));
+        }
+      }
       for (const agentId of new Set([...Object.keys(before?.agents ?? {}), ...Object.keys(after?.agents ?? {})])) {
         const name = this.host.agents.rows.find(agent => agent.id === agentId)?.name ?? agentId;
         for (const [right, rightLabel] of [["read", "Lesen"], ["write", "Schreiben"], ["delete", "Löschen"]] as const) {
