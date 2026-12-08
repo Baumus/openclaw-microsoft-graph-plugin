@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.36.1
+
+- Verify plain-text calendar bodies that Exchange returns as equivalent HTML, without accepting actual content mismatches (#137).
+- Distinguish unsafe or unverifiable credential-vault sentinel permissions from lock contention without relaxing file checks (#124).
+
 ## 3.36.0
 
 - Add opt-in recursive OneDrive folder shortcut grants with pinned alias and target identities.
