@@ -59,6 +59,8 @@ const SAFE_OPERATION_ERRORS = new Set([
   "credential_vault_conflict_exists",
   "credential_vault_conflict_policy_changed",
   "credential_vault_locked",
+  "credential_vault_permissions_insecure",
+  "credential_vault_permissions_unverified",
   "credential_vault_unavailable",
   "credential_vault_write_failed",
   "invalid_policy",

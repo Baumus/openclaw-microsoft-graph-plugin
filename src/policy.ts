@@ -3,8 +3,12 @@ import { Compile } from "typebox/compile";
 
 export type Service = "onedrive" | "calendar" | "mail" | "contacts" | "todo";
 export type OneDriveOperation = "read" | "write" | "delete";
+export type ShortcutBinding = {
+  path: string; alias_drive_id: string; alias_item_id: string; drive_id: string; item_id: string;
+};
 export type AllowedRoot = {
   label: string; path: string; drive_id: string; item_id: string; include_descendants: boolean;
+  shortcut_bindings?: ShortcutBinding[];
   agents_instructions?: "trusted";
   permissions: Record<OneDriveOperation, boolean>;
   agents: Record<string, { permissions: Partial<Record<OneDriveOperation, boolean>> }>;
@@ -40,6 +44,11 @@ const agentGrant = (operations: readonly string[]) => Type.Object({
 }, { additionalProperties: false });
 const agents = (operations: readonly string[]) => Type.Record(AgentId, agentGrant(operations));
 
+const ShortcutId = Type.String({ pattern: "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$" });
+const ShortcutBindings = Type.Array(Type.Object({
+  path: Type.String({ minLength: 1, maxLength: 1024 }),
+  alias_drive_id: ShortcutId, alias_item_id: ShortcutId, drive_id: ShortcutId, item_id: ShortcutId,
+}, { additionalProperties: false }), { maxItems: 64 });
 const GraphPolicyServicesSchema = Type.Object({
   onedrive: Type.Object({
     allowed_roots: Type.Array(Type.Object({
@@ -48,6 +57,7 @@ const GraphPolicyServicesSchema = Type.Object({
       drive_id: Type.String({ minLength: 1 }),
       item_id: Type.String({ minLength: 1 }),
       include_descendants: Type.Literal(true),
+      shortcut_bindings: Type.Optional(ShortcutBindings),
       agents_instructions: Type.Optional(Type.Literal("trusted")),
       permissions: Type.Object({ read: Type.Boolean(), write: Type.Boolean(), delete: Type.Boolean() }, { additionalProperties: false }),
       agents: Type.Record(AgentId, Type.Object({
@@ -83,6 +93,14 @@ export function validatePolicy(value: unknown): GraphPolicy {
   const labels = new Set<string>();
   for (const root of services.onedrive.allowed_roots) {
     if (!record(root) || typeof root.label !== "string" || !LABEL.test(root.label) || labels.has(root.label) || typeof root.path !== "string" || !root.path.startsWith("/") || root.path.includes("\\") || root.path.split("/").includes("..") || typeof root.drive_id !== "string" || !root.drive_id || typeof root.item_id !== "string" || !root.item_id || root.include_descendants !== true || (root.agents_instructions !== undefined && root.agents_instructions !== "trusted") || !record(root.permissions) || !record(root.agents)) throw new Error("invalid_policy");
+    const paths = new Set<string>();
+    for (const binding of root.shortcut_bindings ?? []) {
+      if (normalizeRelativePath(binding.path) !== binding.path || binding.path.split("/").length > 48 ||
+          binding.path.split("/").some(part => part.length > 255) ||
+          [binding.alias_drive_id, binding.alias_item_id, binding.drive_id, binding.item_id].some(value => value === "." || value === "..") ||
+          paths.has(binding.path)) throw new Error("invalid_policy");
+      paths.add(binding.path);
+    }
     labels.add(root.label);
     for (const op of ["read", "write", "delete"] as const) if (typeof root.permissions[op] !== "boolean") throw new Error("invalid_policy");
     for (const grant of Object.values(root.agents)) {

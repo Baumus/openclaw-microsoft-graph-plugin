@@ -1151,10 +1151,10 @@ export async function driveRead(root: AllowedRoot, relativePath: string, token: 
 }
 
 /** Read one AGENTS.md candidate with exactly one non-retried Graph GET. */
-export async function driveReadInstructionsCandidate(root: AllowedRoot, relativePath: string, token: string, maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch): Promise<Uint8Array | null> {
+export async function driveReadInstructionsCandidate(root: AllowedRoot, relativePath: string, token: string, maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, pathname?: string): Promise<Uint8Array | null> {
   if (!relativePath || !relativePath.endsWith("AGENTS.md") || !Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("invalid_instruction_candidate");
   try {
-    return await graphRequest(token, drivePath(root, relativePath, "/content"), { signal, response: "bytes", maxBytes, readRetries: 0 }, fetchFn);
+    return await graphRequest(token, pathname ? pathname + "/content" : drivePath(root, relativePath, "/content"), { signal, response: "bytes", maxBytes, readRetries: 0 }, fetchFn);
   } catch (error) {
     if (error instanceof Error && error.message === "item_not_found") return null;
     throw error;
@@ -1242,15 +1242,17 @@ async function parseDriveItemResponse(response: Response): Promise<unknown> {
 }
 
 /** Stream a protected source through simple upload or a sequential OneDrive upload session. */
-export async function driveWriteSource(root: AllowedRoot, relativePath: string, token: string, source: DriveUploadSource, contentType: string, update: boolean, signal?: AbortSignal, fetchFn: typeof fetch = fetch, requestTimeoutMs = 30_000, simpleUploadMaxBytes = ONEDRIVE_SIMPLE_UPLOAD_MAX_BYTES, uploadChunkBytes = ONEDRIVE_UPLOAD_CHUNK_BYTES) {
+export async function driveWriteSource(root: AllowedRoot, relativePath: string, token: string, source: DriveUploadSource, contentType: string, update: boolean, signal?: AbortSignal, fetchFn: typeof fetch = fetch, requestTimeoutMs = 30_000, simpleUploadMaxBytes = ONEDRIVE_SIMPLE_UPLOAD_MAX_BYTES, uploadChunkBytes = ONEDRIVE_UPLOAD_CHUNK_BYTES, resolvedPath?: string, resolvedEtag?: string) {
   if (!relativePath || !validTransferContentType(contentType) || !Number.isSafeInteger(source.size) || source.size < 0 || !/^[a-f0-9]{64}$/.test(source.sha256)) throw new Error("invalid_write_input");
   if (source.size > ONEDRIVE_WRITE_MAX_BYTES) throw new Error("provider_file_too_large");
   if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1000 || requestTimeoutMs > 30_000) throw new Error("invalid_request_timeout");
   if (!Number.isSafeInteger(simpleUploadMaxBytes) || simpleUploadMaxBytes < 1 || simpleUploadMaxBytes > ONEDRIVE_SIMPLE_UPLOAD_MAX_BYTES) throw new Error("invalid_byte_limit");
   if (!Number.isSafeInteger(uploadChunkBytes) || uploadChunkBytes < 320 * 1024 || uploadChunkBytes >= 60 * 1024 * 1024 || uploadChunkBytes % (320 * 1024) !== 0) throw new Error("invalid_byte_limit");
+  const pathname = resolvedPath ?? drivePath(root, relativePath);
   let currentEtag: string | undefined;
-  if (update) {
-    const current = await graphRequest(token, `${drivePath(root, relativePath)}?$select=eTag,file,folder`, { signal }, fetchFn);
+  if (update && resolvedEtag) currentEtag = resolvedEtag;
+  else if (update) {
+    const current = await graphRequest(token, `${pathname}?$select=eTag,file,folder`, { signal }, fetchFn);
     if (current.folder || typeof current.eTag !== "string") throw new Error("file_required");
     currentEtag = current.eTag;
   }
@@ -1288,7 +1290,7 @@ export async function driveWriteSource(root: AllowedRoot, relativePath: string, 
     let response: Response;
     try {
       const body = source.size === 0 ? Buffer.alloc(0) : bodyChunks() as unknown as BodyInit;
-      response = await fetchFn(`${GRAPH}${drivePath(root, relativePath, "/content")}`, { method: "PUT", headers, body, signal, ...(source.size > 0 ? { duplex: "half" } : {}) } as RequestInit);
+      response = await fetchFn(`${GRAPH}${pathname + "/content"}`, { method: "PUT", headers, body, signal, ...(source.size > 0 ? { duplex: "half" } : {}) } as RequestInit);
     } catch {
       if (sourceFailure.error) throw sourceFailure.error;
       if (signal?.aborted) throw signal.reason;
@@ -1300,7 +1302,7 @@ export async function driveWriteSource(root: AllowedRoot, relativePath: string, 
   }
 
   const name = relativePath.split("/").at(-1)!;
-  const session = await graphRequest(token, drivePath(root, relativePath, "/createUploadSession"), {
+  const session = await graphRequest(token, pathname + "/createUploadSession", {
     method: "POST",
     body: { item: { "@microsoft.graph.conflictBehavior": update ? "replace" : "fail", name } },
     ...(currentEtag ? { headers: { "if-match": currentEtag } } : {}),
@@ -1359,13 +1361,13 @@ export async function driveWrite(root: AllowedRoot, relativePath: string, token:
   return driveWriteBytes(root, relativePath, token, decodeBase64Strict(contentBase64), contentType, maxBytes, update, signal, fetchFn);
 }
 
-export async function driveDelete(root: AllowedRoot, relativePath: string, token: string, signal?: AbortSignal) {
+export async function driveDelete(root: AllowedRoot, relativePath: string, token: string, signal?: AbortSignal, target?: { pathname: string; eTag: string }, fetchFn: typeof fetch = fetch) {
   if (!relativePath) throw new Error("invalid_relative_path");
-  await graphRequest(token, drivePath(root, relativePath), { method: "DELETE", response: "none", signal });
+  await graphRequest(token, target?.pathname ?? drivePath(root, relativePath), { method: "DELETE", response: "none", signal, ...(target ? { headers: { "if-match": target.eTag } } : {}) }, fetchFn);
   return { ok: true, operation: "delete", deleted: true, root_label: root.label };
 }
 
-export async function driveMetadataUpdate(root: AllowedRoot, relativePath: string, token: string, changes: { name?: string; destinationRelativePath?: string; description?: string | null; fileSystemInfo?: { createdDateTime?: string; lastModifiedDateTime?: string } }, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
+export async function driveMetadataUpdate(root: AllowedRoot, relativePath: string, token: string, changes: { name?: string; destinationRelativePath?: string; description?: string | null; fileSystemInfo?: { createdDateTime?: string; lastModifiedDateTime?: string } }, signal?: AbortSignal, fetchFn: typeof fetch = fetch, target?: { pathname: string; eTag: string; destinationId?: string }) {
   validateDriveMetadataInput(relativePath, changes);
   const body: Record<string, unknown> = {};
   if (changes.name !== undefined) {
@@ -1373,20 +1375,21 @@ export async function driveMetadataUpdate(root: AllowedRoot, relativePath: strin
   }
   if (changes.description !== undefined) body.description = changes.description;
   if (changes.fileSystemInfo !== undefined) body.fileSystemInfo = changes.fileSystemInfo;
-  if (changes.destinationRelativePath !== undefined) {
+  if (target?.destinationId) body.parentReference = { id: target.destinationId };
+  else if (changes.destinationRelativePath !== undefined) {
     const destination = await graphRequest(token, `${drivePath(root, changes.destinationRelativePath)}?$select=id,folder`, { signal }, fetchFn);
     if (typeof destination?.id !== "string" || destination.folder === undefined) throw new Error("invalid_destination");
     body.parentReference = { id: destination.id };
   }
-  const current = await graphRequest(token, `${drivePath(root, relativePath)}?$select=eTag`, { signal }, fetchFn);
+  const current = target ?? await graphRequest(token, `${drivePath(root, relativePath)}?$select=eTag`, { signal }, fetchFn);
   if (typeof current?.eTag !== "string") throw new Error("invalid_provider_response");
-  const item = await graphRequest(token, drivePath(root, relativePath), { method: "PATCH", body, headers: { "if-match": current.eTag }, signal }, fetchFn);
+  const item = await graphRequest(token, target?.pathname ?? drivePath(root, relativePath), { method: "PATCH", body, headers: { "if-match": current.eTag }, signal }, fetchFn);
   return { ok: true, operation: "metadata_update", item: safeDriveItem(root, item) };
 }
 
-export async function driveCreateFolder(root: AllowedRoot, parentRelativePath: string, name: string, conflictBehavior: "fail" | "rename", token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
+export async function driveCreateFolder(root: AllowedRoot, parentRelativePath: string, name: string, conflictBehavior: "fail" | "rename", token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, parent?: string) {
   validateDriveFolderInput(name);
-  const item = await graphRequest(token, drivePath(root, parentRelativePath, "/children"), {
+  const item = await graphRequest(token, parent ? parent + "/children" : drivePath(root, parentRelativePath, "/children"), {
     method: "POST",
     body: { name, folder: {}, "@microsoft.graph.conflictBehavior": conflictBehavior },
     signal,

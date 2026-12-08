@@ -173,7 +173,13 @@ export async function ensureVaultCredentialDirectory(stateDir: string): Promise<
       const existing = await readSecureFile({ filePath: sentinel, label: "Microsoft Graph credential vault directory sentinel", trust: { trustedDirs: [directory] }, io: { maxBytes: 128, timeoutMs: READ_TIMEOUT_MS } });
       if (existing.buffer.toString("utf8") !== "openclaw-microsoft-graph-credential-vault\n" || (process.platform !== "win32" && (existing.stat.mode & 0o777) !== 0o600)) throw unavailable();
       return true;
-    } catch (error) { if (missing(error)) return false; throw unavailable(); }
+    } catch (error) {
+      const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+      if (code === "insecure-permissions") throw new Error("credential_vault_permissions_insecure");
+      if (code === "permission-unverified" || code === "not-owned") throw new Error("credential_vault_permissions_unverified");
+      if (missing(error)) return false;
+      throw unavailable();
+    }
   };
   if (!await validSentinel()) {
     try { await createSecretFileAtomic({ rootDir: stateDir, filePath: sentinel, content: "openclaw-microsoft-graph-credential-vault\n", mode: 0o600, dirMode: 0o700, durable: true }); }
@@ -207,8 +213,8 @@ export async function createVaultCredential(stateDir: string, credential: VaultC
   } catch { throw new Error("credential_vault_write_failed"); }
 }
 export async function acquireVaultLock(stateDir: string, operation: string): Promise<FileLockHandle> {
+  await ensureVaultCredentialDirectory(stateDir);
   try {
-    await ensureVaultCredentialDirectory(stateDir);
     return await acquireFileLock(vaultCredentialPath(stateDir), { managerKey: "microsoft-graph-credential-vault", staleMs: 5 * 60_000, timeoutMs: 1_000, retry: { retries: 20, factor: 1.2, minTimeout: 20, maxTimeout: 250, randomize: true }, staleRecovery: "fail-closed", payload: () => ({ pid: process.pid, operation, startedAt: new Date().toISOString() }), compromiseCheckIntervalMs: 250 });
   } catch { throw new Error("credential_vault_locked"); }
 }
