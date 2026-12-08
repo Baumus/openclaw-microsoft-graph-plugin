@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.36.2
+
+- Make in-place Outlook draft editing explicit in agent tool guidance and verify the exact target is an unsent draft before updating it.
+
 ## 3.36.1
 
 - Verify plain-text calendar bodies that Exchange returns as equivalent HTML, without accepting actual content mismatches (#137).

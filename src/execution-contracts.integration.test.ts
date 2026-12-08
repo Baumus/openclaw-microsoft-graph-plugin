@@ -45,6 +45,41 @@ function registeredTools(policy = graphPolicyFixture(), limits = {}) {
 }
 
 describe("execution contracts", () => {
+  it("revises only the body of the same draft after checking its identity", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ id: "Draft=", isDraft: true }))
+      .mockResolvedValueOnce(Response.json({ id: "Draft=", isDraft: true }));
+    try {
+      const result = await registeredTools().outlook_mail_write.execute("edit-body", {
+        action: "update_draft", messageId: "Draft=", bodyHtml: "<p>Revised answer</p>",
+      });
+      expect(result.details).toMatchObject({ ok: true, action: "update_draft", item: { id: "Draft=" } });
+      expect(fetchSpy.mock.calls.map(([url, init]) => [String(url), init?.method ?? "GET"])).toEqual([
+        ["https://graph.microsoft.com/v1.0/me/messages/Draft%3D?$select=id,isDraft", "GET"],
+        ["https://graph.microsoft.com/v1.0/me/messages/Draft%3D", "PATCH"],
+      ]);
+      expect(JSON.parse(String(fetchSpy.mock.calls[1][1]?.body))).toEqual({
+        body: { contentType: "HTML", content: "<p>Revised answer</p>" },
+      });
+    } finally { fetchSpy.mockRestore(); }
+  });
+
+  it.each([
+    { id: "Draft=", isDraft: false },
+    { id: "Draft=" },
+    { id: "Other=", isDraft: true },
+  ])("refuses to patch an unverified draft target (%j)", async (providerItem) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(providerItem));
+    try {
+      const result = await registeredTools().outlook_mail_write.execute("edit-invalid-draft", {
+        action: "update_draft", messageId: "Draft=", bodyText: "Revised",
+      });
+      expect(result.details).toMatchObject({ ok: false, error: "invalid_mail_draft_target" });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSpy.mock.calls[0][1]?.method ?? "GET").toBe("GET");
+    } finally { fetchSpy.mockRestore(); }
+  });
+
   it("reads, searches, and mutates only own default contacts with bounded fields and exact IDs", async () => {
     const policy = graphPolicyFixture();
     policy.services.contacts = { agents: { main: { operations: ["read", "create", "update", "delete"], resources: ["me"] } } };
