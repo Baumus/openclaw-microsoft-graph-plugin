@@ -183,7 +183,7 @@ export class DeviceCodeSignIn {
         session.state = "created";
       } catch (error) {
         session.state = "failed";
-        session.error = error instanceof Error && ["credential_scope_missing", "credential_vault_conflict", "credential_vault_conflict_changed", "credential_vault_conflict_quarantined", "credential_vault_conflict_identity", "credential_vault_conflict_exists", "credential_vault_conflict_policy_changed", "credential_vault_locked"].includes(error.message) ? error.message
+        session.error = error instanceof Error && ["credential_scope_missing", "credential_vault_conflict", "credential_vault_conflict_changed", "credential_vault_conflict_quarantined", "credential_vault_conflict_identity", "credential_vault_conflict_exists", "credential_vault_conflict_policy_changed", "credential_vault_locked", "credential_vault_permissions_insecure", "credential_vault_permissions_unverified"].includes(error.message) ? error.message
           : session.committing ? "credential_vault_write_failed" : "device_authorization_failed";
       }
       break;

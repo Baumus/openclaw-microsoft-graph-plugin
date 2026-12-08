@@ -114,6 +114,8 @@ const SIGN_IN_ERRORS: Record<string, string> = {
   credential_vault_conflict_changed: "Der Zugang wurde während der Anmeldung geändert, etwa durch eine Token-Erneuerung. Prüfe den Status und starte die Erneuerung erneut. Der aktuelle Zugang bleibt erhalten.",
   credential_vault_conflict_policy_changed: "Die benötigten Berechtigungen wurden während der Anmeldung geändert. Prüfe die angewendeten Regeln und starte die Erneuerung erneut.",
   credential_vault_conflict_quarantined: "Ein früherer Token-Austausch hat einen unklaren Ausgang. Der Zugang bleibt gesperrt; ein Admin muss die Wiederherstellung prüfen. Nicht löschen oder erneut verbinden.",
+  credential_vault_permissions_insecure: "Die Dateiberechtigungen des Vaults sind zu weit gefasst. Lass sie für diese Verbindung prüfen.",
+  credential_vault_permissions_unverified: "Die Dateiberechtigungen oder der Eigentümer des Vaults konnten nicht bestätigt werden. Lass sie für diese Verbindung prüfen.",
   credential_vault_locked: "Der Zugang wird gerade geändert. Bitte später erneut versuchen.",
   credential_vault_unavailable: "Der verschlüsselte Zugang ist nicht bereit. Prüfe den Vault-Schlüssel in der Plugin-Konfiguration.",
   device_authorization_failed: "Die Anmeldung konnte nicht abgeschlossen werden. Die genaue Ursache ist nicht bekannt.",
