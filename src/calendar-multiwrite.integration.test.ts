@@ -11,7 +11,7 @@ vi.mock("./credential.js", async () => {
   return { ...actual, ...credential };
 });
 
-import entry, { planCalendarMultiwrite } from "./index.js";
+import entry, { planCalendarMultiwrite, verifiedEventReceipt } from "./index.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 
 function calendarTool(config: Record<string, unknown> = {}) {
@@ -297,4 +297,69 @@ describe("calendar multiwrite", () => {
       fetchSpy.mockRestore();
     }
   });
+});
+
+
+describe("Exchange text body verification (#137)", () => {
+  const fixture = '<html><head><!-- converted from text --></head><body><font size="2"><span style="font-size:11pt;"><div class="PlainText">Line one.<br> Line two.</div></span></font></body></html>';
+  it.each([
+    ["Line one.\n Line two.", fixture, true],
+    ["one two", "<div>one</div><div>two</div>", true],
+    ["foobar", "<span>foo</span><b>bar</b>", true],
+    ["foo bar", "<span>foo</span><b>bar</b>", false],
+    ["&amp;", "<div>&amp;amp;</div>", true],
+    ["&amp;", "<div>&amp;</div>", false],
+    ["<b>ä 😀</b>", "<div>&lt;b&gt;&#228; &#x1F600;&lt;/b&gt;</div>", true],
+    ["", "<html><body><div><br /></div></body></html>", true],
+    ["one", "<div>one extra</div>", false],
+    ["one", "<div>One</div>", false],
+    ["one", "<div style='display:none'>one</div>", false],
+    ["one", "<div>one<img src='x'></div>", false],
+    ["one", "<div>one", false],
+    ["one", "<!-- converted from text --><div>two</div>", false],
+  ] as const)("compares %s against provider HTML (%s)", (expected, actual, matched) => {
+    for (const action of ["create", "update"] as const) {
+      const receipt = verifiedEventReceipt(action, { body: { contentType: "Text", content: expected } }, { id: "event", body: { contentType: "HTML", content: actual } });
+      expect(receipt.verification).toMatchObject({ matched, responseValid: true, mismatches: matched ? [] : ["body"] });
+      if (matched) {
+        expect(receipt).not.toHaveProperty("warning");
+        expect(receipt).not.toHaveProperty("appliedButUnverified");
+      } else {
+        expect(receipt).toMatchObject({ appliedButUnverified: true, warning: "response_verification_failed" });
+      }
+    }
+  });
+
+  it("does not accept plain text for requested HTML or mask other mismatches", () => {
+    expect(verifiedEventReceipt("update", { body: { contentType: "html", content: "<b>one</b>" } }, { id: "event", body: { contentType: "text", content: "one" } }).verification.mismatches).toEqual(["body"]);
+    expect(verifiedEventReceipt("create", { subject: "expected", body: { contentType: "text", content: "Line one.\n Line two." } }, { id: "event", subject: "actual", body: { contentType: "html", content: fixture } }).verification.mismatches).toEqual(["subject"]);
+  });
+  it("verifies single and batch writes without extra requests or retries", async () => {
+    const bodyText = "Line one.\n Line two.";
+    const provider = (body: any) => ({ ...body, body: { contentType: "html", content: fixture } });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const request = JSON.parse(String(init?.body));
+      if (request.requests) return Response.json({ responses: request.requests.map((entry: any) => ({
+        id: entry.id, status: entry.method === "POST" ? 201 : 200,
+        body: { id: "event-" + entry.id, ...provider(entry.body) },
+      })) });
+      return Response.json({ id: "event-single", ...provider(request) }, { status: init?.method === "POST" ? 201 : 200 });
+    });
+    try {
+      const create = { ...createOperation(3), bodyText };
+      const update = { operationId: "update-exchange", kind: "update", eventId: "event-existing", bodyText };
+      for (const operation of [create, update]) {
+        const receipt = (await calendarTool().execute("single-" + operation.kind, { ...operation, action: operation.kind, kind: undefined, operationId: undefined })).details;
+        expect(receipt.verification).toMatchObject({ matched: true, mismatches: [] });
+        expect(receipt).not.toHaveProperty("warning");
+      }
+      const batch = (await calendarTool().execute("batch-exchange", { action: "multiwrite", operations: [create, update] })).details;
+      expect(batch).toMatchObject({ ok: true, outcome: "succeeded", retryOperationIds: [] });
+      expect(batch.operations.every((entry: any) => entry.verification.matched)).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
 });
