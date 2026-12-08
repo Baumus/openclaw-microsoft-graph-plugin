@@ -919,7 +919,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/04df35543c9fcb0e5435b07873d2ed2ad50988895abcf6514b08351838f853c0/index.js"
+    "entry": "dist/control-ui/f43c88fdaaa30ae2bfcf9a623571c62f376479d305076126ba410f7aa94627cd/index.js"
   },
   "contracts": {
     "tools": [
