@@ -34,19 +34,31 @@ async function consumeBody(body: unknown): Promise<void> {
   }
 }
 
-function runtime(warningApprovalsRequired: boolean, managedRoot = false) {
+function runtime(warningApprovalsRequired: boolean, managedRoot = false, namedConnectionModules?: {
+  hookEntry: typeof entry;
+  toolEntry: typeof entry;
+}) {
   const policy = graphPolicyFixture();
   if (!managedRoot) delete policy.services.onedrive.allowed_roots[0].agents_instructions;
   policy.services.onedrive.allowed_roots[0].agents.main.permissions.read = true;
   const hooks: Record<string, (...args: any[]) => Promise<any> | any> = {};
   const factories: Array<(context: any) => any> = [];
-  entry.register({
-    pluginConfig: { enabled: true, warningApprovalsRequired, policy },
+  const api = {
+    pluginConfig: {
+      enabled: true, warningApprovalsRequired, policy,
+      ...(namedConnectionModules ? { accounts: { work: policy, other: policy } } : {}),
+    },
     runtime: { state: { resolveStateDir: () => workspaceDir } },
     registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create),
     on: (name: string, handler: any) => { hooks[name] = handler; },
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  } as any);
+  } as any;
+  if (namedConnectionModules) {
+    namedConnectionModules.hookEntry.register({ ...api, registerTool: vi.fn() });
+    namedConnectionModules.toolEntry.register({ ...api, on: vi.fn() });
+  } else {
+    entry.register(api);
+  }
   const toolContext = { agentId: "main", sessionId: "approval-session", workspaceDir };
   const tools = Object.fromEntries(factories.map((factory) => {
     const tool = factory(toolContext);
@@ -77,6 +89,47 @@ afterEach(async () => {
   else process.env.OPENCLAW_STATE_DIR = originalStateDir;
   await rm(workspaceDir, { recursive: true, force: true });
 });
+
+it("keeps named-connection workspace replacement approval bound across plugin imports", async () => {
+  const bytes = Buffer.from("%PDF-1.7\nsynthetic replacement");
+  await writeFile(join(workspaceDir, "replacement.pdf"), bytes);
+  const hookSpecifier = "./index.js?named-replacement-hook";
+  const toolSpecifier = "./index.js?named-replacement-tool";
+  const hookModule = await import(hookSpecifier) as typeof import("./index.js");
+  const toolModule = await import(toolSpecifier) as typeof import("./index.js");
+  expect(hookModule.default).not.toBe(toolModule.default);
+  const { hooks, tools, context } = runtime(true, false, { hookEntry: hookModule.default, toolEntry: toolModule.default });
+  const params = {
+    accountId: "work",
+    rootLabel: "synthetic_documents",
+    relativePath: "SYNTHETIC_RECORD.pdf",
+    sourceWorkspacePath: "replacement.pdf",
+    sourceSha256: digest(bytes),
+    sourceByteSize: bytes.length,
+    timeoutMs: 240_000,
+  };
+  const toolName = "onedrive_update";
+  const toolCallId = "named-workspace-replacement";
+  const gate = await hooks.before_tool_call({ toolName, toolCallId, params }, context);
+  expect(gate.requireApproval?.allowedDecisions).toContain("allow-always");
+  const graph = graphSuccess(bytes, true);
+  const binding = gate.requireApproval.onResolution("allow-always");
+  const response = await tools[toolName].execute(toolCallId, { ...params, ...gate.params });
+  await binding;
+  expect(response.details.error).toBeUndefined();
+  expect(response.details).toMatchObject({ ok: true, mutationApplied: true });
+  expect(graph.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+
+  for (const [index, changed] of [{ accountId: "other" }, { relativePath: "other.pdf" }, { sourceSha256: "0".repeat(64) }].entries()) {
+    const changedCallId = `named-workspace-replacement-changed-${index}`;
+    const approved = await hooks.before_tool_call({ toolName, toolCallId: changedCallId, params }, context);
+    expect(approved.block).not.toBe(true);
+    expect(approved.requireApproval).toBeUndefined();
+    const rejected = await tools[toolName].execute(changedCallId, { ...params, ...approved.params, ...changed });
+    expect(rejected.details).toMatchObject({ ok: false, error: "approval_context_invalid_or_changed", mutationApplied: false });
+  }
+  expect(graph.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+}, 20_000);
 
 describe.each([
   ["onedrive_upload", false],

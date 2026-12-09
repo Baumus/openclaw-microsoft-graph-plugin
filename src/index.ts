@@ -248,20 +248,17 @@ export class NativeApprovalSnapshotStore {
 
   discard(toolCallId: string | undefined): void { if (toolCallId) this.#snapshots.delete(toolCallId); }
 
-  consume(toolCallId: string, agentId: string | undefined, sessionId: string | undefined, toolName: string, params: unknown, oneDriveRoot?: OneDriveApprovalRoot | (() => OneDriveApprovalRoot | undefined), onMatch?: (snapshot: NativeApprovalSnapshot) => void, onCheck?: (fields: Record<string, boolean>) => void): boolean | undefined {
+  consume(toolCallId: string, agentId: string | undefined, sessionId: string | undefined, toolName: string, accountScopedInput: Record<string, unknown>, oneDriveRoot?: OneDriveApprovalRoot | (() => OneDriveApprovalRoot | undefined), onMatch?: (snapshot: NativeApprovalSnapshot) => void, onCheck?: (fields: Record<string, boolean>) => void): boolean | undefined {
     const snapshot = this.#snapshots.get(toolCallId);
     if (!snapshot) { onCheck?.({ snapshot_present: false }); return undefined; }
     this.#snapshots.delete(toolCallId);
     const resolvedRoot = typeof oneDriveRoot === "function" ? oneDriveRoot() : oneDriveRoot;
-    onCheck?.({ snapshot_present: true, agent_matches: snapshot.agentId === agentId,
+    const checks = { snapshot_present: true, agent_matches: snapshot.agentId === agentId,
       session_matches: snapshot.sessionId === sessionId, tool_matches: snapshot.toolName === toolName,
-      params_match: snapshot.params === normalizedCriteria(accountScopedParams(callParams(params))),
-      root_matches: normalizedCriteria(snapshot.oneDriveRoot) === normalizedCriteria(resolvedRoot) });
-    const matches = snapshot.agentId === agentId
-      && snapshot.sessionId === sessionId
-      && snapshot.toolName === toolName
-      && snapshot.params === normalizedCriteria(accountScopedParams(callParams(params)))
-      && normalizedCriteria(snapshot.oneDriveRoot) === normalizedCriteria(resolvedRoot);
+      params_match: snapshot.params === normalizedCriteria(accountScopedInput),
+      root_matches: normalizedCriteria(snapshot.oneDriveRoot) === normalizedCriteria(resolvedRoot) };
+    const matches = checks.agent_matches && checks.session_matches && checks.tool_matches && checks.params_match && checks.root_matches;
+    onCheck?.(checks);
     if (matches) onMatch?.(snapshot);
     return matches;
   }
@@ -281,8 +278,8 @@ export class NativeApprovalSnapshotStore {
  * now realm-independent while remaining process-local (it is never persisted or shared between
  * gateways). The execution-bound identity checks in `consume` are unchanged and still fail closed.
  */
-// Version the protocol: older stores lack exact-call artifact reuse/currentness checks.
-const NATIVE_APPROVAL_SNAPSHOT_STORE_KEY = Symbol.for("@baumus/openclaw-microsoft-graph/native-approval-snapshots/v4");
+// Older stores infer the account from their own module's async context.
+const NATIVE_APPROVAL_SNAPSHOT_STORE_KEY = Symbol.for("@baumus/openclaw-microsoft-graph/native-approval-snapshots/v5");
 const nativeApprovalSnapshots: NativeApprovalSnapshotStore = ((globalThis as Record<symbol, unknown>)[NATIVE_APPROVAL_SNAPSHOT_STORE_KEY] as NativeApprovalSnapshotStore | undefined)
   ?? ((globalThis as Record<symbol, unknown>)[NATIVE_APPROVAL_SNAPSHOT_STORE_KEY] = new NativeApprovalSnapshotStore()) as NativeApprovalSnapshotStore;
 
@@ -881,7 +878,8 @@ export function concrete(name: string, parameters: any, agentId: string | undefi
         }
         let resolvedTodoListId: string | undefined;
         let resolvedArtifactParams: string | undefined;
-        const approvalSnapshotMatches = nativeApprovalSnapshots.consume(_id, agentId, sessionId, name, semantic, oneDriveRoot, (snapshot) => { resolvedTodoListId = snapshot.resolvedTodoListId; resolvedArtifactParams = snapshot.resolvedArtifactParams; }, (fields) => approvalDiagnostic(logger, name, _id, "consume", fields));
+        // The shared store can belong to a different plugin import. Capture the account in this invocation's module.
+        const approvalSnapshotMatches = nativeApprovalSnapshots.consume(_id, agentId, sessionId, name, accountScopedParams(semantic), oneDriveRoot, (snapshot) => { resolvedTodoListId = snapshot.resolvedTodoListId; resolvedArtifactParams = snapshot.resolvedArtifactParams; }, (fields) => approvalDiagnostic(logger, name, _id, "consume", fields));
         const requiresSnapshot = classifyApproval(name, semantic) !== "none";
         const sessionCurrent = approvalSnapshotMatches === true && requiresSnapshot ? await sessionIsCurrent() : undefined;
         if (sessionCurrent !== undefined) approvalDiagnostic(logger, name, _id, "execute_session", { current: sessionCurrent });
