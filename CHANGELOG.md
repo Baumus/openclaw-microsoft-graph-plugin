@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.38.0
+
+- Add opt-in manual, metadata-only Outlook folder delta reads, including a created filter for the #155 investigation. No watcher or fresh-delivery guarantee.
+- Preserve exact named-connection approval binding across plugin imports and clarify OneDrive replacement guidance (#161).
+
 ## 3.37.0
 
 - Review existing nested OneDrive folder shortcuts together in Control UI, then save their verified targets as part of one recursive folder grant. Changed targets still require review; runtime access checks are unchanged.

@@ -241,7 +241,7 @@ describe("opaque continuation tool integration", () => {
       schedules: ["person@example.invalid"], timeZone: "UTC", limit: 1, search: "needle", searchFields: ["subject"], eventType: "singleInstance",
       showAs: "busy", sensitivity: "normal", importance: "high", categories: ["Blue"], isAllDay: false, isCancelled: false, hasAttachments: false,
       isOnlineMeeting: false, organizer: "owner@example.invalid", attendee: "guest@example.invalid", includeBody: true, bodyContentType: "text",
-      availabilityViewInterval: 30, continuation: `mgc1_${"a".repeat(43)}`, checkpoint: `mgc1_${"b".repeat(43)}`,
+      availabilityViewInterval: 30, changeType: "created", continuation: `mgc1_${"a".repeat(43)}`, checkpoint: `mgc1_${"b".repeat(43)}`,
       folder: "inbox", folderId: "folder-id", parentFolderId: "parent-id", recursive: true, includeHidden: true, messageId: "message-id", attachmentId: "attachment-id",
       searchKql: "subject:needle", receivedAfter: "2026-09-01T00:00:00Z", receivedBefore: "2026-09-02T00:00:00Z", sentAfter: "2026-09-01T00:00:00Z",
       sentBefore: "2026-09-02T00:00:00Z", createdAfter: "2026-09-01T00:00:00Z", modifiedAfter: "2026-09-01T00:00:00Z", isRead: false,
