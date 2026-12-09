@@ -1749,6 +1749,25 @@ function recipientCount(params: Record<string, unknown>): number {
 }
 
 /** Privacy-minimized, action-specific native approval copy. */
+// Bound display fields independently so the approval card never loses the
+// action, connection, target, or content digest to whole-message truncation.
+export function shortcutUpdateApprovalDescription(root: unknown, path: unknown, accountId: string | undefined, target: string, fingerprint: SourceFingerprint | undefined) {
+  function clip(value: string, maxBytes: number, tail = false) {
+    if (Buffer.byteLength(value) <= maxBytes) return value;
+    let kept = "";
+    const points = Array.from(value);
+    if (tail) points.reverse();
+    for (const point of points) {
+      if (Buffer.byteLength(kept + point) > maxBytes - 3) break;
+      kept = tail ? point + kept : kept + point;
+    }
+    return tail ? "..." + kept : kept + "...";
+  }
+  const cleanPath = typeof path === "string" ? path.replace(/[\p{Cc}\p{Cf}]/gu, " ") : "";
+  const displayTarget = target.length <= 104 ? target : target.slice(0, 49) + "..." + target.slice(-52);
+  return `Replace original file (one-time, version-bound). Connection: ${clip(accountId ?? "default", 48)}. Root: ${clip(approvalDisplayValue(root, "unknown"), 54)}. Path: ${clip(cleanPath, 116, true)}. Target: ${displayTarget}.${fingerprint ? ` SHA-256: ${fingerprint.sourceSha256}; ${fingerprint.sourceByteSize} bytes.` : ""}`;
+}
+
 export function mutationApprovalText(toolName: string, rawParams: unknown): { title: string; description: string } {
   const params = callParams(rawParams);
   const action = normalizedWarningApprovalAction(toolName, params);
@@ -4219,9 +4238,9 @@ async function beforeAccountToolCall(
     params: hookParams(),
     requireApproval: {
       title: approval.title,
-      description: `${approval.description}${accountId ? ` Connection: ${accountId}.` : ""}${shortcutUpdate
-        ? ` Replace the original SharePoint/OneDrive file at ${shortcutUpdate.pathname} (one-time approval for this file version).`
-        : " Allow-always trusts only this agent, connection, tool, and action until plugin reload or process restart."}`,
+      description: shortcutUpdate
+        ? shortcutUpdateApprovalDescription(params.rootLabel, params.relativePath, accountId, shortcutUpdate.pathname, sourceFingerprint(params))
+        : `${approval.description}${accountId ? ` Connection: ${accountId}.` : ""} Allow-always trusts only this agent, connection, tool, and action until plugin reload or process restart.`,
       severity,
       allowedDecisions: (shortcutUpdate ? ["allow-once", "deny"] : ["allow-once", "allow-always", "deny"]) as Array<"allow-once" | "allow-always" | "deny">,
       timeoutMs: 120_000,
