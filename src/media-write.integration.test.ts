@@ -36,7 +36,7 @@ async function requestBodyBytes(body: unknown): Promise<Buffer> {
   return Buffer.from(body as Uint8Array);
 }
 
-function registeredTools(agentId = "main", runtimeWorkspaceDir: string | null = workspaceDir, rootOverrides: Partial<ReturnType<typeof graphPolicyFixture>["services"]["onedrive"]["allowed_roots"][number]> = {}) {
+function registeredTools(agentId = "main", runtimeWorkspaceDir: string | null = workspaceDir, rootOverrides: Partial<ReturnType<typeof graphPolicyFixture>["services"]["onedrive"]["allowed_roots"][number]> = {}, approve?: (gate: any) => void) {
   const factories: Array<(context: any) => any> = [];
   const hooks: Record<string, (...args: any[]) => Promise<any> | any> = {};
   const policy = graphPolicyFixture();
@@ -55,6 +55,7 @@ function registeredTools(agentId = "main", runtimeWorkspaceDir: string | null = 
     return [tool.name, { ...tool, async execute(toolCallId: string, params: Record<string, unknown>, signal?: AbortSignal) {
       const gate = await hooks.before_tool_call({ toolName: tool.name, toolCallId, params }, context);
       if (gate?.block) return { details: { ok: false, error: gate.blockReason } };
+      if (gate?.requireApproval) approve?.(gate.requireApproval);
       await gate?.requireApproval?.onResolution("allow-once");
       return tool.execute(toolCallId, gate?.params ?? params, signal);
     } }];
@@ -127,7 +128,8 @@ describe("protected media write inputs", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it.each(["unpinned", "pinned", "retargeted", "stale", "local"] as const)("updates only the authorized file by ID (%s)", async mode => {
+  it.each(["unpinned", "unpinned-retargeted", "unpinned-edited", "pinned", "retargeted", "stale", "local"] as const)("updates only the authorized file by ID (%s)", async mode => {
+    let approved = false;
     const remote = mode !== "local";
     const bound = mode === "pinned" || mode === "retargeted" || mode === "stale";
     const relativePath = remote ? "Shared/fixture.bin" : "fixture.bin";
@@ -144,10 +146,10 @@ describe("protected media write inputs", () => {
       seen.push({ path, method, etag: new Headers(init?.headers).get("If-Match") });
       if (path === "/v1.0/drives/synthetic-drive/items/synthetic-root:/Shared:") {
         return Response.json({ id: "alias", name: "Shared", parentReference: { id: "synthetic-root", driveId: localDrive },
-          remoteItem: { id: mode === "retargeted" ? "other-library" : parent, parentReference: { driveId: remoteDrive }, folder: {} } });
+          remoteItem: { id: (mode === "retargeted" || (mode === "unpinned-retargeted" && approved)) ? "other-library" : parent, parentReference: { driveId: remoteDrive }, folder: {} } });
       }
       if (path === "/v1.0/drives/share-drive/items/library") return Response.json({ id: parent, folder: {}, parentReference: { driveId: drive } });
-      if (path === `/v1.0/drives/${drive}/items/${parent}:/fixture.bin:`) return Response.json(file);
+      if (path === `/v1.0/drives/${drive}/items/${parent}:/fixture.bin:`) return Response.json(mode === "unpinned-edited" && approved ? { ...file, eTag: '"v2"' } : file);
       if (path === `/v1.0/drives/${drive}/items/document/content`) {
         if (method === "GET") return new Response(new Uint8Array(fixtureBytes));
         expect(await requestBodyBytes(init?.body)).toEqual(fixtureBytes);
@@ -158,6 +160,12 @@ describe("protected media write inputs", () => {
     const tools = registeredTools("main", workspaceDir, {
       path: "/",
       ...(bound ? { shortcut_bindings: [{ path: "Shared", alias_drive_id: localDrive, alias_item_id: "alias", drive_id: remoteDrive, item_id: "library" }] } : {}),
+    }, gate => {
+      if (!mode.startsWith("unpinned")) return;
+      expect(gate.allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(gate.description).toContain("/drives/share-drive/items/document");
+      expect(seen.every(r => r.method === "GET")).toBe(true);
+      approved = true;
     });
     const common = { rootLabel: "synthetic_documents", relativePath };
     if (mode === "unpinned") {
@@ -167,8 +175,12 @@ describe("protected media write inputs", () => {
     const result = await tools.onedrive_update.execute("update-shortcut", {
       ...common, sourceMediaUri: "media://inbound/fixture.bin", sourceSha256: digest(fixtureBytes), sourceByteSize: fixtureBytes.length,
     });
-    if (mode === "unpinned" || mode === "retargeted") {
-      expect(result.details).toMatchObject({ ok: false, error: mode === "unpinned" ? "access_denied_shortcut_binding_required" : "item_not_found" });
+    if (mode === "unpinned-retargeted" || mode === "unpinned-edited") {
+      expect(approved).toBe(true);
+      expect(result.details.ok).toBe(false);
+      expect(seen.every(r => r.method === "GET")).toBe(true);
+    } else if (mode === "retargeted") {
+      expect(result.details).toMatchObject({ ok: false, error: "item_not_found" });
       expect(seen).toEqual([{ method: "GET", path: "/v1.0/drives/synthetic-drive/items/synthetic-root:/Shared:", etag: null }]);
     } else {
       expect(result.details.ok).toBe(mode !== "stale");
