@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.39.0
 
 - Include manual Outlook folder Delta in the existing mailbox read permission. Explicit Delta folder restrictions still apply; no monitoring or writes are enabled.
 
