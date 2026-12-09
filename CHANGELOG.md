@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.39.1
+
+- Resolve replacements on recursive OneDrive roots by file ID. Shortcuts without a reviewed binding remain readable but report an explicit binding-required denial on update; existing write approvals and ETag protection are unchanged.
+
 ## 3.39.0
 
 - Include manual Outlook folder Delta in the existing mailbox read permission. Explicit Delta folder restrictions still apply; no monitoring or writes are enabled.

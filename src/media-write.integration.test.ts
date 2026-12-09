@@ -36,10 +36,11 @@ async function requestBodyBytes(body: unknown): Promise<Buffer> {
   return Buffer.from(body as Uint8Array);
 }
 
-function registeredTools(agentId = "main", runtimeWorkspaceDir: string | null = workspaceDir) {
+function registeredTools(agentId = "main", runtimeWorkspaceDir: string | null = workspaceDir, rootOverrides: Partial<ReturnType<typeof graphPolicyFixture>["services"]["onedrive"]["allowed_roots"][number]> = {}) {
   const factories: Array<(context: any) => any> = [];
   const hooks: Record<string, (...args: any[]) => Promise<any> | any> = {};
   const policy = graphPolicyFixture();
+  Object.assign(policy.services.onedrive.allowed_roots[0], rootOverrides);
   delete policy.services.onedrive.allowed_roots[0].agents_instructions;
   policy.services.onedrive.allowed_roots[0].agents.main.permissions.read = true;
   entry.register({
@@ -124,6 +125,55 @@ describe("protected media write inputs", () => {
     });
     expect(response.details).toMatchObject({ ok: false, error: "access_denied" });
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(["unpinned", "pinned", "retargeted", "stale", "local"] as const)("updates only the authorized file by ID (%s)", async mode => {
+    const remote = mode !== "local";
+    const bound = mode === "pinned" || mode === "retargeted" || mode === "stale";
+    const relativePath = remote ? "Shared/fixture.bin" : "fixture.bin";
+    const remoteDrive = "share-drive";
+    const localDrive = "synthetic-drive";
+    const drive = remote ? remoteDrive : localDrive;
+    const parent = remote ? "library" : "synthetic-root";
+    const file = { id: "document", name: "fixture.bin", file: {}, size: fixtureBytes.length, eTag: '"v1"', parentReference: { id: parent, driveId: drive } };
+    const seen: Array<{ method: string; path: string; etag: string | null }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const path = url.pathname;
+      const method = init?.method ?? "GET";
+      seen.push({ path, method, etag: new Headers(init?.headers).get("If-Match") });
+      if (path === "/v1.0/drives/synthetic-drive/items/synthetic-root:/Shared:") {
+        return Response.json({ id: "alias", name: "Shared", parentReference: { id: "synthetic-root", driveId: localDrive },
+          remoteItem: { id: mode === "retargeted" ? "other-library" : parent, parentReference: { driveId: remoteDrive }, folder: {} } });
+      }
+      if (path === "/v1.0/drives/share-drive/items/library") return Response.json({ id: parent, folder: {}, parentReference: { driveId: drive } });
+      if (path === `/v1.0/drives/${drive}/items/${parent}:/fixture.bin:`) return Response.json(file);
+      if (path === `/v1.0/drives/${drive}/items/document/content`) {
+        if (method === "GET") return new Response(new Uint8Array(fixtureBytes));
+        expect(await requestBodyBytes(init?.body)).toEqual(fixtureBytes);
+        return mode === "stale" ? new Response(null, { status: 412 }) : Response.json(file);
+      }
+      return new Response(null, { status: 404 });
+    });
+    const tools = registeredTools("main", workspaceDir, {
+      path: "/",
+      ...(bound ? { shortcut_bindings: [{ path: "Shared", alias_drive_id: localDrive, alias_item_id: "alias", drive_id: remoteDrive, item_id: "library" }] } : {}),
+    });
+    const common = { rootLabel: "synthetic_documents", relativePath };
+    if (mode === "unpinned") {
+      expect((await tools.onedrive_read.execute("read-shortcut", { ...common, mode: "digest" })).details).toMatchObject({ ok: true });
+      seen.length = 0;
+    }
+    const result = await tools.onedrive_update.execute("update-shortcut", {
+      ...common, sourceMediaUri: "media://inbound/fixture.bin", sourceSha256: digest(fixtureBytes), sourceByteSize: fixtureBytes.length,
+    });
+    if (mode === "unpinned" || mode === "retargeted") {
+      expect(result.details).toMatchObject({ ok: false, error: mode === "unpinned" ? "access_denied_shortcut_binding_required" : "item_not_found" });
+      expect(seen).toEqual([{ method: "GET", path: "/v1.0/drives/synthetic-drive/items/synthetic-root:/Shared:", etag: null }]);
+    } else {
+      expect(result.details.ok).toBe(mode !== "stale");
+      expect(seen.filter(r => r.method !== "GET")).toEqual([{ method: "PUT", path: `/v1.0/drives/${drive}/items/document/content`, etag: '"v1"' }]);
+    }
   });
 
   it.each(["symlink", "hardlink", "missing-workspace"])("rejects unsafe OneDrive %s sources before credentials or network", async (kind) => {
