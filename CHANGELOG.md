@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.38.1
+
+- Revise the leading answer in an existing Outlook draft without resubmitting its quoted HTML, signature, or images as newly authored content.
+
 ## 3.38.0
 
 - Add opt-in manual, metadata-only Outlook folder delta reads, including a created filter for the #155 investigation. No watcher or fresh-delivery guarantee.

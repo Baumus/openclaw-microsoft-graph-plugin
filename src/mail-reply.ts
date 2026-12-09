@@ -6,7 +6,7 @@ export function replyFragment(body: { contentType: string; content: string }): s
   if (/<\/?(?:html|head|body|style)\b|\bon\w+\s*=|(?:javascript|vbscript)\s*:/i.test(body.content)) throw new Error("invalid_reply_fragment");
   return body.content;
 }
-export function prependReplyHtml(history: unknown, fragment: string): string {
+export function prependReplyHtml(history: unknown, fragment: string, expectedPrefix?: string): string {
   if (typeof history !== "string") throw new Error("reply_history_unavailable");
   // Skip comments (including Outlook conditional comments); preserve every existing byte.
   const tags = /<!--[\s\S]*?-->|<body\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
@@ -16,7 +16,8 @@ export function prependReplyHtml(history: unknown, fragment: string): string {
     if (!match[0].startsWith("<!--")) { offset = match.index + match[0].length; break; }
   }
   if (!offset && /<html\b|<head\b/i.test(history)) throw new Error("reply_history_body_missing");
-  const merged = history.slice(0, offset) + fragment + history.slice(offset);
+  if (expectedPrefix !== undefined && !history.startsWith(expectedPrefix, offset)) throw new Error("invalid_draft_body_prefix_mismatch");
+  const merged = history.slice(0, offset) + fragment + history.slice(offset + (expectedPrefix?.length ?? 0));
   if (Buffer.byteLength(merged, "utf8") > MAX_REPLY_HISTORY_BYTES) throw new Error("reply_history_too_large");
   return merged;
 }
