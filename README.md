@@ -377,6 +377,10 @@ Discovery lists `deltaFolderIds` for each connection where applicable.
    continuation. Commit it to your own tracking only after processing all
    pages. Replays and duplicate entries are possible.
 
+Optionally pass `changeType: "created"` on the initial request and on every
+resumption. Filtered and unfiltered handles are not interchangeable. This
+filters folder changes in Graph; it does not identify fresh mail delivery.
+
 The handles are opaque and bound to the calling agent, connection, exact
 folder and cursor kind. They live only in bounded process memory: continuation
 expires after five minutes, checkpoint after 24 hours, and either can be

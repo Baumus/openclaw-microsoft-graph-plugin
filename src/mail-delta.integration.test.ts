@@ -65,6 +65,23 @@ describe("manual folder message delta", () => {
     expect(new URL(String(fetch.mock.calls[0][0])).searchParams.get("$select")).toBe("id,receivedDateTime,lastModifiedDateTime,isRead");
   });
 
+  it("supports the created filter without mixing filtered and unfiltered state", async () => {
+    const { call } = setup();
+    const filtered = { ...params, changeType: "created" };
+    const fetch = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ value: [], "@odata.nextLink": `${graph}${path}?$skiptoken=first&changeType=created` }))
+      .mockResolvedValueOnce(Response.json({ value: [], "@odata.deltaLink": `${graph}${path}?$deltatoken=second` }))
+      .mockResolvedValueOnce(Response.json({ value: [], "@odata.deltaLink": `${graph}${path}?$deltatoken=third&changeType=updated` }));
+    const first = await call(filtered);
+    expect(new URL(String(fetch.mock.calls[0][0])).searchParams.get("changeType")).toBe("created");
+    expect(await call({ ...params, continuation: first.continuation })).toMatchObject({ error: "invalid_continuation" });
+    const last = await call({ ...filtered, continuation: first.continuation });
+    expect(last).toMatchObject({ ok: true, checkpoint: expect.any(String) });
+    expect(await call({ ...params, checkpoint: last.checkpoint })).toMatchObject({ error: "invalid_continuation" });
+    expect(await call({ ...filtered, checkpoint: last.checkpoint })).toMatchObject({ error: "invalid_provider_response" });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it("denies legacy grants, unknown folders, aliases and other input before credentials", async () => {
     const { call } = setup();
     const fetch = vi.spyOn(globalThis, "fetch");

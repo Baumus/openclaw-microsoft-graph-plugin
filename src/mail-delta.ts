@@ -31,22 +31,25 @@ function item(value: unknown) {
   return { id: row.id, kind: "present", ...metadata };
 }
 
-function checkedLink(raw: unknown, path: string, tokenKey: "$skiptoken" | "$deltatoken"): string {
+function checkedLink(raw: unknown, path: string, tokenKey: "$skiptoken" | "$deltatoken", changeType: unknown): string {
   if (typeof raw !== "string" || !/^https:\/\/graph\.microsoft\.com\//i.test(raw)) throw new Error("invalid_provider_response");
   const canonical = canonicalProviderContinuation(raw, path, "invalid_provider_response");
   const params = new URLSearchParams(canonical.slice(path.length));
   if (params.getAll(tokenKey).length !== 1 || !params.get(tokenKey)
     || params.getAll("$select").length > 1 || (params.has("$select") && params.get("$select") !== fields)
-    || [...params.keys()].some(key => key !== tokenKey && key !== "$select")) throw new Error("invalid_provider_response");
+    || params.getAll("changeType").length > 1 || (params.has("changeType") && params.get("changeType") !== changeType)
+    || [...params.keys()].some(key => key !== tokenKey && key !== "$select" && key !== "changeType")) throw new Error("invalid_provider_response");
   return canonical;
 }
 
-export function prepareMailDelta(binding: ContinuationBinding, folderId: string, continuation: unknown, checkpoint: unknown) {
+export function prepareMailDelta(binding: ContinuationBinding, folderId: string, continuation: unknown, checkpoint: unknown, changeType?: unknown) {
+  if (changeType !== undefined && changeType !== "created") throw new Error("invalid_read_parameter");
+  if (changeType === "created") binding = { ...binding, criteria: binding.criteria + ":created" };
   if (continuation !== undefined && checkpoint !== undefined) throw new Error("invalid_continuation");
   const path = `/me/mailFolders/${safeId(folderId)}/messages/delta`;
   const request = continuation !== undefined ? pageStore.resolve(continuation, binding, path)
     : checkpoint !== undefined ? checkpointStore.resolve(checkpoint, binding, path)
-    : `${path}?$select=${fields}`;
+    : `${path}?$select=${fields}${changeType === "created" ? "&changeType=created" : ""}`;
 
   return async (token: string, signal: AbortSignal) => {
     let payload: unknown;
@@ -67,8 +70,8 @@ export function prepareMailDelta(binding: ContinuationBinding, folderId: string,
     if (hasNext === hasDelta || !Array.isArray(page.value) || page.value.length > 100) throw new Error("invalid_provider_response");
     const items = page.value.map(item);
     const next = hasNext
-      ? { continuation: pageStore.issue(binding, checkedLink(page["@odata.nextLink"], path, "$skiptoken"), path) }
-      : { checkpoint: checkpointStore.issue(binding, checkedLink(page["@odata.deltaLink"], path, "$deltatoken"), path) };
+      ? { continuation: pageStore.issue(binding, checkedLink(page["@odata.nextLink"], path, "$skiptoken", changeType), path) }
+      : { checkpoint: checkpointStore.issue(binding, checkedLink(page["@odata.deltaLink"], path, "$deltatoken", changeType), path) };
     return { ok: true, action: "delta_messages", items, truncated: hasNext, ...next };
   };
 }

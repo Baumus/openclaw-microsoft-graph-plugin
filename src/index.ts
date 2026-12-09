@@ -1324,6 +1324,7 @@ const mailReadSchema = Type.Object({
   orderDirection: Type.Optional(Type.Union([Type.Literal("asc"), Type.Literal("desc")], { default: "desc" })),
   includeBody: Type.Optional(Type.Boolean({ default: false })), includeUniqueBody: Type.Optional(Type.Boolean({ default: false })), includeHeaders: Type.Optional(Type.Boolean({ default: false })),
   bodyContentType: Type.Optional(Type.Union([Type.Literal("html"), Type.Literal("text")], { default: "html" })), limit, continuation,
+  changeType: Type.Optional(Type.Literal("created", { description: "delta_messages only: Graph folder creation filter, not evidence of delivery." })),
   checkpoint: Type.Optional(Type.String({ pattern: "^mgc1_[A-Za-z0-9_-]{43}$", description: "delta_messages only: opaque checkpoint from the last completed round." })),
 }, { additionalProperties: false });
 const mailWriteSchema = Type.Object({
@@ -1417,7 +1418,7 @@ export const READ_ACTION_FIELDS = {
     download_attachment: ["action", "calendarId", "eventId", "attachmentId", "sandboxCopy"],
   },
   mail: {
-    delta_messages: ["action", "folderId", "continuation", "checkpoint"],
+    delta_messages: ["action", "folderId", "continuation", "checkpoint", "changeType"],
     list_folders: ["action", "parentFolderId", "recursive", "includeHidden", "limit", "continuation"],
     list_messages: ["action", "folder", "folderId", "receivedAfter", "receivedBefore", "sentAfter", "sentBefore", "createdAfter", "modifiedAfter", "isRead", "hasAttachments", "isDraft", "importance", "inferenceClassification", "categories", "orderBy", "orderDirection", "includeBody", "includeUniqueBody", "includeHeaders", "bodyContentType", "limit", "continuation"],
     search_messages: ["action", "folder", "folderId", "search", "searchKql", "includeBody", "includeUniqueBody", "includeHeaders", "bodyContentType", "limit", "continuation"],
@@ -3242,7 +3243,7 @@ async function mailRead(config: RuntimeConfig, agentId: string | undefined, p: a
     let run: ReturnType<typeof prepareMailDelta>;
     return withService(config, agentId, "mail", "delta_messages", "mail_read", signal,
       (token, bounded) => run(token, bounded), resource, readOperationTimeout(config, p), () => {
-        run = prepareMailDelta(continuationBinding(agentId, "mail", "delta_messages", resource, "v1"), p.folderId, p.continuation, p.checkpoint);
+        run = prepareMailDelta(continuationBinding(agentId, "mail", "delta_messages", resource, "v1"), p.folderId, p.continuation, p.checkpoint, p.changeType);
       });
   }
   if (p.orderDirection !== undefined && p.orderBy === undefined) throw new Error("invalid_order");
