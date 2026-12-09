@@ -1492,6 +1492,31 @@ class ConfigurationPage {
           this.confirmedRemoval = false; this.render();
         }, "ghost"));
     }
+    const treeStatus = el("div", "mg-hint");
+    const scan = this.action("Verlinkte Unterordner gemeinsam prüfen", async () => {
+      const accountId = this.accountId;
+      const before = canonicalPolicy(root);
+      const current = () => !this.disposed && !this.locked && accountId === this.accountId &&
+        section.isConnected && canonicalPolicy(root) === before;
+      scan.disabled = true;
+      treeStatus.textContent = "Unterordner werden geprüft …";
+      try {
+        const preview = await this.read<{ root_drive_id: string; root_item_id: string; bindings: ShortcutBinding[] }>(
+          "microsoft-graph.configuration.resolveFolder", { path: root.path, shortcutTree: true });
+        if (!current() || preview.root_drive_id !== root.drive_id || preview.root_item_id !== root.item_id)
+          throw Error("shortcut_scope_changed");
+        treeStatus.textContent = preview.bindings.length ? "Geprüfte Ziele für diese Ordnerfreigabe:" : "Keine Ordnerverknüpfungen gefunden.";
+        for (const pin of preview.bindings) append(treeStatus, el("p", "", this.shortcutSummary(pin)));
+        append(treeStatus, this.action("Geprüfte Liste für diese Freigabe übernehmen", () => {
+          if (!current()) return;
+          root.shortcut_bindings = clone(preview.bindings);
+          this.confirmedRemoval = false; this.render();
+        }, "primary"));
+      } catch {
+        treeStatus.textContent = "Der Ordnerbaum konnte nicht vollständig geprüft werden. Keine Zielbindung wurde geändert.";
+      } finally { scan.disabled = false; }
+    }, "ghost");
+    append(section, scan, treeStatus);
     const input = el("input") as HTMLInputElement;
     input.placeholder = "Unterordner/SharePoint-Verknüpfung";
     input.setAttribute("aria-label", "Relativer Pfad der OneDrive-Verknüpfung");

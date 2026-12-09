@@ -126,6 +126,45 @@ async function children(root: AllowedRoot, cursor: Cursor, token: string, limit:
   return { values, receivedRemoteItemFacets, prefix, next: next === undefined ? undefined : canonicalProviderContinuation(next, prefix, "invalid_provider_response") };
 }
 
+/** Review-time discovery only: never changes runtime permissions or live policy. */
+export async function previewOneDriveShortcutTree(root: AllowedRoot, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
+  const pins: ShortcutBinding[] = [];
+  const candidate = { ...root, shortcut_bindings: pins };
+  const directories = [""];
+  const paths = new Set(directories);
+  const memo = new Map<string, any>();
+  let pages = 0;
+  for (const path of directories) {
+    let cursor: Cursor = { path };
+    do {
+      signal?.throwIfAborted();
+      if (++pages > 128) throw new Error("shortcut_preview_limit");
+      const page = await children(candidate, cursor, token, 100, signal, fetchFn, memo);
+      for (const item of page.values) {
+        if (!item) throw new Error("invalid_provider_response");
+        if (!item.folder && !item.remoteItem?.folder) continue;
+        if (!segment(item.name)) throw new Error("invalid_provider_response");
+        const logical = path ? path + "/" + item.name : item.name;
+        if (logical.length > 1024 || logical.split("/").length > MAX_DEPTH || paths.has(logical) || directories.length >= 128)
+          throw new Error("shortcut_preview_limit");
+        if (item.remoteItem != null) {
+          if (pins.length >= 64) throw new Error("shortcut_preview_limit");
+          let observed: ShortcutBinding | undefined;
+          await resolveOneDriveShortcutPath(candidate, logical, token, signal, fetchFn, {
+            id: item.id, remote: itemPath({ drive: item.remoteItem.parentReference?.driveId, id: item.remoteItem.id }),
+          }, memo, pin => { observed = pin; });
+          if (!observed) throw new Error("invalid_provider_response");
+          pins.push(observed);
+        }
+        paths.add(logical);
+        directories.push(logical);
+      }
+      cursor = { path, parent: page.prefix, next: page.next };
+    } while (cursor.next);
+  }
+  return pins;
+}
+
 export async function listOneDriveShortcuts(root: AllowedRoot, path: string, token: string, limit: number, state: Record<string, unknown> | undefined, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
   const bindings = root.shortcut_bindings === undefined ? undefined : JSON.stringify(root.shortcut_bindings);
   if (state && state.bindings !== bindings) throw new Error("invalid_continuation");
