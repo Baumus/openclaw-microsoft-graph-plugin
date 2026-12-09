@@ -82,16 +82,38 @@ describe("manual folder message delta", () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
-  it("denies legacy grants, unknown folders, aliases and other input before credentials", async () => {
-    const { call } = setup();
+  it("includes Delta in normal mailbox read access and rechecks read access on resume", async () => {
+    const { call, config } = setup();
+    config.policy.services.mail.agents.delta = { operations: ["read"], resources: ["me"] };
+    expect(callerCapabilities(config, "delta").services?.mail).toMatchObject({
+      actions: ["read", "delta_messages"], resources: ["me"], deltaScope: "mailbox",
+    });
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({
+      value: [], "@odata.deltaLink": `${graph}${path}?$deltatoken=previous`,
+    }));
+    const result = await call();
+    expect(result).toMatchObject({ ok: true, checkpoint: expect.any(String) });
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining(path), expect.objectContaining({ method: "GET" }));
+    config.policy.services.mail.agents.delta = { operations: ["draft"], resources: ["me"] };
+    expect(await call({ ...params, checkpoint: result.checkpoint })).toMatchObject({ error: "access_denied" });
+    expect(token).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves explicit pins even with mailbox read and denies unsupported grants or targets", async () => {
+    const { call, config } = setup();
+    config.policy.services.mail.agents.delta = { operations: ["read", "delta_messages"], resources: ["me", `folder:${folderId}`] };
+    config.policy.services.mail.agents.peer = { operations: ["read"], resources: [`folder:${folderId}`] };
     const fetch = vi.spyOn(globalThis, "fetch");
-    expect(await call(params, "main")).toMatchObject({ ok: false, error: "access_denied" });
+    expect(await call(params, "peer")).toMatchObject({ ok: false, error: "access_denied" });
+    expect(await call(params, "ungranted")).toMatchObject({ ok: false, error: "access_denied" });
+    expect(await call({ ...params, folderId: otherFolder })).toMatchObject({ ok: false, error: "access_denied" });
     expect(await call({ ...params, folderId: "AAMkUnlistedFolderForDeltaTests0000000000=" })).toMatchObject({ ok: false, error: "access_denied" });
     for (const id of ["inbox", "recoverableitemsdeletions", "../inbox", undefined]) {
       expect(await call({ ...params, folderId: id })).toMatchObject({ ok: false, error: "invalid_mail_folder_target" });
     }
     expect(await call({ ...params, includeBody: true })).toMatchObject({ ok: false, error: "invalid_read_parameter" });
-    expect(await call({ action: "list_folders" })).toMatchObject({ ok: false, error: "access_denied" });
+    expect(await call({ action: "list_folders" }, "peer")).toMatchObject({ ok: false, error: "access_denied" });
     expect(fetch).not.toHaveBeenCalled();
     expect(token).not.toHaveBeenCalled();
   });

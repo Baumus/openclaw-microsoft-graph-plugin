@@ -131,13 +131,27 @@ export function mailDeltaResource(folderId: unknown): string {
   return MAIL_DELTA_PREFIX + folderId;
 }
 
+// Preserve explicitly configured Delta restrictions, including invalid/empty pins (deny).
+export function mailDeltaScope(grant: { operations: string[]; resources?: string[] } | undefined): "mailbox" | string[] {
+  if (!grant) return [];
+  const resources = grant.resources ?? ["me"];
+  if (grant.operations.includes("delta_messages")) {
+    return resources.filter(resource => resource.startsWith(MAIL_DELTA_PREFIX) && isMailDeltaFolderId(resource.slice(MAIL_DELTA_PREFIX.length)));
+  }
+  return grant.operations.includes("read") && resources.includes("me") ? "mailbox" : [];
+}
+
 export function authorizeOperation(policy: GraphPolicy, agentId: string | undefined, service: Exclude<Service, "onedrive">, operation: string, resource = "me"): void {
   if (!agentId) throw new Error("trusted_agent_identity_required");
   const grant = policy.services[service]?.agents[agentId];
+  if (service === "mail" && operation === "delta_messages") {
+    const scope = mailDeltaScope(grant);
+    if (!resource.startsWith(MAIL_DELTA_PREFIX) || !isMailDeltaFolderId(resource.slice(MAIL_DELTA_PREFIX.length))
+      || (scope !== "mailbox" && !scope.includes(resource))) throw new Error("access_denied");
+    return;
+  }
   if (!grant?.operations.includes(operation)) throw new Error("access_denied");
   const resources = grant.resources ?? ["me"];
-  if (service === "mail" && operation === "delta_messages"
-    && (!resource.startsWith(MAIL_DELTA_PREFIX) || !isMailDeltaFolderId(resource.slice(MAIL_DELTA_PREFIX.length)))) throw new Error("access_denied");
   if (!resources.includes(resource)) throw new Error("access_denied");
 }
 
