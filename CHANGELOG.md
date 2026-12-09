@@ -2,7 +2,7 @@
 
 ## 3.38.1
 
-- Revise the leading answer in an existing Outlook draft without resubmitting its quoted HTML, signature, or images as newly authored content.
+- Allow in-place Outlook draft updates with complete HTML containing remote images, so the caller can keep quoted history and signatures.
 
 ## 3.38.0
 

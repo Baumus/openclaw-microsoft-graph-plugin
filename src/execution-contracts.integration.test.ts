@@ -64,41 +64,35 @@ describe("execution contracts", () => {
     } finally { fetchSpy.mockRestore(); }
   });
 
-  it("revises only the leading answer and preserves provider HTML with remote and inline images", async () => {
-    const start = '<html><head><style>p { color: black }</style></head><body class="mail">';
-    const answer = "<p>Original answer</p>";
-    const history = '<div>Signature<img src="cid:signature"></div><blockquote>History<img src="https://images.example.invalid/logo"></blockquote></body></html>';
+  it("passes the complete caller-edited HTML with quoted history and images to the same draft", async () => {
+    const bodyHtml = '<html><body><p>Revised answer</p><div>Signature<img src="cid:signature"></div><blockquote>History<img src="https://images.example.invalid/logo"></blockquote></body></html>';
     const fetchSpy = vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({ id: "Draft=", isDraft: true, body: { contentType: "html", content: start + answer + history } }))
+      .mockResolvedValueOnce(Response.json({ id: "Draft=", isDraft: true }))
       .mockResolvedValueOnce(Response.json({ id: "Draft=", isDraft: true }));
     try {
-      const tool = registeredTools().outlook_mail_write;
-      const full = await tool.execute("full-history", { action: "update_draft", messageId: "Draft=", bodyHtml: start + "<p>Revised</p>" + history });
-      expect(full.details).toMatchObject({ ok: false, error: "invalid_html_body" });
-      expect(fetchSpy).not.toHaveBeenCalled();
-      const revised = await tool.execute("edit-prefix", { action: "update_draft", messageId: "Draft=", expectedBodyPrefixHtml: answer, bodyText: "Revised & checked", subject: "Revised subject" });
-      expect(revised.details).toMatchObject({ ok: true, item: { id: "Draft=" } });
+      const result = await registeredTools().outlook_mail_write.execute("edit-html-history", {
+        action: "update_draft", messageId: "Draft=", bodyHtml,
+      });
+      expect(result.details).toMatchObject({ ok: true, item: { id: "Draft=" } });
       expect(fetchSpy.mock.calls.map(([url, init]) => [String(url), init?.method ?? "GET"])).toEqual([
-        ["https://graph.microsoft.com/v1.0/me/messages/Draft%3D?$select=id,isDraft,body", "GET"],
+        ["https://graph.microsoft.com/v1.0/me/messages/Draft%3D?$select=id,isDraft", "GET"],
         ["https://graph.microsoft.com/v1.0/me/messages/Draft%3D", "PATCH"],
       ]);
       expect(JSON.parse(String(fetchSpy.mock.calls[1][1]?.body))).toEqual({
-        subject: "Revised subject",
-        body: { contentType: "HTML", content: start + "<div>Revised &amp; checked</div>" + history },
+        body: { contentType: "HTML", content: bodyHtml },
       });
     } finally { fetchSpy.mockRestore(); }
   });
 
-  it("refuses a stale or non-leading answer without patching the draft", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({
-      id: "draft", isDraft: true, body: { contentType: "html", content: "<p>Changed by the user</p><blockquote><p>Old answer</p></blockquote>" },
-    }));
+  it.each([
+    { action: "update_draft", messageId: "draft", bodyHtml: "<iframe></iframe>" },
+    { action: "create_draft", subject: "New draft", bodyHtml: '<img src="https://images.example.invalid/logo">' },
+  ])("retains existing HTML restrictions outside the draft image exception: $action", async (params) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
     try {
-      const result = await registeredTools().outlook_mail_write.execute("stale-prefix", {
-        action: "update_draft", messageId: "draft", expectedBodyPrefixHtml: "<p>Old answer</p>", bodyHtml: "<p>New answer</p>",
-      });
-      expect(result.details).toMatchObject({ ok: false, error: "invalid_draft_body_prefix_mismatch" });
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const result = await registeredTools().outlook_mail_write.execute("invalid-html", params);
+      expect(result.details).toMatchObject({ ok: false, error: "invalid_html_body" });
+      expect(fetchSpy).not.toHaveBeenCalled();
     } finally { fetchSpy.mockRestore(); }
   });
 
