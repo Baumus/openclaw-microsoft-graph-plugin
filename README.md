@@ -353,6 +353,49 @@ Apply requires `RESTORE MICROSOFT GRAPH CREDENTIAL`. A `complete` receipt means 
 - Unknown actions, malformed resources, missing grants, missing credentials, unsafe files, and unsupported filesystem conditions fail closed.
 - Process-local access-token, continuation, instruction, and warning allow-always trust is lost on restart. Retry from a fresh read/status check rather than assuming an interrupted mutation failed.
 
+## Track message changes in one Outlook folder (manual)
+
+`outlook_mail_read` supports `delta_messages` for one explicitly authorized
+folder in the selected connection's own mailbox. A policy owner must add
+`"delta_messages"` to that agent's mail operations and add
+`"folder:<exact folder ID>"` to its resources. Use the opaque ID returned by
+`list_folders` (obtained separately by an authorized reader); aliases such as
+`inbox`, folder names and mailbox-wide targets are not accepted. A delta-only
+grant needs neither the `"read"` operation nor the `"me"` resource. When
+modifying an existing broad grant, retain `"me"` explicitly only if the
+existing operations should still apply to it. Older policies do not grant
+delta automatically. This opt-in requires policy editing; the standard mail
+toggle does not grant it. Enable the existing `outlook_mail_read` tool for the
+agent and use an active vault connection authorized for delegated `Mail.Read`.
+Discovery lists `deltaFolderIds` for each connection where applicable.
+
+1. Call with `{ action: "delta_messages", folderId }` and the selected
+   `accountId` if named. The first round enumerates current folder state.
+2. Repeat the same account and folder with the returned `continuation` until
+   the response has a `checkpoint`. Follow continuation even on empty pages.
+3. For a later round, pass the last completed `checkpoint` instead of a
+   continuation. Commit it to your own tracking only after processing all
+   pages. Replays and duplicate entries are possible.
+
+Optionally pass `changeType: "created"` on the initial request and on every
+resumption. Filtered and unfiltered handles are not interchangeable. This
+filters folder changes in Graph; it does not identify fresh mail delivery.
+
+The handles are opaque and bound to the calling agent, connection, exact
+folder and cursor kind. They live only in bounded process memory: continuation
+expires after five minutes, checkpoint after 24 hours, and either can be
+evicted or lost on reload/restart. If the connection is replaced, discard old
+handles and rebaseline. If Graph expires state or a handle is unavailable,
+start a fresh explicit baseline; continuity is not proven. The plugin does
+not persist or automatically advance checkpoints.
+
+Results contain immutable message IDs, select timestamps/read status when
+present, and removal markers. A removal means an item left this folder's
+tracked set, not necessarily that it was deleted. A present item may be
+existing, moved, newly received, or updated; delta is not a delivery receipt
+or an exactly-once feed. No message content, rules, subscriptions, polling
+job, assignment, or private delivery is created.
+
 ## Attach original Outlook emails to an existing draft
 
 Use `outlook_mail_write` with `add_message_attachment`. Resolve the original IDs using `outlook_mail_read`, and use an existing draft ID (including the ID returned by `reply_all_draft`):

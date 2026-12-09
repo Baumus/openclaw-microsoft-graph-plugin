@@ -81,8 +81,8 @@ export function planChangedToolExposure(before: AccessPolicy, after: AccessPolic
     for (const [agent, grant] of Object.entries(after.services[service]?.agents ?? {})) {
       if (JSON.stringify(grant) === JSON.stringify(before.services[service]?.agents[agent])) continue;
       const names = required[agent] ?? [];
-      if (grant.operations.includes("read")) names.push(`${prefixes[service]}_read`);
-      if (grant.operations.some(operation => operation !== "read")) names.push(`${prefixes[service]}_write`);
+      if (grant.operations.includes("read") || (service === "mail" && grant.operations.includes("delta_messages"))) names.push(`${prefixes[service]}_read`);
+      if (grant.operations.some(operation => operation !== "read" && !(service === "mail" && operation === "delta_messages"))) names.push(`${prefixes[service]}_write`);
       if (grant.operations.length) names.push(discoveryTool);
       if (names.length) required[agent] = [...new Set(names)];
     }
@@ -104,8 +104,8 @@ export function requiredPolicyTools(policy: AccessPolicy): Record<string, string
   for (const service of ["calendar", "mail", "contacts", "todo"] as const) {
     for (const [agent, grant] of Object.entries(policy.services[service]?.agents ?? {})) {
       const names = new Set(required[agent] ?? []);
-      if (grant.operations.includes("read")) names.add(`${servicePrefixes[service]}_read`);
-      if (grant.operations.some(operation => operation !== "read")) names.add(`${servicePrefixes[service]}_write`);
+      if (grant.operations.includes("read") || (service === "mail" && grant.operations.includes("delta_messages"))) names.add(`${servicePrefixes[service]}_read`);
+      if (grant.operations.some(operation => operation !== "read" && !(service === "mail" && operation === "delta_messages"))) names.add(`${servicePrefixes[service]}_write`);
       if (grant.operations.length) names.add(discoveryTool);
       required[agent] = [...names];
     }

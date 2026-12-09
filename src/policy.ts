@@ -17,7 +17,7 @@ const LABEL = /^[a-z0-9][a-z0-9_-]{0,159}$/;
 const OPERATIONS: Record<Service, Set<string>> = {
   onedrive: new Set(["read", "write", "delete"]),
   calendar: new Set(["read", "create", "update", "respond", "attach", "delete"]),
-  mail: new Set(["read", "draft", "update", "move", "mark", "send", "delete"]),
+  mail: new Set(["read", "delta_messages", "draft", "update", "move", "mark", "send", "delete"]),
   contacts: new Set(["read", "create", "update", "delete"]),
   todo: new Set(["read", "create", "update", "delete"]),
 };
@@ -70,7 +70,7 @@ const GraphPolicyServicesSchema = Type.Object({
     }, { additionalProperties: false })),
   }, { additionalProperties: false }),
   calendar: Type.Object({ agents: agents(["read", "create", "update", "respond", "attach", "delete"]) }, { additionalProperties: false }),
-  mail: Type.Object({ agents: agents(["read", "draft", "update", "move", "mark", "send", "delete"]) }, { additionalProperties: false }),
+  mail: Type.Object({ agents: agents(["read", "delta_messages", "draft", "update", "move", "mark", "send", "delete"]) }, { additionalProperties: false }),
   contacts: Type.Optional(Type.Object({ agents: agents(["read", "create", "update", "delete"]) }, { additionalProperties: false })),
   todo: Type.Object({ agents: agents(["read", "create", "update", "delete"]) }, { additionalProperties: false }),
 }, { additionalProperties: false });
@@ -119,11 +119,25 @@ export function validatePolicy(value: unknown): GraphPolicy {
   return value as GraphPolicy;
 }
 
+// Outlook folder IDs are opaque encoded keys, not well-known folder aliases.
+const MAIL_DELTA_FOLDER_ID = /^[A-Za-z0-9_+-]{16,510}={0,2}$/;
+const MAIL_FOLDER_ALIASES = new Set(["archivemsgfolderroot", "clutter", "conflicts", "conversationhistory", "deleteditems", "drafts", "inbox", "junkemail", "localfailures", "msgfolderroot", "outbox", "recoverableitemsdeletions", "scheduled", "searchfolders", "sentitems", "serverfailures", "syncissues", "archive"]);
+export function isMailDeltaFolderId(value: unknown): value is string {
+  return typeof value === "string" && MAIL_DELTA_FOLDER_ID.test(value) && !MAIL_FOLDER_ALIASES.has(value.toLowerCase());
+}
+const MAIL_DELTA_PREFIX = "folder:";
+export function mailDeltaResource(folderId: unknown): string {
+  if (!isMailDeltaFolderId(folderId)) throw new Error("invalid_mail_folder_target");
+  return MAIL_DELTA_PREFIX + folderId;
+}
+
 export function authorizeOperation(policy: GraphPolicy, agentId: string | undefined, service: Exclude<Service, "onedrive">, operation: string, resource = "me"): void {
   if (!agentId) throw new Error("trusted_agent_identity_required");
   const grant = policy.services[service]?.agents[agentId];
   if (!grant?.operations.includes(operation)) throw new Error("access_denied");
   const resources = grant.resources ?? ["me"];
+  if (service === "mail" && operation === "delta_messages"
+    && (!resource.startsWith(MAIL_DELTA_PREFIX) || !isMailDeltaFolderId(resource.slice(MAIL_DELTA_PREFIX.length)))) throw new Error("access_denied");
   if (!resources.includes(resource)) throw new Error("access_denied");
 }
 
