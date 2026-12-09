@@ -1,4 +1,4 @@
-import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
+import { previewOneDriveShortcutTree, resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { accountStateDir, selectAccount } from "./accounts.js";
 import { ensureDirectoryWithinRoot } from "@openclaw/fs-safe/advanced";
 import { ActivationJournal } from "./config-activation.js";
@@ -92,8 +92,9 @@ function registerConfigurationHandlers(api: GatewayApi, config?: { policy?: unkn
   }, { scope: "operator.admin" });
   api.registerGatewayMethod("microsoft-graph.configuration.resolveFolder", async ({ params, respond, accountId }) => {
     try {
-      if (!config?.policy || !stateDir || !params || typeof params !== "object" || Array.isArray(params) || Object.keys(params).some(key => !["path", "shortcut"].includes(key))) throw new Error("invalid_rpc_parameters");
-      const { path: raw, shortcut } = params as { path?: unknown; shortcut?: unknown };
+      if (!config?.policy || !stateDir || !params || typeof params !== "object" || Array.isArray(params) || Object.keys(params).some(key => !["path", "shortcut", "shortcutTree"].includes(key))) throw new Error("invalid_rpc_parameters");
+      const { path: raw, shortcut, shortcutTree } = params as { path?: unknown; shortcut?: unknown; shortcutTree?: unknown };
+      if (shortcutTree !== undefined && (shortcutTree !== true || shortcut !== undefined)) throw new Error("invalid_rpc_parameters");
       if (typeof raw !== "string" || raw.length > 1024 || !raw.startsWith("/") || raw.includes("\\") || /[\u0000-\u001f\u007f]/.test(raw)) throw new Error("invalid_path");
       const segments = raw.split("/").filter(Boolean);
       if (segments.some(segment => segment === "." || segment === ".." || segment.length > 255)) throw new Error("invalid_path");
@@ -112,6 +113,16 @@ function registerConfigurationHandlers(api: GatewayApi, config?: { policy?: unkn
         const selector = segments.length ? `/me/drive/root:/${segments.map(encodeURIComponent).join("/")}:` : "/me/drive/root";
         const item = await graphRequest(token, `${selector}?$select=id,name,folder,parentReference,remoteItem`, { signal: controller.signal, maxBytes: 16_384 });
         if (typeof item?.id !== "string" || !item.id || !item.folder || typeof item?.parentReference?.driveId !== "string" || !item.parentReference.driveId) throw new Error("not_folder");
+        if (shortcutTree === true) {
+          if (item.remoteItem != null) throw Error("not_folder");
+          const root = { label: "preview", path, drive_id: item.parentReference.driveId as string, item_id: item.id as string,
+            include_descendants: true as const, permissions: { read: false, write: false, delete: false }, agents: {} };
+          const bindings = await previewOneDriveShortcutTree(root, token, controller.signal);
+          validatePolicy({ ...policy, services: { ...policy.services, onedrive: { allowed_roots: [{ ...root, shortcut_bindings: bindings }] } } });
+          controller.signal.throwIfAborted();
+          respond(true, { root_drive_id: root.drive_id, root_item_id: root.item_id, bindings });
+          return;
+        }
         if (shortcut !== undefined) {
           if (item.remoteItem != null || !shortcut || typeof shortcut !== "object" || Array.isArray(shortcut)) throw Error("not_folder");
           const { relativePath, bindings } = shortcut as { relativePath?: unknown; bindings?: unknown };

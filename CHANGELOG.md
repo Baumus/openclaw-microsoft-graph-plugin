@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.37.0
+
+- Review existing nested OneDrive folder shortcuts together in Control UI, then save their verified targets as part of one recursive folder grant. Changed targets still require review; runtime access checks are unchanged.
+
 ## 3.36.2
 
 - Make in-place Outlook draft editing explicit in agent tool guidance and verify the exact target is an unsent draft before updating it.
