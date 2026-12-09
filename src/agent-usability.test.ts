@@ -123,6 +123,27 @@ describe("agent-facing Microsoft Graph contracts", () => {
     }
   });
 
+  it("guides agents through discovery, source selection, approval, and recovery for file replacements", () => {
+    const definition = getToolPluginMetadata(entry)!.tools.find((tool) => tool.name === "onedrive_update")!;
+    const { tools } = runtime();
+    for (const guidance of [definition.description, tools.onedrive_update.description]) {
+      expect(guidance).toMatch(/microsoft_graph_capabilities.*exact relativePath.*same connection/);
+      expect(guidance).toMatch(/exactly one source.*sourceWorkspacePath.*sourceMediaUri/);
+      expect(guidance).toMatch(/interactive run.*native approval.*Swarm collectors cannot prompt/);
+      expect(guidance).toMatch(/Wait for the tool result.*read back.*uncertain timeout/);
+    }
+
+    expect(lifecycleResult("onedrive_update", { ok: false, error: "approval_context_invalid_or_changed" })).toMatchObject({
+      mutationApplied: false,
+      nextAction: expect.stringMatching(/No file was changed.*Verify the connection, exact destination, and finished source.*fresh call from an interactive run.*stop retrying/),
+    });
+    expect(lifecycleResult("onedrive_update", { ok: false, error: "request_timeout" })).toMatchObject({
+      mutationApplied: "unknown",
+      retrySafety: "readback_before_retry",
+      nextAction: expect.stringContaining("Read back the exact target before retrying"),
+    });
+  });
+
   it("advertises concrete guidance for every runtime tool and action-specific schema hints", () => {
     const metadata = getToolPluginMetadata(entry)!;
     const { tools, context } = runtime();
