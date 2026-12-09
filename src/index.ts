@@ -2081,7 +2081,7 @@ const plugin = defineToolPlugin({
         try {
           return await withDrive(config, toolContext.agentId, rootLabel, "write", signal,
             async (root, token, bounded) => {
-              const target = await resolvePinnedMutation(root, path, "item", token, bounded);
+              const target = await resolvePinnedMutation(root, path, "update", token, bounded);
               if (target && !target.metadata.file) throw new Error("file_required");
               return driveWriteSource(root, path, token, source!, contentType, true, bounded, fetch, config.requestTimeoutMs ?? 5000, undefined, undefined, target?.pathname, target?.eTag);
             },

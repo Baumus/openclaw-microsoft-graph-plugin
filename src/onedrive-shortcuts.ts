@@ -44,7 +44,7 @@ function describe(root: AllowedRoot, item: any, relative_path: string) {
   return { ...projected, parent: null, relative_path };
 }
 
-export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: string, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, edge?: Cursor["edge"], folderMemo?: Map<string, any>, preview?: (pin: ShortcutBinding, metadata: any) => void) {
+export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: string, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, edge?: Cursor["edge"], folderMemo?: Map<string, any>, preview?: (pin: ShortcutBinding, metadata: any) => void, requireWriteBinding = false) {
   const parts = path ? path.split("/") : [];
   if (parts.length > MAX_DEPTH || !parts.every(segment)) throw new Error("invalid_relative_path");
   let ref: ItemRef = { drive: root.drive_id, id: root.item_id };
@@ -84,6 +84,7 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
     if (seen.has(itemPath(ref))) throw new Error("invalid_provider_response");
     seen.add(itemPath(ref));
     while (metadata.remoteItem != null) {
+      if (requireWriteBinding && !pin) throw new Error("access_denied_shortcut_binding_required");
       if (!followsOneDriveShortcuts(root)) throw new Error("item_not_found");
       const remote = metadata.remoteItem;
       const alias = ref;
@@ -681,16 +682,22 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
 }
 
 /** Resolve all mutation parents/items through the authorized logical tree. */
-export async function resolvePinnedMutation(root: AllowedRoot, path: string, mode: "create" | "folder" | "item", token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
-  if (root.shortcut_bindings === undefined) return;
-  if (mode === "item" && (!path || root.shortcut_bindings.some(pin => pin.path === path)))
+export async function resolvePinnedMutation(root: AllowedRoot, path: string, mode: "create" | "folder" | "item" | "update", token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
+  const bindings = root.shortcut_bindings;
+  const requireWriteBinding = mode === "update" && bindings === undefined && followsOneDriveShortcuts(root);
+  if (bindings === undefined && !requireWriteBinding) return;
+  const isItem = mode === "item" || mode === "update";
+  if (isItem && (!path || bindings?.some(pin => pin.path === path)))
     throw new Error("access_denied"); // Do not mutate the root or a mounted boundary itself.
   const parts = path.split("/");
   const name = mode === "create" ? parts.pop() : undefined;
-  if (mode === "create" && (!segment(name) || root.shortcut_bindings.some(pin => pin.path === path))) throw new Error("invalid_relative_path");
-  const target = await resolveOneDriveShortcutPath(root, parts.join("/"), token, signal, fetchFn);
-  if (mode !== "item" && !target.metadata?.folder) throw new Error("not_folder");
+  if (mode === "create" && (!segment(name) || bindings?.some(pin => pin.path === path))) throw new Error("invalid_relative_path");
+  // Use the same strict path and metadata checks as pinned roots, but never
+  // follow a read-compatible legacy alias without a configured write boundary.
+  const mutationRoot = requireWriteBinding ? { ...root, shortcut_bindings: [] } : root;
+  const target = await resolveOneDriveShortcutPath(mutationRoot, parts.join("/"), token, signal, fetchFn, undefined, undefined, undefined, requireWriteBinding);
+  if (!isItem && !target.metadata?.folder) throw new Error("not_folder");
   const eTag = target.metadata?.eTag;
-  if (mode === "item" && (typeof eTag !== "string" || !eTag || eTag === "*")) throw new Error("invalid_provider_response");
+  if (isItem && (typeof eTag !== "string" || !eTag || eTag === "*")) throw new Error("invalid_provider_response");
   return { ...target, eTag: eTag as string, pathname: name ? target.pathname + ":/" + encodeURIComponent(name) + ":" : target.pathname };
 }
