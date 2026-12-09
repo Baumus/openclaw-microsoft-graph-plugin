@@ -119,7 +119,7 @@ export function canonicalGraphContinuation(value: unknown, expectedPathname: str
   // Graph can express a mail folder key as mailFolders('id') instead of
   // mailFolders/id. Accept only that equivalent form, still bound to the
   // exact expected collection after all traversal and origin checks.
-  const canonicalMailFolderKey = (path: string) => path.replace(/\/mailFolders\('([^'/]+)'\)(?=\/|$)/g, "/mailFolders/$1");
+  const canonicalMailFolderKey = (path: string) => path.replace(/\/mail[Ff]olders\('([^'/]+)'\)(?=\/|$)/g, "/mailFolders/$1");
   if (canonicalMailFolderKey(decodedRaw) !== decodedExpected || canonicalMailFolderKey(decodedUrl) !== decodedExpected) invalidContinuation(message);
   return `${expectedPathname}${url.search}`;
 }
@@ -200,6 +200,7 @@ export function base64JsonResponseLimit(rawBytes: number): number {
 }
 
 export type GraphOptions = {
+  redirect?: "error";
   method?: "GET" | "POST" | "PATCH" | "DELETE";
   body?: unknown;
   headers?: Record<string, string>;
@@ -438,7 +439,7 @@ export async function graphRequest(token: string, path: string, options: GraphOp
   const headers: Record<string, string> = { accept: "application/json", authorization: "Bearer " + token, ...options.headers };
   const body = options.body === undefined ? undefined : JSON.stringify(options.body);
   if (body !== undefined) headers["content-type"] = "application/json";
-  return fetchGraphValue(url, { method: options.method ?? "GET", headers, body }, options.signal, fetchFn, options, async (response) => {
+  return fetchGraphValue(url, { method: options.method ?? "GET", headers, body, ...(options.redirect ? { redirect: options.redirect } : {}) }, options.signal, fetchFn, options, async (response) => {
     if (!response.ok) {
       const error = Object.assign(providerStatusError(response.status, response), { retryAfterMs: retryAfterDelay(response, Date.now) });
       try {
