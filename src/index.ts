@@ -821,7 +821,7 @@ const ACTION_SCHEMA_GUIDANCE: Readonly<Record<string, string>> = {
   outlook_calendar_read: "list_calendars: no ID; list_events/search_events: optional exact calendarId from list_calendars and bounded dates; get_event/list_attachments: eventId plus calendarId when non-default; download_attachment: also attachmentId; get_schedule: startDateTime, endDateTime, schedules. Continue list pages; narrow client-filtered searches.",
   outlook_calendar_write: "create: subject/startDateTime/endDateTime; update: eventId plus changed fields; multiwrite: operations with unique operationId and create/update payloads; respond: eventId and response; attach: eventId and private media; delete: eventId. calendarId must be an exact authorized ID. Native approval is separate from deprecated chat fields.",
   outlook_mail_read: "list_folders: no ID or parentFolderId; list_messages/search_messages: folder/folderId or mailbox-wide; get_message/list_attachments: messageId; download_attachment: messageId and attachmentId; delta_messages: exact policy-granted folderId; pass either the preceding continuation or the last completed checkpoint, never both. Folder and message IDs come from preceding read actions; follow continuation.",
-  outlook_mail_write: "reply_draft: native answer to one exact original; bodyHtml/bodyText is ONLY the new answer, never include quoted history. Omitting content creates the native draft unchanged; reply_all_draft: only when all recipients are intended; create_draft: only for a new, independent message with subject and body. If the original message is ambiguous or missing, ask the user; do not fall back to create_draft. prepend_reply_draft: prepend only new bodyHtml/bodyText to an existing draft while retaining its opaque HTML and images (not idempotent; read before retry). update_draft: revise the exact existing draft in place, using its own messageId from the draft receipt or outlook_mail_read (not the original email ID). For text changes send the full revised body as bodyHtml or bodyText, not both; preserve signatures and quoted history you intend to keep. Omitted fields stay unchanged. Re-read the same draft to verify; do not delete or recreate it on failure. update_properties: messageId and changed metadata fields, not draft text; forward_draft: messageId and content; copy/move: messageId and exactly one destination or destinationFolderId; mark_read: messageId and isRead; add_attachment: messageId, attachmentName and exactly one of sourceWorkspacePath relative to this agent workspace or an existing attachmentMediaUri. The plugin privately stages and fingerprints the file before native approval. add_message_attachment: existing draft messageId, original sourceMessageId, optional .eml attachmentName; attaches original MIME up to 150 MB using direct or upload-session transport, requires read and update access, never sends. For an inline image, place <img src=\"cid:IMAGE_ID\"> at the desired position in bodyHtml, then add_attachment with the same inlineContentId=IMAGE_ID and an image MIME type; send_draft/delete: messageId. Native approval remains sole authority.",
+  outlook_mail_write: "reply_draft: native answer to one exact original; bodyHtml/bodyText is ONLY the new answer, never include quoted history. Omitting content creates the native draft unchanged; reply_all_draft: only when all recipients are intended; create_draft: only for a new, independent message with subject and body. If the original message is ambiguous or missing, ask the user; do not fall back to create_draft. prepend_reply_draft: prepend only new bodyHtml/bodyText to an existing draft while retaining its opaque HTML and images (not idempotent; read before retry). update_draft: revise the exact existing draft in place, using its own messageId from the draft receipt or outlook_mail_read (not the original email ID). Read the exact current draft with get_message, includeBody: true and bodyContentType: html before editing. Decide which content to change, then supply the complete revised HTML in bodyHtml, keeping any signature, quoted history and images that should remain. Use bodyText only when intentionally replacing the whole body with plain text. Omit body fields for metadata-only changes. Omitted fields stay unchanged. Re-read the same draft to verify; do not delete or recreate it on failure. update_properties: messageId and changed metadata fields, not draft text; forward_draft: messageId and content; copy/move: messageId and exactly one destination or destinationFolderId; mark_read: messageId and isRead; add_attachment: messageId, attachmentName and exactly one of sourceWorkspacePath relative to this agent workspace or an existing attachmentMediaUri. The plugin privately stages and fingerprints the file before native approval. add_message_attachment: existing draft messageId, original sourceMessageId, optional .eml attachmentName; attaches original MIME up to 150 MB using direct or upload-session transport, requires read and update access, never sends. For an inline image, place <img src=\"cid:IMAGE_ID\"> at the desired position in bodyHtml, then add_attachment with the same inlineContentId=IMAGE_ID and an image MIME type; send_draft/delete: messageId. Native approval remains sole authority.",
   outlook_contacts_read: "list_contacts: optional limit/continuation; search_contacts: search plus optional limit, capped client-side scan; get_contact: exact contactId. Search may be incomplete; never treat a truncated search as proof of absence.",
   outlook_contacts_write: "create: at least one name or email field; update: exact contactId and at least one changed field; delete: exact contactId. Search and disambiguate before changing an existing contact. Addresses require all five components or null to clear; omitted addresses/faxes are unchanged, empty fax clears. Fax writes return provider readback, never a caller-input echo. Native approval remains sole authority.",
   microsoft_todo_read: "list_lists: no ID; search_lists: search; aggregate_open_tasks: optional limit (5 by default, up to 20); inspect coverage and output limits; list_tasks/search_tasks: listId from list_lists. Only search_tasks accepts status (notStarted/inProgress/completed/waitingOnOthers/deferred), not isCompleted; omit status for all states. Unfinished includes every non-completed state, not just notStarted. For summary results (view: summary), use get_task with listId and taskId to read omitted fields. get_task/list_checklist/list_linked_resources/list_attachments: listId and taskId; get_attachment: also attachmentId. Follow continuation where offered; narrow capped search.",
@@ -1009,9 +1009,9 @@ const attachmentInputFields = (_maxBytes: number) => ({
   attachmentMediaUri: Type.Optional(Type.String({ minLength: MEDIA_INBOUND_URI_PREFIX.length + 1, maxLength: SOURCE_MEDIA_URI_MAX_LENGTH, pattern: "^media://inbound/[^?#\\\\]+$", description: "Protected OpenClaw inbound media artifact URI." })),
 });
 
-function validHtml(value: unknown): string | undefined {
+function validHtml(value: unknown, allowRemoteImages = false): string | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== "string" || value.length > MAX_BODY || /<(script|form|iframe|object|embed)\b/i.test(value) || /<img\b[^>]*\bsrc\s*=\s*["']?https?:/i.test(value)) throw new Error("invalid_html_body");
+  if (typeof value !== "string" || value.length > MAX_BODY || /<(script|form|iframe|object|embed)\b/i.test(value) || (!allowRemoteImages && /<img\b[^>]*\bsrc\s*=\s*["']?https?:/i.test(value))) throw new Error("invalid_html_body");
   return value;
 }
 function boundedLimit(value: unknown, fallback = 25): number { return Number.isInteger(value) && Number(value) >= 1 && Number(value) <= MAX_COLLECTION_RESULTS ? Number(value) : fallback; }
@@ -1228,7 +1228,7 @@ export function dateTimeTimeZone(value: string, zone: string) {
 }
 function dt(value: string, zone: string) { return dateTimeTimeZone(value, zone); }
 function recipients(values: unknown) { return Array.isArray(values) ? values.map((address) => ({ emailAddress: { address } })) : []; }
-function mailBody(html: unknown) { return { contentType: "HTML", content: validHtml(html) ?? "" }; }
+function mailBody(html: unknown, allowRemoteImages = false) { return { contentType: "HTML", content: validHtml(html, allowRemoteImages) ?? "" }; }
 function sanitizeItem(entry: any, fields: string[]) {
   return Object.fromEntries(fields.filter((field) => entry?.[field] !== undefined).map((field) => [field, entry[field]]));
 }
@@ -2244,9 +2244,9 @@ function textBody(value: unknown): { contentType: "Text"; content: string } | un
   return { contentType: "Text", content: value };
 }
 
-function configuredBody(p: any): ReturnType<typeof mailBody> | ReturnType<typeof textBody> | undefined {
+function configuredBody(p: any, allowRemoteImages = false): ReturnType<typeof mailBody> | ReturnType<typeof textBody> | undefined {
   if (p.bodyHtml !== undefined && p.bodyText !== undefined) throw new Error("invalid_body_format");
-  return p.bodyHtml !== undefined ? mailBody(p.bodyHtml) : textBody(p.bodyText);
+  return p.bodyHtml !== undefined ? mailBody(p.bodyHtml, allowRemoteImages) : textBody(p.bodyText);
 }
 
 function validDateOnly(value: unknown): value is string {
@@ -2458,7 +2458,7 @@ export function mailMessagePayload(p: any, allowDraftFields: boolean, creating =
   if (p.internetMessageHeaders !== undefined && !creating) throw new Error("invalid_internet_headers");
   if (allowDraftFields) {
     if (p.subject !== undefined) value.subject = p.subject;
-    const body = configuredBody(p); if (body !== undefined) value.body = body;
+    const body = configuredBody(p, p.action === "update_draft"); if (body !== undefined) value.body = body;
     if (p.to !== undefined) value.toRecipients = recipients(p.to);
     if (p.cc !== undefined) value.ccRecipients = recipients(p.cc);
     if (p.bcc !== undefined) value.bccRecipients = recipients(p.bcc);

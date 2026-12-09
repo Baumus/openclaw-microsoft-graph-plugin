@@ -64,6 +64,38 @@ describe("execution contracts", () => {
     } finally { fetchSpy.mockRestore(); }
   });
 
+  it("passes the complete caller-edited HTML with quoted history and images to the same draft", async () => {
+    const bodyHtml = '<html><body><p>Revised answer</p><div>Signature<img src="cid:signature"></div><blockquote>History<img src="https://images.example.invalid/logo"></blockquote></body></html>';
+    const fetchSpy = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ id: "Draft=", isDraft: true }))
+      .mockResolvedValueOnce(Response.json({ id: "Draft=", isDraft: true }));
+    try {
+      const result = await registeredTools().outlook_mail_write.execute("edit-html-history", {
+        action: "update_draft", messageId: "Draft=", bodyHtml,
+      });
+      expect(result.details).toMatchObject({ ok: true, item: { id: "Draft=" } });
+      expect(fetchSpy.mock.calls.map(([url, init]) => [String(url), init?.method ?? "GET"])).toEqual([
+        ["https://graph.microsoft.com/v1.0/me/messages/Draft%3D?$select=id,isDraft", "GET"],
+        ["https://graph.microsoft.com/v1.0/me/messages/Draft%3D", "PATCH"],
+      ]);
+      expect(JSON.parse(String(fetchSpy.mock.calls[1][1]?.body))).toEqual({
+        body: { contentType: "HTML", content: bodyHtml },
+      });
+    } finally { fetchSpy.mockRestore(); }
+  });
+
+  it.each([
+    { action: "update_draft", messageId: "draft", bodyHtml: "<iframe></iframe>" },
+    { action: "create_draft", subject: "New draft", bodyHtml: '<img src="https://images.example.invalid/logo">' },
+  ])("retains existing HTML restrictions outside the draft image exception: $action", async (params) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const result = await registeredTools().outlook_mail_write.execute("invalid-html", params);
+      expect(result.details).toMatchObject({ ok: false, error: "invalid_html_body" });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally { fetchSpy.mockRestore(); }
+  });
+
   it.each([
     { id: "Draft=", isDraft: false },
     { id: "Draft=" },

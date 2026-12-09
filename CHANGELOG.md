@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.38.1
+
+- Allow in-place Outlook draft updates with complete HTML containing remote images, so the caller can keep quoted history and signatures.
+
 ## 3.38.0
 
 - Add opt-in manual, metadata-only Outlook folder delta reads, including a created filter for the #155 investigation. No watcher or fresh-delivery guarantee.
