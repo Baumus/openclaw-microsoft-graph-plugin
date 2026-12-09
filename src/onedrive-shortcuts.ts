@@ -44,12 +44,13 @@ function describe(root: AllowedRoot, item: any, relative_path: string) {
   return { ...projected, parent: null, relative_path };
 }
 
-export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: string, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, edge?: Cursor["edge"], folderMemo?: Map<string, any>, preview?: (pin: ShortcutBinding, metadata: any) => void, requireWriteBinding = false) {
+export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: string, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, edge?: Cursor["edge"], folderMemo?: Map<string, any>, preview?: (pin: ShortcutBinding, metadata: any) => void, requireWriteBinding = false, includeEtag = false) {
   const parts = path ? path.split("/") : [];
   if (parts.length > MAX_DEPTH || !parts.every(segment)) throw new Error("invalid_relative_path");
   let ref: ItemRef = { drive: root.drive_id, id: root.item_id };
   let metadata: any;
   let canonicalName: unknown;
+  let followedShortcut = false;
   const pinned = root.shortcut_bindings !== undefined;
   if (pinned && parts.length === 0) {
     metadata = await shortcutRequest("alias_metadata", token, itemPath(ref) + "?$select=" + SELECT, signal, fetchFn);
@@ -61,7 +62,7 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
   const load = async (stage: "alias_metadata" | "remote_target_metadata", pathname: string) => {
     signal?.throwIfAborted();
     if (stage === "alias_metadata" && folderMemo?.has(pathname)) return folderMemo.get(pathname);
-    const value = await shortcutRequest(stage, token, `${pathname}?$select=${SELECT}${pinned ? ",eTag" : ""}`, signal, fetchFn);
+    const value = await shortcutRequest(stage, token, `${pathname}?$select=${SELECT}${pinned || includeEtag ? ",eTag" : ""}`, signal, fetchFn);
     if (stage === "alias_metadata" && value?.folder && value.remoteItem == null && (folderMemo?.size ?? 0) < 256)
       folderMemo?.set(pathname, value);
     return value;
@@ -84,6 +85,7 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
     if (seen.has(itemPath(ref))) throw new Error("invalid_provider_response");
     seen.add(itemPath(ref));
     while (metadata.remoteItem != null) {
+      followedShortcut = true;
       if (requireWriteBinding && !pin) throw new Error("access_denied_shortcut_binding_required");
       if (!followsOneDriveShortcuts(root)) throw new Error("item_not_found");
       const remote = metadata.remoteItem;
@@ -107,7 +109,7 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
     canonicalName = metadata?.name;
     metadata = { ...metadata, name: part };
   }
-  return { metadata, pathname: itemPath(ref), ref, canonicalName };
+  return { metadata, pathname: itemPath(ref), ref, canonicalName, followedShortcut };
 }
 
 async function children(root: AllowedRoot, cursor: Cursor, token: string, limit: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, folderMemo?: Map<string, any>) {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.39.2
+
+- Allow replacements through legacy OneDrive shortcuts with one-time approval bound to the resolved file, ETag and replacement content. Existing read and write grants are required. The dynamic route supports direct uploads up to 250 MiB.
+
 ## 3.39.1
 
 - Resolve replacements on recursive OneDrive roots by file ID. Shortcuts without a reviewed binding remain readable but report an explicit binding-required denial on update; existing write approvals and ETag protection are unchanged.
