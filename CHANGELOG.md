@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Include manual Outlook folder Delta in the existing mailbox read permission. Explicit Delta folder restrictions still apply; no monitoring or writes are enabled.
+
 ## 3.38.1
 
 - Allow in-place Outlook draft updates with complete HTML containing remote images, so the caller can keep quoted history and signatures.

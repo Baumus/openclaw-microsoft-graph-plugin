@@ -298,7 +298,7 @@ describe("agent-facing Microsoft Graph contracts", () => {
     policy.services.todo.agents.main = { operations: ["read", "create"], resources: ["other-list", "me"] };
     policy.services.mail.agents.foreign = { operations: ["delete"], resources: ["foreign-mailbox"] };
     const result = callerCapabilities({ enabled: true, policy }, "main") as any;
-    expect(result.services.mail).toMatchObject({ actions: ["read", "send"], resources: ["me"], limitation: expect.stringContaining("other resource grants are unsupported") });
+    expect(result.services.mail).toMatchObject({ actions: ["read", "send", "delta_messages"], resources: ["me"], deltaScope: "mailbox", limitation: expect.stringContaining("other resource grants are unsupported") });
     expect(result.services.todo).toMatchObject({ actions: ["read", "create"], resources: ["me"], limitation: expect.stringContaining("other resource grants are unsupported") });
     expect(JSON.stringify(result)).not.toMatch(/other-mailbox|other-list|foreign-mailbox|foreign/);
   });

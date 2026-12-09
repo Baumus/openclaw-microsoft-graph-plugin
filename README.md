@@ -355,19 +355,19 @@ Apply requires `RESTORE MICROSOFT GRAPH CREDENTIAL`. A `complete` receipt means 
 
 ## Track message changes in one Outlook folder (manual)
 
-`outlook_mail_read` supports `delta_messages` for one explicitly authorized
-folder in the selected connection's own mailbox. A policy owner must add
-`"delta_messages"` to that agent's mail operations and add
-`"folder:<exact folder ID>"` to its resources. Use the opaque ID returned by
-`list_folders` (obtained separately by an authorized reader); aliases such as
-`inbox`, folder names and mailbox-wide targets are not accepted. A delta-only
-grant needs neither the `"read"` operation nor the `"me"` resource. When
-modifying an existing broad grant, retain `"me"` explicitly only if the
-existing operations should still apply to it. Older policies do not grant
-delta automatically. This opt-in requires policy editing; the standard mail
-toggle does not grant it. Enable the existing `outlook_mail_read` tool for the
-agent and use an active vault connection authorized for delegated `Mail.Read`.
-Discovery lists `deltaFolderIds` for each connection where applicable.
+`outlook_mail_read` supports manual, metadata-only `delta_messages` under the
+normal Outlook `read` grant for the connection's own mailbox (`me`). Each call
+still requires one exact folder ID from `list_folders`; aliases such as `inbox`,
+folder names and mailbox-wide targets are not accepted. The standard Read
+toggle includes this operation. It does not activate monitoring or grant any
+write operations.
+
+Existing explicit `delta_messages` grants keep their exact
+`folder:<folder ID>` restrictions, even alongside ordinary mailbox read.
+A delta-only grant still needs neither `read` nor `me`. Discovery reports
+`deltaScope: "mailbox"` for inherited read access or `deltaFolderIds` for explicit
+pins. The tool must be enabled for the agent, and the connection still needs
+delegated `Mail.Read`.
 
 1. Call with `{ action: "delta_messages", folderId }` and the selected
    `accountId` if named. The first round enumerates current folder state.
