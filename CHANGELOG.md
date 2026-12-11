@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.40.1
 
 - Fix Control UI saves of warning-approval settings when an existing access grant refers to an agent not listed in the UI roster. The editor previously rejected the draft before sending a Gateway patch, even though no access grants changed. Saves still validate the policy on the Gateway, and edits to service access still receive the roster check.
 
