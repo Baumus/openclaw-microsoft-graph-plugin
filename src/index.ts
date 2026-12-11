@@ -1,3 +1,4 @@
+import { oneDriveRequestTrace } from "./onedrive-request-trace.js";
 import { shortcutCacheFile, shortcutTargetKnown, rememberShortcutTarget } from "./onedrive-shortcut-target-cache.js";
 import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation } from "./onedrive-shortcuts.js";
 import { readTodoAggregate } from "./todo-aggregate.js";
@@ -524,12 +525,12 @@ async function resolveLegacyUpdateTarget(root: AllowedRoot, path: string, token:
   return { pathname: target.pathname, eTag };
 }
 
-async function resolveLegacyCreateTarget(root: AllowedRoot, path: string, token: string, signal?: AbortSignal) {
+async function resolveLegacyCreateTarget(root: AllowedRoot, path: string, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
   if (root.shortcut_bindings !== undefined || !followsOneDriveShortcuts(root) || !path.includes("/")) return;
   const parts = path.split("/");
   const name = parts.pop()!;
   const parent = parts.join("/");
-  const target = await resolveOneDriveShortcutPath(root, parent, token, signal);
+  const target = await resolveOneDriveShortcutPath(root, parent, token, signal, fetchFn);
   if (!target.metadata?.folder) throw Error("not_folder");
   const stateDir = stateDirForVault();
   if (!stateDir) {
@@ -2097,6 +2098,7 @@ const plugin = defineToolPlugin({
       accountTool({ name: "onedrive_list", label: "OneDrive List", optional: true, description: "List direct children to discover an exact folder path for onedrive_search. Continue only as needed.", parameters: listSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_list", listSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath = "", limit, continuation }, signal) => {
         const path = normalizeRelativePath(relativePath);
         const max = boundedLimit(limit);
+        const trace = oneDriveRequestTrace(event => api.logger.info(event), "list", accountContext.getStore(), rootLabel, path);
         const binding = continuationBinding(toolContext.agentId, "onedrive", "list", rootLabel, criteriaFor({ rootLabel, relativePath, limit }, { relativePath: path, limit: max }));
         const verified = continuation ? continuationStore.verify(continuation, binding) : undefined;
         let providerPath: string | undefined;
@@ -2104,10 +2106,10 @@ const plugin = defineToolPlugin({
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
           const expectedPath = drivePath(root, path, "/children");
           if (followsOneDriveShortcuts(root)) {
-            const page = await listOneDriveShortcuts(root, path, token, max, shortcutState, bounded);
+            const page = await listOneDriveShortcuts(root, path, token, max, shortcutState, bounded, trace);
             return { ok: true, operation: "list", root_label: rootLabel, ...publicStatePage(page, binding, expectedPath) };
           }
-          const page = providerPath ? await driveListContinuation(root, path, token, max, providerPath, bounded) : await driveList(root, path, token, max, bounded);
+          const page = providerPath ? await driveListContinuation(root, path, token, max, providerPath, bounded, trace) : await driveList(root, path, token, max, bounded, trace);
           return { ok: true, operation: "list", root_label: rootLabel, ...publicPage(page, binding, expectedPath) };
         }, (root) => { if (verified) {
           const expectedPath = drivePath(root, path, "/children");
@@ -2127,6 +2129,7 @@ const plugin = defineToolPlugin({
       accountTool({ name: "onedrive_upload", label: "OneDrive Upload", optional: true, description: "Create one file without overwrite from a workspace-relative sourceWorkspacePath or existing media://inbound/... sourceMediaUri; supply exactly one. The plugin computes SHA-256 and size before native approval and rechecks them before transfer. Optional fingerprint fields are assertions, not prerequisites. A blocked preflight means no approval was requested; chat confirmation tokens cannot authorize the action. Uses a Graph upload session above 250 MB.", parameters: uploadSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("onedrive_upload", uploadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, sourceMediaUri, sourceSha256, sourceByteSize, contentType = "application/octet-stream", chatConfirmed, chatConfirmationToken, agentsInstructionAck }, signal, approvedShortcut) => {
         void chatConfirmed; void chatConfirmationToken;
         const path = normalizeRelativePath(relativePath);
+        const trace = oneDriveRequestTrace(event => api.logger.info(event), "create", accountContext.getStore(), rootLabel, path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
         validateProtectedMediaUri(sourceMediaUri);
         if (!validTransferContentType(contentType)) throw new Error("invalid_write_input");
         const fingerprint = sourceFingerprint({ sourceSha256, sourceByteSize });
@@ -2135,21 +2138,21 @@ const plugin = defineToolPlugin({
           return await withDrive(config, toolContext.agentId, rootLabel, "write", signal,
             async (root, token, bounded) => {
               if (approvedShortcut && "cacheFile" in approvedShortcut) {
-                const current = await resolveLegacyCreateTarget(root, path, token, bounded);
+                const current = await resolveLegacyCreateTarget(root, path, token, bounded, trace);
                 if (!current || current.pathname !== approvedShortcut.pathname || current.cacheFile !== approvedShortcut.cacheFile ||
                     (approvedShortcut.cached && !current.cached))
                   throw Error("approval_context_invalid_or_changed");
                 await rememberShortcutTarget(current.cacheFile, current.pathname);
-                return driveWriteSource(root, path, token, source!, contentType, false, bounded, fetch, config.requestTimeoutMs ?? 5000, undefined, undefined, current.uploadPath);
+                return driveWriteSource(root, path, token, source!, contentType, false, bounded, trace, config.requestTimeoutMs ?? 5000, undefined, undefined, current.uploadPath);
               }
-              const target = await resolvePinnedMutation(root, path, "create", token, bounded);
+              const target = await resolvePinnedMutation(root, path, "create", token, bounded, trace);
               const stateDir = stateDirForVault();
               if (stateDir && target && root.shortcut_bindings === undefined && followsOneDriveShortcuts(root) && path.includes("/")) {
                 const parent = path.slice(0, path.lastIndexOf("/"));
                 const file = shortcutCacheFile(stateDir, [root.label, root.drive_id, root.item_id, parent]);
                 if (await shortcutTargetKnown(file, "")) throw Error("shortcut_target_changed");
               }
-              return driveWriteSource(root, path, token, source!, contentType, false, bounded, fetch, config.requestTimeoutMs ?? 5000, undefined, undefined, target?.pathname);
+              return driveWriteSource(root, path, token, source!, contentType, false, bounded, trace, config.requestTimeoutMs ?? 5000, undefined, undefined, target?.pathname);
             },
             async () => {
               if (approvedShortcut) authorizeRoot(validatePolicy(config.policy), toolContext.agentId, rootLabel, "read");
