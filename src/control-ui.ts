@@ -1185,9 +1185,10 @@ class ConfigurationPage {
       append(card, el("p", "mg-hint", "Teile Zeitpunkt und technischen Fehlercode mit. Falls Microsoft einen weiteren Code zeigt, gib ihn zusätzlich an."));
       const details = el("details", "mg-admin-details"); append(details, el("summary", "", "Für den Admin"));
       const code = Object.hasOwn(SIGN_IN_ERRORS, this.authFailureCode) ? this.authFailureCode : "nicht verfügbar";
-      append(details, el("p", "", `Fehlercode: ${code}`));
+      const diagnosticCode = format("Fehlercode: {code}", { code: localize(code) });
+      append(details, el("p", "", diagnosticCode));
       const microsoftDiagnostic = code === "device_authorization_token_rejected" && this.authMicrosoftErrorCodes
-        ? `Microsoft-Fehlercodes: ${this.authMicrosoftErrorCodes.map((value) => `AADSTS${value}`).join(", ")}` : undefined;
+        ? format("Microsoft-Fehlercodes: {codes}", { codes: this.authMicrosoftErrorCodes.map(value => `AADSTS${value}`).join(", ") }) : undefined;
       if (microsoftDiagnostic) append(details, el("p", "", microsoftDiagnostic));
       if (["device_authorization_start_rejected", "device_authorization_token_rejected", "device_authorization_declined"].includes(code)) {
         const logLink = el("a", "", "Anmeldeprotokolle öffnen"); logLink.href = "https://entra.microsoft.com/"; logLink.target = "_blank"; logLink.rel = "noopener noreferrer";
@@ -1196,7 +1197,7 @@ class ConfigurationPage {
       append(card, details);
       if (publicClientRejected || this.authFailureCode === "credential_scope_missing") this.renderEntraSetup(card, this.credential?.missingScopes);
       const copy = this.action("Fehlerangaben für Admin kopieren", () => {
-        const info = ["Microsoft-Anmeldung: nicht abgeschlossen", `Zeitpunkt (UTC): ${this.authFailureAt || new Date().toISOString()}`, `Fehlercode: ${code}`, ...(microsoftDiagnostic ? [microsoftDiagnostic] : [])].join("\n");
+        const info = [localize("Microsoft-Anmeldung: nicht abgeschlossen"), format("Zeitpunkt (UTC): {time}", { time: this.authFailureAt || new Date().toISOString() }), diagnosticCode, ...(microsoftDiagnostic ? [microsoftDiagnostic] : [])].join("\n");
         if (!navigator.clipboard?.writeText) { this.authError = "Kopieren nicht möglich. Teile Zeitpunkt und Fehlercode manuell."; this.render(); return; }
         void navigator.clipboard.writeText(info).catch(() => { this.authError = "Kopieren nicht möglich. Teile Zeitpunkt und Fehlercode manuell."; this.render(); });
       }); append(card, copy);

@@ -15,9 +15,23 @@ Baseline: v3.39.3 (`f1c61ec`). The production renderer implements the final mock
 | Save | Tool reconciliation and include apply, conflict/rejected/unconfirmed responses, reset |
 | OneDrive | Missing Files.Read flow, empty linked-folder scan and explicit apply, folder candidate and explicit adoption, AGENTS.md help keyboard open/close, trust persistence, whole-drive warning/preview |
 | Layout and locale | DE light/dark at 1280, 650, 390 and 320 px; EN titles, descriptions, accessible account selector and OneDrive settings; DE/EN screenshots |
+| Native language menu | On isolated OpenClaw 2026.12.7, English → German → English via Settings → Appearance → Language in one browser; reopened Graph after each change and verified its heading and document language. Not a complete translation audit. |
+| Account switching | In the deterministic fixture, `work → personal → work`: cancel preserves the work draft; confirm discards it; personal never inherits its mail grant; returning to work does not resurrect it; no `config.patch` |
 | Isolation | No external requests, WebSockets, CSP violations or uncaught page errors |
 
+Native host locale preferences are documented under [Control UI language support](https://docs.openclaw.ai/web/control-ui/settings#language-support) and [Gateway UI preferences](https://docs.openclaw.ai/gateway/config-browser-ui-desktop#ui). Host locale support does not imply full plugin translation coverage. Native run evidence and its limits are in the local `reports/REAL_GATEWAY_ACCEPTANCE.md`.
+
 The simulated browser host does not run Microsoft's service, an authenticated OpenClaw Gateway, or the real reload transport. Backend authorization, approvals, and RPC behavior are covered separately by the existing automated regression suite; running a live compatibility canary is not part of this candidate. No package is installed, published or deployed by these commands.
+
+## Native repeat
+
+With OpenClaw 2026.12.7 available on this host and the cached Playwright module in `reports/playwright-core/`, run from the checkout:
+
+```sh
+env -i PATH=/home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin node scripts/check-native-control-ui-browser.mjs
+```
+
+The runner accepts optional installed OpenClaw package root and Chromium executable paths. It packs the built candidate, extracts it into scratch space, starts a loopback Gateway with fresh HOME/state/config and a synthetic token, and verifies the packed asset bytes, HTTP 401 without auth, and `plugins.reload` over the real CLI transport. It tests seeded browser locales before changing the profile language via the native menu, so the profile setting cannot override seeded contexts. This does not test Microsoft sign-in, a browser save triggering reload, or OS-level egress isolation.
 
 ## Recovery
 

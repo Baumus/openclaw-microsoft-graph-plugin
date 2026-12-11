@@ -50,6 +50,38 @@ try{
    await mount.getByRole('button',{name:'Anmeldung starten',exact:true}).click();
    await mount.getByText(expected).first().waitFor({timeout:20000});
  }
+ // Exercise cancellation and confirmation of an unsaved cross-account switch.
+ await scenario.selectOption('accounts');
+ const account=mount.getByLabel('Microsoft-Konto',{exact:true});
+ const access=()=>mount.getByRole('button',{name:'Agent-Zugriff',exact:true}).click();
+ const mail=mount.getByRole('checkbox',{name:'E-Mail nutzen'});
+ const selectAccount=async name=>{
+   const option=account.locator('option').filter({hasText:new RegExp('^'+name+'$','i')});
+   await option.waitFor({state:'attached'});
+   await account.selectOption(await option.getAttribute('value'));
+ };
+ const accountName=()=>account.locator('option:checked').innerText();
+ await selectAccount('work');
+ await access();
+ assert.match(await accountName(),/^work$/i);
+ assert.equal(await mail.isChecked(),false);
+ await mail.check();
+ page.once('dialog',d=>d.dismiss());
+ await selectAccount('personal');
+ assert.match(await accountName(),/^work$/i);
+ assert.equal(await mail.isChecked(),true,'cancel keeps work draft');
+ page.once('dialog',d=>d.accept());
+ await selectAccount('personal');
+ await mount.getByRole('heading',{name:'Übersicht',exact:true}).waitFor();
+ await access();
+ assert.match(await accountName(),/^personal$/i);
+ assert.equal(await mail.isChecked(),false,'work draft must not appear in personal');
+ await selectAccount('work');
+ await mount.getByRole('heading',{name:'Übersicht',exact:true}).waitFor();
+ await access();
+ assert.equal(await mail.isChecked(),false,'confirmed discard is not resurrected');
+ assert.doesNotMatch(await page.locator('#log').textContent(),/config\.patch/,'discard must not persist');
+ console.log('PASS work → personal → work: cancel retains draft, confirm discards, personal unchanged, no config.patch');
  await scenario.selectOption('tool-reconcile');
  await page.waitForFunction(()=>document.querySelector('#log').textContent.includes('config.patch'));
  await scenario.selectOption('include');
@@ -130,6 +162,10 @@ try{
  await nav('OneDrive-Ordner');await mount.getByText(/\/Atlas/).first().waitFor();assert.doesNotMatch(await mount.innerText(),/Wanderordner/);assert(loaded.has('/renderer.js'));assert.deepEqual(errors,[]);assert.deepEqual(violations,[]);assert.deepEqual(await page.evaluate(()=>window.cspErrors),[]);
  await page.locator('#locale').selectOption('en');
  await mount.getByRole('heading',{name:'Overview',exact:true}).waitFor();
+ const summary=await mount.locator('.mg-service-summary dd').allTextContents();
+ assert(summary.includes('Not shared'),'expected localized zero-grant status');
+ assert(summary.some(s=>/agents with access/.test(s)),'expected localized nonzero grant status');
+ assert(summary.every(s=>!/Nicht freigegeben|Agenten mit Freigabe/.test(s)));
  await page.locator('#theme').click();
  for(const [name,copy] of [['Overview','See the connection and granted services at a glance.'],['Accounts','Connect and manage Microsoft accounts.'],['Agent access','Choose which services and folders the selected agent may use.'],['OneDrive folders','Share folders and manage access per agent.'],['Approval rules','Choose when OpenClaw must ask before acting.']]){
    await mount.getByRole('navigation').getByRole('button',{name,exact:true}).click();
