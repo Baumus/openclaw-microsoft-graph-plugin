@@ -9,8 +9,9 @@ const clone = <T>(v: T): T => structuredClone(v);
 const hash = (v: unknown) => createHash("sha256").update(canonicalPolicy(v)).digest("hex");
 function deferred<T>() { let resolve!: (v: T) => void; let reject!: (v: unknown) => void; const promise = new Promise<T>((r,j) => { resolve=r; reject=j; }); return { promise, resolve, reject }; }
 type Mode = "active" | "pending" | "persist-reject" | "reject" | "hang" | "persist-hang" | "unavailable" | "include-reject" | "policy-reject" | "tools-reject";
-function harness(mode: Mode = "active", pluginsInclude = false, oneDriveGrant = false, healing = false, named = false) {
+function harness(mode: Mode = "active", pluginsInclude = false, oneDriveGrant = false, healing = false, named = false, hiddenNamedAgent = false) {
   let namedPolicy = clone(initial);
+  if (hiddenNamedAgent) Object.assign(namedPolicy.services.mail.agents, { hidden: { operations: ["read"] } });
   let saved = clone(initial); let active = hash(saved); let revision = "r1"; let globalApplied = false;
   if (oneDriveGrant) saved.services.onedrive.allowed_roots = [{ label: "synthetic", path: "/Synthetic", drive_id: "synthetic-drive", item_id: "synthetic-item", include_descendants: true, permissions: { read: true, write: false, delete: false }, agents: { studio: { permissions: { read: true, write: false, delete: false } } } }] as never;
   active = hash(saved);
@@ -370,8 +371,8 @@ it("explains why the last restrictive Graph allow entry cannot be automatically 
   expect((h.agentEntries.studio as any).tools.allow).toEqual(["outlook_calendar_read"]);
 });
 
-it("saves only the selected account and observes its running policy independently", async () => {
-  const h = harness("active", false, false, false, true);
+it.each([false, true])("saves and reloads only the selected account (hidden saved agent: %s)", async hiddenNamedAgent => {
+  const h = harness("active", true, false, false, true, hiddenNamedAgent);
   try {
     await h.settle();
     const selector = h.container.querySelector<HTMLSelectElement>(".mg-account-select")!;
@@ -379,17 +380,40 @@ it("saves only the selected account and observes its running policy independentl
     selector.dispatchEvent(new Event("change", { bubbles: true }));
     await h.settle();
     expect(h.calls).toContainEqual({ method: "microsoft-graph.credentials.status", params: { accountId: "work" } });
-    await h.edit();
+    h.click("Freigaberegeln");
+    for (let index = 0; index < 5; index++) {
+      const input = h.container.querySelectorAll<HTMLInputElement>(".mg-body input[type=checkbox]")[index]!;
+      expect(input.checked).toBe(true);
+      input.checked = false;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    h.click("Änderungen prüfen");
+    await h.settle();
+    const confirm = h.container.querySelector<HTMLInputElement>(".mg-body input[type=checkbox]")!;
+    confirm.checked = true;
+    confirm.dispatchEvent(new Event("change", { bubbles: true }));
     h.click("Speichern und anwenden");
     await h.settle();
     const writes = h.calls.filter(call => call.method === "config.patch");
     expect(writes).toHaveLength(1);
     expect(JSON.parse(writes[0]!.params.raw as string)).toEqual({
-      plugins: { entries: { "microsoft-graph": { config: { accounts: { work: { rules: { warningApprovalsByService: { onedrive: false } } } } } } } },
+      plugins: { entries: { "microsoft-graph": { config: { accounts: { work: { rules: { warningApprovalsByService: { onedrive: false, calendar: false, mail: false, contacts: false, todo: false } } } } } } } },
     });
     const config = h.snapshot().config.plugins.entries["microsoft-graph"].config;
     expect(config.policy).toEqual(initial);
     expect(config.accounts?.personal).toEqual(initial);
-    expect(h.container.textContent).toContain("Gespeichert und aktiv");
+    if (hiddenNamedAgent) expect(config.accounts?.work.services.mail.agents).toHaveProperty("hidden", { operations: ["read"] });
+    expect(h.container.textContent).toContain(hiddenNamedAgent ? "Microsoft-Regeln aktiv. Agent-Tools weichen ab." : "Gespeichert und aktiv");
+    const reloadedAccount = selector.value;
+    h.hardReload();
+    await h.settle();
+    const reloadedSelector = h.container.querySelector<HTMLSelectElement>(".mg-account-select")!;
+    reloadedSelector.value = reloadedAccount;
+    reloadedSelector.dispatchEvent(new Event("change", { bubbles: true }));
+    await h.settle();
+    h.click("Freigaberegeln");
+    expect([...h.container.querySelectorAll<HTMLInputElement>(".mg-body input[type=checkbox]")].map(input => input.checked))
+      .toEqual([false, false, false, false, false]);
+    expect(h.calls.filter(call => call.method === "config.patch")).toHaveLength(1);
   } finally { h.dispose(); }
 });

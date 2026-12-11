@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix Control UI saves of warning-approval settings when an existing access grant refers to an agent not listed in the UI roster. The editor previously rejected the draft before sending a Gateway patch, even though no access grants changed. Saves still validate the policy on the Gateway, and edits to service access still receive the roster check.
+
 ## 3.40.0
 
 - Refresh the native Microsoft Graph Control UI with responsive navigation, account context, and OneDrive settings in German and English. Adding all of OneDrive still opens a preview before any access is granted.

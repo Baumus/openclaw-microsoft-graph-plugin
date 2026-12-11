@@ -1840,9 +1840,13 @@ class ConfigurationPage {
   private async validate(candidate = this.policy): Promise<boolean> {
     const epoch = ++this.validationEpoch;
     this.error = "";
-    const roster = new Set(this.host.agents.rows.map(a => a.id));
-    for (const service of ["calendar", "mail", "contacts", "todo"] as const) for (const agent of Object.keys(candidate.services[service]?.agents ?? {})) if (!roster.has(agent)) { this.error = format("Unknown configured agent: {agent}", { agent }); this.render(); return false; }
-    for (const root of candidate.services.onedrive.allowed_roots) for (const agent of Object.keys(root.agents)) if (!roster.has(agent)) { this.error = format("Unknown configured agent: {agent}", { agent }); this.render(); return false; }
+    // The host roster is a UI projection, not the authority for unchanged
+    // grants. Keep the roster check for access edits and server validation for all saves.
+    if (!this.initial || canonicalPolicy(candidate.services) !== canonicalPolicy(this.initial.services)) {
+      const roster = new Set(this.host.agents.rows.map(a => a.id));
+      for (const service of ["calendar", "mail", "contacts", "todo"] as const) for (const agent of Object.keys(candidate.services[service]?.agents ?? {})) if (!roster.has(agent)) { this.error = format("Unknown configured agent: {agent}", { agent }); this.render(); return false; }
+      for (const root of candidate.services.onedrive.allowed_roots) for (const agent of Object.keys(root.agents)) if (!roster.has(agent)) { this.error = format("Unknown configured agent: {agent}", { agent }); this.render(); return false; }
+    }
     try { const result = await this.read<{ valid: boolean; requiredScopes: string[]; policyHash?: string }>("microsoft-graph.configuration.validate", { policy: candidate }); if (epoch !== this.validationEpoch || this.disposed) return false; this.scopes = result.requiredScopes; if (this.operation && candidate === this.operation.target) this.operation.targetHash = result.policyHash; this.render(); return result.valid; }
     catch { if (epoch !== this.validationEpoch || this.disposed) return false; this.error = "Policy validation failed. Check root labels, paths, IDs, and grant resources."; this.render(); return false; }
   }
