@@ -3,6 +3,8 @@
 
 ## 3.39.4
 
+- Bind the first approved create through a legacy OneDrive shortcut to its verified destination. Remember that destination across restarts, recheck it before writes, and stop if it changes. Existing configured bindings and write permissions remain authoritative.
+
 - Require a reviewed shortcut binding for uploads through legacy OneDrive aliases instead of falling back to the local path.
 - Give OneDrive callers separate recovery guidance for Microsoft item locks without replaying writes.
 ## 3.39.3

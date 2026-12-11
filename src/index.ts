@@ -1,3 +1,4 @@
+import { shortcutCacheFile, shortcutTargetKnown, rememberShortcutTarget } from "./onedrive-shortcut-target-cache.js";
 import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation } from "./onedrive-shortcuts.js";
 import { readTodoAggregate } from "./todo-aggregate.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -194,7 +195,7 @@ const ONEDRIVE_STAGING_WORKSPACE_CONTEXTS_KEY = Symbol.for("@baumus/openclaw-mic
 type OneDriveStagingWorkspaceContexts = Map<string, { agentId: string; sessionId: string; workspaceDir: string }>;
 const oneDriveStagingWorkspaceContexts: OneDriveStagingWorkspaceContexts = ((globalThis as Record<symbol, unknown>)[ONEDRIVE_STAGING_WORKSPACE_CONTEXTS_KEY] as OneDriveStagingWorkspaceContexts | undefined)
   ?? ((globalThis as Record<symbol, unknown>)[ONEDRIVE_STAGING_WORKSPACE_CONTEXTS_KEY] = new Map()) as OneDriveStagingWorkspaceContexts;
-type ApprovedShortcutUpdate = { pathname: string; eTag: string };
+type ApprovedShortcutUpdate = { pathname: string; eTag: string } | { pathname: string; eTag?: never; cacheFile: string; cached: boolean };
 export type NativeApprovalSnapshot = { agentId?: string; sessionId?: string; toolName: string; params: string; oneDriveRoot?: OneDriveApprovalRoot; resolvedTodoListId?: string; resolvedArtifactParams?: string; shortcutUpdate?: ApprovedShortcutUpdate };
 type SessionEntryLookup = (params: { agentId?: string; sessionKey: string; readConsistency: "latest" }) => Promise<{ sessionId?: string } | undefined>;
 
@@ -431,7 +432,7 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   const replacementApprovalAction = !ok && toolName === "onedrive_update" && code === "approval_context_invalid_or_changed"
     ? "No file was changed. Verify the connection, exact destination, and finished source. If the task is still authorized, make a fresh call from an interactive run that can surface native approval. If the error recurs, report the failure and stop retrying."
     : undefined;
-  const nextAction = record.draftCreated === true && !ok ? "Read the exact created draft before retrying content insertion; do not recreate it." : toolName === "outlook_contacts_write" && record.appliedButUnverified === true ? "The contact write was accepted but fax readback failed. Read the exact contact before any retry; do not repeat the completed write." : !ok && record.action === "multiwrite" ? "Inspect each operation and read back uncertain targets before retrying only unapplied operations." : !ok ? code === "credential_scope_missing" ? "Ask the operator to inspect credential status in the Control UI and follow its guided reauthorization; do not retry unchanged." : code === "credential_refresh_retry_later" ? "OAuth refresh had an uncertain outcome; no Graph request was sent. Wait at least 60 seconds before a fresh authorized operation; recovery is bounded to one attempt. Do not automatically replay data writes." : code === "credential_refresh_temporarily_unavailable" ? "Microsoft token endpoint is temporarily unavailable; no Graph request was sent. Wait before a fresh authorized operation; do not automatically replay data writes." : code === "credential_reauthorization_required" || code === "credential_refresh_outcome_uncertain" ? "Credential refresh is blocked. Ask the operator to inspect credential status and arrange reviewed recovery; do not retry unchanged." : code === "authentication_failed" ? "Ask the operator to inspect credential status, account, and tenant before considering reauthorization; do not retry unchanged." : providerAuthorizationFailure ? `${uncertain ? "Read back the exact target before retrying; the remote outcome is unknown. " : ""}Ask the operator to check policy, Microsoft consent, account, and tenant; use guided Control UI reauthorization only if consent is missing.` : uncertain ? "Read back the exact target before retrying; the remote outcome is unknown." : code === "access_denied" ? "Call microsoft_graph_capabilities with {} to discover this caller's effective roots/actions. Use only an exact returned rootLabel, never an agent ID, folder name, or path inferred as a label. Local access_denied does not prove Microsoft consent failure or a UI contradiction. If the required root/action is absent or discovery is unavailable, ask the operator to review access; do not guess labels, widen rights, or retry unchanged." : code.startsWith("approval_context_") ? "Request a new exact call and native approval; the previous approval cannot be reused." : code === "workspace_file_unavailable" ? "Use an existing regular file relative to this agent workspace; links and host-absolute paths are not accepted." : code === "workspace_file_changed" ? "Finish writing the file, then make a fresh call; no OneDrive write was attempted." : code === "workspace_context_unavailable" ? "This tool needs a trusted agent workspace context; ask the OpenClaw operator to check the tool route." : code === "exactly_one_source_required" ? "Pass exactly one of sourceWorkspacePath or sourceMediaUri." : "Correct the request or prerequisite, then make a fresh call." : incomplete && record.action === "multiwrite" ? "Inspect per-operation outcomes and read back unverified targets before retrying." : record.cleanupWarning === STAGING_CLEANUP_DEFERRED ? "The action result is preserved; staged-file cleanup is queued for retry. Do not repeat a completed write." : incomplete ? record.continuation ? "Repeat the same criteria with continuation for the next page." : "Narrow the query or time range; completeness is not proven." : mutation && toolName === "outlook_mail_write" && record.action === "send_draft" ? "Graph accepted the send request; delivery is not proven. Inspect Sent Items before any retry." : "No further action required.";
+  const nextAction = record.draftCreated === true && !ok ? "Read the exact created draft before retrying content insertion; do not recreate it." : toolName === "outlook_contacts_write" && record.appliedButUnverified === true ? "The contact write was accepted but fax readback failed. Read the exact contact before any retry; do not repeat the completed write." : !ok && record.action === "multiwrite" ? "Inspect each operation and read back uncertain targets before retrying only unapplied operations." : !ok ? code === "credential_scope_missing" ? "Ask the operator to inspect credential status in the Control UI and follow its guided reauthorization; do not retry unchanged." : code === "credential_refresh_retry_later" ? "OAuth refresh had an uncertain outcome; no Graph request was sent. Wait at least 60 seconds before a fresh authorized operation; recovery is bounded to one attempt. Do not automatically replay data writes." : code === "credential_refresh_temporarily_unavailable" ? "Microsoft token endpoint is temporarily unavailable; no Graph request was sent. Wait before a fresh authorized operation; do not automatically replay data writes." : code === "credential_reauthorization_required" || code === "credential_refresh_outcome_uncertain" ? "Credential refresh is blocked. Ask the operator to inspect credential status and arrange reviewed recovery; do not retry unchanged." : code === "authentication_failed" ? "Ask the operator to inspect credential status, account, and tenant before considering reauthorization; do not retry unchanged." : providerAuthorizationFailure ? `${uncertain ? "Read back the exact target before retrying; the remote outcome is unknown. " : ""}Ask the operator to check policy, Microsoft consent, account, and tenant; use guided Control UI reauthorization only if consent is missing.` : uncertain ? "Read back the exact target before retrying; the remote outcome is unknown." : code === "access_denied" ? "Call microsoft_graph_capabilities with {} to discover this caller's effective roots/actions. Use only an exact returned rootLabel, never an agent ID, folder name, or path inferred as a label. Local access_denied does not prove Microsoft consent failure or a UI contradiction. If the required root/action is absent or discovery is unavailable, ask the operator to review access; do not guess labels, widen rights, or retry unchanged." : code.startsWith("approval_context_") ? "Request a new exact call and native approval; the previous approval cannot be reused." : code === "shortcut_target_changed" ? "The verified shortcut destination changed. Do not retry; ask the operator to review and configure the intended target." : code === "workspace_file_unavailable" ? "Use an existing regular file relative to this agent workspace; links and host-absolute paths are not accepted." : code === "workspace_file_changed" ? "Finish writing the file, then make a fresh call; no OneDrive write was attempted." : code === "workspace_context_unavailable" ? "This tool needs a trusted agent workspace context; ask the OpenClaw operator to check the tool route." : code === "exactly_one_source_required" ? "Pass exactly one of sourceWorkspacePath or sourceMediaUri." : "Correct the request or prerequisite, then make a fresh call." : incomplete && record.action === "multiwrite" ? "Inspect per-operation outcomes and read back unverified targets before retrying." : record.cleanupWarning === STAGING_CLEANUP_DEFERRED ? "The action result is preserved; staged-file cleanup is queued for retry. Do not repeat a completed write." : incomplete ? record.continuation ? "Repeat the same criteria with continuation for the next page." : "Narrow the query or time range; completeness is not proven." : mutation && toolName === "outlook_mail_write" && record.action === "send_draft" ? "Graph accepted the send request; delivery is not proven. Inspect Sent Items before any retry." : "No further action required.";
   const scopedSearchAction = ok && toolName === "onedrive_search" && record.coverage
     ? record.continuation_reason === "provider_throttled" && record.continuation
       ? "Microsoft throttled this search. If further results are needed, wait before continuing with the same criteria and cursor; do not restart."
@@ -452,7 +453,7 @@ function errorCode(error: unknown): string {
   if (error instanceof DOMException && error.name === "AbortError") return "request_aborted";
   if (error instanceof DOMException && error.name === "TimeoutError") return "request_timeout";
   const code = error instanceof Error ? error.message : "internal_error";
-  return /^(access_denied|approval_context_|connector_disabled|trusted_(?:agent_identity|workspace|session_identity)_required|instruction_|onedrive_agents_instructions_required|invalid_|unsupported_|credential_|authentication_|provider_|item_|file_|binary_|request_|workspace_|exactly_one_)/.test(code) ? code : "internal_error";
+  return /^(access_denied|approval_context_|connector_disabled|trusted_(?:agent_identity|workspace|session_identity)_required|instruction_|onedrive_agents_instructions_required|invalid_|unsupported_|credential_|authentication_|provider_|item_|file_|binary_|request_|workspace_|shortcut_target_(?:changed|cache_unavailable)$|exactly_one_)/.test(code) ? code : "internal_error";
 }
 export async function withConcurrency<T>(limit: number, action: () => Promise<T>): Promise<T> {
   if (activeRequests >= limit) throw new Error("request_concurrency_exceeded");
@@ -521,6 +522,27 @@ async function resolveLegacyUpdateTarget(root: AllowedRoot, path: string, token:
   if (!target.metadata?.file || target.metadata.folder) throw Error("file_required");
   if (typeof eTag !== "string" || !eTag || eTag === "*") throw Error("invalid_provider_response");
   return { pathname: target.pathname, eTag };
+}
+
+async function resolveLegacyCreateTarget(root: AllowedRoot, path: string, token: string, signal?: AbortSignal) {
+  if (root.shortcut_bindings !== undefined || !followsOneDriveShortcuts(root) || !path.includes("/")) return;
+  const parts = path.split("/");
+  const name = parts.pop()!;
+  const parent = parts.join("/");
+  const target = await resolveOneDriveShortcutPath(root, parent, token, signal);
+  if (!target.metadata?.folder) throw Error("not_folder");
+  const stateDir = stateDirForVault();
+  if (!stateDir) {
+    if (!target.followedShortcut) return;
+    throw Error("shortcut_target_cache_unavailable");
+  }
+  const cacheFile = shortcutCacheFile(stateDir, [root.label, root.drive_id, root.item_id, parent]);
+  const cached = await shortcutTargetKnown(cacheFile, target.pathname);
+  if (!target.followedShortcut) {
+    if (cached) throw Error("shortcut_target_changed");
+    return;
+  }
+  return { pathname: target.pathname, cacheFile, cached, uploadPath: target.pathname + ":/" + encodeURIComponent(name) + ":" };
 }
 
 type OneDriveAgentsRuntimeContext = { agentId?: string; sessionId?: string };
@@ -2090,7 +2112,7 @@ const plugin = defineToolPlugin({
         const downloaded = await downloadOneDriveFile({ root, relativePath: normalizeRelativePath(relativePath), token, signal: bounded });
         return { ok: true, operation: "download", ...downloaded, ...await stageDownloadedCopy(toolContext, sandboxCopy, downloaded.artifact, downloaded.sha256, bounded) };
       }, undefined, config.oneDriveTransferTimeoutMs ?? DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS)) }),
-      accountTool({ name: "onedrive_upload", label: "OneDrive Upload", optional: true, description: "Create one file without overwrite from a workspace-relative sourceWorkspacePath or existing media://inbound/... sourceMediaUri; supply exactly one. The plugin computes SHA-256 and size before native approval and rechecks them before transfer. Optional fingerprint fields are assertions, not prerequisites. A blocked preflight means no approval was requested; chat confirmation tokens cannot authorize the action. Uses a Graph upload session above 250 MB.", parameters: uploadSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("onedrive_upload", uploadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, sourceMediaUri, sourceSha256, sourceByteSize, contentType = "application/octet-stream", chatConfirmed, chatConfirmationToken, agentsInstructionAck }, signal) => {
+      accountTool({ name: "onedrive_upload", label: "OneDrive Upload", optional: true, description: "Create one file without overwrite from a workspace-relative sourceWorkspacePath or existing media://inbound/... sourceMediaUri; supply exactly one. The plugin computes SHA-256 and size before native approval and rechecks them before transfer. Optional fingerprint fields are assertions, not prerequisites. A blocked preflight means no approval was requested; chat confirmation tokens cannot authorize the action. Uses a Graph upload session above 250 MB.", parameters: uploadSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("onedrive_upload", uploadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, sourceMediaUri, sourceSha256, sourceByteSize, contentType = "application/octet-stream", chatConfirmed, chatConfirmationToken, agentsInstructionAck }, signal, approvedShortcut) => {
         void chatConfirmed; void chatConfirmationToken;
         const path = normalizeRelativePath(relativePath);
         validateProtectedMediaUri(sourceMediaUri);
@@ -2100,10 +2122,25 @@ const plugin = defineToolPlugin({
         try {
           return await withDrive(config, toolContext.agentId, rootLabel, "write", signal,
             async (root, token, bounded) => {
+              if (approvedShortcut && "cacheFile" in approvedShortcut) {
+                const current = await resolveLegacyCreateTarget(root, path, token, bounded);
+                if (!current || current.pathname !== approvedShortcut.pathname || current.cacheFile !== approvedShortcut.cacheFile ||
+                    (approvedShortcut.cached && !current.cached))
+                  throw Error("approval_context_invalid_or_changed");
+                await rememberShortcutTarget(current.cacheFile, current.pathname);
+                return driveWriteSource(root, path, token, source!, contentType, false, bounded, fetch, config.requestTimeoutMs ?? 5000, undefined, undefined, current.uploadPath);
+              }
               const target = await resolvePinnedMutation(root, path, "create", token, bounded);
+              const stateDir = stateDirForVault();
+              if (stateDir && target && root.shortcut_bindings === undefined && followsOneDriveShortcuts(root) && path.includes("/")) {
+                const parent = path.slice(0, path.lastIndexOf("/"));
+                const file = shortcutCacheFile(stateDir, [root.label, root.drive_id, root.item_id, parent]);
+                if (await shortcutTargetKnown(file, "")) throw Error("shortcut_target_changed");
+              }
               return driveWriteSource(root, path, token, source!, contentType, false, bounded, fetch, config.requestTimeoutMs ?? 5000, undefined, undefined, target?.pathname);
             },
             async () => {
+              if (approvedShortcut) authorizeRoot(validatePolicy(config.policy), toolContext.agentId, rootLabel, "read");
               if (!fingerprint) throw new Error("invalid_source_fingerprint");
               source = await openVerifiedProtectedMediaUploadSource(sourceMediaUri, toolContext.workspaceDir, fingerprint);
             },
@@ -4205,12 +4242,12 @@ async function beforeAccountToolCall(
     return { block: true, blockReason: errorCode(error) };
   }
   if (severity === "none") return;
-  if (event.toolName === "onedrive_update" && authorizedRoot?.shortcut_bindings === undefined) {
+  if ((event.toolName === "onedrive_update" || event.toolName === "onedrive_upload") && authorizedRoot?.shortcut_bindings === undefined) {
     try {
       const policy = validatePolicy(runtimeConfig.policy);
       const label = String(params.rootLabel);
       const root = authorizeRoot(policy, ctx.agentId, label, "write");
-      if (followsOneDriveShortcuts(root)) {
+      if (followsOneDriveShortcuts(root) && (event.toolName === "onedrive_update" || String(params.relativePath).includes("/"))) {
         // Use read-only credentials for preview; no write token before approval.
         const path = normalizeRelativePath(String(params.relativePath));
         if (reusedArtifact) shortcutUpdate = reusedArtifact.shortcutUpdate;
@@ -4220,9 +4257,10 @@ async function beforeAccountToolCall(
           try { authorizeRoot(policy, ctx.agentId, label, "read"); }
           catch (error) { if (errorCode(error) !== "access_denied") throw error; canRead = false; }
           if (canRead) shortcutUpdate = await withDrive(runtimeConfig, ctx.agentId, label, "read", ctx.abortSignal,
-            (readRoot, token, bounded) => resolveLegacyUpdateTarget(readRoot, path, token, bounded));
+            (readRoot, token, bounded): Promise<ApprovedShortcutUpdate | undefined> => event.toolName === "onedrive_upload"
+              ? resolveLegacyCreateTarget(readRoot, path, token, bounded) : resolveLegacyUpdateTarget(readRoot, path, token, bounded));
         }
-        if (shortcutUpdate && (sourceFingerprint(params)?.sourceByteSize ?? Infinity) > ONEDRIVE_SIMPLE_UPLOAD_MAX_BYTES)
+        if (event.toolName === "onedrive_update" && shortcutUpdate && (sourceFingerprint(params)?.sourceByteSize ?? Infinity) > ONEDRIVE_SIMPLE_UPLOAD_MAX_BYTES)
           throw Error("unsupported_shortcut_update_size");
       }
     } catch (error) { return { block: true, blockReason: errorCode(error) }; }
@@ -4232,7 +4270,8 @@ async function beforeAccountToolCall(
   catch (error) { return { block: true, blockReason: errorCode(error) }; }
   const service = event.toolName.startsWith("onedrive_") ? "onedrive" : event.toolName.startsWith("outlook_calendar_") ? "calendar" : event.toolName.startsWith("outlook_mail_") ? "mail" : event.toolName.startsWith("outlook_contacts_") ? "contacts" : "todo";
   const warningRequired = runtimeConfig.policy?.rules.warningApprovalsByService?.[service] ?? runtimeConfig.warningApprovalsRequired ?? true;
-  const warningApprovalBypassed = !shortcutUpdate && (warningRequired === false || warningApprovalTrustStore.has(scope));
+  const oneShotShortcut = shortcutUpdate && (!("cacheFile" in shortcutUpdate) || !shortcutUpdate.cached);
+  const warningApprovalBypassed = !oneShotShortcut && (warningRequired === false || warningApprovalTrustStore.has(scope));
   approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "approval_route", { bypassed: warningApprovalBypassed });
   if (warningApprovalBypassed) {
     try { await bindExecutionSnapshot(); bindOwnedLease(); }
@@ -4249,13 +4288,13 @@ async function beforeAccountToolCall(
         ? shortcutUpdateApprovalDescription(params.rootLabel, params.relativePath, accountId, shortcutUpdate.pathname, sourceFingerprint(params))
         : `${approval.description}${accountId ? ` Connection: ${accountId}.` : ""} Allow-always trusts only this agent, connection, tool, and action until plugin reload or process restart.`,
       severity,
-      allowedDecisions: (shortcutUpdate ? ["allow-once", "deny"] : ["allow-once", "allow-always", "deny"]) as Array<"allow-once" | "allow-always" | "deny">,
+      allowedDecisions: (oneShotShortcut ? ["allow-once", "deny"] : ["allow-once", "allow-always", "deny"]) as Array<"allow-once" | "allow-always" | "deny">,
       timeoutMs: 120_000,
       onResolution(decision: "allow-once" | "allow-always" | "deny" | "timeout" | "cancelled") {
         return trackApprovalResolution(event.toolCallId!, ctx.sessionId, async (isCurrent) => {
           approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "resolution", { decision: approvalDiagnosticDecision(decision), lease_present: !ownedLease || workspaceStagingStore.has(event.toolCallId!) });
           if (ownedLease && !workspaceStagingStore.has(event.toolCallId!)) return;
-          if (decision === "allow-once" || (!shortcutUpdate && decision === "allow-always")) {
+          if (decision === "allow-once" || (!oneShotShortcut && decision === "allow-always")) {
             try { await bindExecutionSnapshot(isCurrent); }
             catch {
               if (isCurrent()) {
