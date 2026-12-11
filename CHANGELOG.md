@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.40.0
+
+- Refresh the native Microsoft Graph Control UI with responsive navigation, account context, and OneDrive settings in German and English. Adding all of OneDrive still opens a preview before any access is granted.
+- Update the development-only CSS selector parser to 8.1.0.
+
 ## 3.39.5
 
 - Add opt-in, folder-scoped diagnostics for comparing OneDrive list and create requests.
