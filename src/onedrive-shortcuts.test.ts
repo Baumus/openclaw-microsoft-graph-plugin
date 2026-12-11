@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { driveRead, normalizeDriveSearch } from "./graph.js";
-import { followsOneDriveShortcuts, listOneDriveShortcuts, resolveOneDriveShortcutPath, searchOneDriveFolder, searchOneDriveShortcuts } from "./onedrive-shortcuts.js";
+import { resolvePinnedMutation, followsOneDriveShortcuts, listOneDriveShortcuts, resolveOneDriveShortcutPath, searchOneDriveFolder, searchOneDriveShortcuts } from "./onedrive-shortcuts.js";
 import type { AllowedRoot } from "./policy.js";
 
 const debug = vi.hoisted(() => Object.assign(vi.fn(), { enabled: true }));
@@ -457,4 +457,30 @@ describe("bounded child index spike", () => {
     await expect(f.run(2)).rejects.toMatchObject({ name: "AbortError" });
     expect(f.counts()).toEqual({ requests: 8, peak: 2, active: 0, aborted: 2 });
   });
+});
+
+it("lists a legacy shortcut but refuses to route an upload through it without a reviewed binding", async () => {
+  const { fetchFn, calls } = graph();
+  await listOneDriveShortcuts(root, "Shared", "fixture", 10, undefined, undefined, fetchFn);
+  expect(calls).toContain("/drives/library/items/library-folder/children");
+  calls.length = 0;
+  await expect(resolvePinnedMutation(root, "Shared/report.pdf", "create", "fixture", undefined, fetchFn))
+    .rejects.toThrow("access_denied_shortcut_binding_required");
+  expect(calls).toEqual(["/drives/personal/items/root:/Shared:"]);
+});
+
+it("routes a create through the verified pinned parent, including encoded names", async () => {
+  const pinned = { ...root, shortcut_bindings: [{
+    path: "Shared", alias_drive_id: "personal", alias_item_id: "shortcut", drive_id: "library", item_id: "library-folder",
+  }] };
+  const fetchFn = vi.fn<typeof fetch>(async input => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("root:/Shared:")) return Response.json(alias());
+    if (path.endsWith("/items/library-folder")) return Response.json({
+      id: "library-folder", folder: {}, parentReference: parent("library", "library-root"),
+    });
+    throw new Error("unexpected request");
+  });
+  const result = await resolvePinnedMutation(pinned, "Shared/A & B.pdf", "create", "fixture", undefined, fetchFn);
+  expect(result?.pathname).toBe("/drives/library/items/library-folder:/A%20%26%20B.pdf:");
 });

@@ -1,5 +1,10 @@
 # Changelog
 
+
+## 3.39.4
+
+- Require a reviewed shortcut binding for uploads through legacy OneDrive aliases instead of falling back to the local path.
+- Give OneDrive callers separate recovery guidance for Microsoft item locks without replaying writes.
 ## 3.39.3
 
 - Keep OneDrive shortcut replacement prompts within the Gateway description limit without changing approval checks.

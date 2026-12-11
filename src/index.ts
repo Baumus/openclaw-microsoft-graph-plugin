@@ -421,6 +421,13 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   const uncertain = mutation && !ok && record.writeAttempted !== false && !credentialFailure && (code === "invalid_provider_response" || !/^(invalid_|unsupported_|access_denied|connector_disabled|trusted_|approval_context_|instruction_|onedrive_agents_instructions_required|workspace_|exactly_one_)/.test(code));
   const operations = Array.isArray(record.operations) ? record.operations as Array<Record<string, unknown>> : undefined;
   const mutationApplied = !mutation ? false : operations ? operations.some((entry) => entry.applied === true) ? true : operations.some((entry) => entry.status === 0) ? "unknown" : false : ok ? true : uncertain ? "unknown" : false;
+  const driveRecoveryAction = !ok && (toolName === "onedrive_upload" || toolName === "onedrive_update")
+    ? code === "access_denied_shortcut_binding_required"
+      ? "No write was attempted. Ask the operator to review and pin the shortcut in the allowed root, or use a separately authorized direct library root. Do not retry unchanged."
+      : record.httpStatus === 423
+        ? "Microsoft reports a locked item. Do not retry automatically or force an unlock. Check editing and checkout status in OneDrive or SharePoint; this response does not identify the lock holder. After release, read back the exact target before making a fresh authorized call."
+        : undefined
+    : undefined;
   const replacementApprovalAction = !ok && toolName === "onedrive_update" && code === "approval_context_invalid_or_changed"
     ? "No file was changed. Verify the connection, exact destination, and finished source. If the task is still authorized, make a fresh call from an interactive run that can surface native approval. If the error recurs, report the failure and stop retrying."
     : undefined;
@@ -438,7 +445,7 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
             ? "Search completed with matches under the supplied criteria."
             : "No match under the supplied criteria in the checked search scope; this does not prove the file is absent."
     : undefined;
-  return { ...record, phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: scopedSearchAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation ? uncertain || record.action === "send_draft" || record.action === "multiwrite" || record.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...(record.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}), ...(record.items && Array.isArray(record.items) && record.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record.match_satisfied !== true) } : {}) };
+  return { ...record, phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation ? uncertain || record.action === "send_draft" || record.action === "multiwrite" || record.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...(record.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}), ...(record.items && Array.isArray(record.items) && record.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record.match_satisfied !== true) } : {}) };
 }
 function result(value: unknown, toolName?: string) { const details = toolName ? lifecycleResult(toolName, value) : value; return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details }; }
 function errorCode(error: unknown): string {

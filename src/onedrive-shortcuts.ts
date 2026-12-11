@@ -686,7 +686,8 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
 /** Resolve all mutation parents/items through the authorized logical tree. */
 export async function resolvePinnedMutation(root: AllowedRoot, path: string, mode: "create" | "folder" | "item" | "update", token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
   const bindings = root.shortcut_bindings;
-  const requireWriteBinding = mode === "update" && bindings === undefined && followsOneDriveShortcuts(root);
+  const requireWriteBinding = (mode === "update" || (mode === "create" && path.includes("/"))) &&
+    bindings === undefined && followsOneDriveShortcuts(root);
   if (bindings === undefined && !requireWriteBinding) return;
   const isItem = mode === "item" || mode === "update";
   if (isItem && (!path || bindings?.some(pin => pin.path === path)))
