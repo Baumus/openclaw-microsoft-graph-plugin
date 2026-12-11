@@ -32,3 +32,20 @@ it("never guesses a parent ID from a path-relative request and ignores unrelated
     "https://graph.microsoft.com/v1.0/drives/d/items/root:/Shared/file.pdf:/content", { method: "PUT" });
   expect(JSON.parse(events[0])).toMatchObject({ parent: null, addressing: "path_or_metadata", status: 404 });
 });
+
+it("does not emit responses after the diagnostic window closes", async () => {
+  const events: string[] = [];
+  const scope = ["acct", "root", "Shared"] as const;
+  vi.stubEnv("OPENCLAW_GRAPH_TRACE_FOLDER_SHA256", createHash("sha256").update(JSON.stringify(scope)).digest("hex"));
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    const transport: typeof fetch = async () => {
+      clock.mockReturnValue(now + 31 * 60_000);
+      return new Response(null, { status: 404 });
+    };
+    const trace = oneDriveRequestTrace(x => events.push(x), "create", ...scope, transport);
+    expect((await trace("https://graph.microsoft.com/v1.0/drives/d/items/p:/synthetic.pdf:/content")).status).toBe(404);
+    expect(events).toEqual([]);
+  } finally { clock.mockRestore(); }
+});

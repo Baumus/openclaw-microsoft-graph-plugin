@@ -39,7 +39,7 @@ export function oneDriveRequestTrace(
       }
     } catch { /* observation never changes the request */ }
     const emit = (status: number | null) => {
-      if (!details) return;
+      if (!details || Date.now() - loadedAt > 30 * 60_000) return;
       try {
         build ??= createHash("sha256").update(readFileSync(new URL(import.meta.url))).digest("hex");
         log(JSON.stringify({ event: "microsoft_graph_onedrive_target_trace", operation, correlation, call, build, generation, ...details, status }));
