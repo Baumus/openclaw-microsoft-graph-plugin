@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.39.5
+
+- Add opt-in, folder-scoped diagnostics for comparing OneDrive list and create requests.
+
 
 ## 3.39.4
 
