@@ -369,3 +369,10 @@ describe("discovery-first OneDrive journey", () => {
     expect(names).not.toContain("onedrive_read");
   });
 });
+
+it("reports a provider lock separately from native approval and requires readback before retry", () => {
+  expect(lifecycleResult("onedrive_update", { ok: false, error: "provider_error_423", httpStatus: 423 }))
+    .toMatchObject({ httpStatus: 423, retrySafety: "readback_before_retry", nextAction: expect.stringContaining("checkout status") });
+  expect(lifecycleResult("onedrive_upload", { ok: false, error: "access_denied_shortcut_binding_required" }))
+    .toMatchObject({ mutationApplied: false, nextAction: expect.stringContaining("review and pin") });
+});

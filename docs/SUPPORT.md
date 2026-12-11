@@ -61,3 +61,22 @@ The project does not claim official Microsoft or OpenClaw support, enterprise re
 Terminology/protocol checked against primary Microsoft documentation on 2026-10-21:
 [Register an app (German)](https://learn.microsoft.com/de-de/entra/identity-platform/quickstart-register-app),
 [Device authorization grant (German)](https://learn.microsoft.com/de-de/entra/identity-platform/v2-oauth2-device-code).
+
+### Comparing OneDrive list and create targets
+
+For a bounded local incident diagnosis, set `OPENCLAW_GRAPH_TRACE_FOLDER_SHA256`
+in the connector host process to the hex SHA-256 of the UTF-8 compact JSON
+array `[accountIdOrNull, rootLabel, normalizedRelativeParent]`. For a create,
+use the parent path, not the filename. A matching list and create emit
+`microsoft_graph_onedrive_target_trace` events for the first 30 minutes after
+module load, up to 20 Graph requests per invocation. Remove the environment
+setting after diagnosis.
+
+Match events by correlation and compare the `list_children` and
+`create_request` phases. Build hashes describe the executing module's file;
+generation identifies its module load, not a process ID. The drive and parent
+fingerprints are keyed per process and cannot be compared across processes.
+A null parent means the request was not addressed by concrete parent ID;
+do not infer parent equality from it. Share only equality/difference and
+status, not the trace records. No URL, filename, token, body or raw provider
+error is logged. This diagnostic never changes the request or retries it.
