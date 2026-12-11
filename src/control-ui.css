@@ -88,7 +88,7 @@
 .mg-add-folder h3 { margin: 0 0 4px; font-size: 1rem; }
 .mg-add-folder > .mg-hint { margin: 0; }
 .mg-add-folder .mg-field { margin: 13px 0 12px; max-width: 650px; }
-.mg-root-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 14px; }
+.mg-root-grid { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 20px; }
 .mg-root-card { min-width: 0; padding: 18px; border: 1px solid var(--mg-border); border-radius: 13px; background: var(--mg-panel); box-shadow: 0 2px 8px rgb(0 0 0 / .035); }
 .mg-root-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding-bottom: 12px; }
 .mg-root-identity { min-width: 0; }
@@ -219,60 +219,59 @@
   padding: 4px;
   border-color: transparent;
 }
-.mg-account-context {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-top: 16px;
-}
-
-/* The integration owns its navigation, not the surrounding Control UI shell. */
+/* Use the plugin panel width, not the viewport width, for the workflow layout. */
 .mg-ui {
+  --mg-accent: var(--accent, #b84432);
+  container: mg-panel / inline-size;
+  width: min(100%, 1180px);
   padding: 0;
-  overflow: clip;
   border: 1px solid var(--mg-border);
-  border-radius: 16px;
-  background: var(--mg-bg);
-}
-.mg-ui .mg-header {
-  padding: 15px 22px;
+  border-radius: 12px;
   background: var(--mg-panel);
 }
-.mg-shell {
-  display: grid;
-  grid-template-columns: 177px minmax(0, 1fr);
-  min-height: 565px;
-}
+.mg-ui :is(p, h1, h2, h3, h4, label, small, summary, legend, button, dd, dt) { overflow-wrap: anywhere; }
+.mg-ui :is(button, input, select) { max-inline-size: 100%; }
+.mg-ui .mg-header { padding: 16px 24px; font-size: 1.125rem; }
 .mg-ui .mg-steps {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  flex-flow: row wrap;
+  gap: 4px 12px;
   margin: 0;
-  padding: 20px 12px;
-  border-inline-end: 1px solid var(--mg-border);
-  background: var(--bg-content, var(--mg-bg));
+  padding: 8px clamp(8px, 3cqi, 26px);
+  border-bottom: 1px solid var(--mg-border);
 }
 .mg-ui .mg-steps .mg-button {
-  justify-content: flex-start;
   text-align: start;
   min-width: 0;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-color: transparent;
+  border-block-end-width: 3px;
+  border-radius: 4px;
 }
 .mg-ui .mg-steps .mg-button.active {
   color: var(--mg-text);
-  background: color-mix(in srgb, var(--mg-accent) 11%, var(--mg-panel));
+  background: var(--mg-bg);
   border-color: transparent;
-  border-inline-start-color: var(--mg-accent);
+  border-block-end-color: var(--mg-accent);
 }
-.mg-content { min-width: 0; padding: 24px; }
-.mg-content .mg-account-context {
-  margin: 0 0 16px;
-  padding-bottom: 15px;
+.mg-content {
+  min-width: 0;
+  padding: clamp(12px, 3.4cqi, 38px);
+  background: var(--mg-bg);
+  border-radius: 0 0 12px 12px;
+}
+.mg-page-header {
+  margin-bottom: 24px;
+  padding-bottom: 18px;
   border-bottom: 1px solid var(--mg-border);
 }
-.mg-account-context strong { display: block; }
-.mg-page-title { margin: 0; font-size: clamp(25px, 3vw, 30px); letter-spacing: -.026em; }
+.mg-page-title { margin: 0 0 6px; font-size: clamp(1.6rem, 3cqi, 2rem); line-height: 1.15; }
+.mg-page-intro { margin: 0 0 16px; color: var(--mg-muted); }
+.mg-account-context, .mg-account-label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.mg-account-label { min-inline-size: 0; font-size: .875rem; font-weight: 600; }
+.mg-body { padding-top: 0; }
+.mg-footer .mg-button.primary { min-height: 44px; }
 .mg-overview h2 { margin: 0 0 8px; font-size: 1.1rem; }
 .mg-service-summary { margin: 0; }
 .mg-summary-row {
@@ -286,18 +285,13 @@
 .mg-summary-row + .mg-summary-row { border-top: 1px solid var(--mg-border); }
 .mg-summary-row dt { font-weight: 650; }
 .mg-summary-row dd { margin: 0; white-space: normal; }
-@media (max-width: 680px) {
-  .mg-shell { display: block; min-height: 0; }
-  .mg-ui .mg-steps {
-    flex-direction: row;
-    flex-wrap: wrap;
-    padding: 8px;
-    border-inline-end: 0;
-    border-bottom: 1px solid var(--mg-border);
-  }
-  .mg-content { padding: 15px; }
+.mg-overview .mg-summary-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mg-overview .mg-summary-row .mg-count { border: 0; padding-inline: 0; background: transparent; }
+@container mg-panel (max-width: 440px) {
+  .mg-ui .mg-steps { gap: 4px; }
+  .mg-account-context, .mg-account-label, .mg-overview .mg-summary-row { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .mg-footer .mg-button { min-height: 44px; }
 }
-
 
 .mg-ui .mg-account-select {
   max-width: 100%;
@@ -308,14 +302,59 @@
   color: var(--mg-text);
   background: var(--mg-panel);
 }
-.mg-account-context { flex-wrap: wrap; }
 .mg-access-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
   align-items: start;
 }
-.mg-access-grid > div { min-width: 0; display: grid; gap: 12px; }
+@container mg-panel (min-width: 780px) {
+  .mg-access-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.mg-access-folders > .mg-section, .mg-access-services { margin: 0; padding: clamp(14px, 2.1cqi, 22px); }
+.mg-access-services > h2 { margin: 0 0 6px; font-size: 1.07rem; }
+.mg-access-services fieldset { margin: 0 0 10px; padding: 8px 12px 12px; border-radius: 9px; }
+.mg-access-services fieldset:last-child { margin-bottom: 0; }
+.mg-access-services .mg-check input { flex: none; }
+.mg-access-services .mg-service-scope { margin: 8px 0 0; }
+.mg-agent-context { background: var(--mg-panel); margin-block: 0 20px; }
+.mg-access-folders .mg-add-folder { margin: 0; background: var(--mg-bg); }
+.mg-path-actions { display: flex; flex-wrap: wrap; gap: 8px 10px; }
+.mg-access-folders .mg-path-actions > button:first-child { background: var(--mg-text); color: var(--mg-bg); }
+.mg-access-folders .mg-path-actions > button:first-child:not(:disabled):hover { opacity: .86; }
 .mg-account-notice { margin-bottom: 12px; }
 .mg-account-notice p { margin-bottom: 0; }
-@media (max-width: 960px) { .mg-access-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.mg-onedrive-heading { align-items: center; flex-wrap: wrap; margin: 0 0 16px; }
+.mg-root-card { min-inline-size: 0; padding: clamp(16px, 3cqi, 28px); box-shadow: none; }
+.mg-root-header { padding-bottom: 16px; border-bottom: 1px solid var(--mg-border); margin-bottom: 14px; }
+.mg-root-header h3 { margin: 0 0 4px; font-size: 1.25rem; }
+.mg-root-path, .mg-agent-name { overflow-wrap: anywhere; }
+.mg-folder-heading { margin: 0 0 8px; font-size: .875rem; font-weight: 650; }
+.mg-folder-settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 24px;
+  background: var(--mg-bg);
+  border-radius: 8px;
+  padding: 16px;
+  margin-top: 18px;
+}
+.mg-folder-settings > section { min-inline-size: 0; }
+.mg-folder-settings .mg-instructions-control { margin: 0; }
+.mg-shortcut-bindings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.mg-shortcut-bindings > input {
+  flex: 1 1 12rem;
+  min-inline-size: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--mg-border);
+  border-radius: 8px;
+  background: var(--mg-panel);
+  color: var(--mg-text);
+  font: inherit;
+}
+.mg-shortcut-bindings > :is(p, .mg-hint) { flex: 1 0 100%; min-inline-size: 0; }
+@container mg-panel (max-width: 680px) {
+  .mg-folder-settings { grid-template-columns: minmax(0, 1fr); }
+}

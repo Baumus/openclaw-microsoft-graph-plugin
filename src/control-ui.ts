@@ -521,7 +521,7 @@ class ConfigurationPage {
     setLocale(this.host.locale);
     if (this.dirty && this.operation?.phase === "applied") { operationsByHost.delete(this.host); this.operation = undefined; }
     const main = el("main", "mg-ui"); main.dir = isRtl() ? "rtl" : "ltr"; const header = el("header", "mg-header");
-    append(header, el("strong", "", "OpenClaw / Integrationen"));
+    append(header, el("strong", "", "Microsoft Graph"));
     append(main, header);
     if (!this.host.connection.connected) { append(main, el("p", "mg-message", this.operation ? "Verbindung unterbrochen. Der Status wird nach Wiederverbindung geprüft." : "Verbinde dich mit dem Gateway, um die Regeln zu bearbeiten.")); this.container.replaceChildren(main); return; }
     if (!this.host.connection.canAdmin) { append(main, el("p", "mg-message", "Zum Anzeigen und Ändern dieser Regeln brauchst du Administratorrechte.")); this.container.replaceChildren(main); return; }
@@ -529,7 +529,13 @@ class ConfigurationPage {
     const shell = el("div", "mg-shell");
     const content = el("div", "mg-content");
     const rail = el("nav", "mg-steps"); rail.setAttribute("aria-label", "Microsoft Graph");
-    const pages = [["Übersicht", 4], ["Konten", 5], ["Agent-Zugriff", 1], ["OneDrive-Ordner", 6], ["Freigaberegeln", 2]] as const;
+    const pages = [
+      ["Übersicht", 4, "Verbindung und freigegebene Dienste auf einen Blick."],
+      ["Konten", 5, "Microsoft-Konten verbinden und verwalten."],
+      ["Agent-Zugriff", 1, "Festlegen, welche Dienste und Ordner der ausgewählte Agent nutzen darf."],
+      ["OneDrive-Ordner", 6, "Ordner freigeben und die Rechte je Agent verwalten."],
+      ["Freigaberegeln", 2, "Festlegen, wann OpenClaw vor einer Aktion nachfragen soll."],
+    ] as const;
     for (const [name, index] of pages) {
       const tab = this.action(name, () => { this.step = index; this.render(); }, index === this.step ? "active" : "ghost");
       tab.disabled = this.locked;
@@ -538,13 +544,12 @@ class ConfigurationPage {
     }
     append(shell, rail, content); append(main, shell);
     const account = el("div", "mg-account-context");
-    const product = el("div");
-    const accountTitle = el("strong"); accountTitle.textContent = this.accountName;
-    append(product, el("small", "mg-hint", "Microsoft Graph"), accountTitle);
+    const accountLabel = el("label", "mg-account-label", "Microsoft-Konto");
     const accountStatus = this.credential?.result === "valid" && !this.credential.missingScopes?.length ? "Microsoft-Konto verbunden"
       : this.credential?.result === "missing" ? "Kein Microsoft-Konto verbunden" : "Microsoft-Kontostatus nicht bestätigt";
     const selector = el("select", "mg-account-select");
     selector.setAttribute("aria-label", localize("Microsoft-Konto"));
+    accountLabel.append(selector);
     for (const [index, optionId] of this.accountOptions.entries()) {
       const option = el("option"); option.textContent = this.accountLabel(optionId);
       option.value = String(index); option.selected = optionId === this.accountId;
@@ -552,8 +557,12 @@ class ConfigurationPage {
     }
     selector.disabled = this.locked || this.authBusy || this.authState === "pending" || this.statusInFlight;
     selector.addEventListener("change", () => void this.switchAccount(this.accountOptions[Number(selector.value)]));
-    append(account, product, selector, el("span", "mg-hint", accountStatus));
-    append(content, account, el("h1", "mg-page-title", pages.find(([, index]) => index === this.step)?.[0] ?? "Änderungen prüfen"));
+    append(account, accountLabel, el("span", "mg-hint", accountStatus));
+    const pageHeader = el("header", "mg-page-header");
+    const [pageTitle, , pageIntro] = pages.find(([, index]) => index === this.step)
+      ?? ["Änderungen prüfen", 3, "Änderungen für das ausgewählte Konto vor dem Speichern kontrollieren."];
+    append(pageHeader, el("h1", "mg-page-title", pageTitle), el("p", "mg-page-intro", pageIntro), account);
+    append(content, pageHeader);
     if (this.included && (this.dirty || !!this.error)) append(content, el("p", "mg-banner", format("Konfigurationsquelle: {name}. Änderungen werden beim Speichern in diese Datei geschrieben.", { name: this.includeName.slice(this.includeName.indexOf(":") + 1) })));
     this.renderSaveStatus(content);
     const body = el("section", "mg-body");
@@ -1401,7 +1410,9 @@ class ConfigurationPage {
       connect.disabled = !this.signInReady || this.authBusy || this.authState === "pending";
       append(add, connect);
     } else {
-      append(add, this.action("Pfad prüfen", check), this.action("Eigene Dateien (/) prüfen", () => { void this.addFolder(true); }));
+      const actions = el("div", "mg-path-actions");
+      append(actions, this.action("Pfad prüfen", check), this.action("Gesamtes OneDrive hinzufügen …", () => { void this.addFolder(true); }));
+      append(add, actions);
     }
     if (this.folderPreview) {
       const preview = el("div", "mg-folder-preview mg-status");
@@ -1418,11 +1429,12 @@ class ConfigurationPage {
     const assignments = roots.reduce((total, root) => total + Object.values(root.agents).filter(grant => Object.values(grant.permissions).some(Boolean)).length, 0);
     const heading = el("div", "mg-onedrive-heading");
     const title = el("div");
-    append(title, el("p", "mg-kicker", "OneDrive-Zugriff"), el("h2", "", "Wer darf auf welche OneDrive-Bereiche zugreifen?"), el("p", "mg-hint", "Klicke auf ein Recht, um es zu ändern. Ohne aktives Recht wird der Agent entfernt. Änderungen werden erst nach Prüfen und Speichern wirksam."));
+    append(title, el("p", "mg-hint", "Klicke auf ein Recht, um es zu ändern. Ohne aktives Recht wird der Agent entfernt. Änderungen werden erst nach Prüfen und Speichern wirksam."));
     append(heading, title, el("span", "mg-count", format("{count} Zuweisungen", { count: assignments })));
     append(body, heading);
     this.renderFolderInput(body);
     if (!roots.length) { append(body, el("p", "mg-message", "Noch kein OneDrive-Ordner freigegeben.")); return; }
+    append(body, el("h2", "mg-folder-list-title", "Freigegebene Ordner"));
     const grid = el("div", "mg-root-grid");
     for (const [index, root] of roots.entries()) {
       const card = el("article", "mg-root-card");
@@ -1432,10 +1444,13 @@ class ConfigurationPage {
       folderHeading.tabIndex = -1; folderHeading.dataset.folder = root.label;
       const identity = el("div", "mg-root-identity"); append(identity, folderHeading, el("p", "mg-root-path", root.path));
       append(header, identity, el("span", "mg-descendants", "Inkl. Unterordner")); append(card, header);
-      this.renderInstructionsControl(card, root, index);
-      this.renderShortcutBindings(card, root);
+      append(card, el("h4", "mg-folder-heading", "Agenten und ihre Rechte"));
       const agents = Object.entries(root.agents).filter(([, grant]) => Object.values(grant.permissions).some(Boolean));
-      if (!agents.length) append(card, el("p", "mg-empty-grants", "Noch kein Agent berechtigt."));
+      if (!agents.length) {
+        append(card, el("p", "mg-empty-grants", "Noch kein Agent berechtigt."));
+        if (this.host.agents.rows.length && !this.initial?.services.onedrive.allowed_roots.some(saved => saved.label === root.label))
+          append(card, el("p", "mg-hint", "Der Ordner ist im Entwurf. Wähle als Nächstes über „Agent hinzufügen“ aus, wer Zugriff erhalten soll."));
+      }
       for (const [agentId, grant] of agents) {
         const row = el("div", "mg-agent-row");
         const agentName = this.host.agents.rows.find(agent => agent.id === agentId)?.name || agentId;
@@ -1470,6 +1485,15 @@ class ConfigurationPage {
         }
         else if (!this.host.agents.rows.length) append(card, el("p", "mg-hint", "Keine Agenten gefunden."));
       }
+      const settings = el("div", "mg-folder-settings");
+      const instructions = el("section");
+      append(instructions, el("h4", "mg-folder-heading", "Arbeitsanweisungen"));
+      this.renderInstructionsControl(instructions, root, index);
+      const shortcuts = el("section");
+      append(shortcuts, el("h4", "mg-folder-heading", "Verknüpfte Unterordner"));
+      this.renderShortcutBindings(shortcuts, root);
+      append(settings, instructions, shortcuts);
+      append(card, settings);
       const actions = el("div", "mg-root-actions");
       append(actions, this.action("Ordnerfreigabe entfernen", () => { if (window.confirm(format("Den Ordner {path} für alle Agenten entfernen?", { path: root.path }))) { roots.splice(index, 1); if (this.editingAccess?.rootLabel === root.label) this.editingAccess = undefined; this.render(); } }, "danger"));
       append(card, actions); append(grid, card);
@@ -1499,13 +1523,13 @@ class ConfigurationPage {
       const current = () => !this.disposed && !this.locked && accountId === this.accountId &&
         section.isConnected && canonicalPolicy(root) === before;
       scan.disabled = true;
-      treeStatus.textContent = "Unterordner werden geprüft …";
+      treeStatus.textContent = localize("Unterordner werden geprüft …");
       try {
         const preview = await this.read<{ root_drive_id: string; root_item_id: string; bindings: ShortcutBinding[] }>(
           "microsoft-graph.configuration.resolveFolder", { path: root.path, shortcutTree: true });
         if (!current() || preview.root_drive_id !== root.drive_id || preview.root_item_id !== root.item_id)
           throw Error("shortcut_scope_changed");
-        treeStatus.textContent = preview.bindings.length ? "Geprüfte Ziele für diese Ordnerfreigabe:" : "Keine Ordnerverknüpfungen gefunden.";
+        treeStatus.textContent = localize(preview.bindings.length ? "Geprüfte Ziele für diese Ordnerfreigabe:" : "Keine Ordnerverknüpfungen gefunden.");
         for (const pin of preview.bindings) append(treeStatus, el("p", "", this.shortcutSummary(pin)));
         append(treeStatus, this.action("Geprüfte Liste für diese Freigabe übernehmen", () => {
           if (!current()) return;
@@ -1513,13 +1537,13 @@ class ConfigurationPage {
           this.confirmedRemoval = false; this.render();
         }, "primary"));
       } catch {
-        treeStatus.textContent = "Der Ordnerbaum konnte nicht vollständig geprüft werden. Keine Zielbindung wurde geändert.";
+        treeStatus.textContent = localize("Der Ordnerbaum konnte nicht vollständig geprüft werden. Keine Zielbindung wurde geändert.");
       } finally { scan.disabled = false; }
     }, "ghost");
     append(section, scan, treeStatus);
     const input = el("input") as HTMLInputElement;
-    input.placeholder = "Unterordner/SharePoint-Verknüpfung";
-    input.setAttribute("aria-label", "Relativer Pfad der OneDrive-Verknüpfung");
+    input.placeholder = localize("Unterordner/SharePoint-Verknüpfung");
+    input.setAttribute("aria-label", localize("Relativer Pfad der OneDrive-Verknüpfung"));
     const status = el("p", "mg-hint");
     const verify = this.action("Verknüpfung prüfen", async () => {
       const relativePath = input.value.trim();
@@ -1540,7 +1564,7 @@ class ConfigurationPage {
           this.confirmedRemoval = false; this.render();
         }, "primary");
         append(status, accept);
-      } catch { status.textContent = "Verknüpfung oder Ziel konnte nicht verifiziert werden."; }
+      } catch { status.textContent = localize("Verknüpfung oder Ziel konnte nicht verifiziert werden."); }
       finally { verify.disabled = false; }
     }, "ghost");
     append(section, input, verify, status);
@@ -1665,13 +1689,13 @@ class ConfigurationPage {
     append(panel, actions); append(card, panel);
   }
   private renderServices(body: HTMLElement) {
-    append(body, el("h2", "", "Microsoft-Dienste"), el("p", "", "Wähle, welche Dienste der Agent nutzen darf. Ein neuer Zugang umfasst alle Funktionen des Dienstes. Bestehende eingeschränkte Zugänge bleiben unverändert."));
+    append(body, el("p", "", "Wähle, welche Dienste der Agent nutzen darf. Ein neuer Zugang umfasst alle Funktionen des Dienstes. Bestehende eingeschränkte Zugänge bleiben unverändert."));
     const agentId = this.renderAgentPicker(body);
     if (!agentId) { append(body, el("p", "mg-message", "Keine Agenten gefunden.")); return; }
     const grid = el("div", "mg-access-grid");
-    const folders = el("div");
-    const services = el("div");
-    append(services, el("h2", "", "Dienste"));
+    const folders = el("div", "mg-access-folders");
+    const services = el("section", "mg-access-services mg-section");
+    append(services, el("h2", "", "Microsoft-Dienste"), el("p", "mg-hint", "Zugriff auf Kalender, E-Mail, Kontakte und To Do."));
     this.renderAgentFolders(folders, agentId);
     append(grid, folders, services); append(body, grid);
     for (const service of ["calendar", "mail", "contacts", "todo"] as const) {
@@ -1697,6 +1721,9 @@ class ConfigurationPage {
           }
         } catch { append(card, el("p", "mg-warning", "Agent-Tools sind durch die Agent-Policy gesperrt. Deny-Regeln bleiben unverändert.")); }
       }
+      // Calendar access also has a separate resource scope shown below.
+      if (service !== "calendar") append(card, el("p", "mg-hint mg-service-scope", !existing ? "Kein Dienstzugriff"
+        : existing.operations.length < operations[service].length ? "Eingeschränkter Dienstzugriff" : "Alle Dienstfunktionen freigegeben"));
       if (service === "calendar") this.renderCalendarAccess(card, agentId, existing);
       append(services, card);
     }
@@ -1757,6 +1784,7 @@ class ConfigurationPage {
     }
   }
   private renderReview(body: HTMLElement) {
+    append(body, el("p", "mg-hint", "Prüfe Konto, Agent und Ordnerpfad. AGENTS.md gilt für den gesamten Ordner und gewährt keine zusätzlichen Rechte."));
     append(body, el("p", "", "Prüfe die Zugriffe und Rückfragen. Benötigte Microsoft-Graph-Tools werden für berechtigte Agenten zusammen mit den Microsoft-Graph-Regeln freigeschaltet."));
     try {
       const exposure = planChangedToolExposure(this.initial ?? this.policy, this.policy, this.snapshot?.config?.agents?.entries, this.snapshot?.config?.tools?.deny);
@@ -1769,11 +1797,11 @@ class ConfigurationPage {
       const before = previousRoots.find(root => root.label === label);
       const after = nextRoots.find(root => root.label === label);
       if (after && (after.shortcut_bindings !== undefined || before?.shortcut_bindings !== undefined)) {
-        append(body, el("p", "mg-calendar-review", after.path + " · Lokale Unterordner rekursiv; verlinkte Unterordner nur für folgende festgebundene Ziele. Rechte gelten am Original. Microsoft prüft zusätzlich."));
+        append(body, el("p", "mg-calendar-review", format("{path} · Lokale Unterordner rekursiv; verlinkte Unterordner nur für folgende festgebundene Ziele. Rechte gelten am Original. Microsoft prüft zusätzlich.", { path: after.path })));
         for (const pin of after.shortcut_bindings ?? []) append(body, el("p", "", this.shortcutSummary(pin)));
         for (const pin of before?.shortcut_bindings ?? [])
           if (!after.shortcut_bindings?.some(candidate => canonicalPolicy(candidate) === canonicalPolicy(pin)))
-            append(body, el("p", "mg-warning", "Entzogen: " + this.shortcutSummary(pin)));
+            append(body, el("p", "mg-warning", format("Entzogen: {target}", { target: this.shortcutSummary(pin) })));
         if (before?.path === "/" && before.shortcut_bindings === undefined && after.shortcut_bindings !== undefined)
           append(body, el("p", "mg-warning", "Die bisher dynamische Verknüpfungsreichweite entfällt."));
         for (const [agentId, grant] of Object.entries(after.agents)) {

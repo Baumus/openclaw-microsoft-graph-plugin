@@ -921,7 +921,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/6c6c6f43c402799a1e46d2452889f73aff4af319c43fa86cfb30bb8fd082a267/index.js"
+    "entry": "dist/control-ui/1c315a3dc2cb9c1b14a056e1cc154eb6ab38a248ea966a579621082f329814fe/index.js"
   },
   "contracts": {
     "tools": [
