@@ -37,10 +37,12 @@ async function consumeBody(body: unknown): Promise<void> {
 function runtime(warningApprovalsRequired: boolean, managedRoot = false, namedConnectionModules?: {
   hookEntry: typeof entry;
   toolEntry: typeof entry;
-}) {
+}, legacyShortcut = false) {
   const policy = graphPolicyFixture();
   if (!managedRoot) delete policy.services.onedrive.allowed_roots[0].agents_instructions;
-  policy.services.onedrive.allowed_roots[0].agents.main.permissions.read = true;
+  const root = policy.services.onedrive.allowed_roots[0];
+  root.agents.main.permissions.read = true;
+  if (legacyShortcut) root.path = "/";
   const hooks: Record<string, (...args: any[]) => Promise<any> | any> = {};
   const factories: Array<(context: any) => any> = [];
   const api = {
@@ -64,7 +66,7 @@ function runtime(warningApprovalsRequired: boolean, managedRoot = false, namedCo
     const tool = factory(toolContext);
     return [tool.name, tool];
   }));
-  return { hooks, tools, context: toolContext };
+  return { hooks, tools, context: toolContext, root };
 }
 
 function graphSuccess(bytes: Uint8Array, update = false) {
@@ -88,6 +90,92 @@ afterEach(async () => {
   if (originalStateDir === undefined) delete process.env.OPENCLAW_STATE_DIR;
   else process.env.OPENCLAW_STATE_DIR = originalStateDir;
   await rm(workspaceDir, { recursive: true, force: true });
+});
+
+function legacyUploadFixture() {
+  const { hooks, tools, context, root } = runtime(true, false, undefined, true);
+  let folder = "linked-folder";
+  const graph = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe("https://graph.microsoft.com");
+    const path = url.pathname.replace(/^\/v1\.0/, "");
+    if (init?.method === "PUT") {
+      expect(path).toBe("/drives/library/items/linked-folder:/Report.txt:/content");
+      expect(new Headers(init.headers).get("If-None-Match")).toBe("*");
+      await consumeBody(init.body);
+      return Response.json({ id: "created-item", name: "Report.txt", size: 5 }, { status: 201 });
+    }
+    if (path === "/drives/synthetic-drive/items/synthetic-root:/Shared:") {
+      return Response.json({ id: "alias", name: "Shared", parentReference: { driveId: "synthetic-drive", id: "synthetic-root" },
+        remoteItem: { id: folder, folder: {}, parentReference: { driveId: "library" } } });
+    }
+    if (path === "/drives/library/items/" + folder) return Response.json({ id: folder, folder: {} });
+    throw new Error("unexpected Graph request: " + path);
+  });
+  const toolName = "onedrive_upload";
+  const params = { rootLabel: root.label, relativePath: "Shared/Report.txt", sourceWorkspacePath: "report.txt" };
+  return {
+    root, graph, retarget: () => { folder = "new-folder"; },
+    prepare: (toolCallId: string) => hooks.before_tool_call({ toolName, toolCallId, params }, context),
+    execute: async (toolCallId: string, gate: any) => (await tools[toolName].execute(toolCallId, gate.params ?? params)).details,
+    writes: () => graph.mock.calls.filter(([, init]) => init?.method === "PUT"),
+  };
+}
+
+it("asks once to bind a legacy upload parent, handles denial, and offers scoped trust only after remembering it", async () => {
+  await writeFile(join(workspaceDir, "report.txt"), "hello");
+  const { prepare, execute, writes, retarget } = legacyUploadFixture();
+  const denied = await prepare("legacy-denied");
+  expect(denied.requireApproval).toMatchObject({
+    allowedDecisions: ["allow-once", "deny"],
+    description: expect.stringContaining("Allow-once remembers this parent binding"),
+  });
+  await denied.requireApproval.onResolution("deny");
+  expect(writes()).toHaveLength(0);
+
+  const first = await prepare("legacy-first");
+  expect(first.requireApproval.allowedDecisions).toEqual(["allow-once", "deny"]);
+  expect(first.requireApproval.description).toContain("Create file (no overwrite)");
+  expect(first.requireApproval.description).toContain("Parent folder: /drives/library/items/linked-folder.");
+  expect(first.requireApproval.description).toContain(digest(Buffer.from("hello")));
+  expect(first.requireApproval.description).not.toContain("Replace");
+  expect(writes()).toHaveLength(0);
+  await first.requireApproval.onResolution("allow-once");
+  expect(await execute("legacy-first", first)).toMatchObject({ ok: true, mutationApplied: true });
+  expect(writes()).toHaveLength(1);
+
+  const cached = await prepare("legacy-cached");
+  expect(cached.requireApproval).toMatchObject({
+    allowedDecisions: ["allow-once", "allow-always", "deny"],
+    description: expect.stringContaining("Parent binding already remembered"),
+  });
+  expect(cached.requireApproval.description).toContain("Allow-always trusts this agent, connection, tool and action");
+  await cached.requireApproval.onResolution("allow-always");
+  expect(await execute("legacy-cached", cached)).toMatchObject({ ok: true, mutationApplied: true });
+  const trusted = await prepare("legacy-trusted");
+  expect(trusted.requireApproval).toBeUndefined();
+  expect(await execute("legacy-trusted", trusted)).toMatchObject({ ok: true, mutationApplied: true });
+
+  retarget();
+  expect(await prepare("legacy-cached-retarget")).toMatchObject({ block: true, blockReason: "shortcut_target_changed" });
+  expect(writes()).toHaveLength(3);
+});
+
+it.each(["retarget", "revoke read"] as const)("fails closed if a first-use legacy upload changes before execution: %s", async change => {
+  await writeFile(join(workspaceDir, "report.txt"), "hello");
+  const { root, prepare, execute, retarget, writes, graph } = legacyUploadFixture();
+  const id = "legacy-pending-" + change;
+  const gate = await prepare(id);
+  expect(gate.requireApproval.allowedDecisions).toEqual(["allow-once", "deny"]);
+  await gate.requireApproval.onResolution("allow-once");
+  if (change === "retarget") retarget();
+  else root.agents.main.permissions.read = false;
+  const calls = graph.mock.calls.length;
+  expect(await execute(id, gate)).toMatchObject({
+    ok: false, error: change === "retarget" ? "approval_context_invalid_or_changed" : "access_denied",
+  });
+  expect(writes()).toHaveLength(0);
+  if (change === "revoke read") expect(graph).toHaveBeenCalledTimes(calls);
 });
 
 it("keeps named-connection workspace replacement approval bound across plugin imports", async () => {

@@ -1777,24 +1777,36 @@ function recipientCount(params: Record<string, unknown>): number {
   return ["to", "cc", "bcc"].reduce((count, field) => count + (Array.isArray(params[field]) ? params[field].length : 0), 0);
 }
 
-/** Privacy-minimized, action-specific native approval copy. */
 // Bound display fields independently so the approval card never loses the
 // action, connection, target, or content digest to whole-message truncation.
-export function shortcutUpdateApprovalDescription(root: unknown, path: unknown, accountId: string | undefined, target: string, fingerprint: SourceFingerprint | undefined) {
-  function clip(value: string, maxBytes: number, tail = false) {
-    if (Buffer.byteLength(value) <= maxBytes) return value;
-    let kept = "";
-    const points = Array.from(value);
-    if (tail) points.reverse();
-    for (const point of points) {
-      if (Buffer.byteLength(kept + point) > maxBytes - 3) break;
-      kept = tail ? point + kept : kept + point;
-    }
-    return tail ? "..." + kept : kept + "...";
+function clipShortcutApprovalField(value: string, maxBytes: number, tail = false) {
+  if (Buffer.byteLength(value) <= maxBytes) return value;
+  let kept = "";
+  const points = Array.from(value);
+  if (tail) points.reverse();
+  for (const point of points) {
+    if (Buffer.byteLength(kept + point) > maxBytes - 3) break;
+    kept = tail ? point + kept : kept + point;
   }
+  return tail ? "..." + kept : kept + "...";
+}
+
+export function shortcutUpdateApprovalDescription(root: unknown, path: unknown, accountId: string | undefined, target: string, fingerprint: SourceFingerprint | undefined) {
+  const clip = clipShortcutApprovalField;
   const cleanPath = typeof path === "string" ? path.replace(/[\p{Cc}\p{Cf}]/gu, " ") : "";
   const displayTarget = target.length <= 104 ? target : target.slice(0, 49) + "..." + target.slice(-52);
   return `Replace original file (one-time, version-bound). Connection: ${clip(accountId ?? "default", 48)}. Root: ${clip(approvalDisplayValue(root, "unknown"), 54)}. Path: ${clip(cleanPath, 116, true)}. Target: ${displayTarget}.${fingerprint ? ` SHA-256: ${fingerprint.sourceSha256}; ${fingerprint.sourceByteSize} bytes.` : ""}`;
+}
+
+export function shortcutCreateApprovalDescription(root: unknown, path: unknown, accountId: string | undefined, parentTarget: string, fingerprint: SourceFingerprint | undefined, cached: boolean) {
+  const clip = clipShortcutApprovalField;
+  const cleanPath = typeof path === "string" ? path.replace(/[\p{Cc}\p{Cf}]/gu, " ") : "";
+  const displayTarget = parentTarget.length <= 80 ? parentTarget : parentTarget.slice(0, 37) + "..." + parentTarget.slice(-40);
+  const binding = cached
+    ? "Parent binding already remembered."
+    : "Allow-once remembers this parent binding; future uploads follow warning policy.";
+  const trust = cached ? " Allow-always trusts this agent, connection, tool and action until reload or restart." : "";
+  return `Create file (no overwrite). ${binding} Connection: ${clip(accountId ?? "default", 32)}. Root: ${clip(approvalDisplayValue(root, "unknown"), 32)}. Path: ${clip(cleanPath, 67, true)}. Parent folder: ${displayTarget}.${fingerprint ? ` SHA-256: ${fingerprint.sourceSha256}; ${fingerprint.sourceByteSize} bytes.` : ""}${trust}`;
 }
 
 export function mutationApprovalText(toolName: string, rawParams: unknown): { title: string; description: string } {
@@ -4285,7 +4297,9 @@ async function beforeAccountToolCall(
     requireApproval: {
       title: approval.title,
       description: shortcutUpdate
-        ? shortcutUpdateApprovalDescription(params.rootLabel, params.relativePath, accountId, shortcutUpdate.pathname, sourceFingerprint(params))
+        ? "cacheFile" in shortcutUpdate
+          ? shortcutCreateApprovalDescription(params.rootLabel, params.relativePath, accountId, shortcutUpdate.pathname, sourceFingerprint(params), shortcutUpdate.cached)
+          : shortcutUpdateApprovalDescription(params.rootLabel, params.relativePath, accountId, shortcutUpdate.pathname, sourceFingerprint(params))
         : `${approval.description}${accountId ? ` Connection: ${accountId}.` : ""} Allow-always trusts only this agent, connection, tool, and action until plugin reload or process restart.`,
       severity,
       allowedDecisions: (oneShotShortcut ? ["allow-once", "deny"] : ["allow-once", "allow-always", "deny"]) as Array<"allow-once" | "allow-always" | "deny">,
