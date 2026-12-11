@@ -209,7 +209,7 @@ it("selects the pinned drive root explicitly and stages no implicit agent grant"
   input.value = "/";
   h.click("Check path"); await h.settle();
   expect(h.calls.filter(call => call.method.endsWith(".resolveFolder"))).toHaveLength(0);
-  h.click("Check My files (/)"); await h.settle();
+  h.click("Add the entire OneDrive…"); await h.settle();
   expect(h.calls.filter(call => call.method.endsWith(".resolveFolder"))).toEqual([
     { method: "microsoft-graph.configuration.resolveFolder", params: { path: "/" } },
   ]);
