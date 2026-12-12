@@ -282,6 +282,23 @@ describe("protected media write inputs", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["onedrive_upload", "onedrive_update"])("trusts a normalized Office receipt without another GET: %s", async name => {
+    const methods: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+      methods.push(init?.method ?? "GET");
+      if (init?.method !== "PUT") return Response.json({ eTag: "before", file: {} });
+      await requestBodyBytes(init.body);
+      return Response.json({ id: "saved", name: "test.xlsx", size: 12345, file: {} },
+        { status: name === "onedrive_update" ? 200 : 201 });
+    });
+    const result = await registeredTools()[name].execute("office", { rootLabel: "synthetic_documents",
+      relativePath: "test.xlsx", sourceMediaUri: "media://inbound/fixture.bin",
+      sourceSha256: digest(fixtureBytes), sourceByteSize: fixtureBytes.byteLength });
+    expect(result.details).toMatchObject({ ok: true, writeStatus: "accepted", size_match: false,
+      retrySafety: "do_not_repeat" });
+    expect(methods).toEqual(name === "onedrive_update" ? ["GET", "PUT"] : ["PUT"]);
+  });
+
   it.each([
     ["onedrive_upload", false],
     ["onedrive_update", true],
