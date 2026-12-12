@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.47.0
+
+- Check Documents prerequisites automatically. Set up securely, then choose agents.
+- Show saved agents and activation separately from local image diagnostics. Review or cancel changes across all accounts and expand cleanup history as needed.
+
 ## 3.46.0
 
 - Separate the Documents welcome screen, three-step setup wizard and workspace management. Keep technical settings collapsed and show agent changes and storage metrics directly.

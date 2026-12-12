@@ -60,12 +60,12 @@
 .mg-doc-progress { display: flex; gap: 8px; }
 .mg-doc-progress span { height: 5px; flex: 1; background: var(--mg-border); border-radius: 4px; }
 .mg-doc-progress .filled { background: var(--mg-accent); }
-.mg-doc-pass::before { content: "✓"; margin-inline-end: 10px; font-weight: bold; color: color-mix(in srgb, #209362 70%, var(--mg-text)); }
+.mg-doc-usage, .mg-doc-usage dd { margin: 0; font-weight: 650; }
 .mg-doc-row, .mg-doc-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 .mg-doc-badge, .mg-doc-avatar { background: color-mix(in srgb, var(--mg-text) 8%, var(--mg-panel)); padding: 5px 12px; border-radius: 30px; font-size: .83rem; font-weight: 600; }
 .mg-doc-badge.applied { background: color-mix(in srgb, #22b070 18%, var(--mg-panel)); }
 .mg-doc-avatar { display: grid; place-items: center; flex: none; width: 34px; height: 34px; padding: 0; }
-.mg-documents .mg-doc-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; margin: 0; }
+.mg-documents .mg-doc-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; margin: 0; }
 .mg-doc-tile { display: grid; gap: 4px; align-content: start; padding: 14px; border-radius: 10px; background: var(--mg-bg); }
 .mg-doc-tile dd { font-weight: 650; margin: 0; }
 .mg-doc-list { display: grid; border: 1px solid var(--mg-border); border-radius: 12px; }
