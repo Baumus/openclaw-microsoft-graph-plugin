@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 async function mount(options: {
-  saved?: typeof saved; admin?: boolean; status?: Partial<typeof ready> & { reason?: string; storage?: { usedBytes: number | null; reclaimedBytes: number | null; lastSuccessAt: number | null } }; deny?: string[];
+  saved?: typeof saved; admin?: boolean; applied?: boolean; status?: Partial<typeof ready> & { reason?: string; storage?: { usedBytes: number | null; reclaimedBytes: number | null; lastSuccessAt: number | null } }; deny?: string[];
   tools?: { alsoAllow?: string[]; allow?: string[]; deny?: string[] }; ignoreTools?: boolean;
   locale?: string; extraAgents?: string[]; reject?: "plugins" | "agents";
   afterRuntime?: () => void; loseReply?: boolean;
@@ -34,7 +34,7 @@ async function mount(options: {
     beta: { tools: { alsoAllow: ["other"] } },
     ...Object.fromEntries((options.extraAgents ?? []).map(agent => [agent, {}])),
   };
-  const snapshot = { hash: "before", configRevisionHash: "before", appliedConfigHash: "before",
+  const snapshot = { hash: "before", configRevisionHash: "before", appliedConfigHash: options.applied === false ? "older" : "before",
     config: { agents: { entries }, tools: { deny: options.deny }, plugins: { entries: { "microsoft-graph": { enabled: true, config } } } } };
   const calls: Record<string, unknown>[] = [];
   const patches: Array<{ raw: string; baseHash: string; replacePaths: string[] }> = [];
@@ -107,7 +107,7 @@ describe("global document setup", () => {
     expect(ui.container.querySelector(".mg-documents input")).toBeNull();
     await ui.start();
     expect(ui.container.textContent).toContain("Step 1 of 2");
-    expect(ui.button("Check again")).toBeUndefined();
+    expect(ui.button("Try again")).toBeUndefined();
     expect(ui.container.querySelector(".mg-doc-list")).toBeNull();
     expect(ui.button("Next").disabled).toBe(true);
     ui.check(0); ui.button("Next").click();
@@ -127,6 +127,11 @@ describe("global document setup", () => {
     expect(ui.save()).toBeUndefined();
     expect(ui.patches).toHaveLength(2);
   });
+  it("does not label a pending configuration active", async () => {
+    const ui = await mount({ locale: "de", saved, applied: false });
+    expect(ui.container.textContent).toContain("Aktivierung noch nicht bestätigt");
+    expect(ui.container.textContent).not.toContain("Dokumentbearbeitung aktiv");
+  });
   it("shows a compact saved view, localized storage and separate image status", async () => {
     const ui = await mount({ locale: "de", saved, status: { image: "b".repeat(64),
       storage: { usedBytes: 1536, reclaimedBytes: 0, lastSuccessAt: Date.UTC(2026, 6, 1, 12) } } });
@@ -137,6 +142,11 @@ describe("global document setup", () => {
     const values = [...ui.container.querySelectorAll(".mg-documents dd")].map(node => node.textContent);
     expect(values).toEqual(["1,5 KiB", "0 B", expect.stringContaining("2026")]);
     expect(ui.container.textContent).toContain("24 Stunden");
+    expect(ui.container.textContent).toContain("Dokumentbearbeitung aktiv");
+    expect(ui.container.textContent).toContain("Bisher freigegebener Speicher");
+    expect(ui.container.textContent).toContain("Nur ich kontrolliere das eigene Benutzerkonto von OpenClaw.");
+    expect(ui.container.textContent).toContain("könnten deine Dokumente lesen");
+    expect(ui.container.textContent).toContain("frag den Betreiber");
   });
   it.each([undefined, { usedBytes: null, reclaimedBytes: null, lastSuccessAt: null }])("does not invent storage data: %j", async storage => {
     const ui = await mount({ saved, status: { storage } });
@@ -153,7 +163,7 @@ describe("global document setup", () => {
     ui.check(0);
     const summary = ui.container.querySelector(".mg-documents .mg-doc-tile")!;
     expect(summary.textContent).toContain("beta");
-    expect(summary.textContent).toContain("Losing document accessAda (alpha)");
+    expect(summary.textContent).toContain("No longer enabledAda (alpha)");
     expect(ui.patches).toEqual([]);
   });
   it("tests only the image after trust and explicit confirmation", async () => {
@@ -175,8 +185,8 @@ describe("global document setup", () => {
     expect(ui.container.querySelector(".mg-doc-pass")).toBeNull();
     ui.status.supported = true;
     ui.status.state = "idle";
-    ui.button("Check again").click(); await settle();
-    expect(ui.button("Check again")).toBeUndefined();
+    ui.button("Try again").click(); await settle();
+    expect(ui.button("Try again")).toBeUndefined();
     expect(ui.button("Install or update workspace").disabled).toBe(true);
   });
   it("allows explicit recovery after a failed image job on a supported host", async () => {
@@ -204,14 +214,14 @@ describe("global document setup", () => {
     ui.check(0);
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
     build().click();
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Download fixed dependencies"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Download the required components"));
     expect(ui.calls).toEqual([{ action: "status" }]);
     ui.status.state = "running"; build().click(); await settle();
     expect(build().disabled).toBe(true);
     ui.status.state = "ready";
     await vi.advanceTimersByTimeAsync(2100);
     expect(ui.calls).toEqual([{ action: "status" }, { action: "install", confirm: true }, { action: "status" }]);
-    expect(ui.container.textContent).toContain("Image verified");
+    expect(ui.container.textContent).toContain("Local test passed");
     expect(ui.container.textContent).toContain("off in saved settings");
     expect(ui.patches).toEqual([]);
   });
@@ -239,8 +249,8 @@ describe("global document setup", () => {
     expect(JSON.parse(ui.patches[1].raw)).toEqual({
       agents: { entries: { alpha: { tools: { allow: ["read", tool] } }, beta: { tools: { alsoAllow: ["other", tool] } } } },
     });
-    expect(ui.container.textContent).toContain("verified in saved configuration");
-    expect(ui.container.textContent).toContain("Activation not confirmed");
+    expect(ui.container.textContent).toContain("Document settings saved.");
+    expect(ui.container.textContent).toContain("Activation not yet confirmed");
   });
   it("does not advance on mismatched verification or a missing selected launcher", async () => {
     const ui = await mount({ status: { state: "idle", hardenedAvailable: false } });
@@ -287,14 +297,14 @@ describe("global document setup", () => {
     expect(JSON.parse(ui.patches[0].raw).plugins.entries["microsoft-graph"].config.documentRuntime)
       .toEqual({ ...saved, agents, launcher: "packaged" });
     expect(Object.keys(JSON.parse(ui.patches[1].raw).agents.entries)).toEqual(agents);
-    expect(ui.container.textContent).toContain("verified in saved configuration");
+    expect(ui.container.textContent).toContain("Document settings saved.");
   });
   it("never adds tools after a rejected runtime write", async () => {
     const ui = await mount({ reject: "plugins" });
     await ui.choose(); ui.check(0); ui.save().click(); await settle();
     expect(ui.patches).toHaveLength(1);
     expect(JSON.parse(ui.patches[0].raw).agents).toBeUndefined();
-    expect(ui.container.textContent).toContain("Gateway rejected");
+    expect(ui.container.textContent).toContain("Changes rejected");
   });
   it("replans tool changes against the fresh revision and skips no-op saves", async () => {
     const ui = await mount({ afterRuntime: () => { ui.snapshot.config.agents.entries.beta.tools.alsoAllow.push("concurrent"); } });
@@ -303,13 +313,13 @@ describe("global document setup", () => {
     ui.button("Change agents").click();
     expect(ui.save()).toBeUndefined();
     expect(ui.patches).toHaveLength(2);
-    expect(ui.container.textContent).not.toContain("verified in saved configuration");
+    expect(ui.container.textContent).not.toContain("Document settings saved.");
   });
   it("checks runtime and denials again before dispatching tools", async () => {
     const ui = await mount({ afterRuntime: () => { ui.snapshot.config.tools.deny = [tool]; } });
     await ui.choose(); ui.check(0); ui.save().click(); await settle();
     expect(ui.patches).toHaveLength(1);
-    expect(ui.container.textContent).not.toContain("verified in saved configuration");
+    expect(ui.container.textContent).not.toContain("Document settings saved.");
   });
   it("does not grant tools if the runtime changed before readback", async () => {
     const ui = await mount({ afterRuntime: () => { delete ui.snapshot.config.plugins.entries["microsoft-graph"].config.documentRuntime; } });
@@ -333,7 +343,7 @@ describe("global document setup", () => {
     expect(ui.patches[2].baseHash).toBe("after-1");
     expect(ui.snapshot.config.agents.entries.alpha.tools.allow).toEqual(["read"]);
     expect(ui.snapshot.config.agents.entries.beta.tools.alsoAllow).toEqual(["other", tool]);
-    expect(ui.container.textContent).toContain("verified in saved configuration");
+    expect(ui.container.textContent).toContain("Document settings saved.");
   });
   it("disables first, then permits explicit cleanup even after reloading without a runtime", async () => {
     const tools = { alsoAllow: ["other", tool, "microsoft_graph_*"] };
@@ -347,7 +357,7 @@ describe("global document setup", () => {
     reloaded.button("Disable for all agents").click(); await settle();
     expect(reloaded.patches).toHaveLength(1);
     expect(JSON.parse(reloaded.patches[0].raw)).toEqual({ agents: { entries: { alpha: { tools: { alsoAllow: ["other", "microsoft_graph_*"] } } } } });
-    expect(reloaded.container.textContent).toContain("verified in saved configuration");
+    expect(reloaded.container.textContent).toContain("Document settings saved.");
   });
   it("allows disabling without verification but never clears the last restrictive allow", async () => {
     const ui = await mount({ saved, tools: { allow: [tool] }, status: { state: "error", supported: false } });

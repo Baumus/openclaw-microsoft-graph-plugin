@@ -94,8 +94,8 @@ try {
     assert.match(await root.innerText(), /podman/);
     await capture("error");
     await page.evaluate(() => { window.state = "idle"; });
-    await button("Check again", "Erneut prüfen").click();
-    assert.equal(await button("Check again", "Erneut prüfen").count(), 0);
+    await button("Try again", "Erneut versuchen").click();
+    assert.equal(await button("Try again", "Erneut versuchen").count(), 0);
     assert.equal(await root.locator(".mg-doc-progress span").count(), 2);
     assert.equal(await root.locator(".mg-doc-list").count(), 0);
     assert.ok(await root.locator(".mg-button.primary").isDisabled());
