@@ -180,18 +180,8 @@ function approvalDiagnosticDecision(value: unknown): string {
 }
 let activeRequests = 0;
 const continuationStore = new ContinuationStore();
-/**
- * Shared for the same reason as the approval snapshot store: the host may import this bundle more
- * than once per process, so a module-scoped resolver can be set in one instance and read as
- * undefined in another.
- */
-const PLUGIN_STATE_DIR_RESOLVER_KEY = Symbol.for("@baumus/openclaw-microsoft-graph/plugin-state-dir-resolver");
-function getResolvePluginStateDir(): (() => string) | undefined {
-  return (globalThis as Record<symbol, unknown>)[PLUGIN_STATE_DIR_RESOLVER_KEY] as (() => string) | undefined;
-}
-function setResolvePluginStateDir(resolver: () => string): void {
-  (globalThis as Record<symbol, unknown>)[PLUGIN_STATE_DIR_RESOLVER_KEY] = resolver;
-}
+import { getResolvePluginStateDir, setResolvePluginStateDir } from "./plugin-state.js";
+import { protectDownload, reconcileTransfers } from "./transfer-cleanup.js";
 type OneDriveStagingWorkspaceContext = { agentId?: string; sessionId?: string; workspaceDir?: string; abortSignal?: AbortSignal };
 // Native Gateway discovery and execution may import separate copies of this bundle.
 // Only host factory context populates this bounded, process-local identity map.
@@ -932,8 +922,10 @@ export function concrete(name: string, parameters: any, agentId: string | undefi
       let reliability: Record<string, unknown> = {};
       let diagnosticStep: string | undefined;
       let writeAttempted: boolean | undefined;
+      let releaseDownload: (() => void) | undefined;
       try {
         const semantic = semanticParams(params);
+        releaseDownload = protectDownload(semantic.sourceMediaUri ?? semantic.attachmentMediaUri);
         const oneDriveRoot = approvalConfig ? () => authorizeOneDriveMutationPreflight(approvalConfig, agentId, name, semantic) : undefined;
         approvalDiagnostic(logger, name, _id, "approval_wait");
         try { await waitForApprovalResolution(_id, signal); }
@@ -984,7 +976,7 @@ export function concrete(name: string, parameters: any, agentId: string | undefi
         const diagnostic = error as { diagnosticStep?: unknown; writeAttempted?: unknown };
         if (typeof diagnostic?.diagnosticStep === "string" && /^(draft_precheck|source_mime_read|draft_recheck|direct_attachment_post|upload_session_create|upload_session_validation|upload_chunk|upload_final_response)$/.test(diagnostic.diagnosticStep)) diagnosticStep = diagnostic.diagnosticStep;
         if (typeof diagnostic?.writeAttempted === "boolean") writeAttempted = diagnostic.writeAttempted;
-      }
+      } finally { releaseDownload?.(); }
       let cleanupDeferred = false;
       try { await workspaceStagingStore.cleanup(_id, name, sessionId); }
       catch { cleanupDeferred = true; logger.warn(STAGING_CLEANUP_DEFERRED); }
@@ -4152,6 +4144,8 @@ async function beforeAccountToolCall(
   const oneDriveUpload = event.toolName === "onedrive_upload" || event.toolName === "onedrive_update";
   const artifactField = oneDriveUpload ? "sourceMediaUri" : "attachmentMediaUri";
   const publicUri = params[artifactField];
+  try { protectDownload(publicUri, true); }
+  catch { return { block: true, blockReason: "transfer_cleanup_in_progress" }; }
   const sandboxToken = typeof publicUri === "string" && publicUri.startsWith(sandboxUploadTokenPrefix) ? publicUri : undefined;
   const stageTarget = oneDriveUpload ? event.toolName : `${event.toolName}:${params.action}`;
   if (sandboxToken && (!sandboxUploadLimits.has(stageTarget) || severity === "none" || params.sourceWorkspacePath !== undefined || !event.toolCallId)) return { block: true, blockReason: "invalid_source_media_uri" };
@@ -4417,7 +4411,7 @@ plugin.register = (api) => {
   const stateResolver = (api as unknown as { runtime?: { state?: { resolveStateDir?: (env?: NodeJS.ProcessEnv) => string } } }).runtime?.state?.resolveStateDir;
   if (stateResolver) {
     setResolvePluginStateDir(() => stateResolver(process.env));
-    workspaceStagingStore.startReconciliation(stateResolver(process.env), () => api.logger.warn("Microsoft Graph workspace staging reconciliation failed; retrying on the next interval"));
+    workspaceStagingStore.startReconciliation(stateResolver(process.env), () => api.logger.warn("Microsoft Graph transfer reconciliation failed; retrying on the next interval"), reconcileTransfers);
   }
   const sandboxAwareTools = new Set([documentTool, "onedrive_download", "outlook_mail_read", "outlook_calendar_read", "microsoft_graph_stage_sandbox_upload"]);
   const registerTool: typeof api.registerTool = (tool, options) => {

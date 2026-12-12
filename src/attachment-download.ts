@@ -1,6 +1,6 @@
 import { followsOneDriveShortcuts, resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { createHash } from "node:crypto";
-import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
+import { withTransfer } from "./transfer-cleanup.js";
 import { drivePath, graphRequest, graphStreamRequest, ONEDRIVE_READ_MAX_BYTES, OUTLOOK_ATTACHMENT_MAX_BYTES, safeDriveItem, safeId } from "./graph.js";
 import type { AllowedRoot } from "./policy.js";
 
@@ -83,17 +83,19 @@ export async function publishPrivateMediaBytes(bytes: Uint8Array, nameValue: unk
   const name = sanitizeAttachmentName(nameValue);
   const contentType = sanitizeAttachmentMime(mimeValue);
   async function* source() { yield bytes; }
-  const saved = await saveMediaStream(source(), contentType, "inbound", maxBytes, name, name);
-  if (!Number.isSafeInteger(saved.size) || saved.size !== bytes.byteLength) fail("invalid_provider_response");
-  const artifact = {
-    type: "file" as const,
-    id: saved.id,
-    uri: `media://inbound/${saved.id}`,
-    mimeType: sanitizeAttachmentMime(saved.contentType ?? contentType),
-    name,
-    sizeBytes: saved.size,
-  };
-  return { artifact, media: { outbound: false, attachments: [artifact] } };
+  return withTransfer("download", async (saveMediaStream) => {
+    const saved = await saveMediaStream(source(), contentType, "inbound", maxBytes, name, name);
+    if (!Number.isSafeInteger(saved.size) || saved.size !== bytes.byteLength) fail("invalid_provider_response");
+    const artifact = {
+      type: "file" as const,
+      id: saved.id,
+      uri: `media://inbound/${saved.id}`,
+      mimeType: sanitizeAttachmentMime(saved.contentType ?? contentType),
+      name,
+      sizeBytes: saved.size,
+    };
+    return { artifact, media: { outbound: false, attachments: [artifact] } };
+  });
 }
 
 /** Transfer one policy-authorized OneDrive file as opaque bytes, without parsing or executing its content. */
@@ -127,23 +129,25 @@ export async function downloadOneDriveFile(options: { root: AllowedRoot; relativ
       reader?.releaseLock();
     }
   }
-  const saved = await saveMediaStream(source(), contentType, "inbound", ONEDRIVE_READ_MAX_BYTES, name, name);
-  if (!Number.isSafeInteger(saved.size) || saved.size !== streamedBytes || saved.size !== metadata.size) fail("invalid_provider_response");
-  const artifact = {
-    type: "file" as const,
-    id: saved.id,
-    uri: `media://inbound/${saved.id}`,
-    mimeType: sanitizeAttachmentMime(saved.contentType ?? contentType),
-    name,
-    sizeBytes: saved.size,
-  };
-  return {
-    item: { ...safeDriveItem(options.root, metadata), ...(target ? { parent: null, relative_path: options.relativePath } : {}) },
-    bytes: saved.size,
-    sha256: hash.digest("hex"),
-    artifact,
-    media: { outbound: false, attachments: [artifact] },
-  };
+  return withTransfer("download", async (saveMediaStream) => {
+    const saved = await saveMediaStream(source(), contentType, "inbound", ONEDRIVE_READ_MAX_BYTES, name, name);
+    if (!Number.isSafeInteger(saved.size) || saved.size !== streamedBytes || saved.size !== metadata.size) fail("invalid_provider_response");
+    const artifact = {
+      type: "file" as const,
+      id: saved.id,
+      uri: `media://inbound/${saved.id}`,
+      mimeType: sanitizeAttachmentMime(saved.contentType ?? contentType),
+      name,
+      sizeBytes: saved.size,
+    };
+    return {
+      item: { ...safeDriveItem(options.root, metadata), ...(target ? { parent: null, relative_path: options.relativePath } : {}) },
+      bytes: saved.size,
+      sha256: hash.digest("hex"),
+      artifact,
+      media: { outbound: false, attachments: [artifact] },
+    };
+  });
 }
 
 function attachmentBasePath(owner: OutlookAttachmentOwner, attachmentId: string): string {
@@ -231,33 +235,35 @@ export async function downloadOutlookFileAttachment(options: DownloadOutlookAtta
       yield chunk;
     }
   }
-  const saved = await saveMediaStream(hashingSource(), contentType, "inbound", options.maxBytes, name, name);
-  if (!Number.isSafeInteger(saved.size) || saved.size < 0 || saved.size > options.maxBytes) fail("invalid_provider_response");
-  const storedContentType = sanitizeAttachmentMime(saved.contentType ?? contentType);
-  const sourceSha256 = hash.digest("hex");
-  const artifact = {
-    type: "file" as const,
-    id: saved.id,
-    uri: `media://inbound/${saved.id}`,
-    mimeType: storedContentType,
-    name,
-    sizeBytes: saved.size,
-  };
-  return {
-    attachment: {
-      id: item.id,
+  return withTransfer("download", async (saveMediaStream) => {
+    const saved = await saveMediaStream(hashingSource(), contentType, "inbound", options.maxBytes, name, name);
+    if (!Number.isSafeInteger(saved.size) || saved.size < 0 || saved.size > options.maxBytes) fail("invalid_provider_response");
+    const storedContentType = sanitizeAttachmentMime(saved.contentType ?? contentType);
+    const sourceSha256 = hash.digest("hex");
+    const artifact = {
+      type: "file" as const,
+      id: saved.id,
+      uri: `media://inbound/${saved.id}`,
+      mimeType: storedContentType,
       name,
-      contentType: storedContentType,
-      size: item.size,
-      bytes: saved.size,
-      ...(typeof item.isInline === "boolean" ? { isInline: item.isInline } : {}),
-    },
-    sourceSha256,
-    sourceByteSize: saved.size,
-    artifact,
-    media: {
-      outbound: false,
-      attachments: [artifact],
-    },
-  };
+      sizeBytes: saved.size,
+    };
+    return {
+      attachment: {
+        id: item.id,
+        name,
+        contentType: storedContentType,
+        size: item.size,
+        bytes: saved.size,
+        ...(typeof item.isInline === "boolean" ? { isInline: item.isInline } : {}),
+      },
+      sourceSha256,
+      sourceByteSize: saved.size,
+      artifact,
+      media: {
+        outbound: false,
+        attachments: [artifact],
+      },
+    };
+  });
 }

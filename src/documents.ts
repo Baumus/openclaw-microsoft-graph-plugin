@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createServer, type Socket } from "node:net";
 import { Type } from "typebox";
-import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
+import { withTransfer } from "./transfer-cleanup.js";
 import { workspaceFileContentType } from "./stage-workspace-file.js";
 import { compileToolParameterCheck } from "./tool-parameter-validation.js";
 import { AccountSelector } from "./accounts.js";
@@ -357,53 +357,54 @@ export async function processDocument(
         );
         return b;
       });
-      const artifacts = [];
-      for (const [i, b] of buffers.entries()) {
-        const { name, preserveFrom } = job.outputs[i];
-        signal?.throwIfAborted();
-        context.assertInvocationCurrent!();
-        const saved = await saveMediaStream(
-          (async function* () {
-            yield b;
-          })(),
-          contentType(name),
-          "inbound",
-          b.length,
-          name,
-          name,
-        );
-        const source = {
-          type: "file",
-          name,
-          uri: "media://inbound/" + saved.id,
-          id: saved.id,
-          sizeBytes: saved.size,
-          mimeType: contentType(name),
+      const { result: collected, artifacts, warnings, media } = await withTransfer("document", async (saveMediaStream) => {
+        const artifacts = [];
+        for (const [i, b] of buffers.entries()) {
+          const { name, preserveFrom } = job.outputs[i];
+          signal?.throwIfAborted();
+          context.assertInvocationCurrent!();
+          const saved = await saveMediaStream(
+            (async function* () {
+              yield b;
+            })(),
+            contentType(name),
+            "inbound",
+            b.length,
+            name,
+            name,
+          );
+          const source = {
+            type: "file",
+            name,
+            uri: "media://inbound/" + saved.id,
+            id: saved.id,
+            sizeBytes: saved.size,
+            mimeType: contentType(name),
+          };
+          const hash = digest(b);
+          requireValid(
+            saved.size === b.length && digest(await read(source.uri, undefined, b.length)) === hash,
+          );
+          signal?.throwIfAborted();
+          context.assertInvocationCurrent!();
+          artifacts.push({
+            ...source,
+            sha256: hash,
+            preserveFrom,
+            ...register(binding, source, hash),
+          });
+        }
+        return {
+          result,
+          artifacts,
+          warnings:
+            job.outputs.length && job.hasInputs
+              ? ["File reopened; verify intended edits and fidelity separately."]
+              : [],
+          media: { outbound: false, attachments: artifacts },
         };
-        const hash = digest(b);
-        requireValid(
-          saved.size === b.length && digest(await read(source.uri, undefined, b.length)) === hash,
-        );
-        signal?.throwIfAborted();
-        context.assertInvocationCurrent!();
-        artifacts.push({
-          ...source,
-          sha256: hash,
-          preserveFrom,
-          ...register(binding, source, hash),
-        });
-      }
-      return {
-        ok: true,
-        result,
-        artifacts,
-        validation: "reopened",
-        warnings:
-          job.outputs.length && job.hasInputs
-            ? ["File reopened; verify intended edits and fidelity separately."]
-            : [],
-        media: { outbound: false, attachments: artifacts },
-      };
+      });
+      return { ok: true, result: collected, artifacts, validation: "reopened", warnings, media };
     } finally {
       drop(p.jobId);
     }

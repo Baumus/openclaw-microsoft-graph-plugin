@@ -1,5 +1,11 @@
 # Connect Microsoft 365 to OpenClaw
 
+### Temporary Graph media
+
+With gateway state resolution available, Graph downloads (OneDrive, Outlook and To Do) are temporary. Save anything you want to keep separately. After 24 hours the plugin checks for expired downloads at registration and hourly alongside workspace staging recovery, without an agent or cron. The host can independently expire inbound media earlier. Pending approval admission pins last 15 minutes; executing tools hold their own references. Document preparation reads inputs into memory; completed document outputs are **not** expired by this mechanism.
+
+A private `baumus-msgraph-transfers-v1` journal under gateway state records SDK media IDs, local file identity, process identity and creation time, not file contents or account credentials. Failed document batches are rolled back; recorded writes from demonstrably dead processes are recovered. Cleanup skips untracked files (including legacy downloads), replacements, unsafe links, originals and sandbox results. Failed removals are retried. Never remove this journal to free media space: losing a receipt leaves its file under host retention. The same applies if a process dies between SDK publication and receipt persistence. Active references are shared across imports in one gateway process, not across separate gateways sharing state.
+
 **Optional isolated documents:** [Control UI setup, host requirements and rollback](docs/DOCUMENTS.md).
 Install the normal ClawHub plugin, then explicitly enable document processing
 on a supported trusted Linux host. No separate launcher install in packaged mode.

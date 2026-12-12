@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.44.0
+
+- Automatically reclaim expired Graph downloads and failed document batches using private, identity-checked receipts. Successful document results and untracked media remain under host retention.
+
 ## 3.43.0
 
 - Configure critical approvals separately for OneDrive, Calendar, Mail, Contacts and To Do. Each service still requires approval by default. Turning off prompts does not grant access or change document execution rules.
