@@ -160,9 +160,6 @@ LEGACY = {"xls": "Workbook", "xlt": "Workbook", "doc": "WordDocument", "dot": "W
           "ppt": "PowerPoint Document", "pot": "PowerPoint Document", "pps": "PowerPoint Document"}
 IMAGES = {"jpg": "JPEG", "jpeg": "JPEG", "png": "PNG", "webp": "WEBP", "gif": "GIF",
           "tif": "TIFF", "tiff": "TIFF", "bmp": "BMP"}
-SHEET = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-DRAW = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 
 
 def package(path):
@@ -216,43 +213,6 @@ def reopen_ooxml(z, ext):
                 len(slide.shapes)
 
 
-def fingerprint(z, ext):
-    """Permit changes to existing scalar values/text only; retain the rest."""
-    from lxml import etree
-
-    # Preflight already rejected DTDs. Preserve namespace bindings, comments
-    # and processing instructions when comparing editable XML parts.
-    parser = etree.XMLParser(resolve_entities=False, no_network=True)
-    parts = {}
-    for name in z.namelist():
-        data = z.read(name)
-        if name == "docProps/core.xml":
-            tree = etree.fromstring(data, parser)
-            for node in tree.findall("{http://purl.org/dc/terms/}modified"):
-                node.text = None
-            data = etree.tostring(tree)
-        elif re.fullmatch(r"xl/worksheets/sheet[0-9]+\.xml", name) and OOXML[ext][0] == "xl":
-            tree = etree.fromstring(data, parser)
-            for cell in tree.iter(SHEET + "c"):
-                if cell.find(SHEET + "f") is None:
-                    if cell.get("t", "n") in ("n", "d", "b", "str"):
-                        value = cell.find(SHEET + "v")
-                        if value is not None and value.text:
-                            value.text = "#"
-                    for text in cell.findall(SHEET + "is/" + SHEET + "t"):
-                        if text.text:
-                            text.text = "#"
-            data = etree.tostring(tree)
-        elif name == "word/document.xml" or re.fullmatch(r"ppt/slides/slide[0-9]+\.xml", name):
-            tree = etree.fromstring(data, parser)
-            for text in tree.iter((WORD if name.startswith("word/") else DRAW) + "t"):
-                if text.text:
-                    text.text = "#"
-            data = etree.tostring(tree)
-        parts[name] = hashlib.sha256(data).digest()
-    return parts
-
-
 def validate(path, original=None):
     ext = path.suffix[1:]
     if original is not None:
@@ -263,8 +223,14 @@ def validate(path, original=None):
             if original is not None:
                 with package(original) as before:
                     reopen_ooxml(before, ext)
-                    require(fingerprint(z, ext) == fingerprint(before, ext))
-                    if any("signature" in name.lower() for name in z.namelist()):
+                    # Do not judge edits. Keep the existing active-content boundary.
+                    def active_parts(archive):
+                        return {n: hashlib.sha256(archive.read(n)).digest()
+                                for n in archive.namelist() if "vba" in n.lower()}
+                    require(active_parts(z) == active_parts(before))
+                    if b"vbaproject" in z.read("[Content_Types].xml").lower():
+                        require(z.read("[Content_Types].xml") == before.read("[Content_Types].xml"))
+                    if any("signature" in name.lower() for name in z.namelist() + before.namelist()):
                         require(path.read_bytes() == original.read_bytes())
             else:
                 require(not any("vba" in n.lower() for n in z.namelist()))

@@ -161,7 +161,9 @@ export async function runJob(image, job, signal = new AbortController().signal) 
   const digests = inspect(files, outputs.length);
   if (files.length) {
     // Never let the agent's interpreter attest to its own output.
-    const receipt = await container(image, "validate", { inputs, outputs, files }, signal);
+    const receipt = await container(image, "validate", { inputs, outputs, files }, signal).catch(() => {
+      throw Object.assign(error(), { validationFailed: true });
+    });
     check(receipt.ok === true && JSON.stringify(receipt.sha256) === JSON.stringify(digests));
   }
   signal.throwIfAborted();
@@ -200,7 +202,11 @@ async function main(id) {
     const payload = Buffer.concat(chunks);
     check(hash(payload) === id);
     const { image, job } = JSON.parse(payload.toString());
-    const reply = await runJob(image, job, abort.signal);
+    const reply = await runJob(image, job, abort.signal).catch((err) => {
+      if (!err.validationFailed || abort.signal.aborted) throw err;
+      process.exitCode = 1;
+      return { validationFailed: true };
+    });
     await new Promise((resolve, reject) => {
       socket.once("error", reject);
       socket.end(JSON.stringify(reply), resolve);
