@@ -3,7 +3,7 @@ import { microsoftErrorCodes } from "./device-error-codes.js";
 import { defineControlUiPlugin, type ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import type { ActivationIntent } from "./config-activation.js";
 import styles from "./control-ui.css" with { type: "text" };
-import { localize, format, setLocale, isRtl } from "./control-ui-i18n.js";
+import { localize, format, setLocale, currentLocale, isRtl } from "./control-ui-i18n.js";
 import { isMicrosoftDeviceVerificationUri } from "./device-verification.js";
 import { canonicalPolicy } from "./config-policy-identity.js";
 import { isConnectionEstablished } from "./control-ui-status.js";
@@ -35,11 +35,19 @@ function isPreCommitRejection(error: unknown): boolean {
 }
 const id = "microsoft-graph";
 type DocumentRuntime = { trustedDedicatedHost: true; image: string; agents: string[]; launcher?: "packaged" | "hardened" };
+const documentProblems: Record<string, string> = {
+  linux_amd64_nonroot: "documents.linux", runtime_directory: "documents.directory",
+  podman: "documents.podman", node: "documents.node", package: "documents.package",
+  image_missing: "documents.missing", self_test: "documents.testFailed",
+  rootless_cgroup_v2: "documents.cgroup", base_build: "documents.buildFailed", office_build: "documents.buildFailed",
+};
 type DocumentSetup = {
+  storage?: { usedBytes: number | null; reclaimedBytes: number | null; lastSuccessAt: number | null };
   state: "idle" | "running" | "ready" | "error";
   reason?: string; image?: string; version: string; supported: boolean; hardenedAvailable: boolean;
 };
 type DocumentDraft = {
+  query?: string;
   baseHash: string; trusted: boolean; image: string; agents: Set<string>; launcher: "packaged" | "hardened";
   status?: DocumentSetup; checking?: boolean; timer?: ReturnType<typeof setTimeout>;
   requested?: "install" | "verify"; error?: string; notice?: string;
@@ -701,48 +709,120 @@ class ConfigurationPage {
     }
     finally { this.busy = false; this.render(); }
   }
+  private documentStorage(storage: DocumentSetup["storage"]) {
+    const section = el("section", "mg-doc-block");
+    const metrics = el("dl", "mg-doc-grid");
+    const locale = currentLocale();
+    const unknown = localize("documents.unknown");
+    const bytes = (value?: number | null) => {
+      if (value == null || !Number.isFinite(value) || value < 0) return unknown;
+      const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+      let index = 0;
+      while (value >= 1024 && index < units.length - 1) { value /= 1024; index++; }
+      return new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(value) + " " + units[index];
+    };
+    const last = storage?.lastSuccessAt;
+    const date = last != null && last >= 0 ? new Date(last) : undefined;
+    const metric = (key: string, value: string) => {
+      const row = el("div", "mg-doc-tile");
+      append(row, el("dt", "mg-hint", key), el("dd", "", value));
+      append(metrics, row);
+    };
+    metric("documents.used", bytes(storage?.usedBytes));
+    metric("documents.reclaimed", bytes(storage?.reclaimedBytes));
+    metric("documents.last", date && Number.isFinite(date.getTime())
+      ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date)
+      : localize("documents.noRecord"));
+    append(section, el("h3", "", "documents.storage"), metrics, el("small", "mg-hint", "documents.retention"));
+    return section;
+  }
   private renderDocuments(body: HTMLElement) {
     const draft = this.documents;
     if (!draft || !this.snapshot) return;
     const saved = savedDocuments(this.snapshot);
     const status = draft.status;
-    const running = status?.state === "running" || draft.checking;
+    const running = status?.state === "running" || !!draft.checking;
     const applied = this.snapshot.configRevisionHash && this.snapshot.configRevisionHash === this.snapshot.appliedConfigHash;
-    const current = el("section", "mg-section mg-documents");
-    append(current, el("h3", "", saved ? "documents.configured" : "documents.off"));
-    if (saved) append(current, el("p", "", saved.agents.join(", ")),
-      el("small", "mg-hint", saved.launcher === "packaged" ? "documents.packaged" : "documents.hardened"), el("code", "", saved.image));
-    append(current, el("p", "mg-hint", applied && this.pluginEnabled ? "documents.applied" : "documents.pending"));
     const blocked = this.dirty || this.statusInFlight || this.authBusy || this.authState === "pending";
-    if (blocked) append(current, el("p", "mg-warning", "documents.finish"));
-    if (saved || Object.keys(documentExposure(this.snapshot, []).patch).length) {
-      const disable = this.action("documents.disable", () => void this.saveDocuments(draft, true), "danger");
-      disable.disabled = blocked || !!draft.checking;
-      append(current, disable);
+    const names = new Map(this.host.agents.rows.map(row => [row.id, row.name?.trim()]));
+    const display = (id: string) => names.get(id) && names.get(id) !== id ? names.get(id) + " (" + id + ")" : id;
+    const roster = (ids: string[]) => {
+      const line = el("strong");
+      line.textContent = ids.map(display).join(", ");
+      return line;
+    };
+    const current = el("section", "mg-section mg-documents");
+    if (saved) {
+      append(current, el("h3", "", "documents.configured"), roster(saved.agents),
+        el("p", "mg-hint", applied && this.pluginEnabled ? "documents.applied" : "documents.pending"),
+        el("p", "mg-hint", "documents.untested"));
+    } else {
+      const examples = el("div", "mg-doc-grid mg-doc-examples");
+      for (const kind of ["Excel", "Word", "PDF", "PowerPoint"]) {
+        const card = el("div", "mg-doc-tile");
+        append(card, el("strong", "", kind), el("span", "mg-hint", "documents." + kind));
+        append(examples, card);
+      }
+      append(current, el("h3", "", "documents.welcome"), examples, el("small", "mg-hint", "documents.off"));
+      if (!applied) append(current, el("p", "mg-hint", "documents.pending"));
     }
-    const setup = el("section", "mg-section mg-documents");
-    const result = el("div"); result.setAttribute("role", "status");
-    append(result, el("h3", "", running ? (draft.requested === "install" ? "documents.building" : "documents.running") : !status ? "documents.unavailable"
-      : !status.supported ? "documents.unsupported" : status.state === "error" ? "documents.failed"
-      : status.state === "ready" && status.image && imageId.test(status.image) ? "documents.ready" : "documents.idle"));
-    if (status?.version) append(result, el("small", "mg-hint", format("documents.version", { version: status.version })));
-    if (status?.state === "ready" && status.image && imageId.test(status.image)) append(result, el("code", "", status.image));
-    if (status?.reason && /^[a-zA-Z0-9_.:-]{1,100}$/.test(status.reason)) append(result, el("p", "mg-warning", format("Fehlercode: {code}", { code: status.reason })));
+    const result = el("div", "mg-doc-block");
+    result.setAttribute("role", "status");
+    const verified = status?.state === "ready" && status.image && imageId.test(status.image);
+    const matches = verified && status.image === (saved?.image ?? draft.image);
+    const problem = status?.reason && Object.hasOwn(documentProblems, status.reason) ? documentProblems[status.reason] : undefined;
+    append(result, el("h3", "", saved ? "documents.runtime" : "documents.prerequisites"));
+    if (status?.supported) append(result, el("small", "mg-hint", "documents.supported"));
+    append(result, el("p", "", running ? (draft.requested === "install" ? "documents.building" : "documents.running")
+      : !status ? "documents.unavailable" : !status.supported ? problem ?? "documents.unsupported"
+      : status.state === "error" ? problem ?? "documents.failed"
+      : matches ? "documents.ready" : saved || verified ? "documents.notVerified" : "documents.idle"));
+    if (saved && saved.launcher !== "packaged" && status && !status.hardenedAvailable)
+      append(result, el("p", "mg-warning", "documents.hardenedMissing"));
     const refresh = this.action("Status prüfen", () => void this.checkDocuments(draft));
-    refresh.disabled = !!running;
-    append(setup, result, refresh, el("p", "mg-hint", "documents.exec"));
-    this.checkbox(setup, "documents.trust", draft.trusted, value => { draft.trusted = value; this.render(); });
+    refresh.disabled = running;
+    append(current, result, refresh);
+    if (saved) append(current, this.documentStorage(status?.storage));
+    if (blocked) append(current, el("p", "mg-warning", "documents.finish"));
+    append(body, current);
+    const setup = el("details", "mg-section mg-documents mg-doc-editor");
+    setup.open = false;
+    if (!saved) {
+      const start = this.action("documents.begin", () => {
+        setup.open = true;
+        setup.querySelector("summary")?.focus();
+        setup.scrollIntoView({ block: "nearest" });
+      }, "primary");
+      append(current, start);
+    }
+    append(setup, el("summary", "", saved ? "documents.manage" : "documents.start"));
+    const workspace = el("div", "mg-doc-block");
+    append(workspace, el("p", "", "documents.prepare"), el("small", "mg-hint", "documents.exec"));
+    this.checkbox(workspace, "documents.trust", draft.trusted, value => { draft.trusted = value; this.render(); });
     const install = this.action("documents.build", () => void this.checkDocuments(draft, "install"));
-    install.disabled = !draft.trusted || !status?.supported || !!running;
-    append(setup, install);
-    const image = this.field(setup, "documents.image", draft.image, value => {
+    install.disabled = !draft.trusted || !status?.supported || running;
+    const test = this.action("documents.test", () => void this.checkDocuments(draft, "verify"));
+    test.disabled = install.disabled || !imageId.test(draft.image);
+    const actions = el("div", "mg-doc-actions");
+    append(actions, install, test);
+    append(workspace, actions, el("small", "mg-hint", "documents.testHint"));
+    if (verified && draft.image !== saved?.image && draft.image === status.image && saved)
+      append(workspace, el("p", "mg-hint", "documents.newImage"));
+    const advanced = el("details", "mg-doc-block");
+    append(advanced, el("summary", "", "documents.details"));
+    if (status?.version) append(advanced, el("small", "mg-hint", format("documents.version", { version: status.version })));
+    if (saved) append(advanced, el("small", "mg-hint", "documents.savedImage"), el("code", "", saved.image),
+      el("small", "mg-hint", saved.launcher === "packaged" ? "documents.packaged" : "documents.hardened"));
+    if (verified) append(advanced, el("small", "mg-hint", "documents.checkedImage"), el("code", "", status.image));
+    if (status?.reason && /^[a-zA-Z0-9_.:-]{1,100}$/.test(status.reason))
+      append(advanced, el("p", "mg-warning", format("Fehlercode: {code}", { code: status.reason })));
+    const image = this.field(advanced, "documents.image", draft.image, value => {
       draft.image = value; this.render();
     }, "documents.idHint");
-    image.disabled = !!running;
+    image.disabled = running;
     const verify = this.action("documents.verify", () => void this.checkDocuments(draft, "verify"));
-    verify.disabled = install.disabled || !imageId.test(draft.image);
-    append(setup, verify);
-    const access = el("section", "mg-section mg-documents");
+    verify.disabled = test.disabled;
+    append(advanced, verify);
     const label = el("label", "mg-field", "documents.launcher");
     const launcher = el("select");
     for (const kind of ["packaged", "hardened"] as const) {
@@ -750,26 +830,48 @@ class ConfigurationPage {
       option.value = kind; option.selected = kind === draft.launcher; append(launcher, option);
     }
     launcher.addEventListener("change", () => { draft.launcher = launcher.value === "packaged" ? "packaged" : "hardened"; this.render(); });
-    append(label, launcher); append(access, label);
-    if (draft.launcher === "hardened" && !status?.hardenedAvailable) append(access, el("p", "mg-warning", "documents.hardenedMissing"));
-    append(access, el("h3", "", "documents.agents"), el("p", "mg-hint", "documents.policy"));
-    const list = el("div", "mg-check-grid");
-    const configured = this.host.agents.rows.filter(row => documentAgent.test(row.id)
-      && Object.hasOwn(this.snapshot!.config.agents?.entries ?? {}, row.id)).map(row => row.id);
+    append(label, launcher); append(advanced, label);
+    if (saved || Object.keys(documentExposure(this.snapshot, []).patch).length) {
+      const disable = this.action("documents.disable", () => void this.saveDocuments(draft, true), "danger");
+      disable.disabled = blocked || !!draft.checking;
+      append(advanced, disable);
+    }
+    append(workspace, advanced);
+    if (draft.launcher === "hardened" && !status?.hardenedAvailable) append(workspace, el("p", "mg-warning", "documents.hardenedMissing"));
+    const access = el("section", "mg-doc-block");
+    append(access, el("h3", "", saved ? "documents.agents" : "documents.choose"), el("p", "mg-hint", "documents.policy"));
+    const list = el("div", "mg-doc-list");
+    const configured = [...names.keys()].filter(agent => documentAgent.test(agent)
+      && Object.hasOwn(this.snapshot!.config.agents?.entries ?? {}, agent));
+    const search = this.field(access, "documents.search", draft.query ?? "", value => {
+      draft.query = value; this.render();
+    });
+    search.type = "search";
     for (const agent of new Set([...configured, ...draft.agents])) {
-      this.checkbox(list, agent, draft.agents.has(agent), checked => {
+      if (!display(agent).toLowerCase().includes(search.value.trim().toLowerCase())) continue;
+      const input = this.checkbox(list, "", draft.agents.has(agent), checked => {
         if (checked) draft.agents.add(agent); else draft.agents.delete(agent);
         this.render();
       });
+      input.nextElementSibling!.textContent = display(agent);
+      input.dataset.focusKey = "document-" + agent;
     }
-    if (!configured.length) append(list, el("p", "mg-warning", "Keine Agenten gefunden."));
+    if (!list.childElementCount) append(list, el("p", "mg-hint", configured.length ? "documents.noMatch" : "Keine Agenten gefunden."));
+    const review = el("div", "mg-doc-tile");
+    review.setAttribute("role", "status");
+    append(review, el("span", "mg-hint", "documents.after"), draft.agents.size ? roster([...draft.agents]) : el("span", "", "documents.select"));
+    const removed = saved?.agents.filter(agent => !draft.agents.has(agent));
+    if (removed?.length) append(review, el("span", "mg-hint", "documents.removed"), roster(removed));
+    if (saved && (saved.image !== draft.image || (saved.launcher ?? "hardened") !== draft.launcher))
+      append(review, el("p", "mg-warning", "documents.changed"));
     const save = this.action("documents.enable", () => void this.saveDocuments(draft, false), "primary");
-    save.disabled = blocked || !!running || !readyForDocuments(status, draft);
-    append(access, list, save);
-    append(body, current, setup, access);
+    save.disabled = blocked || running || !readyForDocuments(status, draft);
+    append(access, list, review, save);
+    append(setup, workspace, access);
+    append(body, setup);
     if (draft.error || draft.notice) {
       const message = el("p", draft.error ? "mg-error" : "mg-success", draft.error ?? draft.notice);
-      message.setAttribute("role", "status"); append(body, message);
+      message.setAttribute("role", draft.error ? "alert" : "status"); append(body, message);
     }
   }
   private render() {
@@ -800,6 +902,7 @@ class ConfigurationPage {
         if (index === 7 && !this.documents) this.openDocuments();
         this.render();
       }, index === this.step ? "active" : "ghost");
+      if (index === 7) tab.classList.add("mg-doc-tab");
       tab.disabled = this.locked;
       if (index === this.step) tab.setAttribute("aria-current", "page");
       append(rail, tab);

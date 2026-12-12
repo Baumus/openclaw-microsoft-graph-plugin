@@ -32,6 +32,10 @@ plugin install command. It does **not** silently install OS packages, grant
 tools, build images or authorize document code. On an existing installation
 use normal plugin update procedures instead of installing a duplicate.
 
+Open Documents and choose Get started. For an existing workspace, open Manage agents and workspace instead. Review the selected agents and removals before saving. The workspace test checks the local image, not agent permissions. Manual settings and deactivation are under diagnostics.
+
+The status view reports tracked temporary Graph files across this gateway, not total disk space. Usage counts verified file sizes; the cumulative counter records file bytes removed by transfer cleanup since reporting began, not filesystem blocks or historical host deletions. The timestamp records a successful sweep even if nothing expired. Missing measurements are not zero. Refresh status to update. No extra Microsoft access is required.
+
 1. In the Graph Control UI, open document processing. An administrator must
    explicitly accept the dedicated-host trust model. The packaged option
    trusts this plugin installation and the Gateway user to the same extent

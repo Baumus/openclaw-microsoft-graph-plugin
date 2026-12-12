@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.45.0
+
+- Guide administrators through Documents setup and workspace checks. Search agents and review selections before saving.
+- Show tracked temporary file sizes, the last successful cleanup pass and cumulative bytes automatically removed.
+
 ## 3.44.0
 
 - Automatically reclaim expired Graph downloads and failed document batches using private, identity-checked receipts. Successful document results and untracked media remain under host retention.
