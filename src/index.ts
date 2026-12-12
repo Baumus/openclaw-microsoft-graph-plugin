@@ -4589,11 +4589,21 @@ plugin.register = (api) => {
         const ui = createAssignmentUi(() => assignmentRuntime);
         api.registerGatewayMethod?.("microsoft-graph.assignments.manage", ui.handle, { scope: "operator.admin" });
         let mcp: ReturnType<typeof createGraphBackedOutlookAssignmentMcpService> | undefined;
-        api.registerService({
+        // Older build SDKs only declare service v1/v2. Describe the optional
+        // v3 contract locally; never downgrade to a service without host authority.
+        type AssignmentService = {
+          id: string;
+          apiVersion: 3;
+          start(context: { sessionWork?: OutlookAssignmentRuntime["host"] & { version: number } }): Promise<void>;
+          stop(): Promise<void>;
+        };
+        (api.registerService as unknown as (service: AssignmentService) => void)({
           id: "microsoft-graph-outlook-assignment-mcp",
           apiVersion: 3,
-          async start(ctx) {
-            if (ctx.sessionWork?.version !== 1 || typeof api.runtime?.subagent?.complete !== "function") return;
+          async start({ sessionWork }) {
+            if (sessionWork?.version !== 1 || typeof sessionWork.admit !== "function" ||
+                typeof sessionWork.withCurrent !== "function" || typeof sessionWork.run !== "function" ||
+                typeof api.runtime?.subagent?.complete !== "function") return;
             mcp = createGraphBackedOutlookAssignmentMcpService(async signal => {
               const files = await openOutlookAssignmentRuntimeFiles(stateResolver(process.env), signal);
               const delivery: Delivery = {
@@ -4625,7 +4635,7 @@ plugin.register = (api) => {
                 },
               };
               const binding = {
-                db: files.db, ui, routes: createAssignmentInboundRoutes(), host: ctx.sessionWork, inspectCron: service.inspect, delivery, cron: service,
+                db: files.db, ui, routes: createAssignmentInboundRoutes(), host: sessionWork, inspectCron: service.inspect, delivery, cron: service,
                 policy: createOutlookAssignmentGraphPolicyLoader(() => runtimeConfig, () => stateResolver(process.env)),
                 assertCurrent() {
                   signal.throwIfAborted();
@@ -4635,7 +4645,7 @@ plugin.register = (api) => {
               assignmentTools.set(binding, createAssignmentTools({ ...binding, complete: input => api.runtime.subagent.complete(input) }));
               assignmentRuntime = binding;
               return {
-                ...files, port, delivery, sessionWork: ctx.sessionWork,
+                ...files, port, delivery, sessionWork,
                 complete: input => api.runtime.subagent.complete(input),
                 dispose() {
                   if (assignmentRuntime === binding) assignmentRuntime = undefined;
