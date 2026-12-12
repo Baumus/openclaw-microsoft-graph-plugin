@@ -623,6 +623,11 @@ class ConfigurationPage {
           if (draft.requested === "install" || !draft.image) draft.image = status.image;
           else if (draft.requested === "verify" && draft.image !== status.image) draft.error = "documents.verifyAgain";
         }
+        // A failed previous image job does not invalidate the current host check.
+        if (draft.stage === 1 && status.supported) {
+          draft.stage = 2;
+          draft.focusHeading = true;
+        }
         if (draft.stage === 2 && draft.requested && workspaceReady(status, draft)) {
           draft.stage = 3;
           draft.focusHeading = true;
@@ -720,6 +725,8 @@ class ConfigurationPage {
         }
         accept(updated);
       }
+      draft.trusted = false;
+      draft.query = "";
       draft.notice = "documents.saved";
     } catch (error) {
       draft.error = runtimeSaved ? "documents.partial" : isPreCommitRejection(error) ? "documents.rejected" : "documents.unconfirmed";
@@ -745,12 +752,15 @@ class ConfigurationPage {
       append(row, el("dt", "mg-hint", key), el("dd", "", value));
       append(metrics, row);
     };
-    metric("documents.used", bytes(storage?.usedBytes));
+    const usage = el("dl", "mg-doc-row mg-doc-usage");
+    append(usage, el("dt", "", "documents.storage"), el("dd", "", bytes(storage?.usedBytes)));
+    const history = el("details");
+    append(history, el("summary", "", "documents.cleanup"), metrics);
     metric("documents.reclaimed", bytes(storage?.reclaimedBytes));
     metric("documents.last", date && Number.isFinite(date.getTime())
       ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date)
       : localize("documents.noRecord"));
-    append(section, el("h3", "", "documents.storage"), metrics, el("small", "mg-hint", "documents.retention"));
+    append(section, usage, el("small", "mg-hint", "documents.retention"), history);
     return section;
   }
   private renderDocuments(body: HTMLElement) {
@@ -780,7 +790,10 @@ class ConfigurationPage {
       if (step === 1) void this.checkDocuments(draft);
       else this.render();
     };
-    const back = this.action("documents.back", () => go(stage === 3 ? 2 : stage === 2 ? 1 : 0), "ghost");
+    const back = this.action("documents.back", () => {
+      if (stage !== 3) draft.trusted = false;
+      go(stage === 3 ? 2 : 0);
+    }, "ghost");
     back.disabled = running;
     const disable = this.action("documents.disable", () => void this.saveDocuments(draft, true), "danger");
     disable.disabled = blocked || running;
@@ -805,9 +818,12 @@ class ConfigurationPage {
       if (draft.notice || draft.error) append(root, el("p", "mg-hint", "documents.off"));
       if (!applied) append(root, el("p", "mg-hint", "documents.pending"));
     } else if (!saved) {
-      const progress = el("div", "mg-doc-progress");
-      for (let i = 1; i <= 3; i++) append(progress, el("span", i <= stage ? "filled" : ""));
-      append(root, progress, el("small", "mg-hint", format("documents.step", { step: String(stage) })), heading);
+      if (stage > 1) {
+        const progress = el("div", "mg-doc-progress");
+        for (let i = 1; i <= 2; i++) append(progress, el("span", i < stage ? "filled" : ""));
+        append(root, progress, el("small", "mg-hint", format("documents.step", { step: String(stage - 1) })));
+      }
+      append(root, heading);
     } else append(root, heading);
 
     const verified = status?.supported && status.state === "ready" && !!status.image && imageId.test(status.image);
@@ -833,20 +849,34 @@ class ConfigurationPage {
     if (!saved && stage === 1) {
       const system = el("section", "mg-section mg-doc-block");
       append(system, result);
-      if (!running && status?.supported) {
-        for (const check of ["platform", "binaries", "files"]) append(system, el("div", "mg-doc-pass", "documents." + check));
-      }
-      append(system, instructions);
-      if (failed && technical.childElementCount > 1) append(system, technical);
-      const next = this.action("documents.next", () => go(2), "primary");
-      next.disabled = running || !status?.supported;
       const nav = el("div", "mg-doc-actions");
       append(nav, back);
-      if (failed) append(nav, retry);
-      append(nav, next);
+      if (failed) {
+        append(system, instructions);
+        if (technical.childElementCount > 1) append(system, technical);
+        append(nav, retry);
+      }
       append(root, system, nav);
     }
     const advanced = el("details", saved ? "mg-section mg-doc-editor" : "mg-doc-editor");
+    const editing = stage === 3;
+    const runtimeChanged = saved && (saved.image !== draft.image || (saved.launcher ?? "hardened") !== draft.launcher);
+    let repair = false;
+    if (saved) {
+      try { repair = !!Object.keys(documentExposure(this.snapshot, saved.agents).patch).length; }
+      catch { append(root, el("p", "mg-warning", "documents.toolsBlocked")); }
+    }
+    const changed = !saved || runtimeChanged || repair || saved.agents.length !== draft.agents.size
+      || saved.agents.some(agent => !draft.agents.has(agent));
+    const trustPanel = () => {
+      const panel = el("div", "mg-doc-block");
+      const trust = this.checkbox(panel, "documents.trust", draft.trusted, value => { draft.trusted = value; this.render(); });
+      trust.disabled = running;
+      const why = el("details");
+      append(why, el("summary", "", "documents.why"), el("p", "mg-hint", "documents.unsure"), el("small", "mg-hint", "documents.exec"));
+      append(panel, why);
+      return panel;
+    };
     if (saved || stage === 2) {
       const workspace = el("section", "mg-section mg-doc-block");
       if (saved) {
@@ -857,18 +887,31 @@ class ConfigurationPage {
         append(workspace, row);
         if (!active) append(workspace, el("small", "mg-hint", "documents.pending"));
         append(workspace, el("small", "mg-hint", "documents.untested"));
+        if (!editing) {
+          const agents = el("div", "mg-doc-row");
+          const edit = this.action("documents.edit", () => {
+            draft.trusted = false;
+            draft.notice = undefined;
+            go(3);
+          }, "primary");
+          edit.disabled = running;
+          append(agents, el("h3", "", "documents.configured"),
+            el("span", "mg-doc-badge", format("documents.count", { count: String(saved.agents.length) })));
+          append(workspace, agents, roster(saved.agents));
+          if (repair) append(workspace, el("p", "mg-warning", "documents.repair"));
+          if (runtimeChanged) append(workspace, el("p", "mg-warning", "documents.changed"));
+          append(workspace, edit);
+        }
       } else append(workspace, el("strong", "", "documents.prepare"));
-      if (saved || running || status?.state !== "idle") append(workspace, result);
+      if (failed || running || (!saved && status?.state !== "idle")) append(workspace, result);
       if (failed) {
         append(workspace, instructions);
         if (technical.childElementCount > 1) append(workspace, technical);
       }
-      if (saved || failed) append(workspace, retry);
-      if (saved && draft.image !== saved.image && matches) append(workspace, el("p", "mg-hint", "documents.newImage"));
+      if (failed) append(workspace, retry);
+      if (saved && editing && draft.image !== saved.image && matches) append(workspace, el("p", "mg-hint", "documents.newImage"));
       if (draft.launcher === "hardened" && !status?.hardenedAvailable) append(workspace, el("p", "mg-warning", "documents.hardenedMissing"));
-      append(workspace, el("small", "mg-hint", "documents.exec"));
-      const trust = this.checkbox(workspace, "documents.trust", draft.trusted, value => { draft.trusted = value; this.render(); });
-      trust.disabled = running;
+      if (!saved && status?.supported) append(workspace, trustPanel());
       const install = this.action("documents.build", () => void this.checkDocuments(draft, "install"), saved ? "secondary" : "primary");
       install.disabled = blocked || running || !draft.trusted || !status?.supported;
       const verify = this.action(saved ? "documents.test" : "documents.verify", () => void this.checkDocuments(draft, "verify"));
@@ -893,8 +936,9 @@ class ConfigurationPage {
       launcher.addEventListener("change", () => { draft.launcher = launcher.value === "packaged" ? "packaged" : "hardened"; this.render(); });
       append(label, launcher); append(settings, label); append(advanced, settings);
       if (saved) {
-        append(workspace, verify, el("small", "mg-hint", "documents.testHint"));
-        append(settings, install, disable);
+        if (!running && !failed) append(settings, result);
+        if (status?.supported && (!editing || !changed)) append(settings, trustPanel());
+        append(settings, verify, el("small", "mg-hint", "documents.testHint"), install, disable);
       } else {
         append(settings, verify, el("small", "mg-hint", "documents.testHint"));
         append(workspace, advanced);
@@ -909,7 +953,7 @@ class ConfigurationPage {
       }
       append(root, workspace);
     }
-    if (saved || stage === 3) {
+    if (editing) {
       const access = el("section", "mg-section mg-doc-block");
       const row = el("div", "mg-doc-row");
       append(row, el("h3", "", saved ? "documents.agents" : "documents.available"),
@@ -927,6 +971,7 @@ class ConfigurationPage {
         if (!display(agent).toLowerCase().includes(search.value.trim().toLowerCase())) continue;
         const input = this.checkbox(list, "", draft.agents.has(agent), checked => {
           if (checked) draft.agents.add(agent); else draft.agents.delete(agent);
+          if (saved) draft.trusted = false;
           this.render();
         });
         const identity = input.nextElementSibling!;
@@ -945,12 +990,14 @@ class ConfigurationPage {
       const removed = saved?.agents.filter(agent => !draft.agents.has(agent));
       if (saved && added.length) append(review, el("span", "mg-hint", "documents.added"), roster(added));
       if (removed?.length) append(review, el("span", "mg-hint", "documents.removed"), roster(removed));
-      if (saved && (saved.image !== draft.image || (saved.launcher ?? "hardened") !== draft.launcher))
+      if (runtimeChanged)
         append(review, el("p", "mg-warning", "documents.changed"));
-      if (saved && !draft.trusted) append(review, el("small", "mg-hint", "documents.trustHint"));
-      else if (!workspaceReady(status, draft)) append(review, el("small", "mg-hint", saved ? "documents.reviewHint" : "documents.verifyAgain"));
+      if (saved && repair) append(review, el("p", "mg-warning", "documents.repair"));
+      if (saved && changed && status?.supported) append(review, trustPanel());
+      if (changed && (!matches || (draft.launcher === "hardened" && !status?.hardenedAvailable)))
+        append(review, el("small", "mg-hint", saved ? "documents.reviewHint" : "documents.verifyAgain"));
       const save = this.action(saved ? "documents.enable" : "documents.complete", () => void this.saveDocuments(draft, false), "primary");
-      save.disabled = blocked || running || !readyForDocuments(status, draft);
+      save.disabled = !changed || blocked || running || !readyForDocuments(status, draft);
       const actions = el("div", "mg-doc-actions");
       if (saved) {
         const discard = this.action("documents.discard", () => {
@@ -959,16 +1006,17 @@ class ConfigurationPage {
           draft.launcher = saved.launcher ?? "hardened";
           draft.query = "";
           draft.error = draft.notice = undefined;
-          this.render();
+          draft.trusted = false;
+          go(0);
         });
         discard.disabled = running;
         append(actions, discard);
       } else append(actions, back);
-      append(actions, save);
+      if (changed) append(actions, save);
       append(access, list, review, actions);
       append(root, access);
-      if (saved) append(root, this.documentStorage(status?.storage), advanced);
     }
+    if (saved) append(root, this.documentStorage(status?.storage), advanced);
     if (draft.error || draft.notice) {
       const message = el("p", draft.error ? "mg-error" : "mg-success", draft.error ?? draft.notice);
       message.setAttribute("role", draft.error ? "alert" : "status");

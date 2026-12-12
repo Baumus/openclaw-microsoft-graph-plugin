@@ -67,7 +67,9 @@ try {
     const navigation = page.getByRole("navigation", { name: "Microsoft Graph" });
     assert.deepEqual(await navigation.getByRole("button").allTextContents(), ["Übersicht", "Konten", "Agent-Zugriff", "OneDrive-Ordner", "Dokumente", "Freigaberegeln"]);
     await navigation.getByRole("button", { name: "Dokumente", exact: true }).click();
-    await page.getByRole("heading", { name: "Dokumente", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Dokumente intelligent bearbeiten", exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.fixture.calls.some(c => c.method === "microsoft-graph.documents.setup")), false);
+    await page.getByRole("button", { name: "Jetzt einrichten", exact: true }).click();
     await page.waitForFunction(() => window.fixture.calls.some(c => c.method === "microsoft-graph.documents.setup" && c.params.action === "status"));
     await page.screenshot({path: path.join(output, name + "-documents.png"), fullPage: true});
     await navigation.getByRole("button", { name: "Übersicht", exact: true }).click();

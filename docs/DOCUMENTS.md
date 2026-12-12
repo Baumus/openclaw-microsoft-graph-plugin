@@ -32,9 +32,11 @@ plugin install command. It does **not** silently install OS packages, grant
 tools, build images or authorize document code. On an existing installation
 use normal plugin update procedures instead of installing a duplicate.
 
-Open Documents and choose Get started. Follow the system check, set up the workspace, then choose agents. Existing workspaces open directly in management. Review agent changes before saving. The workspace test checks the local image, not agent permissions. Manual settings and deactivation are under Advanced settings.
+Open Documents and choose Get started. The system check runs automatically. If it fails, follow the suggested fix and check again. On success, set up securely and choose agents. Leave the trust box unchecked if unsure; confirm with the administrator first.
 
-The status view reports tracked temporary Graph files across this gateway, not total disk space. Usage counts verified file sizes; the cumulative counter records file bytes removed by transfer cleanup since reporting began, not filesystem blocks or historical host deletions. The timestamp records a successful sweep even if nothing expired. Missing measurements are not zero. Refresh status to update. No extra Microsoft access is required.
+The saved view distinguishes configuration activation from actual agent access. Choose Change agents, search by name or ID, then review the selection across all Microsoft accounts. Cancel discards the draft. Save is offered only for changes, including outstanding tool repairs. Advanced settings and diagnosis contains the local image test, updates and deactivation. The image test does not check the launcher, agent permissions or Microsoft access. Expand Cleanup history for the last sweep and total reclaimed.
+
+The status view reports tracked temporary Graph files across this gateway, not total disk space. Usage counts verified file sizes; the cumulative counter records file bytes removed by transfer cleanup since reporting began, not filesystem blocks or historical host deletions. The timestamp records a successful sweep even if nothing expired. Missing measurements are not zero. Reopen Documents to refresh. No extra Microsoft access is required.
 
 1. In the Graph Control UI, open document processing. An administrator must
    explicitly accept the dedicated-host trust model. The packaged option
