@@ -4144,7 +4144,8 @@ async function beforeAccountToolCall(
   const oneDriveUpload = event.toolName === "onedrive_upload" || event.toolName === "onedrive_update";
   const artifactField = oneDriveUpload ? "sourceMediaUri" : "attachmentMediaUri";
   const publicUri = params[artifactField];
-  protectDownload(publicUri, true);
+  try { protectDownload(publicUri, true); }
+  catch { return { block: true, blockReason: "transfer_cleanup_in_progress" }; }
   const sandboxToken = typeof publicUri === "string" && publicUri.startsWith(sandboxUploadTokenPrefix) ? publicUri : undefined;
   const stageTarget = oneDriveUpload ? event.toolName : `${event.toolName}:${params.action}`;
   if (sandboxToken && (!sandboxUploadLimits.has(stageTarget) || severity === "none" || params.sourceWorkspacePath !== undefined || !event.toolCallId)) return { block: true, blockReason: "invalid_source_media_uri" };

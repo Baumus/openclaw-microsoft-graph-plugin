@@ -11,7 +11,7 @@ const DAY = 24 * 60 * 60_000;
 const secure = { symlinks: "reject", hardlinks: "reject" } as const;
 const mutation = { private: true, mutationSymlinks: "reject" } as const;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-type Receipt = { id: string; identity: string };
+type Receipt = { id: string; identity: string; stable?: string };
 type RecordV1 = {
   batch: string; pid: number; host: string; created: number;
   files: Receipt[]; status: "writing" | "download" | "failed";
@@ -22,12 +22,18 @@ const pinKey = Symbol.for("@baumus/openclaw-microsoft-graph/transfer-pins");
 const globals = globalThis as Record<symbol, unknown>;
 const pins = (globals[pinKey] ??= new Map()) as Map<string, Set<symbol>>;
 
+// Same synchronous gate across bundle copies: a pin wins before reservation,
+// otherwise the caller must retry rather than start an unprotected read.
+const cleaningKey = Symbol.for("@baumus/openclaw-microsoft-graph/transfer-cleaning");
+const cleaning = (globals[cleaningKey] ??= new Set()) as Set<string>;
+
 // Approval admission has a bounded lifetime. Execution holds an independent
 // reference through the final provider read, even across repeated imports.
 export function protectDownload(uri: unknown, admission = false) {
   if (typeof uri !== "string" || !uri.startsWith("media://inbound/")) return;
   const id = uri.slice("media://inbound/".length);
   if (!validId(id)) return;
+  if (cleaning.has(id)) throw new Error("transfer_cleanup_in_progress");
   const refs = pins.get(id) ?? new Set<symbol>();
   const token = Symbol();
   refs.add(token);
@@ -45,26 +51,71 @@ function validId(id: unknown): id is string {
     !/[\\/\x00-\x1f]/.test(id) && /(?:^|---)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:\.[^./]+)?$/.test(id);
 }
 
-async function identity(state: State, id: string) {
-  const file = await state.open("media/inbound/" + id, secure);
-  try {
-    const s = await file.handle.stat({ bigint: true });
-    if (!s.isFile() || s.nlink !== 1n) throw new Error("invalid_transfer_file");
-    return [s.dev, s.ino, s.ctimeNs, s.size].join(":");
-  } finally { await file.handle.close(); }
+async function fingerprint(file: Awaited<ReturnType<State["open"]>>) {
+  const s = await file.handle.stat({ bigint: true });
+  if (!s.isFile() || s.nlink !== 1n) throw new Error("invalid_transfer_file");
+  return {
+    identity: [s.dev, s.ino, s.ctimeNs, s.size].join(":"),
+    // Rename changes ctime; retain the full check before claiming and
+    // persist rename-stable observations for recovery after a restart.
+    stable: [s.dev, s.ino, s.birthtimeNs, s.mtimeNs, s.size].join(":"),
+  };
+}
+
+async function identity(state: State, path: string) {
+  const file = await state.open(path, secure);
+  try { return await fingerprint(file); }
+  finally { await file.handle.close(); }
 }
 
 function missing(error: unknown) {
   return ["ENOENT", "not-found"].includes((error as NodeJS.ErrnoException)?.code ?? "");
 }
 
-async function reclaim(state: State, record: RecordV1) {
-  for (const { id, identity: expected } of record.files) {
-    if (pins.has(id)) return;
+async function observe(state: State, path: string) {
+  try { return await identity(state, path); }
+  catch (error) { if (!missing(error)) throw error; }
+}
+
+async function reclaimFile(state: State, receipt: Receipt, quarantine: string) {
+  const source = "media/inbound/" + receipt.id;
+  const noReplace = { ...mutation, overwrite: false };
+  let expected = receipt.stable;
+  let claimed = await observe(state, quarantine);
+  if (!claimed) {
+    const file = await state.open(source, secure).catch(error => {
+      if (!missing(error)) throw error;
+    });
+    if (!file) return true;
     try {
-      if (await identity(state, id) !== expected || pins.has(id)) return;
-      await state.remove("media/inbound/" + id, mutation);
-    } catch (error) { if (!missing(error)) throw error; }
+      // Hold the original open through verification to preclude inode reuse.
+      const current = await fingerprint(file);
+      if (current.identity !== receipt.identity || (expected !== undefined && expected !== current.stable)) return false;
+      expected = current.stable;
+      await state.move(source, quarantine, noReplace);
+      claimed = await identity(state, quarantine);
+    } finally { await file.handle.close(); }
+  }
+  if (claimed.stable !== expected) {
+    // Includes interrupted legacy claims without a stable receipt. A collision
+    // leaves BOTH files and the journal intact for another recovery attempt.
+    await state.move(quarantine, source, noReplace);
+    return false;
+  }
+  await state.remove(quarantine, mutation);
+  return true;
+}
+
+async function reclaim(state: State, record: RecordV1) {
+  for (const [index, receipt] of record.files.entries()) {
+    const { id } = receipt;
+    if (pins.has(id) || cleaning.has(id)) return;
+    cleaning.add(id);
+    try {
+      // The persisted batch and ordinal locate an interrupted claim in the
+      // private journal. Never unlink the shared inbound pathname.
+      if (!await reclaimFile(state, receipt, JOURNAL + "/" + record.batch + "." + index)) return;
+    } finally { cleaning.delete(id); }
   }
   await state.remove(JOURNAL + "/" + record.batch, mutation);
 }
@@ -118,7 +169,7 @@ export async function withTransfer<T>(kind: "download" | "document", work: (save
     const saved = await saveMediaStream(...args);
     if (!validId(saved.id) || saved.path !== resolve(dir, "media/inbound", saved.id))
       throw new Error("invalid_transfer_file");
-    record.files.push({ id: saved.id, identity: await identity(state, saved.id) });
+    record.files.push({ id: saved.id, ...await identity(state, "media/inbound/" + saved.id) });
     await persist();
     return saved;
   };

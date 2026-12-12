@@ -1,4 +1,5 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { root } from "@openclaw/fs-safe";
+import { mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ beforeEach(async () => {
   setResolvePluginStateDir(() => dir);
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   Reflect.deleteProperty(globalThis, Symbol.for("@baumus/openclaw-microsoft-graph/plugin-state-dir-resolver"));
   await rm(dir, { recursive: true, force: true });
@@ -68,4 +70,67 @@ it("recovers a dead writer from disk, never a live writer or replaced file", asy
   await writeFile(changed.path, "replacement");
   await reconcileTransfers(dir, future());
   expect(await readFile(changed.path, "utf8")).toBe("replacement");
+});
+
+const journal = () => join(dir, "baumus-msgraph-transfers-v1");
+type State = Awaited<ReturnType<typeof root>>;
+const prototype = async (): Promise<State> => Object.getPrototypeOf(await root(dir));
+
+it.each([false, true])("restores a swap after validation without overwriting a new arrival (collision=%s)", async collision => {
+  const file = await save("download");
+  const proto = await prototype();
+  const move = proto.move;
+  const [batch] = await readdir(journal());
+  const held = join(journal(), batch + ".0");
+  vi.spyOn(proto, "move").mockImplementationOnce(async function (this: State, from, to, options) {
+    await rename(file.path, join(dir, "original"));
+    await writeFile(file.path, Buffer.alloc(1024 * 1024, 42));
+    await move.call(this, from, to, options);
+    if (collision) await writeFile(file.path, "new arrival");
+  });
+  if (collision) {
+    await expect(reconcileTransfers(dir, future())).rejects.toThrow("transfer_cleanup_deferred");
+    expect(await readFile(file.path, "utf8")).toBe("new arrival");
+    expect((await readFile(held))[0]).toBe(42);
+    await rename(file.path, join(dir, "arrival"));
+  }
+  await reconcileTransfers(dir, future());
+  expect((await readFile(file.path))[0]).toBe(42);
+  await expect(stat(held)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("serializes late pins with removal and never unlinks a new inbound file", async () => {
+  const file = await save("download");
+  const uri = "media://inbound/" + file.id;
+  const proto = await prototype();
+  const remove = proto.remove;
+  vi.spyOn(proto, "remove").mockImplementationOnce(async function (this: State, path, options) {
+    await writeFile(file.path, "new inbound", { flag: "wx" });
+    expect(() => protectDownload(uri)).toThrow("transfer_cleanup_in_progress");
+    expect(() => protectDownload(uri, true)).toThrow("transfer_cleanup_in_progress");
+    await remove.call(this, path, options);
+  });
+  await reconcileTransfers(dir, future());
+  expect(await readFile(file.path, "utf8")).toBe("new inbound");
+  protectDownload(uri)!();
+});
+
+it("releases a failed reservation and recovers a claimed file after interruption", async () => {
+  const file = await save("download");
+  const uri = "media://inbound/" + file.id;
+  const proto = await prototype();
+  const [batch] = await readdir(journal());
+  const held = join(journal(), batch + ".0");
+  vi.spyOn(proto, "remove").mockRejectedValueOnce(new Error("interrupted"));
+  await expect(reconcileTransfers(dir, future())).rejects.toThrow("transfer_cleanup_deferred");
+  expect((await stat(held)).size).toBe(1024 * 1024);
+  await writeFile(file.path, "replacement");
+  const release = protectDownload(uri)!;
+  try {
+    await reconcileTransfers(dir, future());
+    expect((await stat(held)).size).toBe(1024 * 1024);
+  } finally { release(); }
+  await reconcileTransfers(dir, future());
+  expect(await readdir(journal())).toEqual([]);
+  expect(await readFile(file.path, "utf8")).toBe("replacement");
 });
