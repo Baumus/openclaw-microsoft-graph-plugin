@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.41.0
+
+- Add optional isolated Python document analysis, conversion and editing for authorized Graph downloads, including private reusable outputs and independent validation. No automatic upload or delivery.
+- Add an administrator-only document setup panel with explicit rootless image provisioning, synthetic self-test, agent opt-in, packaged launcher for trusted hosts and an optional hardened launcher. No installation hooks or changes to existing execution approvals.
+
 ## 3.40.1
 
 - Fix Control UI saves of warning-approval settings when an existing access grant refers to an agent not listed in the UI roster. The editor previously rejected the draft before sending a Gateway patch, even though no access grants changed. Saves still validate the policy on the Gateway, and edits to service access still receive the roster check.

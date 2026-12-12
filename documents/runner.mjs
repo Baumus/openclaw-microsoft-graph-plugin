@@ -1,4 +1,4 @@
-// Operator-installed executable. Never imported or spawned by the Gateway.
+// Packaged or operator-installed executable. Never imported or spawned by the Gateway.
 import { spawn, execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { connect } from "node:net";
@@ -169,6 +169,8 @@ export async function runJob(image, job, signal = new AbortController().signal) 
 }
 
 async function main(id) {
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  check(major > 26 || (major === 26 && minor >= 1));
   check(process.argv.length === 3 && /^[0-9a-f]{64}$/.test(id));
   const dir = environment().XDG_RUNTIME_DIR;
   const st = await lstat(dir);

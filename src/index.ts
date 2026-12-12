@@ -21,6 +21,7 @@ import { exchangeRefreshToken, readCredential, selectScope, tokenForAuthorizedOp
 import { automaticServiceHealth, failureCategory, type Service } from "./service-health.js";
 import { registerCredentialCli, registerCredentialGatewayMethods } from "./credential-cli.js";
 import { registerConfigurationUiMethods } from "./config-ui-rpc.js";
+import { registerDocumentSetup } from "./document-setup.js";
 import { registerUpdateStatusMethod } from "./update-status.js";
 import { prepareMailDelta } from "./mail-delta.js";
 import { ContinuationStore, normalizedCriteria, type ContinuationBinding } from "./continuation.js";
@@ -125,7 +126,7 @@ const Config = Type.Object({
   oneDriveTransferTimeoutMs: Type.Optional(Type.Integer({ minimum: 30000, maximum: 7 * 24 * 60 * 60 * 1000, default: DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS, description: "Whole-operation deadline for OneDrive private-media downloads and uploads; each Graph request remains bounded by requestTimeoutMs." })),
 }, { additionalProperties: false });
 
-export type RuntimeConfig = AccountConfig & { documentRuntime?: {image:string; agents:string[]; trustedDedicatedHost:true}; enabled?: boolean; warningApprovalsRequired?: boolean; credentialVaultKey?: unknown; requestTimeoutMs?: number; readOperationTimeoutMs?: number; calendarMultiwriteTimeoutMs?: number; maxConcurrent?: number; maxReadBytes?: number; maxReadOutputBytes?: number; maxAttachmentDownloadBytes?: number; attachmentDownloadTimeoutMs?: number; oneDriveTransferTimeoutMs?: number };
+export type RuntimeConfig = AccountConfig & { documentRuntime?: {launcher?:"packaged"|"hardened"; image:string; agents:string[]; trustedDedicatedHost:true}; enabled?: boolean; warningApprovalsRequired?: boolean; credentialVaultKey?: unknown; requestTimeoutMs?: number; readOperationTimeoutMs?: number; calendarMultiwriteTimeoutMs?: number; maxConcurrent?: number; maxReadBytes?: number; maxReadOutputBytes?: number; maxAttachmentDownloadBytes?: number; attachmentDownloadTimeoutMs?: number; oneDriveTransferTimeoutMs?: number };
 type OneDriveApprovalRoot = Pick<AllowedRoot, "label" | "drive_id" | "item_id" | "shortcut_bindings">;
 function oneDriveApprovalRoot(root: AllowedRoot): OneDriveApprovalRoot {
   return { label: root.label, drive_id: root.drive_id, item_id: root.item_id,
@@ -4393,6 +4394,7 @@ plugin.register = (api) => {
   }
   if (typeof (api as unknown as { registerGatewayMethod?: unknown }).registerGatewayMethod === "function" && stateResolver) {
     registerConfigurationUiMethods(api as unknown as Parameters<typeof registerConfigurationUiMethods>[0], runtimeConfig, () => stateResolver(process.env));
+    registerDocumentSetup(api as unknown as Parameters<typeof registerDocumentSetup>[0]);
     registerUpdateStatusMethod(api as unknown as Parameters<typeof registerUpdateStatusMethod>[0]);
     registerCredentialGatewayMethods(
       api as unknown as Parameters<typeof registerCredentialGatewayMethods>[0],
