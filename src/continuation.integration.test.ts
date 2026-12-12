@@ -307,6 +307,45 @@ describe("opaque continuation tool integration", () => {
     expect(searchTool.description).toContain("scan completion");
   });
 
+  it("skips a fast empty filename batch, then resumes from the bounded cursor without a false miss", async () => {
+    const factories: Array<(context: any) => any> = [];
+    entry.register({
+      pluginConfig: { enabled: true, policy: graphPolicyFixture() },
+      registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : factory.create),
+      on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    } as any);
+    const offsets: number[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/items/synthetic-root:/Records:")) return Response.json({
+        id: "folder", name: "Records", folder: {}, parentReference: { driveId: "synthetic-drive", id: "synthetic-root" },
+      });
+      if (!url.pathname.endsWith("/items/folder/children")) throw new Error("unexpected fixture request");
+      const offset = Number(url.searchParams.get("$skiptoken") ?? 0);
+      offsets.push(offset);
+      return Response.json({
+        value: [{ id: `item-${offset}`, name: offset === 16 ? "Report.txt" : `Other-${offset}.txt`,
+          file: {}, parentReference: { driveId: "synthetic-drive", id: "folder" } }],
+        ...(offset < 16 ? { "@odata.nextLink": `${url.origin}${url.pathname}?$skiptoken=${offset + 1}` } : {}),
+      });
+    });
+    try {
+      const tool = factories[0]({ agentId: "fixture-reader" });
+      const params = { rootLabel: "synthetic_documents", relativePath: "Records", directOnly: true,
+        mode: "filename_exact", query: "Report.txt", limit: 1 };
+      const first = (await tool.execute("first", params)).details;
+      expect(offsets).toEqual(Array.from({ length: 16 }, (_, i) => i));
+      expect(first).toMatchObject({ ok: true, items: [], phase: "partial", scan_complete: false,
+        noResults: false, nextAction: expect.stringContaining("directOnly") });
+      expect(first.continuation).toMatch(/^mgc1_[A-Za-z0-9_-]{43}$/);
+      const last = (await tool.execute("resume", { ...params, continuation: first.continuation })).details;
+      expect(offsets).toEqual(Array.from({ length: 17 }, (_, i) => i));
+      expect(last).toMatchObject({ ok: true, items: [{ relative_path: "Records/Report.txt" }],
+        scan_complete: true, match_satisfied: true });
+      expect(last).not.toHaveProperty("continuation");
+    } finally { fetchSpy.mockRestore(); }
+  });
+
   it("returns folder paths and rejects changing a scoped continuation before credentials", async () => {
     const factories: Array<(context: any) => any> = [];
     entry.register({
