@@ -33,6 +33,12 @@
 .mg-body > p { max-width: 75ch; color: var(--mg-muted); line-height: 1.55; margin: 0 0 20px; }
 .mg-section { min-width: 0; margin: 16px 0; padding: 18px 20px 16px; border: 1px solid var(--mg-border); border-radius: 12px; background: var(--mg-panel); }
 .mg-section legend { max-width: 100%; padding: 0 7px; color: var(--mg-text); font-weight: 650; overflow-wrap: anywhere; }
+.mg-documents { display: grid; justify-items: start; gap: 12px; }
+.mg-documents > * { min-inline-size: 0; max-inline-size: 100%; }
+.mg-documents :is(p, .mg-field, .mg-check-grid) { margin: 0; }
+.mg-documents .mg-field { width: min(100%, 44rem); }
+.mg-documents code { display: block; direction: ltr; overflow-wrap: anywhere; }
+.mg-documents input[type=checkbox] { flex: none; }
 .mg-section h3 { margin: 0 0 8px; font-size: 1.05rem; }
 .mg-section > .mg-hint { margin: 4px 0 16px; }
 .mg-section > .mg-button.danger { margin-top: 7px; }

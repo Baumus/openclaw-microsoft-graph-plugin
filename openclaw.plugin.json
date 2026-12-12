@@ -2,7 +2,7 @@
   "id": "microsoft-graph",
   "name": "Connect Microsoft 365 to OpenClaw",
   "description": "Bring Outlook mail, calendar, contacts, OneDrive files, and Microsoft To Do into OpenClaw with per-agent access you control.",
-  "version": "3.40.1",
+  "version": "3.41.0",
   "categories": [
     "productivity"
   ],
@@ -28,6 +28,19 @@
             "type": "boolean",
             "const": true,
             "description": "Require a dedicated operator-controlled UID and Podman setup, never multi-tenant host execution."
+          },
+          "launcher": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "packaged"
+              },
+              {
+                "type": "string",
+                "const": "hardened"
+              }
+            ],
+            "description": "Default hardened: administrator-installed wrapper. Packaged: trust the dedicated Gateway UID and installed plugin until native exec completes."
           },
           "image": {
             "type": "string",
@@ -951,7 +964,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/7384df1240bf9b4288c5977717d0880b7fc6e3c219c506fbfe0479a36a699b5d/index.js"
+    "entry": "dist/control-ui/0353475ca15ed984055b59d04388f1760f4e816e7e7ba9d530989bdaf36201b0/index.js"
   },
   "contracts": {
     "tools": [

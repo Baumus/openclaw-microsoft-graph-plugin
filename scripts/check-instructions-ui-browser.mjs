@@ -44,6 +44,7 @@ try {
           }
           if (method === "microsoft-graph.credentials.status") return { ok: true, value: { policyVersion: 2, credential: { result: params?.accountId ? "missing" : "valid" } } };
           if (method === "microsoft-graph.updateStatus") return { updateAvailable: false };
+          if (method === "microsoft-graph.documents.setup" && params.action === "status") return { state: "idle", supported: true, hardenedAvailable: false, version: "1" };
           if (method === "microsoft-graph.configuration.applicationStatus") { if (delayedStatus) await delayedStatus; return { activePolicyHash: null }; }
           throw new Error(`Disallowed fixture RPC: ${method}`);
         }, ui: { registerPage: definition => { pageDefinition = definition; return () => {}; }, registerNavigation: () => () => {} } };
@@ -62,9 +63,14 @@ try {
       const body = shell.querySelector(".mg-content").getBoundingClientRect();
       return { sideBySide: nav.right <= body.left, stacked: nav.bottom <= body.top };
     });
-    assert.equal(mobile ? layout.stacked : layout.sideBySide, true);
+    assert.equal(layout.stacked, true); // Both breakpoints use top navigation.
     const navigation = page.getByRole("navigation", { name: "Microsoft Graph" });
-    assert.deepEqual(await navigation.getByRole("button").allTextContents(), ["Übersicht", "Konten", "Agent-Zugriff", "OneDrive-Ordner", "Freigaberegeln"]);
+    assert.deepEqual(await navigation.getByRole("button").allTextContents(), ["Übersicht", "Konten", "Agent-Zugriff", "OneDrive-Ordner", "Dokumente", "Freigaberegeln"]);
+    await navigation.getByRole("button", { name: "Dokumente", exact: true }).click();
+    await page.getByRole("heading", { name: "Dokumente", exact: true }).waitFor();
+    await page.waitForFunction(() => window.fixture.calls.some(c => c.method === "microsoft-graph.documents.setup" && c.params.action === "status"));
+    await page.screenshot({path: path.join(output, name + "-documents.png"), fullPage: true});
+    await navigation.getByRole("button", { name: "Übersicht", exact: true }).click();
     const account = page.locator("select.mg-account-select");
     await account.selectOption("1");
     await page.locator(".mg-account-context > span").filter({ hasText: /Kein Microsoft-Konto verbunden|No Microsoft account connected/ }).waitFor();
@@ -174,7 +180,7 @@ try {
     const displayName = page.getByLabel("Anzeigename");
     await displayName.fill("Büro");
     await displayName.press("Enter");
-    await page.locator(".mg-account-context strong").filter({ hasText: "Büro" }).waitFor();
+    await page.waitForFunction(() => document.querySelector(".mg-account-context select")?.selectedOptions[0]?.textContent.includes("Büro"));
     await page.getByRole("button", { name: "Zugriff festlegen", exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Änderungen prüfen" }).count(), 0);
     assert.equal(await page.evaluate(() => window.fixture.calls.filter(call => call.method === "config.patch").length), 1);

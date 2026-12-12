@@ -1,0 +1,179 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import plugin from "./control-ui.js";
+
+type Page = { mount(container: HTMLElement, context: { host: unknown; signal: AbortSignal }): { dispose(): void } };
+const image = "a".repeat(64);
+const tool = "microsoft_graph_document_process";
+const setup = "microsoft-graph.documents.setup";
+const ready = { state: "ready", image, supported: true, hardenedAvailable: true, version: "1" };
+const saved = { trustedDedicatedHost: true, image, agents: ["alpha"] };
+const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+const cleanup: Array<() => void> = [];
+beforeEach(() => { vi.stubGlobal("confirm", vi.fn(() => false)); });
+afterEach(() => {
+  cleanup.splice(0).forEach(stop => stop());
+  vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers();
+});
+
+async function mount(options: {
+  saved?: typeof saved; admin?: boolean; status?: Partial<typeof ready>; deny?: string[];
+  tools?: { alsoAllow?: string[]; allow?: string[]; deny?: string[] }; ignoreTools?: boolean;
+  locale?: string;
+} = {}) {
+  let page!: Page;
+  const config: Record<string, unknown> = {
+    accounts: { work: { version: 2, rules: { default: "deny" }, services: {
+      onedrive: { allowed_roots: [] }, calendar: { agents: {} }, mail: { agents: {} }, todo: { agents: {} },
+    } } },
+    ...(options.saved && { documentRuntime: options.saved }),
+  };
+  const entries = {
+    alpha: { tools: options.tools ?? { allow: ["read"] } },
+    beta: { tools: { alsoAllow: ["other"] } },
+  };
+  const snapshot = { hash: "before", configRevisionHash: "before", appliedConfigHash: "before",
+    config: { agents: { entries }, tools: { deny: options.deny }, plugins: { entries: { "microsoft-graph": { enabled: true, config } } } } };
+  const calls: Record<string, unknown>[] = [];
+  const patches: Array<{ raw: string; baseHash: string; replacePaths: string[] }> = [];
+  const status = { ...ready, ...options.status };
+  const host = {
+    locale: options.locale ?? "en", connection: { connected: true, canAdmin: options.admin ?? true },
+    agents: { rows: [{ id: "alpha" }, { id: "beta" }, { id: "unconfigured" }] },
+    subscribe: () => () => undefined,
+    ui: { registerPage: (value: Page) => { page = value; return () => undefined; }, registerNavigation: () => () => undefined },
+    request: async (method: string, params: Record<string, unknown>) => {
+      switch (method) {
+        case "config.get": return structuredClone(snapshot);
+        case "microsoft-graph.configuration.validate": return { requiredScopes: [], policyHash: "c".repeat(64) };
+        case "microsoft-graph.configuration.applicationStatus": return { activePolicyHash: "c".repeat(64) };
+        case "microsoft-graph.configuration.activation": return null;
+        case "microsoft-graph.credentials.status": return { ok: true, value: { credential: { result: "missing" } } };
+        case "microsoft-graph.updateStatus": return { updateAvailable: false };
+        case setup: calls.push(params); return { ...status };
+        case "config.patch": {
+          patches.push(params as typeof patches[number]);
+          const payload = JSON.parse(String(params.raw));
+          const runtime = payload.plugins.entries["microsoft-graph"].config.documentRuntime;
+          if (runtime) config.documentRuntime = runtime; else delete config.documentRuntime;
+          if (!options.ignoreTools) Object.assign(entries, payload.agents?.entries);
+          snapshot.hash = snapshot.configRevisionHash = "after";
+          return {};
+        }
+        default: throw new Error(method);
+      }
+    },
+  };
+  const stop = plugin.activate(host as never);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const view = page.mount(container, { host, signal: new AbortController().signal });
+  cleanup.push(() => { view.dispose(); container.remove(); if (typeof stop === "function") stop(); });
+  const button = (text: string) => [...container.querySelectorAll("button")].find(node => node.textContent === text)!;
+  const check = (index: number) => container.querySelectorAll<HTMLInputElement>('.mg-documents input[type="checkbox"]')[index].click();
+  const enter = (value: string) => {
+    const input = container.querySelector<HTMLInputElement>(".mg-documents input:not([type=checkbox])")!;
+    input.value = value; input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const save = () => button("Save selected agents");
+  await settle();
+  if (host.connection.canAdmin) { button(host.locale === "de" ? "Dokumente" : "Documents").click(); await settle(); }
+  return { button, calls, check, container, enter, patches, save, snapshot, status, view };
+}
+
+describe("global document setup", () => {
+  it("does not expose setup to non-admins", async () => {
+    const ui = await mount({ admin: false });
+    expect(ui.button("Documents")).toBeUndefined();
+    expect(ui.calls).toEqual([]);
+  });
+  it("keeps status global, requires confirmation, polls and never auto-activates", async () => {
+    vi.useFakeTimers();
+    const ui = await mount({ status: { state: "idle" } });
+    expect(ui.container.querySelector(".mg-account-select")).toBeNull();
+    expect(ui.container.textContent).not.toContain("unconfigured");
+    const build = () => ui.button("Install or update image");
+    expect(build().disabled).toBe(true);
+    ui.check(0);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+    build().click();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Download fixed dependencies"));
+    expect(ui.calls).toEqual([{ action: "status" }]);
+    ui.status.state = "running"; build().click(); await settle();
+    expect(build().disabled).toBe(true);
+    ui.status.state = "ready";
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(ui.calls).toEqual([{ action: "status" }, { action: "install", confirm: true }, { action: "status" }]);
+    expect(ui.container.textContent).toContain("Image verified");
+    expect(ui.container.textContent).toContain("off in saved settings");
+    expect(ui.patches).toEqual([]);
+  });
+  it("requires a trusted host, valid verified ID and selected agents, preserving unrelated tools", async () => {
+    const ui = await mount({ status: { state: "idle" } });
+    ui.check(1); ui.check(2);
+    expect(ui.save().disabled).toBe(true);
+    ui.check(0); ui.enter("A".repeat(64));
+    expect(ui.button("Verify local image").disabled).toBe(true);
+    ui.enter(image);
+    expect(ui.save().disabled).toBe(true);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    ui.status.state = "ready"; ui.button("Verify local image").click(); await settle();
+    expect(ui.calls.at(-1)).toEqual({ action: "verify", confirm: true, image });
+    ui.enter("b".repeat(64)); expect(ui.save().disabled).toBe(true);
+    ui.enter(image); ui.save().click(); await settle();
+    expect(ui.patches).toHaveLength(1);
+    expect(ui.patches[0]).toMatchObject({ baseHash: "before", replacePaths: ["agents.entries.alpha.tools.allow", "agents.entries.beta.tools.alsoAllow"] });
+    expect(JSON.parse(ui.patches[0].raw)).toEqual({
+      plugins: { entries: { "microsoft-graph": { config: { documentRuntime: { ...saved, agents: ["alpha", "beta"], launcher: "packaged" } } } } },
+      agents: { entries: { alpha: { tools: { allow: ["read", tool] } }, beta: { tools: { alsoAllow: ["other", tool] } } } },
+    });
+    expect(ui.container.textContent).toContain("verified in saved configuration");
+    expect(ui.container.textContent).toContain("Activation not confirmed");
+  });
+  it("preserves hardened legacy defaults and removes only exact grants on deselection", async () => {
+    const ui = await mount({ saved, tools: { allow: ["read", tool] } });
+    expect(ui.container.querySelector("select")?.value).toBe("hardened");
+    ui.check(0); ui.check(1); ui.check(2);
+    ui.save().click(); await settle();
+    expect(ui.patches[0].replacePaths).toContain("plugins.entries.microsoft-graph.config.documentRuntime.agents");
+    expect(JSON.parse(ui.patches[0].raw)).toMatchObject({
+      plugins: { entries: { "microsoft-graph": { config: { documentRuntime: { ...saved, agents: ["beta"], launcher: "hardened" } } } } },
+      agents: { entries: { alpha: { tools: { allow: ["read"] } } } },
+    });
+  });
+  it("allows disabling without verification but never clears the last restrictive allow", async () => {
+    const ui = await mount({ saved, tools: { allow: [tool] }, status: { state: "error", supported: false } });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    ui.button("Disable for all agents").click(); await settle();
+    expect(JSON.parse(ui.patches[0].raw)).toEqual({ plugins: { entries: { "microsoft-graph": { config: { documentRuntime: null } } } } });
+    expect(ui.container.textContent).toContain("off in saved settings");
+  });
+  it.each([{ deny: ["group:plugins"] }, { tools: { deny: ["microsoft_graph_*"] } }, { tools: { allow: ["other"], alsoAllow: ["x"] } }])("honors existing restrictions: %j", async options => {
+    const ui = await mount(options);
+    ui.check(0); ui.check(1); ui.save().click(); await settle();
+    expect(ui.patches).toEqual([]);
+    expect(ui.container.textContent).toContain("tool denials");
+  });
+  it("rejects a stale hash and a changed setup state before patch", async () => {
+    const ui = await mount();
+    ui.check(0); ui.check(1); ui.snapshot.hash = "changed";
+    ui.save().click(); await settle();
+    expect(ui.container.textContent).toContain("Reload");
+    ui.snapshot.hash = "before"; ui.status.state = "error"; ui.save().click(); await settle();
+    expect(ui.patches).toEqual([]);
+    expect(ui.save().disabled).toBe(true);
+  });
+  it("does not confirm incomplete readback", async () => {
+    const ui = await mount({ ignoreTools: true });
+    ui.check(0); ui.check(1); ui.save().click(); await settle();
+    expect(ui.container.textContent).toContain("Could not verify");
+  });
+  it("stops background polling on navigation", async () => {
+    vi.useFakeTimers();
+    const ui = await mount({ locale: "de", status: { state: "running" } });
+    expect(ui.container.textContent).toContain("Dokumentlaufzeit");
+    ui.button("Übersicht").click();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(ui.calls).toEqual([{ action: "status" }]);
+  });
+});

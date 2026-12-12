@@ -1,5 +1,10 @@
 # Connect Microsoft 365 to OpenClaw
 
+**Optional isolated documents:** [Control UI setup, host requirements and rollback](docs/DOCUMENTS.md).
+Install the normal ClawHub plugin, then explicitly enable document processing
+on a supported trusted Linux host. No separate launcher install in packaged mode.
+
+
 **Independent community plugin by Baumus**
 
 [Optional isolated Python document processing](docs/DOCUMENTS.md) is disabled by default and requires separate host execution authorization.
