@@ -89,6 +89,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   if (originalStateDir === undefined) delete process.env.OPENCLAW_STATE_DIR;
   else process.env.OPENCLAW_STATE_DIR = originalStateDir;
+  await (await import("./stage-workspace-file.js")).workspaceStagingStore.waitForStartup();
   await rm(workspaceDir, { recursive: true, force: true });
 });
 

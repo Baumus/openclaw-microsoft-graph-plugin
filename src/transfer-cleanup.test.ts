@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setResolvePluginStateDir } from "./plugin-state.js";
-import { protectDownload, reconcileTransfers, withTransfer } from "./transfer-cleanup.js";
+import { registerDocumentSetup } from "./document-setup.js";
+import { transferStorage, protectDownload, reconcileTransfers, withTransfer } from "./transfer-cleanup.js";
 
 let dir: string;
 beforeEach(async () => {
@@ -33,6 +34,7 @@ it("reclaims allocated bytes after expiry, not approvals, originals, legacy file
   await writeFile(original, "original");
   expect((await stat(file.path)).blocks).toBeGreaterThan(0);
   await reconcileTransfers(dir);
+  expect(await transferStorage()).toMatchObject({ usedBytes: 1048576, reclaimedBytes: 0 });
   const release = protectDownload("media://inbound/" + file.id, true)!;
   await reconcileTransfers(dir, future());
   expect((await stat(file.path)).size).toBe(1024 * 1024);
@@ -43,6 +45,7 @@ it("reclaims allocated bytes after expiry, not approvals, originals, legacy file
   expect(await readFile(other, "utf8")).toBe("legacy");
   expect(await readFile(original, "utf8")).toBe("original");
   await reconcileTransfers(dir, future());
+  expect(await transferStorage()).toMatchObject({ usedBytes: 0, reclaimedBytes: 1048576 });
 });
 
 it("rolls back a partially published document batch on validation failure", async () => {
@@ -51,6 +54,7 @@ it("rolls back a partially published document batch on validation failure", asyn
     throw new Error("validation");
   })).rejects.toThrow("validation");
   expect(await readdir(join(dir, "media/inbound"))).toEqual([]);
+  expect(await transferStorage()).toEqual({ usedBytes: 0, reclaimedBytes: 1048576, lastSuccessAt: null });
 });
 
 it("recovers a dead writer from disk, never a live writer or replaced file", async () => {
@@ -124,6 +128,7 @@ it("releases a failed reservation and recovers a claimed file after interruption
   vi.spyOn(proto, "remove").mockRejectedValueOnce(new Error("interrupted"));
   await expect(reconcileTransfers(dir, future())).rejects.toThrow("transfer_cleanup_deferred");
   expect((await stat(held)).size).toBe(1024 * 1024);
+  expect(await transferStorage()).toEqual({ usedBytes: 1048576, reclaimedBytes: 0, lastSuccessAt: null });
   await writeFile(file.path, "replacement");
   const release = protectDownload(uri)!;
   try {
@@ -133,4 +138,86 @@ it("releases a failed reservation and recovers a claimed file after interruption
   await reconcileTransfers(dir, future());
   expect(await readdir(journal())).toEqual([]);
   expect(await readFile(file.path, "utf8")).toBe("replacement");
+});
+
+it("reports only current verified bytes on admin status, even on unsupported hosts", async () => {
+  const api = { registerGatewayMethod: vi.fn() };
+  registerDocumentSetup(api, async () => ({ supported: false, hardenedAvailable: false }));
+  const [, handler, scope] = api.registerGatewayMethod.mock.calls[0];
+  expect(scope).toEqual({ scope: "operator.admin" });
+  async function status() {
+    const respond = vi.fn();
+    await handler({ params: { action: "status" }, respond });
+    return respond.mock.calls[0][1].storage;
+  }
+  const file = await save("download");
+  const path = join(journal(), (await readdir(journal()))[0]);
+  const batch = JSON.parse(await readFile(path, "utf8"));
+  batch.files.push(batch.files[0]);
+  await writeFile(path, JSON.stringify(batch));
+  expect(await status()).toEqual({ usedBytes: 1048576, reclaimedBytes: 0, lastSuccessAt: null });
+  await writeFile(file.path, "replacement");
+  expect((await status()).usedBytes).toBe(0);
+  await rm(file.path);
+  const now = future();
+  await reconcileTransfers(dir, now);
+  expect(await status()).toEqual({ usedBytes: 0, reclaimedBytes: 0, lastSuccessAt: now });
+  setResolvePluginStateDir(() => { throw Error(dir); });
+  expect(await status()).toEqual({ usedBytes: null, reclaimedBytes: null, lastSuccessAt: null });
+});
+
+it("persists partial progress without advancing a failed sweep or double counting on retry", async () => {
+  await save("download");
+  await save("download");
+  const first = Date.now();
+  await reconcileTransfers(dir, first);
+  const proto = await prototype();
+  const remove = proto.remove;
+  let claims = 0;
+  vi.spyOn(proto, "remove").mockImplementation(async function (this: State, path, options) {
+    if (path.endsWith(".0") && ++claims === 2) throw Error("interrupted");
+    await remove.call(this, path, options);
+  });
+  const now = future();
+  await expect(reconcileTransfers(dir, now)).rejects.toThrow("transfer_cleanup_deferred");
+  vi.resetModules();
+  const restarted = await import("./transfer-cleanup.js");
+  expect(await restarted.transferStorage()).toEqual({ usedBytes: 1048576, reclaimedBytes: 1048576, lastSuccessAt: first });
+  await restarted.reconcileTransfers(dir, now + 1);
+  await restarted.reconcileTransfers(dir, now + 2);
+  expect(await restarted.transferStorage()).toEqual({ usedBytes: 0, reclaimedBytes: 2097152, lastSuccessAt: now + 2 });
+});
+
+it("does not present unreadable evidence as empty storage", async () => {
+  await save("download");
+  await writeFile(join(journal(), (await readdir(journal()))[0]), "{");
+  await writeFile(join(dir, "baumus-msgraph-transfer-storage-v1.json"), "invalid");
+  expect(await transferStorage()).toEqual({ usedBytes: null, reclaimedBytes: null, lastSuccessAt: null });
+});
+
+it("serializes concurrent failed-transfer cleanup without losing increments", async () => {
+  await Promise.all([1, 2, 3].map(async size => {
+    await expect(withTransfer("document", async writer => {
+      async function* data() { yield Buffer.alloc(size); }
+      await writer(data(), "application/octet-stream", "inbound", 1024, "fixture.bin");
+      throw Error("rollback");
+    })).rejects.toThrow("rollback");
+  }));
+  expect(await transferStorage()).toEqual({ usedBytes: 0, reclaimedBytes: 6, lastSuccessAt: null });
+});
+
+it("keeps an uncertain cumulative total unknown after interrupted accounting", async () => {
+  await save("download");
+  const proto = await prototype();
+  const write = proto.write;
+  let writes = 0;
+  vi.spyOn(proto, "write").mockImplementation(async function (this: State, path, data, options) {
+    if (++writes === 2) throw Error("interrupted");
+    await write.call(this, path, data, options);
+  });
+  const now = future();
+  await expect(reconcileTransfers(dir, now)).rejects.toThrow("transfer_cleanup_deferred");
+  expect(await transferStorage()).toEqual({ usedBytes: 0, reclaimedBytes: null, lastSuccessAt: null });
+  await reconcileTransfers(dir, now + 1);
+  expect(await transferStorage()).toEqual({ usedBytes: 0, reclaimedBytes: null, lastSuccessAt: now + 1 });
 });

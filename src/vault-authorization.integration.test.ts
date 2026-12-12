@@ -94,6 +94,7 @@ describe("vault authorization ordering", () => {
     const context = { agentId: "main", sessionId: "denied-session", requester: { senderIsOwner: true, channel: "synthetic-channel" } };
     await expect(hooks.before_tool_call(event, context)).resolves.toEqual({ block: true, blockReason: "access_denied" });
     expect(mocks.tokenForAuthorizedOperation).not.toHaveBeenCalled();
+    await (await import("./stage-workspace-file.js")).workspaceStagingStore.waitForStartup();
     await rm(workspaceDir, { recursive: true, force: true });
   });
 });

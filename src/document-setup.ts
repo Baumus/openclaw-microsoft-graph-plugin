@@ -1,3 +1,4 @@
+import { transferStorage } from "./transfer-cleanup.js";
 import { execFile } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -62,8 +63,9 @@ export function registerDocumentSetup(api: Api, check = probe, start = launch) {
       return;
     }
     const host = await check().catch(() => ({ supported: false, hardenedAvailable: false, reason: "package" }));
+    const metrics = status ? { storage: await transferStorage() } : {};
     if (!host.supported) {
-      respond(true, { ...host, state: "error", version });
+      respond(true, { ...host, state: "error", version, ...metrics });
       return;
     }
     if (!status) {
@@ -79,6 +81,6 @@ export function registerDocumentSetup(api: Api, check = probe, start = launch) {
           : { state: "error", reason: reason ?? "setup_failed" };
       }).catch(() => { job = { state: "error", reason: "setup_failed" }; });
     }
-    respond(true, { version, ...host, ...(job ?? { state: "idle" }) });
+    respond(true, { version, ...host, ...metrics, ...(job ?? { state: "idle" }) });
   }, { scope: "operator.admin" });
 }

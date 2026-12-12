@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 async function mount(options: {
-  saved?: typeof saved; admin?: boolean; status?: Partial<typeof ready>; deny?: string[];
+  saved?: typeof saved; admin?: boolean; status?: Partial<typeof ready> & { reason?: string; storage?: { usedBytes: number | null; reclaimedBytes: number | null; lastSuccessAt: number | null } }; deny?: string[];
   tools?: { alsoAllow?: string[]; allow?: string[]; deny?: string[] }; ignoreTools?: boolean;
   locale?: string; extraAgents?: string[]; reject?: "plugins" | "agents";
   afterRuntime?: () => void; loseReply?: boolean;
@@ -41,7 +41,7 @@ async function mount(options: {
   const status = { ...ready, ...options.status };
   const host = {
     locale: options.locale ?? "en", connection: { connected: true, canAdmin: options.admin ?? true },
-    agents: { rows: [...Object.keys(entries), "unconfigured"].map(id => ({ id })) },
+    agents: { rows: [...Object.keys(entries), "unconfigured"].map(id => ({ id, name: id === "alpha" ? "Ada" : undefined })) },
     subscribe: () => () => undefined,
     ui: { registerPage: (value: Page) => { page = value; return () => undefined; }, registerNavigation: () => () => undefined },
     request: async (method: string, params: Record<string, unknown>) => {
@@ -90,6 +90,50 @@ async function mount(options: {
 }
 
 describe("global document setup", () => {
+  it("shows a compact saved view, localized storage and separate image status", async () => {
+    const ui = await mount({ locale: "de", saved, status: { image: "b".repeat(64),
+      storage: { usedBytes: 1536, reclaimedBytes: 0, lastSuccessAt: Date.UTC(2026, 6, 1, 12) } } });
+    expect(ui.container.querySelector("details.mg-doc-editor")?.hasAttribute("open")).toBe(false);
+    expect(ui.container.textContent).toContain("Ada (alpha)");
+    expect(ui.container.textContent).toContain("keine passende Prüfung");
+    expect(ui.container.textContent).toContain("nicht getestet");
+    const values = [...ui.container.querySelectorAll(".mg-documents dd")].map(node => node.textContent);
+    expect(values).toEqual(["1,5 KiB", "0 B", expect.stringContaining("2026")]);
+    expect(ui.container.textContent).toContain("24 Stunden");
+  });
+  it.each([undefined, { usedBytes: null, reclaimedBytes: null, lastSuccessAt: null }])("does not invent storage data: %j", async storage => {
+    const ui = await mount({ saved, status: { storage } });
+    expect([...ui.container.querySelectorAll(".mg-documents dd")].map(node => node.textContent))
+      .toEqual(["Unknown", "Unknown", "No record available"]);
+  });
+  it("filters by friendly name, retaining hidden selections and summarizing removals", async () => {
+    const ui = await mount({ saved });
+    ui.check(2);
+    const input = ui.container.querySelector<HTMLInputElement>('.mg-documents input[type="search"]')!;
+    input.value = "ada"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(ui.container.querySelector(".mg-doc-list")?.textContent).toBe("Ada (alpha)");
+    ui.check(1);
+    const summary = ui.container.querySelector(".mg-doc-editor .mg-doc-tile")!;
+    expect(summary.textContent).toContain("beta");
+    expect(summary.textContent).toContain("Losing document accessAda (alpha)");
+    expect(ui.patches).toEqual([]);
+  });
+  it("tests only the image after trust and explicit confirmation", async () => {
+    const ui = await mount({ saved });
+    expect(ui.button("Test workspace").disabled).toBe(true);
+    ui.check(0);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    ui.button("Test workspace").click(); await settle();
+    expect(ui.calls).toEqual([{ action: "status" }, { action: "verify", confirm: true, image }]);
+    expect(ui.container.textContent).toContain("does not test the launcher");
+    expect(ui.patches).toEqual([]);
+  });
+  it("explains missing prerequisites without allowing installation", async () => {
+    const ui = await mount({ status: { state: "error", reason: "podman", supported: false } });
+    ui.check(0);
+    expect(ui.container.textContent).toContain("Install rootless Podman");
+    expect(ui.button("Install or update workspace").disabled).toBe(true);
+  });
   it("does not expose setup to non-admins", async () => {
     const ui = await mount({ admin: false });
     expect(ui.button("Documents")).toBeUndefined();
@@ -100,7 +144,7 @@ describe("global document setup", () => {
     const ui = await mount({ status: { state: "idle" } });
     expect(ui.container.querySelector(".mg-account-select")).toBeNull();
     expect(ui.container.textContent).not.toContain("unconfigured");
-    const build = () => ui.button("Install or update image");
+    const build = () => ui.button("Install or update workspace");
     expect(build().disabled).toBe(true);
     ui.check(0);
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);

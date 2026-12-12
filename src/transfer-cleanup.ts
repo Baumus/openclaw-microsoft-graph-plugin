@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { basename, resolve } from "node:path";
+import { withFileLock } from "@openclaw/fs-safe/file-lock";
 import { root } from "@openclaw/fs-safe";
 import { saveMediaStream, type SavedMedia } from "openclaw/plugin-sdk/media-store";
 import { stagingOwnerStatus, workspaceStagingProcessIdentity } from "./stage-workspace-file.js";
@@ -55,6 +56,7 @@ async function fingerprint(file: Awaited<ReturnType<State["open"]>>) {
   const s = await file.handle.stat({ bigint: true });
   if (!s.isFile() || s.nlink !== 1n) throw new Error("invalid_transfer_file");
   return {
+    bytes: Number(s.size),
     identity: [s.dev, s.ino, s.ctimeNs, s.size].join(":"),
     // Rename changes ctime; retain the full check before claiming and
     // persist rename-stable observations for recovery after a restart.
@@ -75,6 +77,104 @@ function missing(error: unknown) {
 async function observe(state: State, path: string) {
   try { return await identity(state, path); }
   catch (error) { if (!missing(error)) throw error; }
+}
+
+const HISTORY = "baumus-msgraph-transfer-storage-v1.json";
+type History = { reclaimedBytes: number | null; lastSuccessAt: number | null };
+const unknownHistory: History = { reclaimedBytes: null, lastSuccessAt: null };
+
+async function history(state: State): Promise<History> {
+  const file = await state.open(HISTORY, secure).catch(error => {
+    if (!missing(error)) throw error;
+  });
+  if (!file) return { reclaimedBytes: 0, lastSuccessAt: null };
+  try {
+    if (file.stat.size > 1024) return unknownHistory;
+    const { reclaimedBytes, lastSuccessAt } = JSON.parse(await file.handle.readFile("utf8"));
+    return {
+      reclaimedBytes: Number.isSafeInteger(reclaimedBytes) && reclaimedBytes >= 0 ? reclaimedBytes : null,
+      lastSuccessAt: Number.isSafeInteger(lastSuccessAt) && lastSuccessAt > 0 ? lastSuccessAt : null,
+    };
+  } catch { return unknownHistory; }
+  finally { await file.handle.close(); }
+}
+
+async function updateHistory(state: State, event: { now: number } | { quarantine: string; bytes: number }) {
+  await withFileLock(resolve(state.rootReal, HISTORY), {
+    managerKey: "microsoft-graph-transfer-storage", reentrantOwner: randomUUID(),
+    staleMs: 60000, timeoutMs: 5000, payload: () => ({ pid: process.pid }),
+  }, async () => {
+    const previous = await history(state);
+    const write = (value: History) => state.write(HISTORY, JSON.stringify(value), { ...mutation, durable: true });
+    if ("now" in event) {
+      await write({ ...previous, lastSuccessAt: Math.max(previous.lastSuccessAt ?? 0, event.now) });
+      return;
+    }
+    // A crash between unlink and commit must not leave a plausible stale total.
+    // Missing files on retry are never evidence of a successful unlink.
+    await write({ ...previous, reclaimedBytes: null });
+    try { await state.remove(event.quarantine, { ...mutation, force: false }); }
+    catch (error) {
+      await write(previous);
+      throw error;
+    }
+    const total = previous.reclaimedBytes === null ? NaN : previous.reclaimedBytes + event.bytes;
+    await write({ ...previous, reclaimedBytes: Number.isSafeInteger(total) ? total : null });
+  });
+}
+
+async function batches(state: State) {
+  return await state.list(JOURNAL, { withFileTypes: true }).catch(error => {
+    if (missing(error)) return [];
+    throw error;
+  });
+}
+
+async function readBatch(state: State, name: string): Promise<RecordV1 | undefined> {
+  const file = await state.open(JOURNAL + "/" + name, secure);
+  let record: RecordV1;
+  try {
+    if (file.stat.size > 16384) return;
+    record = JSON.parse(await file.handle.readFile("utf8"));
+  } finally { await file.handle.close(); }
+  if (record?.batch !== name || !Number.isSafeInteger(record.created) || record.created <= 0 ||
+      !Number.isSafeInteger(record.pid) || record.pid <= 0 || !Array.isArray(record.files) ||
+      !record.files.every(f => validId(f?.id) && typeof f.identity === "string")) return;
+  if (["writing", "download", "failed"].includes(record.status)) return record;
+}
+
+async function usage(state: State) {
+  let total = 0;
+  const seen = new Set<string>();
+  for (const entry of await batches(state)) {
+    if (!entry.isFile || !uuid.test(entry.name)) continue;
+    const record = await readBatch(state, entry.name);
+    if (!record) return null;
+    for (const [index, receipt] of record.files.entries()) {
+      // An interrupted claim may coexist with a replacement at the inbound path.
+      const held = await observe(state, JOURNAL + "/" + record.batch + "." + index);
+      const current = held ?? await observe(state, "media/inbound/" + receipt.id);
+      if (!current || seen.has(current.stable)) continue;
+      if (held ? current.stable !== receipt.stable :
+        current.identity !== receipt.identity || (receipt.stable !== undefined && current.stable !== receipt.stable)) continue;
+      seen.add(current.stable);
+      total += current.bytes;
+      if (!Number.isSafeInteger(total)) return null;
+    }
+  }
+  return total;
+}
+
+export async function transferStorage() {
+  try {
+    const dir = getResolvePluginStateDir()?.();
+    if (dir) {
+      const state = await root(dir, secure);
+      const usedBytes = await usage(state).catch(() => null);
+      return { usedBytes, ...await history(state).catch(() => unknownHistory) };
+    }
+  } catch { /* No trusted state root. */ }
+  return { usedBytes: null, ...unknownHistory };
 }
 
 async function reclaimFile(state: State, receipt: Receipt, quarantine: string) {
@@ -102,7 +202,7 @@ async function reclaimFile(state: State, receipt: Receipt, quarantine: string) {
     await state.move(quarantine, source, noReplace);
     return false;
   }
-  await state.remove(quarantine, mutation);
+  await updateHistory(state, { quarantine, bytes: claimed.bytes });
   return true;
 }
 
@@ -123,23 +223,13 @@ async function reclaim(state: State, record: RecordV1) {
 // Never infer ownership from inbound filenames, directory age or user input.
 export async function reconcileTransfers(dir: string, now = Date.now()) {
   const state = await root(dir, secure);
-  const entries = await state.list(JOURNAL, { withFileTypes: true }).catch(error => {
-    if (missing(error)) return [];
-    throw error;
-  });
+  const entries = await batches(state);
   let failed = false;
   for (const entry of entries) {
     if (!entry.isFile || !uuid.test(entry.name)) continue;
     try {
-      const file = await state.open(JOURNAL + "/" + entry.name, secure);
-      let record: RecordV1;
-      try {
-        if (file.stat.size > 16384) continue;
-        record = JSON.parse(await file.handle.readFile("utf8"));
-      } finally { await file.handle.close(); }
-      if (record?.batch !== entry.name || !Number.isSafeInteger(record.created) || record.created <= 0 ||
-          !Number.isSafeInteger(record.pid) || record.pid <= 0 || !Array.isArray(record.files) ||
-          !record.files.every(f => validId(f?.id) && typeof f.identity === "string")) continue;
+      const record = await readBatch(state, entry.name);
+      if (!record) continue;
       if (record.status === "writing") {
         const owner = await stagingOwnerStatus(record);
         if (!owner.ownerGone || owner.ownerActive) continue;
@@ -150,6 +240,7 @@ export async function reconcileTransfers(dir: string, now = Date.now()) {
     } catch (error) { if (!missing(error)) failed = true; }
   }
   if (failed) throw new Error("transfer_cleanup_deferred");
+  await updateHistory(state, { now });
 }
 
 type Save = typeof saveMediaStream;
@@ -169,7 +260,8 @@ export async function withTransfer<T>(kind: "download" | "document", work: (save
     const saved = await saveMediaStream(...args);
     if (!validId(saved.id) || saved.path !== resolve(dir, "media/inbound", saved.id))
       throw new Error("invalid_transfer_file");
-    record.files.push({ id: saved.id, ...await identity(state, "media/inbound/" + saved.id) });
+    const { identity: observed, stable } = await identity(state, "media/inbound/" + saved.id);
+    record.files.push({ id: saved.id, identity: observed, stable });
     await persist();
     return saved;
   };

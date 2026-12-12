@@ -301,6 +301,8 @@ export class WorkspaceStagingStore {
   private reservedBytes = 0;
   private reservations = 0;
   private readonly pending = new Map<string, { lease: WorkspaceStagingLease; timer: NodeJS.Timeout; sessionId?: string; toolName: string; onExpire: () => void; executing: boolean }>();
+  private readonly starting = new Map<string, Promise<void>>();
+  async waitForStartup(): Promise<void> { await Promise.all(this.starting.values()); }
   private readonly reconciling = new Map<string, NodeJS.Timeout>();
   private readonly owners = new Map<string, Promise<void>>();
   private readonly failedCleanups = new Set<WorkspaceStagingLease>();
@@ -342,8 +344,11 @@ export class WorkspaceStagingStore {
   startReconciliation(stateDir: string, onFailure: (error: unknown) => void = () => undefined, recover?: (dir: string) => Promise<void>): void {
     const key = resolve(stateDir);
     if (this.reconciling.has(key)) return;
-    void reconcileWorkspaceStaging(key, this.runId).catch(onFailure);
-    void recover?.(key).catch(onFailure);
+    const initial = Promise.all([
+      reconcileWorkspaceStaging(key, this.runId).catch(onFailure),
+      recover?.(key).catch(onFailure),
+    ]).then(() => { this.starting.delete(key); });
+    this.starting.set(key, initial);
     const timer = setInterval(() => {
       const activeDirectory = join(key, "media", STAGING_SUBDIR, this.runId);
       if (this.reservations) void open(activeDirectory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW).then(async (handle) => {
