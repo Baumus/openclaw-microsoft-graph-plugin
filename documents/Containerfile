@@ -1,0 +1,20 @@
+# Local amd64 Debian 13 office base; see FORMATS.md. Never pull a same-name substitute.
+ARG OFFICE_BASE_ID
+FROM ${OFFICE_BASE_ID}
+USER 0
+COPY wheels.lock install.py /opt/graph/
+ADD https://files.pythonhosted.org/packages/f5/10/ca162f45a102738958dcec8023062dad0cbc17d1ab99d68c4e4a6c45fb2b/numpy-2.3.5-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl /opt/graph/
+ADD https://files.pythonhosted.org/packages/15/07/284f757f63f8a8d69ed4472bfd85122bd086e637bf4ed09de572d575a693/pandas-2.3.3-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl /opt/graph/
+ADD https://files.pythonhosted.org/packages/d9/4f/00be2196329ebbff56ce564aa94efb0fbc828d00de250b1980de1a34ab49/python_pptx-1.0.2-py3-none-any.whl /opt/graph/
+ADD https://files.pythonhosted.org/packages/3a/0c/3662f4a66880196a590b202f0db82d919dd2f89e99a27fadef91c4a33d41/xlsxwriter-3.2.9-py3-none-any.whl /opt/graph/
+ADD https://files.pythonhosted.org/packages/81/c4/34e93fe5f5429d7570ec1fa436f1986fb1f00c3e0f43a589fe2bbcd22c3f/pytz-2025.2-py2.py3-none-any.whl /opt/graph/
+ADD https://files.pythonhosted.org/packages/c7/b0/003792df09decd6849a5e39c28b513c06e84436a54440380862b5aeff25d/tzdata-2025.3-py2.py3-none-any.whl /opt/graph/
+ADD https://files.pythonhosted.org/packages/07/6c/aa3f2f849e01cb6a001cd8554a88d4c77c5c1a31c95bdf1cf9301e6d9ef4/defusedxml-0.7.1-py2.py3-none-any.whl /opt/graph/
+ADD https://files.pythonhosted.org/packages/17/d3/b64c356a907242d719fc668b71befd73324e47ab46c8ebbbede252c154b2/olefile-0.47-py2.py3-none-any.whl /opt/graph/
+RUN /usr/bin/python3 -I /opt/graph/install.py
+ENV HOME=/tmp OPENBLAS_NUM_THREADS=1
+USER 1000:1000
+WORKDIR /tmp
+RUN /usr/bin/python3 -I -c "import pandas, openpyxl, docx, pptx, pypdf, PIL, defusedxml, olefile, pikepdf" && tesseract --list-langs && libreoffice --version
+COPY run.py /opt/graph/
+CMD ["/usr/bin/python3", "-I", "/opt/graph/run.py", "run"]

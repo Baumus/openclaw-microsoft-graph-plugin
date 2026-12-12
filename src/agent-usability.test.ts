@@ -154,6 +154,11 @@ describe("agent-facing Microsoft Graph contracts", () => {
       expect(concrete.description.length, definition.name).toBeGreaterThan(90);
       expect(concrete.description, definition.name).not.toBe(`Microsoft Graph ${definition.name} operation.`);
       expect(definition.description).toBe(concrete.description);
+      if (definition.name === "microsoft_graph_document_process") {
+        expect(concrete.description).toContain("native exec");
+        expect(concrete.description).toContain("collect immediately");
+        expect(concrete.description).toContain("No fallback on denial");
+      }
       expect(concrete.name).toBe(definition.name);
       expect(context.agentId).toBe("main");
     }
@@ -164,7 +169,7 @@ describe("agent-facing Microsoft Graph contracts", () => {
     }
     for (const definition of metadata.tools) {
       const schema = definition.parameters as any;
-      const isWrite = ["onedrive_upload", "onedrive_update", "onedrive_metadata_update", "onedrive_create_folder", "onedrive_delete", "outlook_calendar_write", "outlook_mail_write", "outlook_contacts_write", "microsoft_todo_write"].includes(definition.name);
+      const isWrite = ["microsoft_graph_document_process", "onedrive_upload", "onedrive_update", "onedrive_metadata_update", "onedrive_create_folder", "onedrive_delete", "outlook_calendar_write", "outlook_mail_write", "outlook_contacts_write", "microsoft_todo_write"].includes(definition.name);
       expect(Boolean(schema.properties?.timeoutMs), definition.name).toBe(isWrite);
       if (isWrite) expect(schema.properties.timeoutMs.maximum).toBe(600_000);
     }

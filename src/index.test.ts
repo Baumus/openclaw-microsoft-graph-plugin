@@ -81,7 +81,7 @@ describe("microsoft-graph plugin contract", () => {
     expect(metadata.tools.map((tool) => tool.name)).toEqual([
       "onedrive_search", "onedrive_list", "onedrive_read", "onedrive_download", "onedrive_upload", "onedrive_update", "onedrive_metadata_update", "onedrive_create_folder", "onedrive_delete",
       "outlook_calendar_read", "outlook_calendar_write", "outlook_mail_read", "outlook_mail_write", "outlook_contacts_read", "outlook_contacts_write", "microsoft_todo_read", "microsoft_todo_write",
-      "onedrive_agents_instructions", "microsoft_graph_capabilities", "microsoft_graph_stage_sandbox_upload",
+      "onedrive_agents_instructions", "microsoft_graph_capabilities", "microsoft_graph_stage_sandbox_upload", "microsoft_graph_document_process",
     ]);
     expect(metadata.tools.every((tool) => tool.optional)).toBe(true);
     for (const tool of metadata.tools) expect(JSON.stringify(tool.parameters)).not.toMatch(/agent_?id|access_?token|refresh_?token|secret/i);
@@ -673,7 +673,8 @@ describe("microsoft-graph plugin contract", () => {
       const actions = (tool.parameters as any).properties?.action?.anyOf?.map((value: any) => value.const) ?? [undefined];
       for (const action of actions) {
         const level = classifyApproval(tool.name, action === undefined ? {} : { action });
-        if (readTools.has(tool.name)) expect(level, `${tool.name}:${action ?? "call"}`).toBe("none");
+        if (tool.name === "microsoft_graph_document_process") expect(level).toBe(action === "collect" ? "none" : "critical");
+        else if (readTools.has(tool.name)) expect(level, `${tool.name}:${action ?? "call"}`).toBe("none");
         else {
           expect(oneDriveWrites.has(tool.name) || tool.name.endsWith("_write"), tool.name).toBe(true);
           expect(level, `${tool.name}:${action ?? "call"}`).not.toBe("none");
