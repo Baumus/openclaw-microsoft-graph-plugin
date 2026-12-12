@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.41.1
+
+- Fix document setup failing at `self_test` when a private build context leaves the Python entrypoint readable only by root. The image now sets and checks read access for the unprivileged worker. Retry build/update after upgrading; working images need no migration.
+- Save the document runtime and agent tool changes separately so a plugins `$include` remains intact. Verify each step before reporting success.
+
 ## 3.41.0
 
 - Add optional isolated Python document analysis, conversion and editing for authorized Graph downloads, including private reusable outputs and independent validation. No automatic upload or delivery.

@@ -55,6 +55,11 @@ use normal plugin update procedures instead of installing a duplicate.
 3. Select agents, choose packaged or hardened, and save. Check the reread
    configuration, tool availability and ordinary native exec in a fresh
    direct session. A successful setup does not imply host exec is allowed.
+   The editor saves the runtime and agent tools in separate steps so that
+   a plugins `$include` stays in its own file. This is not an atomic update.
+   If a save is interrupted, reload and inspect the saved runtime and tool
+   lists before confirming the selection again. Reverify the local image
+   if needed; a failed settings save does not require rebuilding it.
    Keep the previous image ID for rollback. To update after changing the
    plugin, repeat the confirmed build and save only a verified image.
    To stop, disable the document runtime, drain jobs, and remove any

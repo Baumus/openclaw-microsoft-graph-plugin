@@ -56,11 +56,19 @@ function readyForDocuments(status: DocumentSetup | undefined, draft: DocumentDra
     && status?.supported === true && status.state === "ready" && status.image === draft.image
     && (draft.launcher === "packaged" || status.hardenedAvailable === true);
 }
+function matchesDocuments(snapshot: ConfigSnapshot, runtime: DocumentRuntime | null) {
+  const saved = savedDocuments(snapshot);
+  return runtime ? saved?.trustedDedicatedHost === true && saved.image === runtime.image
+    && saved.launcher === runtime.launcher && JSON.stringify(saved.agents) === JSON.stringify(runtime.agents)
+    : saved === undefined;
+}
 function documentExposure(snapshot: ConfigSnapshot, agents: string[]) {
-  const entries = snapshot.config.agents?.entries;
+  const entries = snapshot.config.agents?.entries ?? {};
   const plan = planToolExposure(Object.fromEntries(agents.map(agent => [agent, [documentTool]])), entries, snapshot.config.tools?.deny);
-  for (const agent of savedDocuments(snapshot)?.agents ?? []) {
-    if (agents.includes(agent) || !documentAgent.test(agent) || !entries || !Object.hasOwn(entries, agent)) continue;
+  // A previous runtime write may have committed without the tools write.
+  // Reconcile exact opt-ins even after a reload loses the old agent list.
+  for (const agent of Object.keys(entries)) {
+    if (agents.includes(agent) || !documentAgent.test(agent)) continue;
     const tools = entries[agent]?.tools;
     if (!tools || (tools.allow && tools.alsoAllow)) continue;
     const key = tools.allow ? "allow" : "alsoAllow";
@@ -610,6 +618,16 @@ class ConfigurationPage {
       if (this.viewingDocuments(draft)) this.render();
     }
   }
+  private async patchDocuments(draft: DocumentDraft, baseHash: string, payload: unknown, replacePaths: string[]) {
+    try {
+      await this.read("config.patch", { raw: JSON.stringify(payload), baseHash, replacePaths, response: "summary", note: "Microsoft Graph document runtime" });
+    } catch (error) {
+      if (isPreCommitRejection(error)) throw error;
+      // A disconnect can follow a commit. Observe once; never replay the patch.
+    }
+    if (!this.viewingDocuments(draft)) return;
+    return this.read<ConfigSnapshot>("config.get");
+  }
   private async saveDocuments(draft: DocumentDraft, disable: boolean) {
     if (!this.viewingDocuments(draft) || !this.snapshot || this.locked || this.dirty || this.statusInFlight
       || this.authBusy || this.authState === "pending" || draft.checking) return;
@@ -618,6 +636,13 @@ class ConfigurationPage {
     const agents = disable ? [] : [...draft.agents];
     const runtime: DocumentRuntime | null = disable ? null : {
       trustedDedicatedHost: true, agents, launcher: draft.launcher, image: draft.image,
+    };
+    let runtimeSaved = false;
+    const accept = (snapshot: ConfigSnapshot) => {
+      this.snapshot = snapshot;
+      draft.baseHash = snapshot.hash;
+      draft.agents = new Set(agents);
+      if (disable) draft.trusted = false;
     };
     this.busy = true; draft.error = draft.notice = undefined; this.render();
     try {
@@ -642,40 +667,38 @@ class ConfigurationPage {
         }
         if (!readyForDocuments(draft.status, draft)) { draft.error = "documents.verifyAgain"; return; }
       }
-      const replacePaths = Object.entries(plan.expected)
-        .filter(([agent, entry]) => Array.isArray(fresh.config.agents?.entries?.[agent]?.tools?.[entry.key]))
-        .map(([agent, entry]) => `agents.entries.${agent}.tools.${entry.key}`);
-      if (savedDocuments(fresh)) replacePaths.push(`plugins.entries.${id}.config.documentRuntime.agents`);
-      const raw = JSON.stringify({
-        plugins: { entries: { [id]: { config: { documentRuntime: runtime } } } },
-        ...(Object.keys(plan.patch).length && { agents: { entries: plan.patch } }),
-      });
-      // One CAS for both tool policy and runtime. A disconnect can follow a
-      // committed write: observe once, never replay a potentially applied patch.
-      try {
-        await this.read("config.patch", { raw, baseHash: fresh.hash, replacePaths, response: "summary", note: "Microsoft Graph document runtime" });
-      } catch (error) {
-        if (isPreCommitRejection(error)) { draft.error = "documents.rejected"; return; }
+      // config.get may omit the authored $include. Never combine plugins
+      // and agents: persist the runtime gate before exposing any new tool.
+      let after = fresh;
+      if (!matchesDocuments(fresh, runtime)) {
+        const updated = await this.patchDocuments(draft, fresh.hash,
+          { plugins: { entries: { [id]: { config: { documentRuntime: runtime } } } } },
+          savedDocuments(fresh) ? [`plugins.entries.${id}.config.documentRuntime.agents`] : []);
+        if (!updated || !this.viewingDocuments(draft)) return;
+        if (!updated.hash || !matchesDocuments(updated, runtime)) { draft.error = "documents.unconfirmed"; return; }
+        after = updated;
+        accept(updated);
+        runtimeSaved = true;
+        // Replan from the verified revision, including concurrent edits and denies.
+        plan = documentExposure(updated, agents);
       }
-      if (!this.viewingDocuments(draft)) return;
-      const after = await this.read<ConfigSnapshot>("config.get");
-      if (!this.viewingDocuments(draft)) return;
-      const saved = savedDocuments(after);
-      const matches = runtime ? saved?.trustedDedicatedHost === true && saved.image === runtime.image
-        && saved.launcher === runtime.launcher && JSON.stringify(saved.agents) === JSON.stringify(agents)
-        : saved === undefined;
-      // Also recheck pre-existing grants (including wildcards) and denials
-      // that did not need a patch. A new restriction must not look verified.
-      let toolsMatch = oneDriveToolExposureSaved(after.config.agents?.entries, plan.expected);
-      try { toolsMatch &&= !Object.keys(documentExposure(after, agents).patch).length; }
-      catch { toolsMatch = false; }
-      if (!after.hash || !matches || !toolsMatch) {
-        draft.error = "documents.unconfirmed"; return;
+      if (Object.keys(plan.patch).length) {
+        const replacePaths = Object.entries(plan.expected)
+          .filter(([agent, entry]) => Array.isArray(after.config.agents?.entries?.[agent]?.tools?.[entry.key]))
+          .map(([agent, entry]) => `agents.entries.${agent}.tools.${entry.key}`);
+        const updated = await this.patchDocuments(draft, after.hash, { agents: { entries: plan.patch } }, replacePaths);
+        if (!updated || !this.viewingDocuments(draft)) return;
+        if (!updated.hash || !matchesDocuments(updated, runtime)
+          || !oneDriveToolExposureSaved(updated.config.agents?.entries, plan.expected)
+          || Object.keys(documentExposure(updated, agents).patch).length) {
+          draft.error = "documents.unconfirmed"; return;
+        }
+        accept(updated);
       }
-      this.snapshot = after;
-      draft.baseHash = after.hash; draft.agents = new Set(agents); draft.notice = "documents.saved";
-      if (disable) draft.trusted = false;
-    } catch { draft.error = "documents.unconfirmed"; }
+      draft.notice = "documents.saved";
+    } catch (error) {
+      draft.error = runtimeSaved ? "documents.partial" : isPreCommitRejection(error) ? "documents.rejected" : "documents.unconfirmed";
+    }
     finally { this.busy = false; this.render(); }
   }
   private renderDocuments(body: HTMLElement) {
@@ -692,7 +715,7 @@ class ConfigurationPage {
     append(current, el("p", "mg-hint", applied && this.pluginEnabled ? "documents.applied" : "documents.pending"));
     const blocked = this.dirty || this.statusInFlight || this.authBusy || this.authState === "pending";
     if (blocked) append(current, el("p", "mg-warning", "documents.finish"));
-    if (saved) {
+    if (saved || Object.keys(documentExposure(this.snapshot, []).patch).length) {
       const disable = this.action("documents.disable", () => void this.saveDocuments(draft, true), "danger");
       disable.disabled = blocked || !!draft.checking;
       append(current, disable);

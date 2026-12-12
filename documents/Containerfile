@@ -16,5 +16,7 @@ ENV HOME=/tmp OPENBLAS_NUM_THREADS=1
 USER 1000:1000
 WORKDIR /tmp
 RUN /usr/bin/python3 -I -c "import pandas, openpyxl, docx, pptx, pypdf, PIL, defusedxml, olefile, pikepdf" && tesseract --list-langs && libreoffice --version
-COPY run.py /opt/graph/
+# Package staging may leave the source readable only by its owner.
+COPY --chmod=0644 run.py /opt/graph/
+RUN test -r /opt/graph/run.py && test ! -w /opt/graph/run.py
 CMD ["/usr/bin/python3", "-I", "/opt/graph/run.py", "run"]

@@ -19,7 +19,8 @@ afterEach(() => {
 async function mount(options: {
   saved?: typeof saved; admin?: boolean; status?: Partial<typeof ready>; deny?: string[];
   tools?: { alsoAllow?: string[]; allow?: string[]; deny?: string[] }; ignoreTools?: boolean;
-  locale?: string;
+  locale?: string; extraAgents?: string[]; reject?: "plugins" | "agents";
+  afterRuntime?: () => void; loseReply?: boolean;
 } = {}) {
   let page!: Page;
   const config: Record<string, unknown> = {
@@ -31,6 +32,7 @@ async function mount(options: {
   const entries = {
     alpha: { tools: options.tools ?? { allow: ["read"] } },
     beta: { tools: { alsoAllow: ["other"] } },
+    ...Object.fromEntries((options.extraAgents ?? []).map(agent => [agent, {}])),
   };
   const snapshot = { hash: "before", configRevisionHash: "before", appliedConfigHash: "before",
     config: { agents: { entries }, tools: { deny: options.deny }, plugins: { entries: { "microsoft-graph": { enabled: true, config } } } } };
@@ -39,7 +41,7 @@ async function mount(options: {
   const status = { ...ready, ...options.status };
   const host = {
     locale: options.locale ?? "en", connection: { connected: true, canAdmin: options.admin ?? true },
-    agents: { rows: [{ id: "alpha" }, { id: "beta" }, { id: "unconfigured" }] },
+    agents: { rows: [...Object.keys(entries), "unconfigured"].map(id => ({ id })) },
     subscribe: () => () => undefined,
     ui: { registerPage: (value: Page) => { page = value; return () => undefined; }, registerNavigation: () => () => undefined },
     request: async (method: string, params: Record<string, unknown>) => {
@@ -54,10 +56,16 @@ async function mount(options: {
         case "config.patch": {
           patches.push(params as typeof patches[number]);
           const payload = JSON.parse(String(params.raw));
-          const runtime = payload.plugins.entries["microsoft-graph"].config.documentRuntime;
-          if (runtime) config.documentRuntime = runtime; else delete config.documentRuntime;
-          if (!options.ignoreTools) Object.assign(entries, payload.agents?.entries);
-          snapshot.hash = snapshot.configRevisionHash = "after";
+          // config.get doesn't expose the authored include. Mixed writes still fail.
+          if (payload.plugins && payload.agents) throw { code: "CONFIG_INCLUDE_OWNERSHIP" };
+          if (params.baseHash !== snapshot.hash || (options.reject && payload[options.reject])) throw { code: "INVALID_REQUEST" };
+          if (payload.plugins) {
+            const runtime = payload.plugins.entries["microsoft-graph"].config.documentRuntime;
+            if (runtime) config.documentRuntime = runtime; else delete config.documentRuntime;
+            options.afterRuntime?.();
+          } else if (!options.ignoreTools) Object.assign(entries, payload.agents.entries);
+          snapshot.hash = snapshot.configRevisionHash = "after-" + patches.length;
+          if (options.loseReply) throw Error("disconnected");
           return {};
         }
         default: throw new Error(method);
@@ -121,10 +129,13 @@ describe("global document setup", () => {
     expect(ui.calls.at(-1)).toEqual({ action: "verify", confirm: true, image });
     ui.enter("b".repeat(64)); expect(ui.save().disabled).toBe(true);
     ui.enter(image); ui.save().click(); await settle();
-    expect(ui.patches).toHaveLength(1);
-    expect(ui.patches[0]).toMatchObject({ baseHash: "before", replacePaths: ["agents.entries.alpha.tools.allow", "agents.entries.beta.tools.alsoAllow"] });
+    expect(ui.patches).toHaveLength(2);
+    expect(ui.patches[0]).toMatchObject({ baseHash: "before", replacePaths: [] });
+    expect(ui.patches[1]).toMatchObject({ baseHash: "after-1", replacePaths: ["agents.entries.alpha.tools.allow", "agents.entries.beta.tools.alsoAllow"] });
     expect(JSON.parse(ui.patches[0].raw)).toEqual({
       plugins: { entries: { "microsoft-graph": { config: { documentRuntime: { ...saved, agents: ["alpha", "beta"], launcher: "packaged" } } } } },
+    });
+    expect(JSON.parse(ui.patches[1].raw)).toEqual({
       agents: { entries: { alpha: { tools: { allow: ["read", tool] } }, beta: { tools: { alsoAllow: ["other", tool] } } } },
     });
     expect(ui.container.textContent).toContain("verified in saved configuration");
@@ -138,8 +149,78 @@ describe("global document setup", () => {
     expect(ui.patches[0].replacePaths).toContain("plugins.entries.microsoft-graph.config.documentRuntime.agents");
     expect(JSON.parse(ui.patches[0].raw)).toMatchObject({
       plugins: { entries: { "microsoft-graph": { config: { documentRuntime: { ...saved, agents: ["beta"], launcher: "hardened" } } } } },
-      agents: { entries: { alpha: { tools: { allow: ["read"] } } } },
     });
+    expect(JSON.parse(ui.patches[1].raw)).toEqual({
+      agents: { entries: { alpha: { tools: { allow: ["read"] } }, beta: { tools: { alsoAllow: ["other", tool] } } } },
+    });
+  });
+  it("saves nine packaged agents despite lost replies without replaying either write", async () => {
+    const extraAgents = Array.from({ length: 7 }, (_, index) => "extra-" + index);
+    const ui = await mount({ extraAgents, loseReply: true });
+    for (let i = 0; i <= 9; i++) ui.check(i);
+    ui.save().click(); await settle();
+    const agents = ["alpha", "beta", ...extraAgents];
+    expect(ui.patches.map(p => p.baseHash)).toEqual(["before", "after-1"]);
+    expect(JSON.parse(ui.patches[0].raw).plugins.entries["microsoft-graph"].config.documentRuntime)
+      .toEqual({ ...saved, agents, launcher: "packaged" });
+    expect(Object.keys(JSON.parse(ui.patches[1].raw).agents.entries)).toEqual(agents);
+    expect(ui.container.textContent).toContain("verified in saved configuration");
+  });
+  it("never adds tools after a rejected runtime write", async () => {
+    const ui = await mount({ reject: "plugins" });
+    ui.check(0); ui.check(1); ui.save().click(); await settle();
+    expect(ui.patches).toHaveLength(1);
+    expect(JSON.parse(ui.patches[0].raw).agents).toBeUndefined();
+    expect(ui.container.textContent).toContain("Gateway rejected");
+  });
+  it("replans tool changes against the fresh revision and skips no-op saves", async () => {
+    const ui = await mount({ afterRuntime: () => { ui.snapshot.config.agents.entries.beta.tools.alsoAllow.push("concurrent"); } });
+    ui.check(0); ui.check(2); ui.save().click(); await settle();
+    expect(ui.snapshot.config.agents.entries.beta.tools.alsoAllow).toEqual(["other", "concurrent", tool]);
+    ui.save().click(); await settle();
+    expect(ui.patches).toHaveLength(2);
+    expect(ui.container.textContent).toContain("verified in saved configuration");
+  });
+  it("checks runtime and denials again before dispatching tools", async () => {
+    const ui = await mount({ afterRuntime: () => { ui.snapshot.config.tools.deny = [tool]; } });
+    ui.check(0); ui.check(1); ui.save().click(); await settle();
+    expect(ui.patches).toHaveLength(1);
+    expect(ui.container.textContent).not.toContain("verified in saved configuration");
+  });
+  it("does not grant tools if the runtime changed before readback", async () => {
+    const ui = await mount({ afterRuntime: () => { delete ui.snapshot.config.plugins.entries["microsoft-graph"].config.documentRuntime; } });
+    ui.check(0); ui.check(1); ui.save().click(); await settle();
+    expect(ui.patches).toHaveLength(1);
+    expect(ui.container.textContent).toContain("Could not verify");
+  });
+  it("recovers both stale and missing grants on explicit save after an interrupted switch", async () => {
+    const options = { saved, tools: { allow: ["read", tool] }, reject: "agents" as "agents" | undefined };
+    const ui = await mount(options);
+    ui.check(0); ui.check(1); ui.check(2); ui.save().click(); await settle();
+    expect(ui.patches).toHaveLength(2);
+    expect(ui.container.textContent).toContain("Could not verify");
+    expect(ui.snapshot.config.agents.entries.beta.tools.alsoAllow).toEqual(["other"]);
+    options.reject = undefined;
+    ui.save().click(); await settle();
+    expect(ui.patches).toHaveLength(3);
+    expect(ui.patches[2].baseHash).toBe("after-1");
+    expect(ui.snapshot.config.agents.entries.alpha.tools.allow).toEqual(["read"]);
+    expect(ui.snapshot.config.agents.entries.beta.tools.alsoAllow).toEqual(["other", tool]);
+    expect(ui.container.textContent).toContain("verified in saved configuration");
+  });
+  it("disables first, then permits explicit cleanup even after reloading without a runtime", async () => {
+    const tools = { alsoAllow: ["other", tool, "microsoft_graph_*"] };
+    const ui = await mount({ saved, tools, reject: "agents" });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    ui.button("Disable for all agents").click(); await settle();
+    expect(ui.patches).toHaveLength(2);
+    expect(ui.snapshot.config.plugins.entries["microsoft-graph"].config.documentRuntime).toBeUndefined();
+    expect(ui.container.textContent).toContain("Could not verify");
+    const reloaded = await mount({ tools });
+    reloaded.button("Disable for all agents").click(); await settle();
+    expect(reloaded.patches).toHaveLength(1);
+    expect(JSON.parse(reloaded.patches[0].raw)).toEqual({ agents: { entries: { alpha: { tools: { alsoAllow: ["other", "microsoft_graph_*"] } } } } });
+    expect(reloaded.container.textContent).toContain("verified in saved configuration");
   });
   it("allows disabling without verification but never clears the last restrictive allow", async () => {
     const ui = await mount({ saved, tools: { allow: [tool] }, status: { state: "error", supported: false } });
