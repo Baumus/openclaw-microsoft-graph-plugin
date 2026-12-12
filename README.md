@@ -372,6 +372,79 @@ Apply requires `RESTORE MICROSOFT GRAPH CREDENTIAL`. A `complete` receipt means 
 - Unknown actions, malformed resources, missing grants, missing credentials, unsafe files, and unsupported filesystem conditions fail closed.
 - Process-local access-token, continuation, instruction, and warning allow-always trust is lost on restart. Retry from a fresh read/status check rather than assuming an interrupted mutation failed.
 
+## Outlook folder assignments (optional, experimental)
+
+An assignment asks one agent to analyze later additions to one Outlook
+folder and report privately to the owner's **original Telegram DM**. It
+does not send Outlook mail, open links or process attachments. Normal mail
+access alone does not start monitoring. Use isolated synthetic fixtures for
+qualification; live approval routing, host grant lifetime and Telegram
+delivery are not established by the restart test.
+
+**Operator setup.** Enable the plugin and connector. The selected connection
+needs delegated `Mail.Read` and the agent needs both `read` on `me` and
+`delta_messages` for that folder (inherited from Read unless restricted by
+explicit pins). Allow the optional assignment tools named below
+in the agent's effective tool policy. Use `outlook_mail_read` for folder
+and sample selection. Set
+`plugins.entries["microsoft-graph"].config.outlookAssignmentMcpPort` to an
+unused loopback port (1024–65535; omitted means off). The port **does not**
+provision certificates, the private assignment database or Core's MCP
+client. See the [operator guide in the source checkout](docs/investigations/outlook-assignment-host-admission.md)
+for those prerequisites, Core capabilities, isolated verification and repair.
+
+1. In **Control UI → Agent access → Outlook assignment draft**, choose
+   the connection, agent and exact folder ID from `list_folders`. For
+   example, filter subjects containing “Invoice”, ask “Identify any payment
+   deadline”, request “Date and supporting quote, or unclear”, and choose
+   digest. **Prepare private review** requires a personal `operator.admin`.
+   Within five minutes send `Review Outlook assignment draft <draftId> with
+   <agent>. Do not activate yet.` in that profile's owner DM with the agent.
+   The browser cannot set the destination or activate monitoring.
+2. The agent calls `outlook_assignment_review` with `{draftId}`, or starts
+   directly in the DM with `connectionKey` (`default` or `named:<id>`),
+   `folderId`, `assignment`, `expectedOutput`, `delivery` (`prompt` or
+   `digest`) and optional `sender` and `subjectContains`. Both filters
+   must match if supplied; neither means all detected additions. Sender
+   is not authentication. Check the mailbox fingerprint, full path, agent,
+   instructions, selection, timing and Telegram bot/chat before approving.
+3. Optional and separately approved: `outlook_assignment_sample` takes
+   `reviewId` and one selected `list_messages` ID as `messageId` for a
+   model preview without notification. `outlook_assignment_notify` takes
+   only `reviewId` and **sends** fixed synthetic text to the DM without
+   reading mail. Neither activates. Use the UI's synthetic selection check
+   instead for a no-read, no-send demonstration.
+4. In the same session, `outlook_assignment_activate` takes only the
+   five-minute `reviewId`. Each approval requires native **Allow once**
+   within two minutes. Activation permits future candidate reads and
+   matching analysis without per-message prompts. Save the returned `assignmentId`.
+   Monitoring starts as `initializing`: the first complete check skips
+   existing contents. Later deliveries, rules and moves of older mail can
+   qualify; read-state changes do not. Five-minute polling can miss brief
+   moves. Prompt results are eligible after processing; digests group up
+   to five per send after the next UTC hour boundary.
+
+**Privacy and controls.** The plugin reads each candidate's sender, subject
+and plain-text body **before** applying the filters. Only selected, in-limit
+subjects and bodies go to the configured tool-free model. Results may contain evidence, suggested replies and source
+IDs. Local pending results expire after 24 hours or are removed earlier on
+confirmed delivery, pause, detected access loss or revocation. Model and
+Telegram retention are separate. Restart alone does not cancel the original
+recipient confirmation. Known mismatches, revocation or host denial block delivery.
+The Core work grant is separate: on OpenClaw 2026.12.10 it expires after
+seven days, even with regular checks. After expiry, revoke the interrupted
+assignment and explicitly activate a new one. Check the gap in Outlook;
+the new baseline will not process existing mail.
+
+Use `outlook_assignment_status` with `{}` to list assignments in the original
+session or `{assignmentId}` to check the last poll, gaps and delivery counts.
+Processed does not mean delivered; do not retry an uncertain send.
+`outlook_assignment_pause` drops queued work and pending results.
+Use `outlook_assignment_revise` with the ID and changes (or none), then
+approve the new review via `outlook_assignment_activate` to resume. A fresh
+baseline skips paused mail. `outlook_assignment_revoke` permanently disables
+that ID. Use a new assignment for a different source, agent or destination.
+
 ## Track message changes in one Outlook folder (manual)
 
 `outlook_mail_read` supports manual, metadata-only `delta_messages` under the
@@ -405,8 +478,9 @@ folder and cursor kind. They live only in bounded process memory: continuation
 expires after five minutes, checkpoint after 24 hours, and either can be
 evicted or lost on reload/restart. If the connection is replaced, discard old
 handles and rebaseline. If Graph expires state or a handle is unavailable,
-start a fresh explicit baseline; continuity is not proven. The plugin does
-not persist or automatically advance checkpoints.
+start a fresh explicit baseline; continuity is not proven. Manual calls do
+not persist or automatically advance checkpoints. Assignments maintain
+separate private checkpoints.
 
 Results contain immutable message IDs, select timestamps/read status when
 present, and removal markers. A removal means an item left this folder's

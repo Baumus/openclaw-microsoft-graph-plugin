@@ -82,10 +82,26 @@ describe("microsoft-graph plugin contract", () => {
     expect(metadata.tools.map((tool) => tool.name)).toEqual([
       "onedrive_search", "onedrive_list", "onedrive_read", "onedrive_download", "onedrive_upload", "onedrive_update", "onedrive_metadata_update", "onedrive_create_folder", "onedrive_delete",
       "outlook_calendar_read", "outlook_calendar_write", "outlook_mail_read", "outlook_mail_write", "outlook_contacts_read", "outlook_contacts_write", "microsoft_todo_read", "microsoft_todo_write",
-      "onedrive_agents_instructions", "microsoft_graph_capabilities", "microsoft_graph_stage_sandbox_upload", "microsoft_graph_document_process",
+      "onedrive_agents_instructions", "microsoft_graph_capabilities", "outlook_assignment_review", "outlook_assignment_revise", "outlook_assignment_sample", "outlook_assignment_notify", "outlook_assignment_activate", "outlook_assignment_status", "outlook_assignment_pause", "outlook_assignment_revoke", "microsoft_graph_stage_sandbox_upload", "microsoft_graph_document_process",
     ]);
     expect(metadata.tools.every((tool) => tool.optional)).toBe(true);
     for (const tool of metadata.tools) expect(JSON.stringify(tool.parameters)).not.toMatch(/agent_?id|access_?token|refresh_?token|secret/i);
+  });
+
+  it.each(["outlook_assignment_pause", "outlook_assignment_revoke"])("registers %s with native invocation context and refuses an absent service", async (name) => {
+    const registerTool = vi.fn();
+    entry.register({
+      registrationMode: "full",
+      pluginConfig: {},
+      registerTool, on: vi.fn(),
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    } as any);
+    const matches = registerTool.mock.calls.filter(([, options]) => options?.name === name);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.[0]).toMatchObject({ contextVersion: 2 });
+    const tool = matches[0]![0].create({ agentId: "main", sessionKey: "fixture", sessionId: "session", assertInvocationCurrent() {} });
+    const result = await tool.execute("call", { assignmentId: "a".repeat(32) });
+    expect(result).toMatchObject({ details: { ok: false, error: "assignment_runtime_unavailable" } });
   });
 
   it("keeps manifest aligned with runtime metadata", () => {
@@ -666,16 +682,17 @@ describe("microsoft-graph plugin contract", () => {
     }
   });
 
-  it("exhaustively classifies only explicit read tools as approval-free", () => {
+  it("exhaustively classifies explicit approval-free tools", () => {
     const metadata = getToolPluginMetadata(entry)!;
-    const readTools = new Set(["microsoft_graph_stage_sandbox_upload", "onedrive_search", "onedrive_list", "onedrive_read", "onedrive_download", "onedrive_agents_instructions", "microsoft_graph_capabilities", "outlook_calendar_read", "outlook_mail_read", "outlook_contacts_read", "microsoft_todo_read"]);
+    const readTools = new Set(["outlook_assignment_review", "outlook_assignment_revise", "outlook_assignment_status", "microsoft_graph_stage_sandbox_upload", "onedrive_search", "onedrive_list", "onedrive_read", "onedrive_download", "onedrive_agents_instructions", "microsoft_graph_capabilities", "outlook_calendar_read", "outlook_mail_read", "outlook_contacts_read", "microsoft_todo_read"]);
     const oneDriveWrites = new Set(["onedrive_upload", "onedrive_update", "onedrive_metadata_update", "onedrive_create_folder", "onedrive_delete"]);
     for (const tool of metadata.tools) {
       const actions = (tool.parameters as any).properties?.action?.anyOf?.map((value: any) => value.const) ?? [undefined];
       for (const action of actions) {
         const level = classifyApproval(tool.name, action === undefined ? {} : { action });
         if (tool.name === "microsoft_graph_document_process") expect(level).toBe(["prepare", "collect"].includes(action) ? "none" : "critical");
-        else if (readTools.has(tool.name)) expect(level, `${tool.name}:${action ?? "call"}`).toBe("none");
+        else if (["outlook_assignment_activate", "outlook_assignment_sample", "outlook_assignment_notify"].includes(tool.name)) expect(level).toBe("critical");
+        else if (readTools.has(tool.name) || tool.name === "outlook_assignment_revoke" || tool.name === "outlook_assignment_pause") expect(level, `${tool.name}:${action ?? "call"}`).toBe("none");
         else {
           expect(oneDriveWrites.has(tool.name) || tool.name.endsWith("_write"), tool.name).toBe(true);
           expect(level, `${tool.name}:${action ?? "call"}`).not.toBe("none");

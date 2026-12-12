@@ -211,6 +211,8 @@ export type GraphOptions = {
   readRetries?: number;
   retryBaseDelayMs?: number;
   retryMaxDelayMs?: number;
+  /** Synchronous authority check immediately before each physical JSON request. */
+  assertRequestCurrent?: () => void;
   retryNow?: () => number;
   retrySleep?: (delayMs: number, signal?: AbortSignal) => Promise<void>;
 };
@@ -328,7 +330,7 @@ async function fetchGraphValue<T>(
   init: RequestInit,
   operationSignal: AbortSignal | undefined,
   fetchFn: typeof fetch,
-  options: GraphFetchOptions = {},
+  options: GraphFetchOptions & Pick<GraphOptions, "assertRequestCurrent"> = {},
   consume: (response: Response) => Promise<T>,
 ): Promise<T> {
   const method = String(init.method ?? "GET").toUpperCase();
@@ -339,6 +341,7 @@ async function fetchGraphValue<T>(
     throwPreferredAbort(operationSignal);
     const requestTimeout = AbortSignal.timeout(policy.requestTimeoutMs);
     const requestSignal = operationSignal ? AbortSignal.any([operationSignal, requestTimeout]) : requestTimeout;
+    options.assertRequestCurrent?.();
     let response: Response;
     try {
       response = await fetchFn(url, { ...init, signal: requestSignal });

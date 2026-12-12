@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add opt-in Outlook folder assignments with Control UI draft handoff, private Telegram owner review, separate sample and notification approvals, and a shared Core Cron trigger. Support status, pause, confirmed revision or resume, and disable. Requires a private mutual-TLS MCP setup; live delivery remains unqualified.
+
 ## 3.47.0
 
 - Check Documents prerequisites automatically. Set up securely, then choose agents.
