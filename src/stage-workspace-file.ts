@@ -280,6 +280,20 @@ function processAlive(pid: number): boolean {
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
+export async function stagingOwnerStatus(lease: { host?: unknown; pid?: unknown; pidNamespace?: unknown; bootId?: unknown; processStart?: unknown }) {
+  const sameProcessScope = lease.host === hostname() && !!lease.pidNamespace && lease.pidNamespace === await pidNamespace;
+  const currentBoot = await bootId;
+  const knownBoot = sameProcessScope && typeof lease.bootId === "string" && !!lease.bootId && !!currentBoot;
+  const sameBoot = knownBoot && lease.bootId === currentBoot;
+  const oldBoot = knownBoot && !sameBoot;
+  const knownOwner = sameBoot && validProcessStart(lease.processStart);
+  const currentStart = knownOwner ? await processStart(lease.pid as number) : undefined;
+  const ownerActive = (knownOwner && currentStart === lease.processStart)
+    || (sameProcessScope && !oldBoot && currentStart === undefined && processAlive(lease.pid as number));
+  const ownerGone = oldBoot || (knownOwner && (currentStart !== undefined || !processAlive(lease.pid as number)));
+  return { ownerActive, ownerGone };
+}
+
 export type WorkspaceStagingLease = { cleanup(): Promise<void> };
 
 export class WorkspaceStagingStore {
@@ -325,10 +339,11 @@ export class WorkspaceStagingStore {
     await owner;
   }
 
-  startReconciliation(stateDir: string, onFailure: (error: unknown) => void = () => undefined): void {
+  startReconciliation(stateDir: string, onFailure: (error: unknown) => void = () => undefined, recover?: (dir: string) => Promise<void>): void {
     const key = resolve(stateDir);
     if (this.reconciling.has(key)) return;
     void reconcileWorkspaceStaging(key, this.runId).catch(onFailure);
+    void recover?.(key).catch(onFailure);
     const timer = setInterval(() => {
       const activeDirectory = join(key, "media", STAGING_SUBDIR, this.runId);
       if (this.reservations) void open(activeDirectory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW).then(async (handle) => {
@@ -337,6 +352,7 @@ export class WorkspaceStagingStore {
       }).catch(() => undefined);
       void this.retryFailedCleanups().catch(onFailure);
       void reconcileWorkspaceStaging(key, this.runId).catch(onFailure);
+      void recover?.(key).catch(onFailure);
     }, RECONCILIATION_INTERVAL_MS);
     timer.unref();
     this.reconciling.set(key, timer);
@@ -454,16 +470,7 @@ export async function reconcileWorkspaceStaging(stateDir: string, activeRunId?: 
       try { lease = JSON.parse(await marker.handle.readFile({ encoding: "utf8" })); }
       finally { await marker.handle.close(); }
       if (lease?.runId !== entry.name || !Number.isSafeInteger(lease.pid) || (lease.pid as number) <= 0 || typeof lease.host !== "string") continue;
-      const sameProcessScope = lease.host === hostname() && !!lease.pidNamespace && lease.pidNamespace === await pidNamespace;
-      const currentBoot = await bootId;
-      const knownBoot = sameProcessScope && typeof lease.bootId === "string" && !!lease.bootId && !!currentBoot;
-      const sameBoot = knownBoot && lease.bootId === currentBoot;
-      const oldBoot = knownBoot && !sameBoot;
-      const knownOwner = sameBoot && validProcessStart(lease.processStart);
-      const currentStart = knownOwner ? await processStart(lease.pid as number) : undefined;
-      const ownerActive = (knownOwner && currentStart === lease.processStart)
-        || (sameProcessScope && !oldBoot && currentStart === undefined && processAlive(lease.pid as number));
-      const ownerGone = oldBoot || (knownOwner && (currentStart !== undefined || !processAlive(lease.pid as number)));
+      const { ownerActive, ownerGone } = await stagingOwnerStatus(lease);
       if (ownerActive || (!ownerGone && now - identity.mtimeMs < STALE_STAGING_AGE_MS)) continue;
       const current = await lstat(path);
       if (current.dev !== identity.dev || current.ino !== identity.ino
