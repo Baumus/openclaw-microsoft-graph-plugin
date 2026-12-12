@@ -16,6 +16,36 @@
   "configSchema": {
     "type": "object",
     "properties": {
+      "documentRuntime": {
+        "type": "object",
+        "required": [
+          "trustedDedicatedHost",
+          "image",
+          "agents"
+        ],
+        "properties": {
+          "trustedDedicatedHost": {
+            "type": "boolean",
+            "const": true,
+            "description": "Require a dedicated operator-controlled UID and Podman setup, never multi-tenant host execution."
+          },
+          "image": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Exact operator-built local image ID, not a tag."
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        },
+        "additionalProperties": false
+      },
       "enabled": {
         "type": "boolean",
         "default": false
@@ -944,7 +974,8 @@
       "microsoft_todo_write",
       "onedrive_agents_instructions",
       "microsoft_graph_capabilities",
-      "microsoft_graph_stage_sandbox_upload"
+      "microsoft_graph_stage_sandbox_upload",
+      "microsoft_graph_document_process"
     ]
   },
   "toolMetadata": {
@@ -1040,6 +1071,9 @@
       "sideEffecting": false
     },
     "microsoft_graph_stage_sandbox_upload": {
+      "optional": true
+    },
+    "microsoft_graph_document_process": {
       "optional": true
     }
   }

@@ -2,6 +2,8 @@
 
 **Independent community plugin by Baumus**
 
+[Optional isolated Python document processing](docs/DOCUMENTS.md) is disabled by default and requires separate host execution authorization.
+
 Your Outlook messages, calendar, personal contacts, OneDrive files, and Microsoft To Do tasks are part of your day. Bring the parts you choose into OpenClaw so your agents can help you find information and work with it—under access rules you control.
 
 This plugin connects one signed-in Microsoft user to OpenClaw under administrator-controlled access rules. Grant named agents specific access to Outlook Mail, Outlook Calendar, personal Contacts, OneDrive, and Microsoft To Do. Access is denied by default. Changes require OpenClaw approval by default; sending, deleting, and responding always require call-bound approval. An administrator can turn off warning-level approval, so review that setting before granting write access.
