@@ -162,7 +162,7 @@ describe("protected media write inputs", () => {
       ...(bound ? { shortcut_bindings: [{ path: "Shared", alias_drive_id: localDrive, alias_item_id: "alias", drive_id: remoteDrive, item_id: "library" }] } : {}),
     }, gate => {
       if (!mode.startsWith("unpinned")) return;
-      expect(gate.allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(gate.allowedDecisions).toEqual(["allow-once", "allow-always", "deny"]);
       expect(gate.description).toContain("/drives/share-drive/items/document");
       expect(seen.every(r => r.method === "GET")).toBe(true);
       approved = true;

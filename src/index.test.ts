@@ -738,6 +738,14 @@ describe("microsoft-graph plugin contract", () => {
     expect((await serviceScoped.before_tool_call({ toolName: "microsoft_todo_write", toolCallId: "scoped-todo", params: { action: "create_list", title: "List" } }, context)).requireApproval).toMatchObject({ severity: "warning" });
     expect((await serviceScoped.before_tool_call({ toolName: "outlook_mail_write", toolCallId: "scoped-critical", params: { action: "send_draft", messageId: "message-1" } }, context)).requireApproval).toMatchObject({ severity: "critical", allowedDecisions: ["allow-once", "deny"] });
 
+    const noMailCritical = register({ policy: { ...graphPolicyFixture(), rules: { default: "deny", criticalApprovalsByService: { mail: false } } } });
+    const send = { toolName: "outlook_mail_write", toolCallId: "no-mail-critical", params: { action: "send_draft", messageId: "message-1" } };
+    expect(await noMailCritical.before_tool_call(send, context)).toEqual({ params: send.params });
+    expect((await noMailCritical.before_tool_call(warningEvent, context)).requireApproval.severity).toBe("warning");
+    expect(await noMailCritical.before_tool_call({ ...send, toolCallId: "bad-action", params: { action: "delete_future" } }, context)).toMatchObject({ block: true });
+    expect(await noMailCritical.before_tool_call({ ...send, toolCallId: undefined }, context)).toMatchObject({ block: true });
+    expect(await noMailCritical.before_tool_call({ ...send, toolCallId: "denied-send" }, { ...context, agentId: "unknown" })).toMatchObject({ block: true });
+
     const hooks = register({ warningApprovalsRequired: true });
     const first = await hooks.before_tool_call(warningEvent, context);
     await first.requireApproval.onResolution("allow-once");

@@ -92,9 +92,10 @@ afterEach(async () => {
   await rm(workspaceDir, { recursive: true, force: true });
 });
 
-function legacyUploadFixture() {
-  const { hooks, tools, context, root } = runtime(true, false, undefined, true);
+function legacyUploadFixture(warnings = true, toolName = "onedrive_upload") {
+  const { hooks, tools, context, root } = runtime(warnings, false, undefined, true);
   let folder = "linked-folder";
+  let eTag = "version-1";
   const graph = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(String(input));
     expect(url.origin).toBe("https://graph.microsoft.com");
@@ -109,32 +110,59 @@ function legacyUploadFixture() {
       return Response.json({ id: "alias", name: "Shared", parentReference: { driveId: "synthetic-drive", id: "synthetic-root" },
         remoteItem: { id: folder, folder: {}, parentReference: { driveId: "library" } } });
     }
+    if (path === "/drives/library/items/linked-folder:/Report.txt:") {
+      return Response.json({ id: "report", name: "Report.txt", file: {}, eTag, parentReference: { driveId: "library", id: folder } });
+    }
     if (path === "/drives/library/items/" + folder) return Response.json({ id: folder, folder: {} });
     throw new Error("unexpected Graph request: " + path);
   });
-  const toolName = "onedrive_upload";
   const params = { rootLabel: root.label, relativePath: "Shared/Report.txt", sourceWorkspacePath: "report.txt" };
   return {
-    root, graph, retarget: () => { folder = "new-folder"; },
+    root, graph, changeVersion: () => { eTag = "version-2"; }, retarget: () => { folder = "new-folder"; },
     prepare: (toolCallId: string) => hooks.before_tool_call({ toolName, toolCallId, params }, context),
     execute: async (toolCallId: string, gate: any) => (await tools[toolName].execute(toolCallId, gate.params ?? params)).details,
     writes: () => graph.mock.calls.filter(([, init]) => init?.method === "PUT"),
   };
 }
 
-it("asks once to bind a legacy upload parent, handles denial, and offers scoped trust only after remembering it", async () => {
+it.each([true, false])("preserves version binding for a legacy update (warnings=%s)", async warnings => {
+  await writeFile(join(workspaceDir, "report.txt"), "hello");
+  const { prepare, execute, writes, changeVersion } = legacyUploadFixture(warnings, "onedrive_update");
+  const id = "legacy-update-" + warnings;
+  const gate = await prepare(id);
+  expect(gate.block).not.toBe(true);
+  if (warnings) {
+    expect(gate.requireApproval.allowedDecisions).toEqual(["allow-once", "allow-always", "deny"]);
+    await gate.requireApproval.onResolution("allow-always");
+  } else expect(gate.requireApproval).toBeUndefined();
+  changeVersion();
+  expect(await execute(id, gate)).toMatchObject({ ok: false, error: "approval_context_invalid_or_changed" });
+  expect(writes()).toHaveLength(0);
+});
+
+it("binds a first legacy upload without a prompt when warnings are disabled", async () => {
+  await writeFile(join(workspaceDir, "report.txt"), "hello");
+  const { prepare, execute, writes, retarget } = legacyUploadFixture(false);
+  const gate = await prepare("legacy-no-warning");
+  expect(gate.requireApproval).toBeUndefined();
+  retarget();
+  expect(await execute("legacy-no-warning", gate)).toMatchObject({ ok: false, error: "approval_context_invalid_or_changed" });
+  expect(writes()).toHaveLength(0);
+});
+
+it("offers standard warning decisions before and after remembering a legacy parent", async () => {
   await writeFile(join(workspaceDir, "report.txt"), "hello");
   const { prepare, execute, writes, retarget } = legacyUploadFixture();
   const denied = await prepare("legacy-denied");
   expect(denied.requireApproval).toMatchObject({
-    allowedDecisions: ["allow-once", "deny"],
-    description: expect.stringContaining("Allow-once remembers this parent binding"),
+    allowedDecisions: ["allow-once", "allow-always", "deny"],
+    description: expect.stringContaining("Upload remembers this parent"),
   });
   await denied.requireApproval.onResolution("deny");
   expect(writes()).toHaveLength(0);
 
   const first = await prepare("legacy-first");
-  expect(first.requireApproval.allowedDecisions).toEqual(["allow-once", "deny"]);
+  expect(first.requireApproval.allowedDecisions).toEqual(["allow-once", "allow-always", "deny"]);
   expect(first.requireApproval.description).toContain("Create file (no overwrite)");
   expect(first.requireApproval.description).toContain("Parent folder: /drives/library/items/linked-folder.");
   expect(first.requireApproval.description).toContain(digest(Buffer.from("hello")));
@@ -166,7 +194,7 @@ it.each(["retarget", "revoke read"] as const)("fails closed if a first-use legac
   const { root, prepare, execute, retarget, writes, graph } = legacyUploadFixture();
   const id = "legacy-pending-" + change;
   const gate = await prepare(id);
-  expect(gate.requireApproval.allowedDecisions).toEqual(["allow-once", "deny"]);
+  expect(gate.requireApproval.allowedDecisions).toEqual(["allow-once", "allow-always", "deny"]);
   await gate.requireApproval.onResolution("allow-once");
   if (change === "retarget") retarget();
   else root.agents.main.permissions.read = false;

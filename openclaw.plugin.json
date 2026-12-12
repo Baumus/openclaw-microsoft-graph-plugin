@@ -2,7 +2,7 @@
   "id": "microsoft-graph",
   "name": "Connect Microsoft 365 to OpenClaw",
   "description": "Bring Outlook mail, calendar, contacts, OneDrive files, and Microsoft To Do into OpenClaw with per-agent access you control.",
-  "version": "3.42.0",
+  "version": "3.43.0",
   "categories": [
     "productivity"
   ],
@@ -119,6 +119,27 @@
                 "const": "deny"
               },
               "warningApprovalsByService": {
+                "type": "object",
+                "properties": {
+                  "onedrive": {
+                    "type": "boolean"
+                  },
+                  "calendar": {
+                    "type": "boolean"
+                  },
+                  "mail": {
+                    "type": "boolean"
+                  },
+                  "contacts": {
+                    "type": "boolean"
+                  },
+                  "todo": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "criticalApprovalsByService": {
                 "type": "object",
                 "properties": {
                   "onedrive": {
@@ -503,6 +524,27 @@
                     "const": "deny"
                   },
                   "warningApprovalsByService": {
+                    "type": "object",
+                    "properties": {
+                      "onedrive": {
+                        "type": "boolean"
+                      },
+                      "calendar": {
+                        "type": "boolean"
+                      },
+                      "mail": {
+                        "type": "boolean"
+                      },
+                      "contacts": {
+                        "type": "boolean"
+                      },
+                      "todo": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "criticalApprovalsByService": {
                     "type": "object",
                     "properties": {
                       "onedrive": {
@@ -964,7 +1006,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/99084cef304d5bb3997f18d9ada0a2e9942252e5cab9f88a5f25fec5be0bf4f1/index.js"
+    "entry": "dist/control-ui/e930ea34bd305f53a939e840927fa445c4f3fff8ef9a752704d5a0d3170ca98f/index.js"
   },
   "contracts": {
     "tools": [
