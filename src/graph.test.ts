@@ -1046,10 +1046,10 @@ describe("pinned OneDrive addressing", () => {
     expect(assertUnchanged).toHaveBeenCalledTimes(1);
   });
 
-  it("fails closed when Graph reports a different OneDrive size without a post-read", async () => {
+  it("accepts a different reported size without a post-read", async () => {
     const content = Buffer.from("synthetic");
     const fetchFn = vi.fn(async () => new Response(JSON.stringify({ id: "item-id", name: "binary.bin", size: content.byteLength + 1, file: { mimeType: "application/octet-stream" } }), { status: 201 }));
-    await expect(driveWriteBytes(root, "binary.bin", "token", content, "application/octet-stream", content.byteLength, false, undefined, fetchFn as typeof fetch)).rejects.toThrow("invalid_provider_response");
+    await expect(driveWriteBytes(root, "binary.bin", "token", content, "application/octet-stream", content.byteLength, false, undefined, fetchFn as typeof fetch)).resolves.toMatchObject({ ok: true, size_match: false });
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 

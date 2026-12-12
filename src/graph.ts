@@ -1187,14 +1187,14 @@ export async function driveWriteBytes(root: AllowedRoot, relativePath: string, t
   const projected = safeDriveItem(root, item);
   const graphReportedSize = projected.size;
   const sizeMatch = graphReportedSize === sourceByteSize;
-  if (!sizeMatch) throw new Error("invalid_provider_response");
+  if (!projected.id) throw new Error("invalid_provider_response");
   return {
     ok: true,
     operation: update ? "update" : "upload",
     source_byte_size: sourceByteSize,
     source_sha256: sourceSha256,
     graph_reported_size: graphReportedSize,
-    size_match: true,
+    size_match: sizeMatch,
     item: projected,
   };
 }
@@ -1222,14 +1222,14 @@ export function canonicalDriveUploadUrl(value: unknown): string {
 
 function driveWriteReceipt(root: AllowedRoot, update: boolean, source: DriveUploadSource, item: unknown, uploadMode: "simple" | "session", chunks: number) {
   const projected = safeDriveItem(root, item);
-  if (projected.size !== source.size) throw new Error("invalid_provider_response");
+  if (!projected.id) throw new Error("invalid_provider_response");
   return {
     ok: true,
     operation: update ? "update" : "upload",
     source_byte_size: source.size,
     source_sha256: source.sha256,
     graph_reported_size: projected.size,
-    size_match: true,
+    size_match: projected.size === source.size,
     upload_mode: uploadMode,
     chunks,
     item: projected,

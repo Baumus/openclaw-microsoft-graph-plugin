@@ -381,3 +381,12 @@ it("reports a provider lock separately from native approval and requires readbac
   expect(lifecycleResult("onedrive_upload", { ok: false, error: "access_denied_shortcut_binding_required" }))
     .toMatchObject({ mutationApplied: false, nextAction: expect.stringContaining("review and pin") });
 });
+
+it.each(["onedrive_update", "outlook_calendar_write", "outlook_contacts_write", "outlook_mail_write", "microsoft_todo_write"])("distinguishes write outcomes without blind retries for %s", name => {
+  expect(lifecycleResult(name, { ok: true })).toMatchObject({ writeStatus: "accepted" });
+  expect(lifecycleResult(name, { ok: false, error: "invalid_provider_response" })).toMatchObject({
+    writeStatus: "uncertain", safeToRetry: false, mutationApplied: "unknown", retrySafety: "readback_before_retry",
+  });
+  expect(lifecycleResult(name, { ok: false, error: "item_conflict" })).toMatchObject({ writeStatus: "conflict", mutationApplied: false });
+  expect(lifecycleResult(name, { ok: false, error: "access_denied" })).toMatchObject({ writeStatus: "failed", mutationApplied: false });
+});
