@@ -94,10 +94,10 @@ use normal plugin update procedures instead of installing a duplicate.
    ```
 
 4. Follow the normal plugin activation procedure. Test in isolation first.
-   Check the approval card privately; technical logs should never collect code,
+   Review native execution policy before enabling agents. Never log code,
    payloads or results. Tool inputs and results are visible in conversation
    history. Use neutral aliases; never inline sensitive document data in code.
-   If a reviewer cannot inspect the code and inputs, deny.
+   Enable only agents trusted to prepare arbitrary offline Python.
 5. Updates: drain jobs before replacing the launcher, image and plugin as a
    matched set. Revalidate on each host. Roll back by removing tool exposure
    and documentRuntime, draining or expiring jobs, restoring the previous
@@ -121,7 +121,9 @@ Workbook, Document or Presentation. For conversion use office(inputs[0], "pdf")
 and copy the returned path to outputs[0]. The agent checks expected changes and fidelity. Update the worker image for 3.41.2. Optional preserveFrom now identifies an OOXML source for VBA and signature protections only. Numbers must be finite; use strings for exact
 decimals and integers outside the safe JavaScript range.
 
-Approval is critical, one-time and snapshot-bound. The returned command carries
+Offline prepare and collect do not request plugin approval, including retries.
+Native exec policy still applies. Upload and replacement remain separate operations
+subject to existing target permissions and warning approval settings. The returned command carries
 only a job ticket, never code or document bytes. Use native exec with that exact
 command and yieldMs 1500. Immediately call the same plugin tool:
 

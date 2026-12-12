@@ -674,7 +674,7 @@ describe("microsoft-graph plugin contract", () => {
       const actions = (tool.parameters as any).properties?.action?.anyOf?.map((value: any) => value.const) ?? [undefined];
       for (const action of actions) {
         const level = classifyApproval(tool.name, action === undefined ? {} : { action });
-        if (tool.name === "microsoft_graph_document_process") expect(level).toBe(action === "collect" ? "none" : "critical");
+        if (tool.name === "microsoft_graph_document_process") expect(level).toBe(["prepare", "collect"].includes(action) ? "none" : "critical");
         else if (readTools.has(tool.name)) expect(level, `${tool.name}:${action ?? "call"}`).toBe("none");
         else {
           expect(oneDriveWrites.has(tool.name) || tool.name.endsWith("_write"), tool.name).toBe(true);
