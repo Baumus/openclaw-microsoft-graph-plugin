@@ -2,7 +2,7 @@
   "id": "microsoft-graph",
   "name": "Connect Microsoft 365 to OpenClaw",
   "description": "Bring Outlook mail, calendar, contacts, OneDrive files, and Microsoft To Do into OpenClaw with per-agent access you control.",
-  "version": "3.45.0",
+  "version": "3.46.0",
   "categories": [
     "productivity"
   ],
@@ -1006,7 +1006,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/7d0bdc7fd731dda6ce5c7ecdbca6b978b965ff2be1eeebeb9f656f0a10ecb5ce/index.js"
+    "entry": "dist/control-ui/5dc832952ff797a64e83df24113b65c295432fb98272ccc63c1a2cadc1ed49f7/index.js"
   },
   "contracts": {
     "tools": [
