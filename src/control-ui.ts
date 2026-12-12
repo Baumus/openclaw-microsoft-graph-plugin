@@ -7,7 +7,7 @@ import { localize, format, setLocale, isRtl } from "./control-ui-i18n.js";
 import { isMicrosoftDeviceVerificationUri } from "./device-verification.js";
 import { canonicalPolicy } from "./config-policy-identity.js";
 import { isConnectionEstablished } from "./control-ui-status.js";
-import { oneDriveToolExposureSaved, planChangedToolExposure, planSelectedServiceToolExposure, planPolicyToolReconciliation } from "./control-ui-tool-exposure.js";
+import { planToolExposure, oneDriveToolExposureSaved, planChangedToolExposure, planSelectedServiceToolExposure, planPolicyToolReconciliation } from "./control-ui-tool-exposure.js";
 import { validClientId, validTenant } from "./app-identifiers.js";
 
 type Grant = { operations: string[]; resources?: string[] };
@@ -34,6 +34,47 @@ function isPreCommitRejection(error: unknown): boolean {
     || typeof detail.message === "string" && /\bCONFIG_INCLUDE_OWNERSHIP\b/.test(detail.message);
 }
 const id = "microsoft-graph";
+type DocumentRuntime = { trustedDedicatedHost: true; image: string; agents: string[]; launcher?: "packaged" | "hardened" };
+type DocumentSetup = {
+  state: "idle" | "running" | "ready" | "error";
+  reason?: string; image?: string; version: string; supported: boolean; hardenedAvailable: boolean;
+};
+type DocumentDraft = {
+  baseHash: string; trusted: boolean; image: string; agents: Set<string>; launcher: "packaged" | "hardened";
+  status?: DocumentSetup; checking?: boolean; timer?: ReturnType<typeof setTimeout>;
+  requested?: "install" | "verify"; error?: string; notice?: string;
+};
+const setupMethod = "microsoft-graph.documents.setup";
+const documentTool = "microsoft_graph_document_process";
+const imageId = /^[a-f0-9]{64}$/;
+const documentAgent = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+function savedDocuments(snapshot: ConfigSnapshot) {
+  return snapshot.config.plugins?.entries?.[id]?.config?.documentRuntime as DocumentRuntime | undefined;
+}
+function readyForDocuments(status: DocumentSetup | undefined, draft: DocumentDraft) {
+  return draft.trusted && draft.agents.size > 0 && imageId.test(draft.image)
+    && status?.supported === true && status.state === "ready" && status.image === draft.image
+    && (draft.launcher === "packaged" || status.hardenedAvailable === true);
+}
+function documentExposure(snapshot: ConfigSnapshot, agents: string[]) {
+  const entries = snapshot.config.agents?.entries;
+  const plan = planToolExposure(Object.fromEntries(agents.map(agent => [agent, [documentTool]])), entries, snapshot.config.tools?.deny);
+  for (const agent of savedDocuments(snapshot)?.agents ?? []) {
+    if (agents.includes(agent) || !documentAgent.test(agent) || !entries || !Object.hasOwn(entries, agent)) continue;
+    const tools = entries[agent]?.tools;
+    if (!tools || (tools.allow && tools.alsoAllow)) continue;
+    const key = tools.allow ? "allow" : "alsoAllow";
+    const before = tools[key] ?? [];
+    const value = before.filter(name => name.toLowerCase() !== documentTool);
+    // An empty allow would permit unrelated tools. Leave the restrictive list
+    // intact; the plugin checks runtime membership independently at call time.
+    if (before.length === value.length || (key === "allow" && !value.length)) continue;
+    plan.patch[agent] = { tools: { [key]: value } };
+    plan.expected[agent] = { key, value };
+  }
+  return plan;
+}
+
 let configurationPageSequence = 0;
 function policyAt(entry: Record<string, unknown> | undefined, accountId?: string): Policy | undefined {
   if (accountId === undefined) return entry?.policy as Policy | undefined;
@@ -302,6 +343,8 @@ class ConfigurationPage {
     if (stored) { this.authClientId = stored.clientId; this.authTenant = stored.tenant; }
     this.unsubscribe = host.subscribe(() => {
       if (!this.authorized) {
+        this.closeDocuments();
+        if (this.step === 7) this.step = 4;
         this.authEpoch++; this.authBusy = false;
         if (this.authTimer) clearTimeout(this.authTimer);
         this.authTimer = undefined;
@@ -322,7 +365,7 @@ class ConfigurationPage {
     void this.checkForUpdate();
     this.render();
   }
-  dispose() { contextByHost.set(this.host, { step: this.step, accountId: this.accountId, selectedAgent: this.selectedAgent, credential: this.credential }); this.disposed = true; this.statusEpoch++; if (this.subscriptionStatusTimer) clearTimeout(this.subscriptionStatusTimer); this.container.removeEventListener("click", this.guardEvent, true); this.container.removeEventListener("change", this.guardEvent, true); this.container.removeEventListener("input", this.guardEvent, true); window.removeEventListener("beforeunload", this.warnBeforeUnload); window.removeEventListener("resize", this.positionInstructionsHelp); window.removeEventListener("scroll", this.positionInstructionsHelp, true); if (this.authTimer) clearTimeout(this.authTimer); this.stopStatusChecks(); this.unsubscribe(); this.container.replaceChildren(); }
+  dispose() { this.closeDocuments(); contextByHost.set(this.host, { step: this.step, accountId: this.accountId, selectedAgent: this.selectedAgent, credential: this.credential }); this.disposed = true; this.statusEpoch++; if (this.subscriptionStatusTimer) clearTimeout(this.subscriptionStatusTimer); this.container.removeEventListener("click", this.guardEvent, true); this.container.removeEventListener("change", this.guardEvent, true); this.container.removeEventListener("input", this.guardEvent, true); window.removeEventListener("beforeunload", this.warnBeforeUnload); window.removeEventListener("resize", this.positionInstructionsHelp); window.removeEventListener("scroll", this.positionInstructionsHelp, true); if (this.authTimer) clearTimeout(this.authTimer); this.stopStatusChecks(); this.unsubscribe(); this.container.replaceChildren(); }
   private async checkForUpdate() {
     if (!this.authorized || this.updateCheckStarted || this.disposed) return;
     this.updateCheckStarted = true;
@@ -493,6 +536,7 @@ class ConfigurationPage {
       this.policy = this.operation && this.operation.phase !== "applied" ? clone(this.operation.target) : clone(this.initial);
       this.snapshot = snap;
       this.watchApplication();
+      if (this.step === 7) this.openDocuments();
       this.selectedAgent ||= this.host.agents.rows[0]?.id ?? ""; this.removedServiceGrants = {};
       const [, baseline, active] = await Promise.all([
         this.refreshCredential(),
@@ -516,6 +560,195 @@ class ConfigurationPage {
     } catch { this.error = "Configuration could not be loaded. Check administrator access and Gateway connection."; }
     finally { this.busy = false; this.render(); }
   }
+  private documents?: DocumentDraft;
+  private closeDocuments() {
+    clearTimeout(this.documents?.timer);
+    this.documents = undefined;
+  }
+  private openDocuments() {
+    this.closeDocuments();
+    if (!this.authorized || !this.snapshot || this.disposed || this.signal.aborted) return;
+    const saved = savedDocuments(this.snapshot);
+    this.documents = {
+      baseHash: this.snapshot.hash, trusted: false, image: saved?.image ?? "",
+      agents: new Set(saved?.agents), launcher: saved ? saved.launcher ?? "hardened" : "packaged",
+    };
+    void this.checkDocuments(this.documents);
+  }
+  private viewingDocuments(draft: DocumentDraft) {
+    return this.documents === draft && this.authorized && !this.disposed && !this.signal.aborted;
+  }
+  private async checkDocuments(draft: DocumentDraft, action: "status" | "install" | "verify" = "status") {
+    if (!this.viewingDocuments(draft) || draft.checking) return;
+    if (action !== "status") {
+      if (!draft.trusted || !draft.status?.supported || draft.status.state === "running" || this.locked) return;
+      if (action === "verify" && !imageId.test(draft.image)) return;
+      if (!window.confirm(localize(action === "install" ? "documents.confirmBuild" : "documents.confirmVerify"))) return;
+      draft.requested = action;
+    }
+    clearTimeout(draft.timer);
+    draft.checking = true; draft.error = draft.notice = undefined;
+    this.render();
+    try {
+      const status = await this.read<DocumentSetup>(setupMethod, action === "status" ? { action }
+        : action === "install" ? { action, confirm: true } : { action, confirm: true, image: draft.image });
+      if (!this.viewingDocuments(draft)) return;
+      draft.status = status;
+      if (status.state === "running") {
+        draft.timer = setTimeout(() => void this.checkDocuments(draft), 2000);
+      } else {
+        if (status.state === "ready" && status.image && imageId.test(status.image)) {
+          if (draft.requested === "install" || !draft.image) draft.image = status.image;
+          else if (draft.requested === "verify" && draft.image !== status.image) draft.error = "documents.verifyAgain";
+        }
+        draft.requested = undefined;
+      }
+    } catch {
+      draft.status = undefined;
+    } finally {
+      draft.checking = false;
+      if (this.viewingDocuments(draft)) this.render();
+    }
+  }
+  private async saveDocuments(draft: DocumentDraft, disable: boolean) {
+    if (!this.viewingDocuments(draft) || !this.snapshot || this.locked || this.dirty || this.statusInFlight
+      || this.authBusy || this.authState === "pending" || draft.checking) return;
+    if (!disable && !readyForDocuments(draft.status, draft)) return;
+    if (disable && !window.confirm(localize("documents.confirmDisable"))) return;
+    const agents = disable ? [] : [...draft.agents];
+    const runtime: DocumentRuntime | null = disable ? null : {
+      trustedDedicatedHost: true, agents, launcher: draft.launcher, image: draft.image,
+    };
+    this.busy = true; draft.error = draft.notice = undefined; this.render();
+    try {
+      const fresh = await this.read<ConfigSnapshot>("config.get");
+      if (!this.viewingDocuments(draft)) return;
+      if (!fresh.hash || fresh.hash !== draft.baseHash) {
+        draft.error = "Configuration changed since this draft loaded. Reload and reapply your changes."; return;
+      }
+      if (agents.some(agent => !documentAgent.test(agent) || !this.host.agents.rows.some(row => row.id === agent))) {
+        draft.error = "documents.toolsBlocked"; return;
+      }
+      let plan: ReturnType<typeof documentExposure>;
+      try { plan = documentExposure(fresh, agents); }
+      catch { draft.error = "documents.toolsBlocked"; return; }
+      if (runtime) {
+        try { draft.status = await this.read<DocumentSetup>(setupMethod, { action: "status" }); }
+        catch { draft.status = undefined; draft.error = "documents.unavailable"; return; }
+        if (!this.viewingDocuments(draft)) return;
+        if (draft.status.state === "running") {
+          draft.timer = setTimeout(() => void this.checkDocuments(draft), 2000);
+          return;
+        }
+        if (!readyForDocuments(draft.status, draft)) { draft.error = "documents.verifyAgain"; return; }
+      }
+      const replacePaths = Object.entries(plan.expected)
+        .filter(([agent, entry]) => Array.isArray(fresh.config.agents?.entries?.[agent]?.tools?.[entry.key]))
+        .map(([agent, entry]) => `agents.entries.${agent}.tools.${entry.key}`);
+      if (savedDocuments(fresh)) replacePaths.push(`plugins.entries.${id}.config.documentRuntime.agents`);
+      const raw = JSON.stringify({
+        plugins: { entries: { [id]: { config: { documentRuntime: runtime } } } },
+        ...(Object.keys(plan.patch).length && { agents: { entries: plan.patch } }),
+      });
+      // One CAS for both tool policy and runtime. A disconnect can follow a
+      // committed write: observe once, never replay a potentially applied patch.
+      try {
+        await this.read("config.patch", { raw, baseHash: fresh.hash, replacePaths, response: "summary", note: "Microsoft Graph document runtime" });
+      } catch (error) {
+        if (isPreCommitRejection(error)) { draft.error = "documents.rejected"; return; }
+      }
+      if (!this.viewingDocuments(draft)) return;
+      const after = await this.read<ConfigSnapshot>("config.get");
+      if (!this.viewingDocuments(draft)) return;
+      const saved = savedDocuments(after);
+      const matches = runtime ? saved?.trustedDedicatedHost === true && saved.image === runtime.image
+        && saved.launcher === runtime.launcher && JSON.stringify(saved.agents) === JSON.stringify(agents)
+        : saved === undefined;
+      // Also recheck pre-existing grants (including wildcards) and denials
+      // that did not need a patch. A new restriction must not look verified.
+      let toolsMatch = oneDriveToolExposureSaved(after.config.agents?.entries, plan.expected);
+      try { toolsMatch &&= !Object.keys(documentExposure(after, agents).patch).length; }
+      catch { toolsMatch = false; }
+      if (!after.hash || !matches || !toolsMatch) {
+        draft.error = "documents.unconfirmed"; return;
+      }
+      this.snapshot = after;
+      draft.baseHash = after.hash; draft.agents = new Set(agents); draft.notice = "documents.saved";
+      if (disable) draft.trusted = false;
+    } catch { draft.error = "documents.unconfirmed"; }
+    finally { this.busy = false; this.render(); }
+  }
+  private renderDocuments(body: HTMLElement) {
+    const draft = this.documents;
+    if (!draft || !this.snapshot) return;
+    const saved = savedDocuments(this.snapshot);
+    const status = draft.status;
+    const running = status?.state === "running" || draft.checking;
+    const applied = this.snapshot.configRevisionHash && this.snapshot.configRevisionHash === this.snapshot.appliedConfigHash;
+    const current = el("section", "mg-section mg-documents");
+    append(current, el("h3", "", saved ? "documents.configured" : "documents.off"));
+    if (saved) append(current, el("p", "", saved.agents.join(", ")),
+      el("small", "mg-hint", saved.launcher === "packaged" ? "documents.packaged" : "documents.hardened"), el("code", "", saved.image));
+    append(current, el("p", "mg-hint", applied && this.pluginEnabled ? "documents.applied" : "documents.pending"));
+    const blocked = this.dirty || this.statusInFlight || this.authBusy || this.authState === "pending";
+    if (blocked) append(current, el("p", "mg-warning", "documents.finish"));
+    if (saved) {
+      const disable = this.action("documents.disable", () => void this.saveDocuments(draft, true), "danger");
+      disable.disabled = blocked || !!draft.checking;
+      append(current, disable);
+    }
+    const setup = el("section", "mg-section mg-documents");
+    const result = el("div"); result.setAttribute("role", "status");
+    append(result, el("h3", "", running ? (draft.requested === "install" ? "documents.building" : "documents.running") : !status ? "documents.unavailable"
+      : !status.supported ? "documents.unsupported" : status.state === "error" ? "documents.failed"
+      : status.state === "ready" && status.image && imageId.test(status.image) ? "documents.ready" : "documents.idle"));
+    if (status?.version) append(result, el("small", "mg-hint", format("documents.version", { version: status.version })));
+    if (status?.state === "ready" && status.image && imageId.test(status.image)) append(result, el("code", "", status.image));
+    if (status?.reason && /^[a-zA-Z0-9_.:-]{1,100}$/.test(status.reason)) append(result, el("p", "mg-warning", format("Fehlercode: {code}", { code: status.reason })));
+    const refresh = this.action("Status prüfen", () => void this.checkDocuments(draft));
+    refresh.disabled = !!running;
+    append(setup, result, refresh, el("p", "mg-hint", "documents.exec"));
+    this.checkbox(setup, "documents.trust", draft.trusted, value => { draft.trusted = value; this.render(); });
+    const install = this.action("documents.build", () => void this.checkDocuments(draft, "install"));
+    install.disabled = !draft.trusted || !status?.supported || !!running;
+    append(setup, install);
+    const image = this.field(setup, "documents.image", draft.image, value => {
+      draft.image = value; this.render();
+    }, "documents.idHint");
+    image.disabled = !!running;
+    const verify = this.action("documents.verify", () => void this.checkDocuments(draft, "verify"));
+    verify.disabled = install.disabled || !imageId.test(draft.image);
+    append(setup, verify);
+    const access = el("section", "mg-section mg-documents");
+    const label = el("label", "mg-field", "documents.launcher");
+    const launcher = el("select");
+    for (const kind of ["packaged", "hardened"] as const) {
+      const option = el("option", "", "documents." + kind);
+      option.value = kind; option.selected = kind === draft.launcher; append(launcher, option);
+    }
+    launcher.addEventListener("change", () => { draft.launcher = launcher.value === "packaged" ? "packaged" : "hardened"; this.render(); });
+    append(label, launcher); append(access, label);
+    if (draft.launcher === "hardened" && !status?.hardenedAvailable) append(access, el("p", "mg-warning", "documents.hardenedMissing"));
+    append(access, el("h3", "", "documents.agents"), el("p", "mg-hint", "documents.policy"));
+    const list = el("div", "mg-check-grid");
+    const configured = this.host.agents.rows.filter(row => documentAgent.test(row.id)
+      && Object.hasOwn(this.snapshot!.config.agents?.entries ?? {}, row.id)).map(row => row.id);
+    for (const agent of new Set([...configured, ...draft.agents])) {
+      this.checkbox(list, agent, draft.agents.has(agent), checked => {
+        if (checked) draft.agents.add(agent); else draft.agents.delete(agent);
+        this.render();
+      });
+    }
+    if (!configured.length) append(list, el("p", "mg-warning", "Keine Agenten gefunden."));
+    const save = this.action("documents.enable", () => void this.saveDocuments(draft, false), "primary");
+    save.disabled = blocked || !!running || !readyForDocuments(status, draft);
+    append(access, list, save);
+    append(body, current, setup, access);
+    if (draft.error || draft.notice) {
+      const message = el("p", draft.error ? "mg-error" : "mg-success", draft.error ?? draft.notice);
+      message.setAttribute("role", "status"); append(body, message);
+    }
+  }
   private render() {
     if (this.disposed || this.signal.aborted) return;
     setLocale(this.host.locale);
@@ -534,10 +767,16 @@ class ConfigurationPage {
       ["Konten", 5, "Microsoft-Konten verbinden und verwalten."],
       ["Agent-Zugriff", 1, "Festlegen, welche Dienste und Ordner der ausgewählte Agent nutzen darf."],
       ["OneDrive-Ordner", 6, "Ordner freigeben und die Rechte je Agent verwalten."],
+      ["documents.title", 7, "documents.intro"],
       ["Freigaberegeln", 2, "Festlegen, wann OpenClaw vor einer Aktion nachfragen soll."],
     ] as const;
     for (const [name, index] of pages) {
-      const tab = this.action(name, () => { this.step = index; this.render(); }, index === this.step ? "active" : "ghost");
+      const tab = this.action(name, () => {
+        if (index !== this.step) this.closeDocuments();
+        this.step = index;
+        if (index === 7 && !this.documents) this.openDocuments();
+        this.render();
+      }, index === this.step ? "active" : "ghost");
       tab.disabled = this.locked;
       if (index === this.step) tab.setAttribute("aria-current", "page");
       append(rail, tab);
@@ -561,19 +800,21 @@ class ConfigurationPage {
     const pageHeader = el("header", "mg-page-header");
     const [pageTitle, , pageIntro] = pages.find(([, index]) => index === this.step)
       ?? ["Änderungen prüfen", 3, "Änderungen für das ausgewählte Konto vor dem Speichern kontrollieren."];
-    append(pageHeader, el("h1", "mg-page-title", pageTitle), el("p", "mg-page-intro", pageIntro), account);
+    append(pageHeader, el("h1", "mg-page-title", pageTitle), el("p", "mg-page-intro", pageIntro));
+    if (this.step !== 7) append(pageHeader, account);
     append(content, pageHeader);
     if (this.included && (this.dirty || !!this.error)) append(content, el("p", "mg-banner", format("Konfigurationsquelle: {name}. Änderungen werden beim Speichern in diese Datei geschrieben.", { name: this.includeName.slice(this.includeName.indexOf(":") + 1) })));
-    this.renderSaveStatus(content);
+    if (this.step !== 7) this.renderSaveStatus(content);
     const body = el("section", "mg-body");
-    if (this.step === 4) this.renderOverview(body);
+    if (this.step === 7) this.renderDocuments(body);
+    else if (this.step === 4) this.renderOverview(body);
     else if (this.step === 1) this.renderServices(body);
     else if (this.step === 6) this.renderOneDrive(body);
     else if (this.step === 2) this.renderApprovals(body);
     else if (this.step === 3) this.renderReview(body);
     else this.renderAccounts(body);
     append(content, body);
-    if (this.error) append(content, el("p", "mg-error", this.error)); if (this.success && !this.operation?.accountActivation) append(content, el("p", "mg-success", this.success));
+    if (this.step !== 7 && this.error) append(content, el("p", "mg-error", this.error)); if (this.step !== 7 && this.success && !this.operation?.accountActivation) append(content, el("p", "mg-success", this.success));
     const footer = el("footer", "mg-footer"); append(footer, el("span", "mg-dirty", this.dirty ? "Ungespeicherte Änderungen" : "Keine ungespeicherten Änderungen"));
     if (this.dirty) append(footer, this.action("Änderungen verwerfen", () => { if (window.confirm(localize("Alle ungespeicherten Änderungen verwerfen?"))) { this.policy = clone(this.initial!); this.error = ""; this.success = ""; this.render(); } }, "ghost"));
     if (this.step !== 3 && (this.step !== 5 || this.dirty)) append(footer, this.action("Änderungen prüfen", () => { this.step = 3; this.render(); void this.validate(); }, "primary"));
@@ -588,7 +829,7 @@ class ConfigurationPage {
       append(footer, el("span", "mg-footer-status", saving ? "Speichert …" : this.operation.phase === "applying" ? "Wendet an …" : "Status noch nicht bestätigt"));
       if (["pending", "unknown", "conflict"].includes(this.operation.phase)) this.appendStatusButton(footer);
     }
-    if (this.step !== 5 || this.dirty || this.operation) append(content, footer);
+    if (this.step !== 7 && (this.step !== 5 || this.dirty || this.operation)) append(content, footer);
     main.setAttribute("aria-busy", String(this.busy || this.operation?.phase === "saving" || this.operation?.phase === "applying"));
     if (this.locked) for (const control of main.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>("button:not([data-safe-status]), input, select, textarea")) control.disabled = true;
     const focused = this.container.contains(document.activeElement) ? (document.activeElement as HTMLElement) : undefined;

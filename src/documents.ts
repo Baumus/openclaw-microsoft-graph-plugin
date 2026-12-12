@@ -1,5 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { lstat } from "node:fs/promises";
+import { constants } from "node:fs";
+import fs from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { createServer, type Socket } from "node:net";
 import { Type } from "typebox";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
@@ -16,6 +18,12 @@ export const documentConfig = Type.Object(
       description:
         "Require a dedicated operator-controlled UID and Podman setup, never multi-tenant host execution.",
     }),
+    launcher: Type.Optional(
+      Type.Union([Type.Literal("packaged"), Type.Literal("hardened")], {
+        description:
+          "Default hardened: administrator-installed wrapper. Packaged: trust the dedicated Gateway UID and installed plugin until native exec completes.",
+      }),
+    ),
     image: Type.String({
       pattern: "^[0-9a-f]{64}$",
       description: "Exact operator-built local image ID, not a tag.",
@@ -100,7 +108,12 @@ type Context = {
 type Options = {
   enabled?: boolean;
   policy?: unknown;
-  documentRuntime?: { image: string; agents: string[] };
+  documentRuntime?: {
+    image: string;
+    agents: string[];
+    trustedDedicatedHost: true;
+    launcher?: "packaged" | "hardened";
+  };
 };
 type Source = { uri: string; name: string; sizeBytes: number };
 type Owner = { session: string; scope: string };
@@ -160,6 +173,44 @@ function contentType(name: string) {
 const digest = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
 function requireValid(value: unknown): asserts value {
   if (!value) throw new Error("invalid_document_request");
+}
+// This is a preflight, not isolation from the dedicated UID: that UID and root
+// must remain trusted between prepare and the separately approved native exec.
+const runnerSha256 = "cd84a656eb1e791377398d72e39ed9facaa11875f41b7a02e49d523d8f9973c9";
+async function trustedFile(path: string, ownerUid: number) {
+  requireValid(/^\/[A-Za-z0-9_@./-]+$/.test(path));
+  // No trailing slash: lstat("link/") would follow a directory symlink.
+  let parent = "";
+  let privateAncestor = false;
+  for (const part of path.slice(1).split("/")) {
+    const dir = await fs.lstat(parent || "/");
+    requireValid(
+      dir.isDirectory() && (dir.uid === 0 || dir.uid === ownerUid) && !(dir.mode & (privateAncestor ? 0o002 : 0o022)),
+    );
+    // A non-traversable private state root excludes other group members.
+    if (dir.uid === ownerUid && !(dir.mode & 0o077)) privateAncestor = true;
+    parent += "/" + part;
+  }
+  const file = await fs.lstat(path);
+  requireValid(file.isFile() && (file.uid === 0 || file.uid === ownerUid) && !(file.mode & 0o6022));
+  return file;
+}
+async function packagedLauncher(uid: number) {
+  try {
+    // The launcher checks its own Node version before connecting. The Gateway
+    // can legitimately be using another installation of Node.
+    requireValid((await trustedFile("/usr/bin/node", 0)).mode & 0o001);
+    requireValid((await trustedFile("/usr/bin/env", 0)).mode & 0o001);
+
+    const runner = fileURLToPath(new URL("../documents/runner.mjs", import.meta.url));
+    const file = await trustedFile(runner, uid);
+    requireValid(file.nlink === 1 && file.size <= 64 * 1024);
+    const bytes = await fs.readFile(runner, { flag: constants.O_RDONLY | constants.O_NOFOLLOW });
+    requireValid(digest(bytes) === runnerSha256);
+    return "/usr/bin/env -i /usr/bin/node " + runner;
+  } catch {
+    throw new Error("invalid_document_packaged_launcher");
+  }
 }
 const shared = globalThis as typeof globalThis & {
   [key: symbol]: { sources: Map<string, Entry>; jobs: Map<string, Job> };
@@ -381,7 +432,11 @@ export async function processDocument(
   const uid = process.getuid?.();
   requireValid(uid && process.platform === "linux");
   const dir = "/run/user/" + uid;
-  const st = await lstat(dir);
+  const launcher =
+    config.documentRuntime!.launcher === "packaged"
+      ? await packagedLauncher(uid)
+      : "/usr/local/bin/graph-document-run";
+  const st = await fs.lstat(dir);
   requireValid(
     st.isDirectory() &&
       st.uid === uid &&
@@ -443,7 +498,7 @@ export async function processDocument(
     server.unref();
     signal?.throwIfAborted();
     context.assertInvocationCurrent!();
-    return { ok: true, jobId: id, command: "/usr/local/bin/graph-document-run " + id, expires };
+    return { ok: true, jobId: id, command: launcher + " " + id, expires };
   } catch (e) {
     drop(id);
     throw e;

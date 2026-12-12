@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connect } from "node:net";
+import { connect, Server } from "node:net";
+import fs from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -73,6 +75,99 @@ afterEach(() => {
   media.clear();
   vi.clearAllMocks();
 });
+describe("document launcher selection", () => {
+  const runner = fileURLToPath(new URL("../documents/runner.mjs", import.meta.url));
+  const invoke = (launcher?: "packaged" | "hardened") =>
+    processDocument(
+      {
+        ...cfg,
+        documentRuntime: launcher ? { ...cfg.documentRuntime, launcher } : cfg.documentRuntime,
+      },
+      ctx,
+      undefined,
+      prepare,
+      read,
+    );
+
+  // Synthetic Linux installation and transport; never execute the returned command.
+  function host(overrides: Record<string, object> = {}, version = "26.1.0") {
+    vi.stubGlobal("process", Object.create(process, {
+      platform: { value: "linux" },
+      versions: { value: { ...process.versions, node: version } },
+      getuid: { value: () => 1234 },
+    }));
+    const system = ["/usr/bin/node", "/usr/bin/env"];
+    vi.spyOn(fs, "lstat").mockImplementation(async (path) => {
+      const file = system.includes(String(path)) || path === runner;
+      return {
+        isFile: () => file,
+        isDirectory: () => !file,
+        uid: system.includes(String(path)) || ["/", "/usr", "/usr/bin"].includes(String(path))
+          ? 0
+          : 1234,
+        mode: path === "/run/user/1234" ? 0o700 : 0o755,
+        nlink: 1,
+        size: 8192,
+        dev: 1,
+        ino: 2,
+        ...overrides[String(path)],
+      } as Awaited<ReturnType<typeof fs.lstat>>;
+    });
+    vi.spyOn(fs, "stat").mockResolvedValue({ dev: 1, ino: 2 } as Awaited<ReturnType<typeof fs.stat>>);
+    return vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args) {
+      const ready = args.at(-1);
+      if (typeof ready === "function") ready();
+      return this;
+    });
+  }
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  it.each([undefined, "hardened"] as const)("keeps the wrapper for %s", async (launcher) => {
+    host({}, "24.16.0");
+    const result = await invoke(launcher);
+    expect(result.command).toBe("/usr/local/bin/graph-document-run " + result.jobId);
+  });
+  it("uses only the verified packaged runner and one-use ID under clean Node", async () => {
+    host();
+    const result = await invoke("packaged");
+    expect(result.jobId).toMatch(/^[a-f0-9]{64}$/);
+    expect(result.command).toBe("/usr/bin/env -i /usr/bin/node " + runner + " " + result.jobId);
+  });
+  it("does not accept custom launchers or caller paths", async () => {
+    await expect(invoke("/tmp/custom" as "packaged")).rejects.toThrow("access_denied");
+    await expect(processDocument(cfg, ctx, undefined, { ...prepare, launcher: "packaged" }, read))
+      .rejects.toThrow("invalid_document_request");
+  });
+  it.each([
+    [runner, { isFile: (): boolean => false }],
+    [runner, { mode: 0o664 }],
+    [runner, { uid: 5678 }],
+    [runner, { nlink: 2 }],
+    [join(runner, ".."), { isDirectory: (): boolean => false }],
+    [join(runner, ".."), { mode: 0o777 }],
+    ["/usr/bin/node", { mode: 0o644 }],
+    ["/usr/bin/node", { isFile: (): boolean => false }],
+    ["/usr/bin/env", { uid: 1234 }],
+  ] as const)("rejects an unsafe %s before listening", async (path, override) => {
+    const listen = host({ [path]: override });
+    await expect(invoke("packaged")).rejects.toThrow("invalid_document_packaged_launcher");
+    expect(listen).not.toHaveBeenCalled();
+  });
+  it("accepts a separate system Node and group mode below a private state root", async () => {
+    host({ [join(runner, "../..")]: { mode: 0o700 }, [join(runner, "..")]: { mode: 0o775 },
+      "/usr/bin/node": {ino: 3} }, "24.16.0");
+    expect((await invoke("packaged")).command).toContain("/usr/bin/node ");
+  });
+  it("rejects modified runner bytes", async () => {
+    const listen = host();
+    vi.spyOn(fs, "readFile").mockResolvedValue(Buffer.from("modified"));
+    await expect(invoke("packaged")).rejects.toThrow("invalid_document_packaged_launcher");
+    expect(listen).not.toHaveBeenCalled();
+  });
+});
+
 describe("private document grants", () => {
   it("requires explicit host trust", () => {
     for (const trustedDedicatedHost of [undefined, false]) {

@@ -21,11 +21,48 @@ host processes or users. Anyone with arbitrary host access as the gateway user
 is inside the trust boundary. This does not isolate agents from one another on
 such a host. Do not grant general host execution for this feature.
 
-1. Install the reviewed plugin package following README. Build the image per
-   [runtime contract](../documents/FORMATS.md) in the intended rootless store.
-   Retain the approved base archive, lockfile, release and image ID together.
-   A public fresh-machine bootstrap is not provided. Rebuild and re-test on
-   security releases. Verify the base by immutable ID; no automatic pulls at runtime.
+## Single-command plugin install and optional Control UI setup
+
+```sh
+openclaw plugins install clawhub:@baumus/openclaw-microsoft-graph
+```
+
+Use a release including this feature (3.41.0 or later). This is the only
+plugin install command. It does **not** silently install OS packages, grant
+tools, build images or authorize document code. On an existing installation
+use normal plugin update procedures instead of installing a duplicate.
+
+1. In the Graph Control UI, open document processing. An administrator must
+   explicitly accept the dedicated-host trust model. The packaged option
+   trusts this plugin installation and the Gateway user to the same extent
+   as the plugin code. Changes by that user are not prevented by a separate
+   root-owned boundary. Keep the hardened option for an independently
+   administered launcher. Neither option protects against malicious processes
+   with the same host identity. Do not select either in that situation.
+2. On supported hosts choose build/update or verify a known trusted local
+   immutable ID. The operator.admin setup RPC runs a fixed helper using
+   /usr/bin/node and /usr/bin/podman with a minimal environment. It accepts
+   no command, custom build recipe, path, tag, registry, Python or document.
+   Only build/update accesses the network: it fetches pinned public inputs
+   and builds locally, not a prepublished third-party Office image.
+   See [base recipe](../documents/BASE.md) and [runtime](../documents/FORMATS.md).
+   Allow several GiB for layers and temporary storage. A failed setup does
+   not activate or replace the configured runtime. Recover by checking the
+   reported phase and prerequisites, then deliberately retry. No automatic
+   image pruning or configuration replay. Status is in-memory; after a
+   Gateway restart reverify the selected image. A synthetic workbook and
+   independent validation probe check operation, not image provenance.
+3. Select agents, choose packaged or hardened, and save. Check the reread
+   configuration, tool availability and ordinary native exec in a fresh
+   direct session. A successful setup does not imply host exec is allowed.
+   Keep the previous image ID for rollback. To update after changing the
+   plugin, repeat the confirmed build and save only a verified image.
+   To stop, disable the document runtime, drain jobs, and remove any
+   redundant tool opt-ins. No Graph access or OAuth grants are added.
+
+## Manual hardened installation (also default for older configs)
+
+1. Use the same reviewed plugin and verified image as above.
 2. As operator, place documents/runner.mjs in an administrator-owned directory
    outside agent workspaces, e.g. /usr/local/lib/graph-documents/runner.mjs.
    Install an administrator-owned executable /usr/local/bin/graph-document-run
@@ -99,7 +136,7 @@ connects via a private Unix socket, proves possession of the ticket, and gets
 bytes only on authorized collection. The ticket commits to a random nonce,
 image and job. Treat it as sensitive until consumed. It is not process
 attestation: other trusted same-UID host programs must not impersonate the
-launcher. No durable spool. The Gateway does not launch commands.
+launcher. No durable spool. The Gateway does not launch agent document jobs. Admin setup runs only the fixed provisioning and synthetic check described above.
 
 Each job uses a new offline, unprivileged, read-only container, with only
 bounded stdin/stdout and scratch tmpfs. Validation runs separately against the
