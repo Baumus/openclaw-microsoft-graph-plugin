@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.43.0
+
+- Configure critical approvals separately for OneDrive, Calendar, Mail, Contacts and To Do. Each service still requires approval by default. Turning off prompts does not grant access or change document execution rules.
+- Apply the normal OneDrive warning policy to first uploads through shortcuts and replacements through legacy shortcuts, including scoped Allow Always decisions. Keep target and content checks in place.
+
 ## 3.41.2
 
 - Distinguish local document validation failure from an uncertain remote write. Leave edit verification to agents. Update the worker image: preserveFrom now binds VBA/signature checks, not a content or structure comparison.

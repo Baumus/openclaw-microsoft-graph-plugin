@@ -31,7 +31,7 @@ type GraphPolicyServices = {
   todo: { agents: Record<string, AgentGrant> };
 };
 type GraphPolicyBase = {
-  rules: { default: "deny"; warningApprovalsByService?: Partial<Record<Service, boolean>> };
+  rules: { default: "deny"; warningApprovalsByService?: Partial<Record<Service, boolean>>; criticalApprovalsByService?: Partial<Record<Service, boolean>> };
   services: GraphPolicyServices;
 };
 export type GraphPolicy = GraphPolicyBase & { version: 2 };
@@ -75,9 +75,11 @@ const GraphPolicyServicesSchema = Type.Object({
   todo: Type.Object({ agents: agents(["read", "create", "update", "delete"]) }, { additionalProperties: false }),
 }, { additionalProperties: false });
 
+const serviceApprovalSchema = Type.Optional(Type.Object({ onedrive: Type.Optional(Type.Boolean()), calendar: Type.Optional(Type.Boolean()), mail: Type.Optional(Type.Boolean()), contacts: Type.Optional(Type.Boolean()), todo: Type.Optional(Type.Boolean()) }, { additionalProperties: false }));
+
 export const GraphPolicySchema = Type.Object({
   version: Type.Literal(2),
-  rules: Type.Object({ default: Type.Literal("deny"), warningApprovalsByService: Type.Optional(Type.Object({ onedrive: Type.Optional(Type.Boolean()), calendar: Type.Optional(Type.Boolean()), mail: Type.Optional(Type.Boolean()), contacts: Type.Optional(Type.Boolean()), todo: Type.Optional(Type.Boolean()) }, { additionalProperties: false })) }, { additionalProperties: false }),
+  rules: Type.Object({ default: Type.Literal("deny"), warningApprovalsByService: serviceApprovalSchema, criticalApprovalsByService: serviceApprovalSchema }, { additionalProperties: false }),
   services: GraphPolicyServicesSchema,
 }, { additionalProperties: false });
 

@@ -381,7 +381,7 @@ it.each([false, true])("saves and reloads only the selected account (hidden save
     await h.settle();
     expect(h.calls).toContainEqual({ method: "microsoft-graph.credentials.status", params: { accountId: "work" } });
     h.click("Freigaberegeln");
-    for (let index = 0; index < 5; index++) {
+    for (const index of [0, 2, 4, 5, 6, 8]) {
       const input = h.container.querySelectorAll<HTMLInputElement>(".mg-body input[type=checkbox]")[index]!;
       expect(input.checked).toBe(true);
       input.checked = false;
@@ -397,7 +397,7 @@ it.each([false, true])("saves and reloads only the selected account (hidden save
     const writes = h.calls.filter(call => call.method === "config.patch");
     expect(writes).toHaveLength(1);
     expect(JSON.parse(writes[0]!.params.raw as string)).toEqual({
-      plugins: { entries: { "microsoft-graph": { config: { accounts: { work: { rules: { warningApprovalsByService: { onedrive: false, calendar: false, mail: false, contacts: false, todo: false } } } } } } } },
+      plugins: { entries: { "microsoft-graph": { config: { accounts: { work: { rules: { criticalApprovalsByService: { mail: false }, warningApprovalsByService: { onedrive: false, calendar: false, mail: false, contacts: false, todo: false } } } } } } } },
     });
     const config = h.snapshot().config.plugins.entries["microsoft-graph"].config;
     expect(config.policy).toEqual(initial);
@@ -413,7 +413,7 @@ it.each([false, true])("saves and reloads only the selected account (hidden save
     await h.settle();
     h.click("Freigaberegeln");
     expect([...h.container.querySelectorAll<HTMLInputElement>(".mg-body input[type=checkbox]")].map(input => input.checked))
-      .toEqual([false, false, false, false, false]);
+      .toEqual([false, true, false, true, false, false, false, true, false, true]);
     expect(h.calls.filter(call => call.method === "config.patch")).toHaveLength(1);
   } finally { h.dispose(); }
 });

@@ -8,7 +8,7 @@ it("keeps a maximal shortcut approval within the Gateway limit without losing th
     { sourceSha256: sha, sourceByteSize: 250 * 1024 * 1024 });
   expect(description.length).toBeLessThanOrEqual(512);
   expect(Buffer.byteLength(description)).toBeLessThanOrEqual(512);
-  expect(description).toContain("one-time, version-bound");
+  expect(description).toContain("version-bound");
   expect(description).toContain("Connection:");
   expect(description).toContain("Report.xlsx");
   expect(description).toContain("Target: /drives/");
@@ -26,6 +26,6 @@ it.each([false, true])("keeps the legacy create approval within the Gateway limi
   expect(description).toContain("Parent folder: /drives/");
   expect(description).toContain("Report.xlsx");
   expect(description).toContain(sha);
-  expect(description.includes("Allow-always")).toBe(cached);
+  expect(description).toContain("Allow-always");
   expect(description).not.toContain("\uFFFD");
 });

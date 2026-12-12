@@ -12,7 +12,7 @@ import { validClientId, validTenant } from "./app-identifiers.js";
 
 type Grant = { operations: string[]; resources?: string[] };
 type Root = { label: string; path: string; drive_id: string; item_id: string; include_descendants: true; shortcut_bindings?: ShortcutBinding[]; agents_instructions?: "trusted"; permissions: Record<"read" | "write" | "delete", boolean>; agents: Record<string, { permissions: Partial<Record<"read" | "write" | "delete", boolean>> }> };
-type Policy = { version: 2; rules: { default: "deny"; warningApprovalsByService?: Partial<Record<"onedrive" | "calendar" | "mail" | "contacts" | "todo", boolean>> }; services: { onedrive: { allowed_roots: Root[] }; calendar: { agents: Record<string, Grant> }; mail: { agents: Record<string, Grant> }; contacts?: { agents: Record<string, Grant> }; todo: { agents: Record<string, Grant> } } };
+type Policy = { version: 2; rules: { default: "deny"; warningApprovalsByService?: Partial<Record<"onedrive" | "calendar" | "mail" | "contacts" | "todo", boolean>>; criticalApprovalsByService?: Partial<Record<"onedrive" | "calendar" | "mail" | "contacts" | "todo", boolean>> }; services: { onedrive: { allowed_roots: Root[] }; calendar: { agents: Record<string, Grant> }; mail: { agents: Record<string, Grant> }; contacts?: { agents: Record<string, Grant> }; todo: { agents: Record<string, Grant> } } };
 type CredentialStatus = { policyVersion: 2; credential: { result: "missing" | "valid" | "quarantined" | "unavailable"; missingScopes?: string[]; oneDriveRead?: boolean } };
 type DeviceStart = { sessionId: string; userCode: string; verificationUri: string; expiresAt: string; scopes: string[] };
 type UpdateStatus = { updateAvailable: boolean; latestVersion?: string };
@@ -2034,7 +2034,7 @@ class ConfigurationPage {
     append(card, list, el("p", "mg-hint", "Die Auswahl gilt nur für diesen Agenten. Funktionsrechte bleiben unverändert; Änderungen werden erst nach Prüfen und Speichern aktiv."));
   }
   private renderApprovals(body: HTMLElement) {
-    append(body, el("p", "", "Diese Regeln gelten für das ausgewählte Konto. Die Agentenrechte gelten zusätzlich; kritische Aktionen erfordern weiterhin eine Einzelbestätigung."));
+    append(body, el("p", "", "Diese Regeln gelten für das ausgewählte Konto. Agentenrechte bleiben erforderlich."));
     for (const service of ["onedrive", "calendar", "mail", "contacts", "todo"] as const) {
       const card = el("fieldset", "mg-section"); append(card, el("legend", "", serviceNames[service]));
       append(card, el("p", "", "Unkritisch · Lesen und Suchen: keine Rückfrage."));
@@ -2044,7 +2044,10 @@ class ConfigurationPage {
         this.policy.rules.warningApprovalsByService = { ...configured, [service]: checked }; this.render();
       });
       const critical = service === "onedrive" ? "Löschen" : service === "calendar" ? "Löschen oder auf Termine antworten" : service === "mail" ? "Löschen oder E-Mail senden" : "Löschen";
-      append(card, el("p", "", format("Kritisch · {action}: immer einzeln fragen.", { action: localize(critical) })));
+      const criticalRules = this.policy.rules.criticalApprovalsByService ?? {};
+      this.checkbox(card, format("Kritisch · {action}: vorher einzeln fragen", { action: localize(critical) }), criticalRules[service] !== false, checked => {
+        this.policy.rules.criticalApprovalsByService = { ...criticalRules, [service]: checked }; this.render();
+      });
       append(body, card);
     }
   }
@@ -2096,7 +2099,10 @@ class ConfigurationPage {
     const newScopes = this.scopes.filter(scope => !this.initialScopes.includes(scope));
     if (this.pluginEnabled && newScopes.length) append(body, el("p", "mg-warning", format("Neue Microsoft-Berechtigungen ({scopes}) benötigen nach dem Speichern eine Reautorisierung. Bis dahin bleiben diese Aktionen gesperrt.", { scopes: newScopes.join(", ") })));
     const approvals = this.policy.rules.warningApprovalsByService ?? {};
-    for (const service of ["onedrive", "calendar", "mail", "contacts", "todo"] as const) if (approvals[service] === false) append(body, el("p", "mg-warning", format("{service}: Warn-Aktionen dürfen ohne Rückfrage ausgeführt werden. Kritische Aktionen benötigen weiterhin eine Freigabe.", { service: localize(serviceNames[service]) })));
+    for (const service of ["onedrive", "calendar", "mail", "contacts", "todo"] as const) {
+      if (approvals[service] === false) append(body, el("p", "mg-warning", format("{service}: Warn-Aktionen dürfen ohne Rückfrage ausgeführt werden.", { service: localize(serviceNames[service]) })));
+      if (this.policy.rules.criticalApprovalsByService?.[service] === false) append(body, el("p", "mg-warning", format("{service}: Kritische Aktionen dürfen ohne Rückfrage ausgeführt werden.", { service: localize(serviceNames[service]) })));
+    }
     if (!this.dirty) { append(body, el("p", "", "Keine Änderungen zum Speichern.")); return; }
     if (JSON.stringify(this.initial) !== JSON.stringify(this.policy)) this.checkbox(body, "Ich habe die Zugriffsänderungen geprüft, auch entzogene Rechte", this.confirmedRemoval, v => { this.confirmedRemoval = v; });
 
