@@ -15,9 +15,9 @@ const bundle = await build({ entryPoints: ["src/control-ui.ts"], bundle: true, w
 const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {}) });
 
 try {
-  for (const locale of ["en", "de"]) for (const saved of [false, true]) for (const mobile of [false, true]) {
+  for (const locale of ["en", "de"]) for (const dark of [false, true]) for (const mobile of [false, true]) {
     const viewport = mobile ? { width: 360, height: 800 } : { width: 1280, height: 1050 };
-    const dark = mobile === (locale === "en");
+
     const page = await browser.newPage({ viewport, colorScheme: dark ? "dark" : "light" });
     page.setDefaultTimeout(5000);
     await page.route("**/*", route => route.abort());
@@ -28,53 +28,117 @@ try {
       @media(prefers-color-scheme:dark){body{--bg:#181a1d;--text:#eee;--muted:#c0c6ce;--card:#25282c;--border:#505660;color-scheme:dark}}
     </style><div id="fixture"></div></html>`);
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
-    await page.evaluate(({ locale, saved }) => {
+    await page.evaluate(({ locale }) => {
       const image = "a".repeat(64);
       const policy = { version: 2, rules: { default: "deny" }, services: { onedrive: { allowed_roots: [] }, calendar: { agents: {} }, mail: { agents: {} }, todo: { agents: {} } } };
-      const config = { accounts: { work: policy }, ...(saved && { documentRuntime: { trustedDedicatedHost: true, image, agents: ["alpha"], launcher: "packaged" } }) };
+      const config = { accounts: { work: policy } };
+      const entries = { alpha: { tools: { allow: ["read"] } }, beta: {} };
+      let revision = "fixture";
+      window.state = "missing";
       let definition;
       window.actions = [];
       const host = { locale, connection: { connected: true, canAdmin: true },
         agents: { rows: [{ id: "alpha", name: "Ada" }, { id: "beta" }] }, subscribe: () => () => {},
         ui: { registerPage: value => { definition = value; return () => {}; }, registerNavigation: () => () => {} },
         request: async (method, params) => {
-          if (method === "config.get") return { hash: "fixture", configRevisionHash: "fixture", appliedConfigHash: "fixture",
-            config: { agents: { entries: { alpha: {}, beta: {} } }, plugins: { entries: { "microsoft-graph": { enabled: true, config } } } } };
+          if (method === "config.get") return { hash: revision, configRevisionHash: revision, appliedConfigHash: "fixture",
+            config: { agents: { entries }, plugins: { entries: { "microsoft-graph": { enabled: true, config } } } } };
           if (method === "microsoft-graph.credentials.status") return { ok: true, value: { credential: { result: "missing" } } };
           if (method === "microsoft-graph.updateStatus") return { updateAvailable: false };
           if (method === "microsoft-graph.configuration.validate") return { requiredScopes: [], policyHash: "c".repeat(64) };
           if (method === "microsoft-graph.configuration.activation") return null;
           if (method === "microsoft-graph.configuration.applicationStatus") return { activePolicyHash: "c".repeat(64) };
-          if (method === "microsoft-graph.documents.setup" && params.action === "status") return {
-            state: saved ? "ready" : "idle", image, supported: true, version: "1",
-            storage: { usedBytes: 1536, reclaimedBytes: 0, lastSuccessAt: 1760000000000 } };
+          if (method === "microsoft-graph.documents.setup") {
+            window.actions.push(params.action);
+            if (params.action !== "status") {
+              if (!params.confirm || (params.action === "verify" && params.image !== image)) throw Error("approval");
+              window.state = "ready";
+            }
+            if (window.state === "missing") return { state: "error", reason: "podman", supported: false, version: "1" };
+            return { state: window.state, image: window.state === "ready" ? image : undefined, supported: true, version: "1",
+              storage: { usedBytes: 1536, reclaimedBytes: 0, lastSuccessAt: 1760000000000 } };
+          }
+          if (method === "config.patch" && params.baseHash === revision) {
+            const patch = JSON.parse(params.raw);
+            if (patch.plugins) Object.assign(config, patch.plugins.entries["microsoft-graph"].config);
+            else Object.assign(entries, patch.agents.entries);
+            window.actions.push(patch.plugins ? "runtime" : "tools");
+            revision += "-saved";
+            return {};
+          }
           window.actions.push(method);
           throw Error(method);
         } };
       GraphFixture.default.activate(host);
       definition.mount(document.querySelector("#fixture"), { host, signal: new AbortController().signal });
-    }, { locale, saved });
+    }, { locale });
     await page.getByRole("button", { name: locale === "de" ? "Dokumente" : "Documents", exact: true }).click();
-    const editor = page.locator(".mg-doc-editor");
-    await editor.waitFor();
-    assert.equal(await editor.evaluate(node => node.open), false);
-    if (!saved) {
-      await page.getByRole("button", { name: locale === "de" ? "Jetzt einrichten" : "Get started", exact: true }).click();
-      assert.equal(await editor.evaluate(node => node.open), true);
-    }
-    assert.equal(await page.locator(".mg-documents dd").count(), saved ? 3 : 0);
-    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
-      [...document.querySelectorAll(".mg-documents")].every(node => node.scrollWidth <= node.clientWidth + 1));
-    assert.ok(await fits());
-    const name = [locale, viewport.width, saved ? "saved" : "setup"].join("-");
-    await page.screenshot({ path: path.join(output, name + ".png"), fullPage: true });
-    if (saved) await editor.locator(":scope > summary").click();
-    await editor.getByRole("searchbox").pressSequentially("ada");
-    assert.equal(await editor.locator(".mg-doc-list").innerText(), "Ada (alpha)");
-    await editor.locator(".mg-doc-list input").click();
-    await editor.locator("details summary").click();
-    assert.ok(await fits());
-    assert.deepEqual(await page.evaluate(() => window.actions), []);
+    const root = page.locator(".mg-documents");
+    const name = [locale, viewport.width, dark ? "dark" : "light"].join("-");
+    const capture = async step => {
+      await root.waitFor();
+      assert.ok(await root.evaluate(node => document.documentElement.scrollWidth <= innerWidth &&
+        [node, ...node.querySelectorAll(".mg-section, .mg-doc-card, .mg-doc-actions")].every(el => el.scrollWidth <= el.clientWidth + 1)), name + step);
+      assert.doesNotMatch(await root.innerText(), /documents\./);
+      await page.screenshot({ path: path.join(output, name + "-" + step + ".png"), fullPage: true });
+    };
+    const button = (en, de) => root.getByRole("button", { name: locale === "de" ? de : en, exact: true });
+    const next = button("Next", "Weiter");
+    assert.equal(await root.locator(".mg-doc-card").count(), 4);
+    assert.equal(await root.locator("button").count(), 1);
+    await capture("welcome");
+    await button("Get started", "Jetzt einrichten").click();
+    assert.ok(await next.isDisabled());
+    assert.equal(await root.locator(".mg-doc-pass").count(), 0);
+    await root.locator("summary").last().click();
+    assert.match(await root.innerText(), /podman/);
+    await capture("error");
+    await page.evaluate(() => { window.state = "idle"; });
+    await button("Check again", "Erneut prüfen").click();
+    assert.equal(await root.locator(".mg-doc-pass").count(), 3);
+    await capture("system");
+    await next.click();
+    assert.equal(await root.locator(".mg-doc-list").count(), 0);
+    assert.ok(await root.locator(".mg-button.primary").isDisabled());
+    await capture("workspace");
+    await root.getByRole("checkbox").check();
+    page.once("dialog", dialog => dialog.accept());
+    await root.locator(".mg-button.primary").click();
+    const search = root.getByRole("searchbox");
+    await search.waitFor();
+    assert.ok(await root.locator("h1").evaluate(h => h === document.activeElement));
+    await search.pressSequentially("ada");
+    assert.equal(await root.locator(".mg-doc-list span").innerText(), "Ada (alpha)");
+    await root.locator(".mg-doc-list input").check();
+    await search.fill("");
+    await capture("agents");
+    await button("Finish setup", "Einrichtung abschließen").click();
+    await root.locator("dd").first().waitFor();
+    assert.equal(await root.locator("dd").count(), 3);
+    assert.equal(await root.locator(":scope > .mg-section").count(), 4);
+    assert.equal(await root.locator(".mg-doc-progress").count(), 0);
+    assert.equal(await root.locator(".mg-doc-editor").evaluate(node => node.open), false);
+    await capture("saved");
+    await root.locator(".mg-doc-list input").first().uncheck();
+    await root.locator(".mg-doc-list input").last().check();
+    await capture("changes");
+    await button("Discard", "Verwerfen").click();
+    assert.ok(await root.locator(".mg-doc-list input").first().isChecked());
+    assert.ok(!await root.locator(".mg-doc-list input").last().isChecked());
+    page.once("dialog", dialog => dialog.accept());
+    await button("Run workspace test", "Funktionstest durchführen").click();
+    await root.locator(".mg-doc-editor summary").click();
+    await capture("advanced");
+    assert.deepEqual(await page.evaluate(() => window.actions), ["status", "status", "install", "status", "runtime", "tools", "verify"]);
+    await page.locator(".mg-steps button").first().click();
+    assert.equal(await root.count(), 0);
+    await page.locator(".mg-doc-tab").click();
+    await root.locator("dd").first().waitFor();
+    assert.equal(await root.locator(".mg-doc-progress").count(), 0);
+    assert.ok(await root.locator(".mg-doc-list input").first().isChecked());
+    assert.ok(await button("Run workspace test", "Funktionstest durchführen").isDisabled());
+    await capture("reopened");
+    assert.deepEqual(await page.evaluate(() => window.actions.slice(7)), ["status"]);
     assert.deepEqual(errors, []);
     console.log(name, "passed");
     await page.close();

@@ -83,13 +83,47 @@ async function mount(options: {
     const input = container.querySelector<HTMLInputElement>(".mg-documents input:not([type=checkbox])")!;
     input.value = value; input.dispatchEvent(new Event("input", { bubbles: true }));
   };
-  const save = () => button("Save selected agents");
+  const save = () => button("Apply selection") ?? button("Finish setup");
+  const start = async () => {
+    button(host.locale === "de" ? "Jetzt einrichten" : "Get started").click();
+    await settle();
+  };
+  const prepare = async () => {
+    await start();
+    button("Next").click();
+  };
+  const choose = async () => {
+    await prepare();
+    check(0);
+    button("Next").click();
+  };
   await settle();
   if (host.connection.canAdmin) { button(host.locale === "de" ? "Dokumente" : "Documents").click(); await settle(); }
-  return { button, calls, check, container, enter, patches, save, snapshot, status, view };
+  return { start, prepare, choose, button, calls, check, container, enter, patches, save, snapshot, status, view };
 }
 
 describe("global document setup", () => {
+  it("keeps the welcome, individual steps and saved controls distinct", async () => {
+    const ui = await mount();
+    expect(ui.calls).toEqual([]);
+    expect(ui.container.querySelectorAll(".mg-doc-card")).toHaveLength(4);
+    expect(ui.container.querySelector(".mg-documents input")).toBeNull();
+    await ui.start();
+    expect(ui.container.querySelectorAll(".mg-doc-pass")).toHaveLength(3);
+    expect(ui.container.querySelector(".mg-documents input")).toBeNull();
+    ui.button("Next").click();
+    expect(ui.container.querySelector(".mg-doc-list")).toBeNull();
+    expect(ui.button("Next").disabled).toBe(true);
+    ui.check(0); ui.button("Next").click();
+    expect(ui.container.querySelector(".mg-doc-editor")).toBeNull();
+    expect(ui.save().disabled).toBe(true);
+    ui.check(0); ui.save().click(); await settle();
+    expect(ui.container.querySelector(".mg-doc-progress")).toBeNull();
+    expect(ui.container.querySelectorAll(".mg-documents > .mg-section")).toHaveLength(4);
+    ui.check(2); ui.button("Discard").click();
+    expect(ui.container.querySelectorAll(".mg-doc-list input:checked")).toHaveLength(1);
+    expect(ui.patches).toHaveLength(2);
+  });
   it("shows a compact saved view, localized storage and separate image status", async () => {
     const ui = await mount({ locale: "de", saved, status: { image: "b".repeat(64),
       storage: { usedBytes: 1536, reclaimedBytes: 0, lastSuccessAt: Date.UTC(2026, 6, 1, 12) } } });
@@ -111,28 +145,34 @@ describe("global document setup", () => {
     ui.check(2);
     const input = ui.container.querySelector<HTMLInputElement>('.mg-documents input[type="search"]')!;
     input.value = "ada"; input.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(ui.container.querySelector(".mg-doc-list")?.textContent).toBe("Ada (alpha)");
+    expect(ui.container.querySelector(".mg-doc-list span")?.textContent).toBe("Ada (alpha)");
     ui.check(1);
-    const summary = ui.container.querySelector(".mg-doc-editor .mg-doc-tile")!;
+    const summary = ui.container.querySelector(".mg-documents .mg-doc-tile")!;
     expect(summary.textContent).toContain("beta");
     expect(summary.textContent).toContain("Losing document accessAda (alpha)");
     expect(ui.patches).toEqual([]);
   });
   it("tests only the image after trust and explicit confirmation", async () => {
     const ui = await mount({ saved });
-    expect(ui.button("Test workspace").disabled).toBe(true);
+    expect(ui.button("Run workspace test").disabled).toBe(true);
     ui.check(0);
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    ui.button("Test workspace").click(); await settle();
+    ui.button("Run workspace test").click(); await settle();
     expect(ui.calls).toEqual([{ action: "status" }, { action: "verify", confirm: true, image }]);
     expect(ui.container.textContent).toContain("does not test the launcher");
     expect(ui.patches).toEqual([]);
   });
   it("explains missing prerequisites without allowing installation", async () => {
     const ui = await mount({ status: { state: "error", reason: "podman", supported: false } });
-    ui.check(0);
+    await ui.start();
     expect(ui.container.textContent).toContain("Install rootless Podman");
-    expect(ui.button("Install or update workspace").disabled).toBe(true);
+    expect(ui.button("Install or update workspace")).toBeUndefined();
+    expect(ui.button("Next").disabled).toBe(true);
+    expect(ui.container.querySelector(".mg-doc-pass")).toBeNull();
+    ui.status.supported = true;
+    ui.status.state = "idle";
+    ui.button("Check again").click(); await settle();
+    expect(ui.button("Next").disabled).toBe(false);
   });
   it("does not expose setup to non-admins", async () => {
     const ui = await mount({ admin: false });
@@ -144,6 +184,7 @@ describe("global document setup", () => {
     const ui = await mount({ status: { state: "idle" } });
     expect(ui.container.querySelector(".mg-account-select")).toBeNull();
     expect(ui.container.textContent).not.toContain("unconfigured");
+    await ui.prepare();
     const build = () => ui.button("Install or update workspace");
     expect(build().disabled).toBe(true);
     ui.check(0);
@@ -162,17 +203,19 @@ describe("global document setup", () => {
   });
   it("requires a trusted host, valid verified ID and selected agents, preserving unrelated tools", async () => {
     const ui = await mount({ status: { state: "idle" } });
-    ui.check(1); ui.check(2);
-    expect(ui.save().disabled).toBe(true);
+    await ui.prepare();
+    expect(ui.save()).toBeUndefined();
     ui.check(0); ui.enter("A".repeat(64));
     expect(ui.button("Verify local image").disabled).toBe(true);
     ui.enter(image);
-    expect(ui.save().disabled).toBe(true);
+    expect(ui.button("Next")).toBeUndefined();
     vi.spyOn(window, "confirm").mockReturnValue(true);
     ui.status.state = "ready"; ui.button("Verify local image").click(); await settle();
     expect(ui.calls.at(-1)).toEqual({ action: "verify", confirm: true, image });
-    ui.enter("b".repeat(64)); expect(ui.save().disabled).toBe(true);
-    ui.enter(image); ui.save().click(); await settle();
+    expect(ui.save().disabled).toBe(true);
+    ui.check(0); ui.check(1); ui.button("Back").click();
+    ui.enter("b".repeat(64)); expect(ui.button("Next")).toBeUndefined();
+    ui.enter(image); ui.button("Next").click(); ui.save().click(); await settle();
     expect(ui.patches).toHaveLength(2);
     expect(ui.patches[0]).toMatchObject({ baseHash: "before", replacePaths: [] });
     expect(ui.patches[1]).toMatchObject({ baseHash: "after-1", replacePaths: ["agents.entries.alpha.tools.allow", "agents.entries.beta.tools.alsoAllow"] });
@@ -184,6 +227,26 @@ describe("global document setup", () => {
     });
     expect(ui.container.textContent).toContain("verified in saved configuration");
     expect(ui.container.textContent).toContain("Activation not confirmed");
+  });
+  it("does not advance on mismatched verification or a missing selected launcher", async () => {
+    const ui = await mount({ status: { state: "idle", hardenedAvailable: false } });
+    await ui.prepare();
+    ui.check(0);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    ui.enter("b".repeat(64));
+    ui.status.state = "ready";
+    ui.button("Verify local image").click(); await settle();
+    expect(ui.save()).toBeUndefined();
+    expect(ui.container.textContent).toContain("not ready");
+    ui.enter(image);
+    const launcher = ui.container.querySelector("select")!;
+    launcher.value = "hardened";
+    launcher.dispatchEvent(new Event("change"));
+    ui.button("Verify local image").click(); await settle();
+    expect(ui.save()).toBeUndefined();
+    expect(ui.button("Next").disabled).toBe(true);
+    expect(ui.container.textContent).toContain("Install the hardened launcher");
+    expect(ui.patches).toEqual([]);
   });
   it("preserves hardened legacy defaults and removes only exact grants on deselection", async () => {
     const ui = await mount({ saved, tools: { allow: ["read", tool] } });
@@ -201,7 +264,8 @@ describe("global document setup", () => {
   it("saves nine packaged agents despite lost replies without replaying either write", async () => {
     const extraAgents = Array.from({ length: 7 }, (_, index) => "extra-" + index);
     const ui = await mount({ extraAgents, loseReply: true });
-    for (let i = 0; i <= 9; i++) ui.check(i);
+    await ui.choose();
+    for (let i = 0; i < 9; i++) ui.check(i);
     ui.save().click(); await settle();
     const agents = ["alpha", "beta", ...extraAgents];
     expect(ui.patches.map(p => p.baseHash)).toEqual(["before", "after-1"]);
@@ -212,14 +276,14 @@ describe("global document setup", () => {
   });
   it("never adds tools after a rejected runtime write", async () => {
     const ui = await mount({ reject: "plugins" });
-    ui.check(0); ui.check(1); ui.save().click(); await settle();
+    await ui.choose(); ui.check(0); ui.save().click(); await settle();
     expect(ui.patches).toHaveLength(1);
     expect(JSON.parse(ui.patches[0].raw).agents).toBeUndefined();
     expect(ui.container.textContent).toContain("Gateway rejected");
   });
   it("replans tool changes against the fresh revision and skips no-op saves", async () => {
     const ui = await mount({ afterRuntime: () => { ui.snapshot.config.agents.entries.beta.tools.alsoAllow.push("concurrent"); } });
-    ui.check(0); ui.check(2); ui.save().click(); await settle();
+    await ui.choose(); ui.check(1); ui.save().click(); await settle();
     expect(ui.snapshot.config.agents.entries.beta.tools.alsoAllow).toEqual(["other", "concurrent", tool]);
     ui.save().click(); await settle();
     expect(ui.patches).toHaveLength(2);
@@ -227,13 +291,13 @@ describe("global document setup", () => {
   });
   it("checks runtime and denials again before dispatching tools", async () => {
     const ui = await mount({ afterRuntime: () => { ui.snapshot.config.tools.deny = [tool]; } });
-    ui.check(0); ui.check(1); ui.save().click(); await settle();
+    await ui.choose(); ui.check(0); ui.save().click(); await settle();
     expect(ui.patches).toHaveLength(1);
     expect(ui.container.textContent).not.toContain("verified in saved configuration");
   });
   it("does not grant tools if the runtime changed before readback", async () => {
     const ui = await mount({ afterRuntime: () => { delete ui.snapshot.config.plugins.entries["microsoft-graph"].config.documentRuntime; } });
-    ui.check(0); ui.check(1); ui.save().click(); await settle();
+    await ui.choose(); ui.check(0); ui.save().click(); await settle();
     expect(ui.patches).toHaveLength(1);
     expect(ui.container.textContent).toContain("Could not verify");
   });
@@ -275,13 +339,13 @@ describe("global document setup", () => {
   });
   it.each([{ deny: ["group:plugins"] }, { tools: { deny: ["microsoft_graph_*"] } }, { tools: { allow: ["other"], alsoAllow: ["x"] } }])("honors existing restrictions: %j", async options => {
     const ui = await mount(options);
-    ui.check(0); ui.check(1); ui.save().click(); await settle();
+    await ui.choose(); ui.check(0); ui.save().click(); await settle();
     expect(ui.patches).toEqual([]);
     expect(ui.container.textContent).toContain("tool denials");
   });
   it("rejects a stale hash and a changed setup state before patch", async () => {
     const ui = await mount();
-    ui.check(0); ui.check(1); ui.snapshot.hash = "changed";
+    await ui.choose(); ui.check(0); ui.snapshot.hash = "changed";
     ui.save().click(); await settle();
     expect(ui.container.textContent).toContain("Reload");
     ui.snapshot.hash = "before"; ui.status.state = "error"; ui.save().click(); await settle();
@@ -290,13 +354,14 @@ describe("global document setup", () => {
   });
   it("does not confirm incomplete readback", async () => {
     const ui = await mount({ ignoreTools: true });
-    ui.check(0); ui.check(1); ui.save().click(); await settle();
+    await ui.choose(); ui.check(0); ui.save().click(); await settle();
     expect(ui.container.textContent).toContain("Could not verify");
   });
   it("stops background polling on navigation", async () => {
     vi.useFakeTimers();
     const ui = await mount({ locale: "de", status: { state: "running" } });
-    expect(ui.container.textContent).toContain("Dokumentlaufzeit");
+    await ui.start();
+    expect(ui.button("Weiter").disabled).toBe(true);
     ui.button("Übersicht").click();
     await vi.advanceTimersByTimeAsync(4000);
     expect(ui.calls).toEqual([{ action: "status" }]);

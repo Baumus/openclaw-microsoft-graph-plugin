@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.46.0
+
+- Separate the Documents welcome screen, three-step setup wizard and workspace management. Keep technical settings collapsed and show agent changes and storage metrics directly.
+
 ## 3.45.0
 
 - Guide administrators through Documents setup and workspace checks. Search agents and review selections before saving.
