@@ -113,16 +113,12 @@ for default, repeat the same accountId for a named connection. No historical
 URI import or cross-account mixing. Here is a prepare payload:
 
 ```json
-{"action":"prepare","inputs":[{"documentId":"<download documentId>","name":"sales.xlsx"}],"outputs":[{"name":"edited.xlsx","preserveFrom":0}],"code":"from openpyxl import load_workbook\nw=load_workbook(inputs[0])\nw.active['A1']=43\nw.save(outputs[0])\nz=load_workbook(outputs[0])\nassert z.active['A1'].value==43\nresult={'verified':True}","timeoutMs":180000}
+{"action":"prepare","inputs":[{"documentId":"<download documentId>","name":"sales.xlsx"}],"outputs":[{"name":"edited.xlsx"}],"code":"from openpyxl import load_workbook\nw=load_workbook(inputs[0])\nw.active['A1']=43\nw.save(outputs[0])\nz=load_workbook(outputs[0])\nassert z.active['A1'].value==43\nresult={'verified':True}","timeoutMs":180000}
 ```
 
 Analysis: use outputs: [] and set result. Creation: inputs: [] and create with
 Workbook, Document or Presentation. For conversion use office(inputs[0], "pdf")
-and copy the returned path to outputs[0]. A new table is a structural change,
-not a strict text edit. The validator rejects strict changes outside its
-allowlist, including innocent reserialization. Do not retry without preservation
-unless a lossy derivative is explicitly acceptable. Check business values and
-expected changes separately. Numbers must be finite; use strings for exact
+and copy the returned path to outputs[0]. The agent checks expected changes and fidelity. Update the worker image for 3.41.2. Optional preserveFrom now identifies an OOXML source for VBA and signature protections only. Numbers must be finite; use strings for exact
 decimals and integers outside the safe JavaScript range.
 
 Approval is critical, one-time and snapshot-bound. The returned command carries

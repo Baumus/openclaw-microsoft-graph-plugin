@@ -669,7 +669,7 @@ result = {
     );
 
     await t.test(
-      "strict XLSX preservation rejects structural loss",
+      "agent controls XLSX formula, style, sheet and chart edits",
       {
         timeout: 180_000,
       },
@@ -686,7 +686,7 @@ result = {
         ];
         for (const [label, edit] of cases) {
           await t.test(label, { timeout: 30_000 }, async (t) => {
-            await reject(
+            await invoke(
               t,
               {
                 code: `from openpyxl import load_workbook

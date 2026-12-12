@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.41.2
+
+- Distinguish local document validation failure from an uncertain remote write. Leave edit verification to agents. Update the worker image: preserveFrom now binds VBA/signature checks, not a content or structure comparison.
+
 ## 3.41.1
 
 - Fix document setup failing at `self_test` when a private build context leaves the Python entrypoint readable only by root. The image now sets and checks read access for the unprivileged worker. Retry build/update after upgrading; working images need no migration.
