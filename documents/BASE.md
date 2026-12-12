@@ -71,3 +71,11 @@ ID; never substitute a mutable tag or prune shared image storage.
   after security review. Rebuild and retest, including the separately locked
   wheels. Missing downloads, rate limits, expired signing keys or a checksum
   mismatch must stop setup rather than weaken verification.
+
+## Private staging regression
+
+On a supported host, run `sh scripts/test-private-document-build.sh` from the
+source repository root. This opt-in test uses the same public downloads and
+disk space as provisioning. It stages private files (0600), runs the real
+installer and prints the image ID only after the non-root workbook self-test
+and independent validation succeed. It does not activate the plugin.
