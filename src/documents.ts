@@ -79,7 +79,7 @@ export const documentSchema = Type.Object(
                 minimum: 0,
                 maximum: 11,
                 description:
-                  "Zero-based index of same-format input for strict preservation checks. Omit only for new documents or explicit conversion.",
+                  "Optional same-format OOXML source index for VBA and signature protections only. Verify intended changes yourself.",
               }),
             ),
           },
@@ -176,7 +176,7 @@ function requireValid(value: unknown): asserts value {
 }
 // This is a preflight, not isolation from the dedicated UID: that UID and root
 // must remain trusted between prepare and the separately approved native exec.
-const runnerSha256 = "cd84a656eb1e791377398d72e39ed9facaa11875f41b7a02e49d523d8f9973c9";
+const runnerSha256 = "b1823b93bf6baf003e29efdc792f6ed1806065c9dcf8fedb32c9f255315d51e7";
 async function trustedFile(path: string, ownerUid: number) {
   requireValid(/^\/[A-Za-z0-9_@./-]+$/.test(path));
   // No trailing slash: lstat("link/") would follow a directory symlink.
@@ -338,7 +338,10 @@ export async function processDocument(
       }
       signal?.throwIfAborted();
       requireValid(jobs.has(p.jobId));
-      const { files, result } = JSON.parse(Buffer.concat(chunks).toString());
+      if (!n) throw new Error("invalid_document_worker_reply");
+      const reply = JSON.parse(Buffer.concat(chunks).toString());
+      if (reply.validationFailed === true) throw new Error("invalid_document_output_validation");
+      const { files, result } = reply;
       requireValid(
         Array.isArray(files) &&
           files.length === job.outputs.length &&
@@ -396,8 +399,8 @@ export async function processDocument(
         artifacts,
         validation: "reopened",
         warnings:
-          job.outputs.some((o) => o.preserveFrom === undefined) && job.hasInputs
-            ? ["Conversion or new document: fidelity not asserted."]
+          job.outputs.length && job.hasInputs
+            ? ["File reopened; verify intended edits and fidelity separately."]
             : [],
         media: { outbound: false, attachments: artifacts },
       };

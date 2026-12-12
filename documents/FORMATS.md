@@ -88,20 +88,5 @@ expanded. Resource limits can reject smaller expensive inputs. Input files are
 not prevalidated for arbitrary Python. No rendering, malware scan, digital
 signature verification, or exhaustive OOXML schema validation is implied.
 
-### Strict preservation
-
-Use `preserveFrom` for every edit requiring preservation. Only same-extension
-OOXML is supported; other strict requests reject even if the output opens.
-Both files must reopen. The validator compares the complete member inventory
-and exact part hashes, except that it compares parsed XML for editable parts,
-ignoring core modification time and allowing nonempty-to-nonempty changes to
-existing spreadsheet scalar/inline-string cell values, Word body text runs
-or PowerPoint slide text runs. Formula cells, styles, layout, relationships,
-media and VBA parts must survive. Signature-named parts require identical files.
-Prefer surgical package edits; serializer changes, shared-string rewrites,
-adding cells or recalculation can cause conservative rejection.
-
-Never execute VBA. Existing OOXML VBA requires strict preservation (for
-openpyxl load with `keep_vba=True`); ordinary outputs reject recognizable VBA
-projects. Without a preservation index **no comparison** to inputs is made.
-Conversion, OCR and extraction are derivatives, not lossless edits.
+### Editing
+The agent verifies content and fidelity. The worker checks technical readability, not the intended changes. For ordinary edits use only the output name. With worker 3.41.2, preserveFrom identifies the same-format OOXML source for VBA and signature protections only. Never execute VBA. Older images may still enforce structural comparisons; update the worker.
