@@ -938,6 +938,9 @@ export function concrete(name: string, parameters: any, agentId: string | undefi
         // The shared store can belong to a different plugin import. Capture the account in this invocation's module.
         const approvalSnapshotMatches = nativeApprovalSnapshots.consume(_id, agentId, sessionId, name, accountScopedParams(semantic), oneDriveRoot, (snapshot) => { resolvedTodoListId = snapshot.resolvedTodoListId; resolvedArtifactParams = snapshot.resolvedArtifactParams; shortcutUpdate = snapshot.shortcutUpdate; }, (fields) => approvalDiagnostic(logger, name, _id, "consume", fields));
         const requiresSnapshot = classifyApproval(name, semantic) !== "none";
+        if (name === documentTool && semantic.action === "prepare" && !(await sessionIsCurrent())) {
+          throw new Error("trusted_session_identity_required");
+        }
         const sessionCurrent = approvalSnapshotMatches === true && requiresSnapshot ? await sessionIsCurrent() : undefined;
         if (sessionCurrent !== undefined) approvalDiagnostic(logger, name, _id, "execute_session", { current: sessionCurrent });
         if (approvalSnapshotMatches === false || (requiresSnapshot && (approvalSnapshotMatches !== true || !sessionCurrent))) throw new Error("approval_context_invalid_or_changed");
@@ -1933,7 +1936,10 @@ function warningApprovalPreflight(config: RuntimeConfig, toolName: string, param
 }
 
 export function classifyApproval(toolName: string, rawParams: unknown): ApprovalLevel {
-  if (toolName === documentTool) return callParams(rawParams).action === "collect" ? "none" : "critical";
+  if (toolName === documentTool) {
+    const action = callParams(rawParams).action;
+    return action === "prepare" || action === "collect" ? "none" : "critical";
+  }
   const action = typeof callParams(rawParams).action === "string" ? String(callParams(rawParams).action) : undefined;
   if (new Set(["onedrive_search", "onedrive_list", "onedrive_read", "onedrive_download", "onedrive_agents_instructions"]).has(toolName)) return "none";
   const readOnlyActions: Record<string, Set<string>> = {
@@ -4057,7 +4063,7 @@ async function beforeAccountToolCall(
   });
   // tools.invoke supplies sessionKey to this hook but currently omits sessionId.
   // Resolve the persisted generation for approval-bearing calls using host context only.
-  if (severity !== "none" && ctx.sessionKey) {
+  if ((severity !== "none" || (event.toolName === documentTool && callParams(event.params).action === "prepare")) && ctx.sessionKey) {
     const resolved = await currentSessionId(lookupSession, ctx.agentId, ctx.sessionKey);
     approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "hook_session", {
       resolved: !!resolved, supplied_matches: !ctx.sessionId || ctx.sessionId === resolved,

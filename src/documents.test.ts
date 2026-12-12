@@ -257,24 +257,18 @@ describe("private document grants", () => {
       ).rejects.toThrow();
     },
   );
-  it("requires a critical one-time snapshot, including when warning approvals are off", async () => {
-    const event = { toolName: documentTool, toolCallId: "doc-critical", params: prepare };
-    const gate = await beforeMicrosoftGraphToolCall(
-      { ...cfg, warningApprovalsRequired: false },
-      event,
-      ctx,
-      {},
-      undefined,
-      undefined,
-      undefined,
-      async () => ctx,
-    );
-    expect(gate?.requireApproval).toMatchObject({
-      severity: "critical",
-      allowedDecisions: ["allow-once", "deny"],
-    });
+  it.each([true, false])("keeps preparation offline without a plugin prompt (warnings=%s)", async (warningApprovalsRequired) => {
+    const config = { ...cfg, warningApprovalsRequired };
+    const event = { toolName: documentTool, toolCallId: "doc-local", params: prepare };
+    const check = (c: typeof config) =>
+      beforeMicrosoftGraphToolCall(c, event, ctx, {}, undefined, undefined, undefined, async () => ctx);
+    expect(await check(config)).toBeUndefined();
+    expect(await check({ ...config, enabled: false })).toMatchObject({ block: true });
+    expect(classifyApproval(documentTool, prepare)).toBe("none");
     expect(classifyApproval(documentTool, { action: "collect" })).toBe("none");
+    expect(classifyApproval(documentTool, { action: "unknown" })).toBe("critical");
     const execute = vi.fn(async () => ({ ok: true }));
+    let current = true;
     const tool = concrete(
       documentTool,
       {},
@@ -282,12 +276,14 @@ describe("private document grants", () => {
       ctx.sessionId,
       { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as any,
       execute,
+      undefined,
+      async () => current,
     );
-    await tool.execute("no-approval", prepare);
-    expect(execute).not.toHaveBeenCalled();
-    await gate!.requireApproval!.onResolution("allow-once");
-    await tool.execute(event.toolCallId, { ...prepare, code: "result=43" });
-    expect(execute).not.toHaveBeenCalled();
+    await tool.execute(event.toolCallId, prepare);
+    await tool.execute("retry", { ...prepare, code: "result=43" });
+    current = false;
+    await tool.execute("stale", prepare);
+    expect(execute).toHaveBeenCalledTimes(2);
   });
 });
 it.skipIf(!image)(
