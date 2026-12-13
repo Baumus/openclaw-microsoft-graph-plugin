@@ -1006,7 +1006,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/27a3bbb9d06cb7c275a6c0f6ab15cbbbf3711a582d590c88d4bb00cd4148e4ad/index.js"
+    "entry": "dist/control-ui/f24e01101beab2f6464b7d67929fa9c8924ad5c8a8b17120cbfe7fe1c18449fb/index.js"
   },
   "contracts": {
     "tools": [

@@ -1793,7 +1793,16 @@ class ConfigurationPage {
     append(main, card);
   }
   private agentLabel(id: string) {
-    return agentLabels(this.host.agents.rows)(id);
+    const ids = new Set(Object.keys(this.toolDrift ?? {}));
+    for (const policy of [this.initial, this.policy]) {
+      if (!policy) continue;
+      for (const service of Object.values(policy.services)) {
+        if ("agents" in service) for (const key of Object.keys(service.agents)) ids.add(key);
+      }
+      for (const root of policy.services.onedrive.allowed_roots)
+        for (const key of Object.keys(root.agents)) ids.add(key);
+    }
+    return agentLabels(this.host.agents.rows, [...ids])(id);
   }
 
   private recentAgents: string[] = [];
