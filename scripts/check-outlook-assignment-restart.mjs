@@ -1,4 +1,4 @@
-// node scripts/check-outlook-assignment-restart.mjs [installed OpenClaw package directory]
+// node scripts/check-outlook-assignment-restart.mjs [--owner-setup] [installed OpenClaw package directory]
 // Requires Node with node:sqlite, openssl and the repo's esbuild. No shared dist.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -9,6 +9,7 @@ import { createServer } from "node:net";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
+import { parseArgs } from "node:util";
 import { build } from "esbuild";
 
 function installedCli(directory) {
@@ -25,7 +26,12 @@ function installedCli(directory) {
   }
   throw Error("OpenClaw dist/index.js not found; pass the installed OpenClaw package directory.");
 }
-const cli = installedCli(process.argv[2]);
+const { values, positionals } = parseArgs({
+  options: { "owner-setup": { type: "boolean", default: false } }, allowPositionals: true,
+});
+assert.ok(positionals.length <= 1, "Expected at most one OpenClaw package directory");
+const ownerSetup = values["owner-setup"];
+const cli = installedCli(positionals[0]);
 const fixtures = join(import.meta.dirname, "fixtures/outlook-assignment-restart");
 const root = mkdtempSync("/tmp/assignment-proof-");
 const path = name => join(root, name);
@@ -34,6 +40,7 @@ const read = name => readFileSync(path(name), "utf8");
 const rows = name => read(name).trim().split("\n").map(line => JSON.parse(line));
 const token = randomBytes(32).toString("hex");
 const env = {
+  PROOF_OWNER_SETUP: String(ownerSetup),
   HOME: root, TMPDIR: root, PATH: process.env.PATH, CI: "1",
   OPENCLAW_STATE_DIR: path("state"), OPENCLAW_CONFIG_PATH: path("openclaw.json"),
   OPENCLAW_DISABLE_BONJOUR: "1", OPENCLAW_NO_RESPAWN: "1",
@@ -106,7 +113,7 @@ function verifyLedger(phase) {
 function verifyEffects(phase, folders) {
   const effects = rows("effects").filter(row => row.phase === phase);
   const expected = folders.map(resolve => ({ phase, resolve }));
-  if (phase === 1) expected.push({ phase, sampleRead: "one0" }, { phase, preview: "one0", model: "fixture/test" });
+  if (phase === 1 && !ownerSetup) expected.push({ phase, sampleRead: "one0" }, { phase, preview: "one0", model: "fixture/test" });
   if (phase === 2 || phase === 4) {
     for (const folder of folders) {
       const id = folder + (phase === 2 ? "1" : "2");
@@ -188,7 +195,7 @@ try {
     const receipt = await start(port, phase);
     id ??= receipt.id;
     assert.ok(id);
-    assert.deepEqual(receipt, { before: phase === 1 ? 0 : 1, stages: phase === 1 ? [id, id] : [], id });
+    assert.deepEqual(receipt, { ownerSetup, before: phase === 1 ? 0 : 1, stages: phase === 1 ? [id, id] : [], id });
     const jobs = cron("list", "--all").jobs.filter(job => job.name === "Outlook assignment trigger" || job.id === id);
     assert.equal(jobs.length, 1);
     const [job] = jobs;
