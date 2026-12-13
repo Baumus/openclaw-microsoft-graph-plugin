@@ -4,6 +4,7 @@ import type { PreviewDraft } from "./mail-assignment-draft.js";
 import type { DatabaseSync } from "node:sqlite";
 import { acquireOutlookAssignmentAdmission, createOutlookAdmissionRegistry } from "./mail-assignment-admission.js";
 import { createMailAssignmentDueStore } from "./mail-assignment-due.js";
+import { abortAssignmentWork, trackAssignmentWork } from "./mail-assignment-cancellation.js";
 import { createMailAssignmentLedger } from "./mail-assignment-ledger.js";
 
 /** Only the calling live activation handler establishes approval. Keep network
@@ -82,6 +83,7 @@ export function createActivatedOutlookDraftStore(db: DatabaseSync) {
   const add = db.prepare("INSERT INTO assignment_activation_draft VALUES (?, ?, ?)");
   const read = db.prepare("SELECT draft FROM assignment_activation_draft WHERE assignment_id = ? AND admission_id = ?");
   return {
+    trackWork: (id: string) => trackAssignmentWork(db, id),
     add(assignmentId: string, admissionId: string, draft: PreviewDraft) {
       add.run(assignmentId, admissionId, JSON.stringify(draft));
     },
@@ -226,10 +228,11 @@ export function retireOutlookAssignment(
   const due = createMailAssignmentDueStore(db);
   const ledger = createMailAssignmentLedger(db);
   createActivatedOutlookDraftStore(db);
+  let retired: boolean;
   db.exec("BEGIN IMMEDIATE");
   try {
     assertCurrent();
-    const retired = registry.revoke(assignmentId, admissionId);
+    retired = registry.revoke(assignmentId, admissionId);
     if (retired) {
       due.remove(assignmentId);
       ledger.suspend(assignmentId, true);
@@ -238,11 +241,12 @@ export function retireOutlookAssignment(
     }
     assertCurrent();
     db.exec("COMMIT");
-    return retired;
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
   }
+  if (retired) abortAssignmentWork(db, assignmentId);
+  return retired;
 }
 
 function ownsAssignment(binding: AcquireArgs[1], current: AcquireArgs[1]["target"], live: LiveAssignmentControl) {
@@ -306,18 +310,20 @@ export function pauseOutlookAssignmentFromLiveTool(
 export function pauseOutlookAssignment(db: DatabaseSync, assignmentId: string, id: string, assert: () => void) {
   const registry = createOutlookAdmissionRegistry(db);
   const ledger = createMailAssignmentLedger(db);
+  let changed: boolean;
   db.exec("BEGIN IMMEDIATE");
   try {
     assert();
-    const changed = registry.setPaused(assignmentId, id, true);
+    changed = registry.setPaused(assignmentId, id, true);
     if (changed) ledger.suspend(assignmentId);
     assert();
     db.exec("COMMIT");
-    return changed;
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
   }
+  if (changed) abortAssignmentWork(db, assignmentId);
+  return changed;
 }
 
 type ResumeHost = Pick<LiveHost, "withCurrent"> &

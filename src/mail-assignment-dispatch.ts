@@ -4,7 +4,9 @@ import { runMailAssignmentCycle } from "./mail-assignment-wake.js";
 
 type Cycle = Parameters<typeof runMailAssignmentCycle>;
 type Authority = Parameters<typeof tickMailAssignments>[1];
+type Work = ReturnType<typeof import("./mail-assignment-cancellation.js").trackAssignmentWork>;
 type BoundAssignment = Readonly<{
+  trackWork?: () => Work;
   admission: Cycle[1];
   draft: Cycle[3];
   assertCurrent: () => void;
@@ -30,13 +32,16 @@ export function dispatchMailAssignmentTick(input: unknown, authority: Authority,
         const state = deps.ledger.read(id);
         if (state) deps.ledger.recordPollInterruption(id, state.revision);
       };
+      let work: Work | undefined;
       let admissionId: string | undefined;
       try {
         const bound = await deps.resolveCurrent(id, current);
         if (!bound || bound.admission.assignmentId !== id) return "skipped";
         admissionId = bound.admission.id;
+        work = bound.trackWork?.();
+        const signal = work ? AbortSignal.any([current.signal, work.signal]) : current.signal;
         const guard = () => {
-          current.signal.throwIfAborted();
+          signal.throwIfAborted();
           current.assertCurrent();
           bound.assertCurrent();
         };
@@ -45,7 +50,7 @@ export function dispatchMailAssignmentTick(input: unknown, authority: Authority,
         if (!authority) throw Error("assignment_service_denied");
         const result = await runMailAssignmentCycle(
           authority, bound.admission, deps.ledger, bound.draft, guard,
-          bound.tokenForExactBinding, deps.complete, current.signal, deps.delivery,
+          bound.tokenForExactBinding, deps.complete, signal, deps.delivery,
         );
         if (result.kind === "cycle" || result.kind === "poll_only" && result.poll.kind === "committed") return "ran";
         interrupt();
@@ -53,11 +58,14 @@ export function dispatchMailAssignmentTick(input: unknown, authority: Authority,
           deps.ledger.discard(id);
         return "skipped";
       } catch (error) {
+        if (work?.signal.aborted) return "skipped";
         interrupt();
         if (admissionId && error instanceof Error && error.message === "assignment_destination_changed")
           deps.retireRecipient?.(id, admissionId);
         if (assignmentAccessLost(error)) deps.ledger.discard(id);
         throw error;
+      } finally {
+        work?.release();
       }
     },
   });
@@ -70,6 +78,7 @@ type Registry = Pick<ReturnType<typeof import("./mail-assignment-admission.js").
 export function createRegisteredOutlookAssignmentResolver(
   registry: Registry,
   load: (admission: Cycle[1]) => Promise<Pick<BoundAssignment, "draft" | "assertCurrent" | "tokenForExactBinding"> | undefined>,
+  trackWork?: (id: string) => Work,
 ) {
   return async (id: string, authority: Authority): Promise<BoundAssignment | undefined> => {
     authority.signal.throwIfAborted();
@@ -83,6 +92,7 @@ export function createRegisteredOutlookAssignmentResolver(
     if (!current) return undefined;
     return {
       admission: saved.binding,
+      trackWork: trackWork && (() => trackWork(id)),
       draft: current.draft,
       assertCurrent() { saved.assertCurrent(); current.assertCurrent(); },
       tokenForExactBinding: current.tokenForExactBinding,
@@ -90,7 +100,8 @@ export function createRegisteredOutlookAssignmentResolver(
   };
 }
 
-type DraftStore = Pick<ReturnType<typeof import("./mail-assignment-activation.js").createActivatedOutlookDraftStore>, "read">;
+type DraftStore = { trackWork?: (id: string) => Work } &
+  Pick<ReturnType<typeof import("./mail-assignment-activation.js").createActivatedOutlookDraftStore>, "read">;
 
 /** Reject stale or mismatched local state before asking for a policy binding. */
 export function createActivatedOutlookAssignmentResolver(
@@ -110,5 +121,5 @@ export function createActivatedOutlookAssignmentResolver(
         throw Error("assignment_service_denied");
       policy.assertCurrent();
     } };
-  });
+  }, drafts.trackWork);
 }
