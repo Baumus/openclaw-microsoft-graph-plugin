@@ -400,7 +400,7 @@ Before review, the operator must also configure
 `outlookAssignmentServiceGrants` in the same plugin config. Each entry
 matches the Telegram bot account and numeric owner, agent, connection,
 folder and resolved `provider/model` exactly. Include the exact `profileId`
-when the DM has a linked profile. On the plugin entry, alongside `config`,
+only when Core supplies it in the DM. On the plugin entry, alongside `config`,
 set `subagent.allowModelOverride: true` and list the model in
 `subagent.allowedModels` for both samples and scheduled analysis.
 See the [grant example](docs/investigations/outlook-assignment-host-admission.md#standing-service-grant)
@@ -412,7 +412,14 @@ a wildcard or a browser login alone is not enough.
    the connection, agent and exact folder ID from `list_folders`. For
    example, filter subjects containing “Invoice”, ask “Identify any payment
    deadline”, request “Date and supporting quote, or unclear”, and choose
-   digest. **Prepare private review** requires a personal `operator.admin`.
+   digest. Select **Show request for private chat**. Inspect and paste the
+   request only in the selected agent's private owner DM. This shares the
+   settings with Telegram and the chat model, not an activation or recipient.
+   On Core 2026.12.10, expect no browser profile in Telegram: omit `profileId`
+   in that grant and manage the assignment in the original DM.
+
+   Alternatively, **Prepare private review** requires a personal `operator.admin`
+   and a host that identifies the same personal profile in the DM.
    Within five minutes send `Review Outlook assignment draft <draftId> with
    <agent>. Do not activate yet.` in that profile's owner DM with the agent.
    The browser cannot set the destination or activate monitoring.

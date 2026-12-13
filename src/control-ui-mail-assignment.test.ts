@@ -98,6 +98,18 @@ it("wires a local-only editable preview and separate synthetic check into Agent 
     expect(section.textContent).toContain("Subject filter did not match.");
     expect(section.textContent).toContain("Agent sample execution is pending.");
     expect(host.request).not.toHaveBeenCalled();
+    click(section, "Show request for private chat");
+    const request = section.querySelector<HTMLTextAreaElement>("textarea[readonly]")!;
+    expect(request.value).toContain("outlook_assignment_review only. Do not activate.");
+    expect(JSON.parse(request.value.slice(request.value.indexOf("{")))).toEqual({
+      connectionKey: "named:work", folderId: "opaque=1", assignment: "<img src=x>",
+      expectedOutput: "Action and supporting text", sender: "", subjectContains: "deadline", delivery: "digest",
+    });
+    expect(section.querySelector("img")).toBeNull();
+    set("Subject contains", "updated");
+    expect(section.contains(request)).toBe(false);
+    expect(host.request).not.toHaveBeenCalled();
+    set("Subject contains", "deadline");
     click(section, "Prepare private review");
     await settle();
     expect(section.textContent).toContain("Review Outlook assignment draft " + "a".repeat(32));

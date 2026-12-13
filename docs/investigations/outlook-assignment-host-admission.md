@@ -73,7 +73,7 @@ folder (from `list_folders`) and model with their exact values.
   "channels": { "telegram": { "accounts": {
     "work": { "dmPolicy": "allowlist", "allowFrom": ["123"] }
   } } },
-  "agents": { "list": [{ "id": "main", "model": "fixture/test" }] },
+  "agents": { "entries": { "main": { "model": "fixture/test" } } },
   "plugins": { "entries": { "microsoft-graph": {
     "enabled": true,
     "subagent": {
@@ -120,7 +120,7 @@ folder (from `list_folders`) and model with their exact values.
   A disabled channel DM policy blocks use. Applicable channel and account
   `direct` rules must permit the sender and not disable the DM, require a
   topic, or define `tools` or `toolsBySender`.
-- The DM must resolve to the one matching entry in `agents.list`. The
+- The DM must resolve to the one matching entry in `agents.entries`. The
   resolved default `provider/model` must match the grant and appear in any
   nonempty `agents.defaults.models` catalog. Set `subagent.allowModelOverride`
   to `true` and explicitly list the exact model in `subagent.allowedModels`
@@ -151,7 +151,16 @@ The fingerprint is not a verified email address: no User.Read grant is assumed.
 The full root hash is pinned and checked on subsequent token acquisition.
 A new mailbox behind an unchanged connection key is not a substitute.
 
-In Control UI → Agent access, use Prepare private review. A personal
+In Control UI → Agent access, use **Show request for private chat** to
+generate a local review request. Inspect and paste it only in the selected
+agent's private owner DM. It contains the folder ID, connection, filters,
+task and delivery mode, not a destination or approval. Pasting shares these
+settings with the channel and chat model. This works without a browser
+profile in Telegram (the expected case on Core 2026.12.10); omit profileId
+from that grant and manage the assignment in the original DM.
+
+On hosts that stamp the same personal profile in both contexts, use
+**Prepare private review** instead to avoid pasting the settings. A personal
 operator.admin can prepare a five-minute draft for a specified agent.
 Only the matching profile's owner DM and agent can take that single-use
 draftId with `outlook_assignment_review`. Browser-supplied recipient and

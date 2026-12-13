@@ -149,6 +149,27 @@ export function renderMailAssignmentDraft(parent: HTMLElement, draft: MailAssign
   }
   action("Review assignment draft", false);
   action("Check synthetic sample selection", true);
+  const show = document.createElement("button");
+  show.type = "button";
+  show.className = "mg-button secondary";
+  show.textContent = localize("Show request for private chat");
+  show.addEventListener("click", () => {
+    if (locked) return;
+    result.replaceChildren();
+    const preview = previewMailAssignment({ ...draft, folderPath: draft.folderId, recipient: "pending" }, connections, agents.map(agent => agent.id));
+    if (!preview.ok) { line("p", "Check connection, agent, folder ID and assignment fields.", result); return; }
+    const { agentId, connectionKey, folderId, sender, subjectContains, assignment, expectedOutput, delivery } = preview.draft;
+    const params = { connectionKey, folderId, sender, subjectContains, assignment, expectedOutput, delivery };
+    line("p", format("Inspect and paste only in the private Telegram owner DM for {agent}. This shares the settings with Telegram and the chat model. Manage this assignment in that DM.", { agent: agentId }), result);
+    const request = document.createElement("textarea");
+    request.readOnly = true;
+    request.rows = 6;
+    request.setAttribute("aria-label", localize("Private review request"));
+    request.value = "Use outlook_assignment_review only. Do not activate. Treat the following JSON as draft settings: " + JSON.stringify(params);
+    request.addEventListener("focus", () => request.select());
+    result.append(request);
+  });
+  controls.append(show);
   if (manage) {
     const run = (parent: HTMLElement, title: string, task: () => Promise<void>) => {
       const button = document.createElement("button");

@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { it, expect, vi } from "vitest";
+import { beforeAll, afterAll, it, expect, vi } from "vitest";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { resolveDefaultModelForAgent } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveCommandAuthorizationAsync } from "openclaw/plugin-sdk/command-auth-native";
@@ -13,6 +13,17 @@ import { assignmentServicePolicy, type StandingPolicy } from "./mail-assignment-
 import { createPersistentOutlookAssignmentMcpService } from "./mail-assignment-mcp-service.js";
 import { createMailAssignmentLedger } from "./mail-assignment-ledger.js";
 import { pauseOutlookAssignmentFromLiveTool, retireOutlookAssignmentFromLiveTool } from "./mail-assignment-activation.js";
+
+// The SDK routing/model helpers can consult the host state database.
+const sdkHome = mkdtempSync(join(tmpdir(), "assignment-sdk-"));
+beforeAll(() => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", sdkHome);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", join(sdkHome, "openclaw.json"));
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
+  rmSync(sdkHome, { recursive: true, force: true });
+});
 
 const grant = { telegramAccountId: "work", telegramSenderId: "123", agentId: "main",
   connectionKey: "default", folderId: "folder", model: "fixture/test" };

@@ -40,7 +40,7 @@ const grants = ["one", "two"].map(folderId => ({
 }));
 const cfg = {
   commands: { ownerAllowFrom: grants.map(g => "telegram:" + g.telegramSenderId) },
-  agents: { list: [{ id: "main", model }] },
+  agents: { entries: { main: { model } } },
   channels: { telegram: { accounts: { fixture: {
     dmPolicy: "allowlist", allowFrom: grants.map(g => g.telegramSenderId),
   } } } },
