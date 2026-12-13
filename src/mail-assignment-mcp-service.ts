@@ -72,7 +72,8 @@ type ResolvePolicy = Parameters<typeof import("./mail-assignment-dispatch.js").c
 export function createPersistentOutlookAssignmentMcpService(
   load: (signal: AbortSignal) => Promise<(Pick<Runtime, "port" | "tls" | "pins" | "dispose"> & {
     db: import("node:sqlite").DatabaseSync;
-    sessionWork: Scheduled[1]["sessionWork"];
+    sessionWork?: Scheduled[1]["sessionWork"];
+    standingPolicy?: import("./mail-assignment-standing.js").StandingPolicy;
     complete: Scheduled[1]["complete"];
     delivery?: Scheduled[1]["delivery"];
     loadPolicy: ResolvePolicy;
@@ -107,6 +108,7 @@ export function createPersistentOutlookAssignmentMcpService(
           retireRecipient(id, admissionId) {
             retireOutlookAssignment(config.db, id, admissionId, () => signal.throwIfAborted());
           },
+          service: config.standingPolicy ? { standingPolicy: config.standingPolicy, signal } : undefined,
           sessionWork: config.sessionWork, complete: config.complete,
           resolveCurrent: createActivatedOutlookAssignmentResolver(
             registry, drafts, config.loadPolicy,
@@ -126,7 +128,8 @@ type GraphLoader = typeof import("./mail-assignment-graph-policy.js").createOutl
 /** Production composition: callers supply transport and native host work,
  * not their own Graph credential or scope resolver. */
 export function createGraphBackedOutlookAssignmentMcpService(
-  load: (signal: AbortSignal) => Promise<Omit<NonNullable<Awaited<ReturnType<RuntimeSource>>>, "loadPolicy"> | undefined>,
+  load: (signal: AbortSignal) => Promise<(Omit<NonNullable<Awaited<ReturnType<RuntimeSource>>>, "loadPolicy" | "sessionWork"> &
+    { standingPolicy: import("./mail-assignment-standing.js").StandingPolicy }) | undefined>,
   getConfig: Parameters<GraphLoader>[0],
   stateDir: Parameters<GraphLoader>[1],
 ) {
@@ -135,6 +138,10 @@ export function createGraphBackedOutlookAssignmentMcpService(
     signal.throwIfAborted();
     const runtime = await load(signal);
     if (!runtime) return undefined;
-    return { ...runtime, loadPolicy: createOutlookAssignmentGraphPolicyLoader(getConfig, stateDir) };
+    if (typeof runtime.standingPolicy !== "function") {
+      await runtime.dispose();
+      throw Error("assignment_service_denied");
+    }
+    return { ...runtime, sessionWork: undefined, loadPolicy: createOutlookAssignmentGraphPolicyLoader(getConfig, stateDir) };
   });
 }

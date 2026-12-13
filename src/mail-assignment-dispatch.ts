@@ -16,7 +16,8 @@ type BoundAssignment = Readonly<{
 export function dispatchMailAssignmentTick(input: unknown, authority: Authority, deps: {
   listDue: Parameters<typeof tickMailAssignments>[2]["listDue"];
   resolveCurrent(id: string, authority: Authority): Promise<BoundAssignment | undefined>;
-  sessionWork: Cycle[0];
+  sessionWork?: Exclude<Cycle[0], { standingPolicy: unknown }>;
+  service?: import("./mail-assignment-wake.js").ServiceAuthority;
   ledger: Cycle[2];
   complete: Cycle[6];
   delivery?: Cycle[8];
@@ -40,8 +41,10 @@ export function dispatchMailAssignmentTick(input: unknown, authority: Authority,
           bound.assertCurrent();
         };
         guard();
+        const authority = deps.service ?? deps.sessionWork;
+        if (!authority) throw Error("assignment_service_denied");
         const result = await runMailAssignmentCycle(
-          deps.sessionWork, bound.admission, deps.ledger, bound.draft, guard,
+          authority, bound.admission, deps.ledger, bound.draft, guard,
           bound.tokenForExactBinding, deps.complete, current.signal, deps.delivery,
         );
         if (result.kind === "cycle" || result.kind === "poll_only" && result.poll.kind === "committed") return "ran";
@@ -100,6 +103,12 @@ export function createActivatedOutlookAssignmentResolver(
     if (!draft || draft.connectionKey !== admission.connectionKey ||
         draft.folderId !== admission.folderId || draft.agentId !== admission.analysisAgentId) return undefined;
     const policy = await loadPolicy(admission);
-    return policy ? { ...policy, draft } : undefined;
+    if (!policy) return undefined;
+    const serialized = JSON.stringify(draft);
+    return { ...policy, draft, assertCurrent() {
+      if (JSON.stringify(drafts.read(admission.assignmentId, admission.id)) !== serialized)
+        throw Error("assignment_service_denied");
+      policy.assertCurrent();
+    } };
   });
 }

@@ -1,3 +1,4 @@
+import { standingConsent, assertStandingConsent, type StandingPolicy } from "./mail-assignment-standing.js";
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { previewMailAssignment } from "./mail-assignment-draft.js";
@@ -6,7 +7,7 @@ import { previewAuthorizedMailSample } from "./mail-assignment-sample.js";
 import { checkRecipient, confirmedReceipt, originalPrivateRecipient, type Delivery } from "./mail-assignment-delivery.js";
 import { resolveOutlookAssignmentSource, type createOutlookAssignmentGraphPolicyLoader } from "./mail-assignment-graph-policy.js";
 import {
-  createActivatedOutlookDraftStore, resumeOutlookAssignmentFromLiveTool,
+  createActivatedOutlookDraftStore, commitAssignment,
   activateOutlookAssignmentFromLiveTool, parseOutlookActivationToolInput,
   prepareVerifiedOutlookActivationReview, OUTLOOK_ASSIGNMENT_ACTIVATE_TOOL,
 } from "./mail-assignment-activation.js";
@@ -16,10 +17,11 @@ import {
 import type { createOutlookCronInspectionService } from "./mail-assignment-cron-service.js";
 
 type Invocation = Parameters<ReturnType<typeof createOutlookActivationApprovals>["prepare"]>[0];
-type Review = ReturnType<typeof prepareVerifiedOutlookActivationReview> & { epoch?: number };
+type Review = ReturnType<typeof prepareVerifiedOutlookActivationReview> & { epoch?: number; service: ReturnType<StandingPolicy> };
 type Runtime = {
   db: DatabaseSync;
-  host: Parameters<typeof activateOutlookAssignmentFromLiveTool>[1] & Parameters<typeof resumeOutlookAssignmentFromLiveTool>[1];
+  host: Pick<Parameters<typeof activateOutlookAssignmentFromLiveTool>[1], "withCurrent">;
+  standingPolicy: StandingPolicy;
   complete: Parameters<typeof previewAuthorizedMailSample>[2];
   policy: ReturnType<typeof createOutlookAssignmentGraphPolicyLoader>;
   delivery: Delivery;
@@ -61,6 +63,8 @@ export function createAssignmentTools(runtime: Runtime) {
       const current = createOutlookAdmissionRegistry(runtime.db).borrow(binding.assignmentId, true);
       if (!current?.paused || current.epoch !== epoch || current.binding.id !== binding.id) throw Error("assignment_edit_stale");
     }
+    if (JSON.stringify(runtime.standingPolicy(binding)) !== JSON.stringify(review.service))
+      throw Error("assignment_service_denied");
     return checkRecipient(runtime.delivery, binding.recipient);
   }
   return {
@@ -72,7 +76,7 @@ export function createAssignmentTools(runtime: Runtime) {
       if (!saved?.paused || (input.epoch !== undefined && saved.epoch !== input.epoch)) throw Error("assignment_pause_required");
       const { binding } = saved;
       if (binding.target.agentId !== invocation.agentId || binding.target.sessionKey !== invocation.sessionKey ||
-          binding.target.sessionId !== invocation.sessionId || !binding.mailboxKey ||
+          !binding.standing || !binding.mailboxKey ||
           JSON.stringify(binding.recipient) !== JSON.stringify(originalPrivateRecipient(context))) throw Error("assignment_not_owned");
       const draft = createActivatedOutlookDraftStore(runtime.db).read(input.assignmentId, binding.id);
       if (!draft) throw Error("assignment_not_owned");
@@ -94,6 +98,7 @@ export function createAssignmentTools(runtime: Runtime) {
         [{ key: connectionKey, label: connectionKey }], [agentId]);
       if (!preview.ok) throw Error("invalid_assignment_preview");
       const binding = { id: prior?.id ?? id(), assignmentId: prior?.assignmentId ?? id(), connectionKey, folderId, analysisAgentId: agentId, recipient };
+      runtime.standingPolicy(binding);
       await runtime.delivery.load(checkRecipient(runtime.delivery, recipient));
       guard();
       const source = await resolveOutlookAssignmentSource(runtime.policy, binding, guard, signal);
@@ -104,12 +109,14 @@ export function createAssignmentTools(runtime: Runtime) {
         { id: invocation.sessionId, label: "Telegram DM " + recipient.chatId + " via " + recipient.accountId },
         { ...binding, mailboxKey: source.mailboxKey }, { dueMs: Date.now(), intervalMs });
       const reviewId = id();
-      reviews.save(reviewId, invocation, { ...snapshot, epoch: prior?.epoch });
+      const service = runtime.standingPolicy(binding);
+      reviews.save(reviewId, invocation, { ...snapshot, service, epoch: prior?.epoch });
       const { canonical: _, ...display } = snapshot.display;
       return { reviewId, ...display, monitoring: false,
         ...(prior ? { resumeId: prior.assignmentId, change: "Apply these settings and resume from a fresh baseline only on approval." } : {}),
         scope: "Existing mail is skipped. Direct delivery, rules and older messages moved in count; read changes do not. Sender is not authentication. Brief moves can be missed.",
-        limits: "Tool-free analysis only. No Outlook changes, links or attachments. Five-minute target, not real time. Host grant expiry stops monitoring (seven days on Core 2026.12.10); a new activation is required.",
+        model: service.model, duration: "Until revoked, subject to current permissions. Use outlook_assignment_pause or outlook_assignment_revoke with the assignment ID in this DM.",
+        limits: "Tool-free analysis only. No Outlook changes, links or attachments. Five-minute target, not real time.",
         privacy: "Selected subject and body go to the configured model. Private results expire after delivery or 24h; channel and model retention are separate." };
     },
     before(params: unknown, invocation: Invocation, test?: Test) {
@@ -122,7 +129,7 @@ export function createAssignmentTools(runtime: Runtime) {
       }
       const review = read(params, invocation);
       return requireOutlookActivationApproval(approvals, invocation, { ...review.display,
-        resumeId: review.epoch === undefined ? undefined : review.binding.assignmentId, canonical: JSON.stringify(review) });
+        model: review.service.model, resumeId: review.epoch === undefined ? undefined : review.binding.assignmentId, canonical: JSON.stringify(review) });
     },
     async test(name: Test, params: unknown, invocation: Invocation, context: Context, guard: () => void, signal: AbortSignal) {
       const { reviewId, messageId } = testInput(name, params);
@@ -149,7 +156,7 @@ export function createAssignmentTools(runtime: Runtime) {
         const { connectionKey, folderId, agentId } = review.draft;
         return previewAuthorizedMailSample(review.draft, {
           connectionKey, folderId, agentId, messageId, listedId: true, signal: combined, assertCurrent: current,
-          tokenForExactBinding: policy.tokenForExactBinding,
+          tokenForExactBinding: signal => policy.tokenForExactBinding(signal, current),
         }, runtime.complete);
       });
     },
@@ -165,26 +172,29 @@ export function createAssignmentTools(runtime: Runtime) {
       const policy = await runtime.policy(binding);
       const current = () => { assert(); policy.assertCurrent(); };
       current();
-      if (review.epoch !== undefined) {
-        const resumed = await resumeOutlookAssignmentFromLiveTool(runtime.db, runtime.host,
-          { ...invocation, toolName: OUTLOOK_ASSIGNMENT_ACTIVATE_TOOL, assertConfirmed: current }, binding.assignmentId,
-          async () => await runtime.cron.inspect() === "matching" ? current : undefined,
-          { admissionId: binding.id, epoch: review.epoch, draft });
-        if (!resumed) throw Error("assignment_resume_interrupted");
-        return { assignmentId: binding.assignmentId, monitoring: "initializing", pauseTool: "outlook_assignment_pause" };
-      }
-      const activated = await activateOutlookAssignmentFromLiveTool(runtime.db, runtime.host, {
-        ...invocation, toolName: OUTLOOK_ASSIGNMENT_ACTIVATE_TOOL, assertApproved: current,
-        async ensureScheduler() {
+      const activated = await runtime.host.withCurrent({ agentId: invocation.agentId,
+        sessionKey: invocation.sessionKey, toolName: OUTLOOK_ASSIGNMENT_ACTIVATE_TOOL }, async live => {
+        const { target } = live;
+        const saved = { ...binding, target: { agentId: target.agentId, sessionKey: target.sessionKey,
+          sessionId: target.sessionId, lifecycleRevision: target.lifecycleRevision } };
+        const approved = { ...saved, standing: standingConsent(saved, draft, () => review.service) };
+        const check = () => {
           current();
-          const status = await runtime.cron.inspect();
-          current();
-          if (status !== "matching" && (status !== "not_configured" ||
-              await runtime.cron.stage({ activate: true, agentId: invocation.agentId, intervalMs, assertCurrent: current }) !== "matching"))
-            throw Error("assignment_cron_interrupted");
-          current();
-        },
-      }, binding, cadence, draft);
+          live.signal.throwIfAborted();
+          live.assertCurrent();
+          if (target.agentId !== invocation.agentId || target.sessionKey !== invocation.sessionKey ||
+              target.sessionId !== invocation.sessionId) throw Error("assignment_target_changed");
+          assertStandingConsent(approved, draft, runtime.standingPolicy);
+        };
+        check();
+        const status = await runtime.cron.inspect();
+        check();
+        if (status !== "matching" && (review.epoch !== undefined || status !== "not_configured" ||
+            await runtime.cron.stage({ activate: true, agentId: invocation.agentId, intervalMs, assertCurrent: check }) !== "matching"))
+          throw Error("assignment_cron_interrupted");
+        check();
+        return commitAssignment(runtime.db, approved, draft, cadence.dueMs, cadence.intervalMs, check, review.epoch);
+      });
       if (!activated) throw Error("assignment_host_admission_denied");
       return { assignmentId: binding.assignmentId, monitoring: "initializing", pauseTool: "outlook_assignment_pause" };
     },

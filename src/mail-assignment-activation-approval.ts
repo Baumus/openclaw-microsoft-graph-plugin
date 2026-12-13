@@ -40,7 +40,7 @@ export function createOutlookActivationApprovals(now = Date.now) {
 export function requireOutlookActivationApproval(
   approvals: ReturnType<typeof createOutlookActivationApprovals>,
   invocation: Invocation,
-  review: { canonical: string; connection: string; folder: string; agent: string; assignment: string; expectedOutput: string; destination: string; selection: string; resumeId?: string },
+  review: { canonical: string; connection: string; folder: string; agent: string; assignment: string; expectedOutput: string; destination: string; selection: string; model?: string; resumeId?: string },
   test?: { messageId?: string },
 ) {
   const line = (value: string, limit: number) => {
@@ -59,7 +59,8 @@ export function requireOutlookActivationApproval(
     review.resumeId ? `Replace the paused settings and resume ${review.resumeId} from a fresh baseline. Paused mail will be skipped.` : "",
     "Future matching folder additions may be read and analyzed without another prompt.",
     "Skip existing contents and read changes; include deliveries, rules and older mail moved in. Sender is not authentication.",
-    "Provision a shared five-minute Core trigger if absent. Not real time. Monitoring stops on host grant expiry (seven days on Core 2026.12.10); reactivation required. Tool-free; no links or attachments.",
+    "Provision a shared five-minute Core trigger if absent. Not real time. Tool-free; no links or attachments.",
+    ...(review.model ? [`Model: ${line(review.model, 200)}. Monitor until revoked, subject to current permissions. In this DM use outlook_assignment_pause or outlook_assignment_revoke with the assignment ID.`] : []),
     "Subject and body go to the configured model. Pending private results kept up to 24h, removed on delivery. Model and channel retention are independent.",
     `Connection: ${line(review.connection, 160)}. Folder: ${line(review.folder, 2048)}.`,
     `Selection: ${line(review.selection, 250)}. Analysis agent: ${line(review.agent, 100)}.`,

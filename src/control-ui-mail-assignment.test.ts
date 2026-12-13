@@ -86,6 +86,8 @@ it("wires a local-only editable preview and separate synthetic check into Agent 
     click(section, "Review assignment draft");
     expect(section.textContent).toContain("Work (work) · Inbox/Property (ID: opaque=1)");
     expect(section.textContent).toContain("Every message newly detected");
+    expect(section.textContent).toContain("until revoked");
+    expect(section.textContent).toContain("outlook_assignment_revoke");
     expect(section.textContent).toContain("Read/unread changes alone do not count.");
     expect(section.textContent).toContain("Private chat · Grouped in a digest. Recipient is not confirmed.");
     expect(section.textContent).toContain("<img src=x>");

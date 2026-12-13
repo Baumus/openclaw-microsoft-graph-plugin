@@ -22,6 +22,7 @@ export function renderMailAssignmentDraft(parent: HTMLElement, draft: MailAssign
   }
   line("summary", "Outlook assignment draft");
   line("p", "Draft only. Verify the mailbox, full folder path and private destination in your Telegram DM before one-time approval. No monitoring starts here.");
+  line("p", "Standing activation requires an operator grant for the exact Telegram owner, agent, model, connection and folder. Profile-dependent authorization is not supported. If your draft cannot be handed off, review it directly in the owner DM.");
   const result = document.createElement("div");
   result.className = "mg-status";
   result.setAttribute("aria-live", "polite");
@@ -141,6 +142,7 @@ export function renderMailAssignmentDraft(parent: HTMLElement, draft: MailAssign
       line("li", format("Proposed private delivery: {recipient} · {mode}. Recipient is not confirmed.", { recipient: d.recipient, mode: localize(d.delivery === "prompt" ? "Promptly after detection" : "Grouped in a digest") }), items);
       line("li", "Planned limits: read only the triggering message. No sending, forwarding, moving, deleting, marking as read, opening links or attachments, or other external actions.", items);
       line("li", "Proposed check interval: five minutes, not real-time. A message moved in and out between checks may not be detected.", items);
+      line("li", "Monitoring would continue until revoked, subject to current permissions. Use outlook_assignment_pause or outlook_assignment_revoke with the assignment ID in the original private DM.", items);
       line("li", "Activation and scope confirmation are not available in this preview.", items);
     });
     controls.append(button);

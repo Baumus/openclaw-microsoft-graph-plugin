@@ -68,13 +68,15 @@ export function createOutlookAssignmentGraphPolicyLoader(
     if (!expected) return bound;
     return {
       assertCurrent: bound.assertCurrent,
-      async tokenForExactBinding(signal: AbortSignal) {
+      async tokenForExactBinding(signal: AbortSignal, assertScope?: () => void) {
+        const guard = () => { signal.throwIfAborted(); assertScope?.(); bound.assertCurrent(); };
+        guard();
         const token = await bound.tokenForExactBinding(signal);
+        guard();
         const root = await graphRequest(token, rootPath, {
-          signal, maxBytes: 16_384, assertRequestCurrent: bound.assertCurrent,
+          signal, maxBytes: 16_384, assertRequestCurrent: guard,
         });
-        signal.throwIfAborted();
-        bound.assertCurrent();
+        guard();
         if (mailboxKey(root?.id) !== expected) throw Error("access_denied");
         return token;
       },
@@ -103,7 +105,7 @@ export async function resolveOutlookAssignmentSource(
   guard();
   const authorized = await load(snapshot);
   guard();
-  const token = await authorized.tokenForExactBinding(signal);
+  const token = await authorized.tokenForExactBinding(signal, guard);
   guard();
   authorized.assertCurrent();
   const get = async (path: string) => {

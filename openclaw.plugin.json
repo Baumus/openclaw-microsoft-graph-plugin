@@ -16,6 +16,51 @@
   "configSchema": {
     "type": "object",
     "properties": {
+      "outlookAssignmentServiceGrants": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "telegramAccountId",
+            "telegramSenderId",
+            "agentId",
+            "connectionKey",
+            "folderId",
+            "model"
+          ],
+          "properties": {
+            "telegramAccountId": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "telegramSenderId": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,15}$"
+            },
+            "agentId": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "connectionKey": {
+              "type": "string",
+              "pattern": "^(default|named:[a-z][a-z0-9-]{0,62})$"
+            },
+            "folderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "model": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 200
+            }
+          },
+          "additionalProperties": false
+        },
+        "maxItems": 128,
+        "description": "Exact service grants for standing Outlook assignments. Each also requires live owner approval, current Telegram and Graph permissions and the agent's configured model."
+      },
       "outlookAssignmentMcpPort": {
         "type": "integer",
         "minimum": 1024,
@@ -1012,7 +1057,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/8a9a35e50b43dc5f34ff4c87dfb155e826d49861768ad36d7777317fcbe02b4e/index.js"
+    "entry": "dist/control-ui/44b51feab959a87aaa41f9c2635baf79749116fd11782ff8a40c6489c6dce4f2/index.js"
   },
   "contracts": {
     "tools": [

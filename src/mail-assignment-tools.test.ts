@@ -35,7 +35,6 @@ it("requires a native decision and identical private chat, persists the route, a
   const guard = () => signal.throwIfAborted();
   const invocation = { ...target, callId: "one" };
   const stage = vi.fn(async () => "matching" as const);
-  const admit = vi.fn(async () => ({ recoverable: true, target }));
   let id: string;
   try {
     {
@@ -43,7 +42,8 @@ it("requires a native decision and identical private chat, persists the route, a
       const tools = createAssignmentTools({
         db, complete, assertCurrent: guard,
         policy: async () => ({ assertCurrent: guard, tokenForExactBinding: async () => "fixture" }),
-        host: { admit, async run(_, work) { return { status: "completed", value: await work({ target, signal, assertCurrent: guard }) }; }, async withCurrent(_, run) { return run({ target, signal, assertCurrent: guard }); } },
+        standingPolicy: () => ({ model: "fixture/test", policy: "test" }),
+        host: { async withCurrent(_, run) { return run({ target, signal, assertCurrent: guard }); } },
         cron: { inspect: async () => stage.mock.calls.length ? "matching" : "not_configured", stage, start: vi.fn(), stop: vi.fn(), id: "cron" },
         delivery: { inspectCron: vi.fn(), observe: () => undefined, load: async () => ({ sendText }) },
       });
@@ -73,10 +73,12 @@ it("requires a native decision and identical private chat, persists the route, a
       await expect(tools.test("outlook_assignment_notify", params, notify, ctx, guard, signal)).rejects.toThrow("approval_required");
       const approval = tools.before(params, invocation).requireApproval;
       expect(approval.description).toContain("Telegram DM 123 via work");
+      expect(approval.description).toContain("until revoked");
+      expect(approval.description).toContain("outlook_assignment_revoke");
+      expect(preview.duration).toContain("Until revoked");
       approval.onResolution("allow-once");
       await expect(tools.activate(params, invocation, { ...ctx, requesterProfile: { id: "other" } }, guard, signal))
         .rejects.toThrow("destination_changed");
-      expect(admit).not.toHaveBeenCalled();
       expect(stage).not.toHaveBeenCalled();
       invocation.callId = "two";
       tools.before(params, invocation).requireApproval.onResolution("allow-once");
@@ -100,7 +102,7 @@ it("requires a native decision and identical private chat, persists the route, a
       confirm.onResolution("allow-once");
       expect((await tools.activate(apply, invocation, ctx, guard, signal)).assignmentId).toBe(id);
       expect(drafts.read(id, admission)?.delivery).toBe("prompt");
-      expect(admit).toHaveBeenCalledOnce();
+      expect(registry.borrow(id)?.binding.standing?.duration).toBe("until-revoked");
       expect(pauseOutlookAssignment(db, id, admission, guard)).toBe(true);
       invocation.callId = "stale";
       tools.before(apply, invocation).requireApproval.onResolution("allow-once");

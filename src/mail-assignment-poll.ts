@@ -15,7 +15,7 @@ type AuthorizedPoll = {
 export function assignmentAccessLost(error: unknown) {
   return error instanceof Error && ["access_denied", "connector_disabled", "provider_access_denied",
     "authentication_failed", "credential_reauthorization_required", "credential_scope_missing",
-    "assignment_destination_changed", "outlook_assignment_admission_retired"].includes(error.message);
+    "assignment_service_denied", "assignment_destination_changed", "outlook_assignment_admission_retired"].includes(error.message);
 }
 
 /** One internal poll, invoked only inside the host's current authority borrow.

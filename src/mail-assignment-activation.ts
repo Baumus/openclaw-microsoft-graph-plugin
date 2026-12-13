@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { bindOutlookActivationReview } from "./mail-assignment-activation-approval.js";
 import type { PreviewDraft } from "./mail-assignment-draft.js";
 import type { DatabaseSync } from "node:sqlite";
@@ -28,6 +29,15 @@ export async function activateOutlookAssignment(
   assertCurrent();
   await ensureScheduler?.();
   assertCurrent();
+  return commitAssignment(db, admitted, snapshot, dueMs, intervalMs, assertCurrent);
+}
+
+/** Called inside a current native invocation only after one-shot approval.
+ * The target identifies the management conversation, not background authority. */
+export function commitAssignment(
+  db: DatabaseSync, admitted: AcquireArgs[1], snapshot: PreviewDraft,
+  dueMs: number, intervalMs: number, assertCurrent: () => void, pausedEpoch?: number,
+) {
   const registry = createOutlookAdmissionRegistry(db);
   const due = createMailAssignmentDueStore(db);
   const ledger = createMailAssignmentLedger(db);
@@ -35,11 +45,28 @@ export async function activateOutlookAssignment(
   db.exec("BEGIN IMMEDIATE");
   try {
     assertCurrent();
-    registry.add(admitted);
-    drafts.add(admitted.assignmentId, admitted.id, snapshot);
-    ledger.initialize(admitted.assignmentId);
-    if (!due.add(admitted.assignmentId, dueMs, intervalMs)) throw Error("assignment_cadence_conflict");
-    assertCurrent();
+    const { assignmentId, id } = admitted;
+    if (pausedEpoch === undefined) {
+      registry.add(admitted);
+      drafts.add(assignmentId, id, snapshot);
+      ledger.initialize(assignmentId);
+      if (!due.add(assignmentId, dueMs, intervalMs)) throw Error("assignment_cadence_conflict");
+    } else {
+      const prior = registry.borrow(assignmentId, true);
+      if (!prior?.paused || prior.epoch !== pausedEpoch || !prior.binding.standing || !admitted.standing ||
+          prior.binding.id !== id || prior.binding.target.agentId !== admitted.target.agentId ||
+          prior.binding.target.sessionKey !== admitted.target.sessionKey ||
+          prior.binding.mailboxKey !== admitted.mailboxKey || prior.binding.connectionKey !== admitted.connectionKey ||
+          prior.binding.folderId !== admitted.folderId || !isDeepStrictEqual(prior.binding.recipient, admitted.recipient) ||
+          db.prepare("UPDATE assignment_activation_draft SET draft=? WHERE assignment_id=? AND admission_id=?")
+            .run(JSON.stringify(snapshot), assignmentId, id).changes !== 1 ||
+          db.prepare("UPDATE assignment_admission SET binding=? WHERE assignment_id=? AND admission_id=? AND revoked=0")
+            .run(JSON.stringify(admitted), assignmentId, id).changes !== 1 ||
+          !registry.setPaused(assignmentId, id, false)) throw Error("assignment_edit_stale");
+    }
+    // The edit itself changes the pause epoch. No async work between the
+    // transaction's last guard and COMMIT.
+    if (pausedEpoch === undefined) assertCurrent();
     db.exec("COMMIT");
     return true;
   } catch (error) {
@@ -218,7 +245,17 @@ export function retireOutlookAssignment(
   }
 }
 
+function ownsAssignment(binding: AcquireArgs[1], current: AcquireArgs[1]["target"], live: LiveAssignmentControl) {
+  const target = binding.target;
+  if (target.agentId !== current.agentId || target.sessionKey !== current.sessionKey) return false;
+  // A rotated DM session may manage only the same verified Telegram owner.
+  // Legacy session-bound records still require the original incarnation.
+  if (binding.standing) return !!live.recipient && isDeepStrictEqual(binding.recipient, live.recipient);
+  return target.sessionId === current.sessionId && target.lifecycleRevision === current.lifecycleRevision;
+}
+
 type LiveAssignmentControl = {
+  recipient?: AcquireArgs[1]["recipient"];
   agentId: string; sessionKey: string; sessionId: string; toolName: string; assertInvocationCurrent?: () => void;
 };
 
@@ -234,11 +271,9 @@ function controlOwnedOutlookAssignment(
     live.assertInvocationCurrent?.();
     const saved = createOutlookAdmissionRegistry(db).borrow(assignmentId, true);
     if (!saved) return false;
-    const target = saved.binding.target;
     const ownsTarget = () => current.target.agentId === live.agentId &&
       current.target.sessionKey === live.sessionKey && current.target.sessionId === live.sessionId &&
-      target.agentId === current.target.agentId && target.sessionKey === current.target.sessionKey &&
-      target.sessionId === current.target.sessionId && target.lifecycleRevision === current.target.lifecycleRevision;
+      ownsAssignment(saved.binding, current.target, live);
     const assert = () => {
       current.signal.throwIfAborted();
       current.assertCurrent();
@@ -286,7 +321,7 @@ export function pauseOutlookAssignment(db: DatabaseSync, assignmentId: string, i
 }
 
 type ResumeHost = Pick<LiveHost, "withCurrent"> &
-  Parameters<typeof import("./mail-assignment-wake.js").runMailAssignmentCycle>[0];
+  Parameters<typeof import("./mail-assignment-wake.js").wakeMailAssignment>[0];
 
 /** Internal resume boundary. The native caller must supply a confirmation
  * guard and a fresh policy check for the unchanged assignment and destination.
@@ -385,7 +420,7 @@ export function bindOutlookPrivateReviewDestination(
   return { id: expected.sessionId, label: "This private conversation" };
 }
 
-/** Discover only assignments belonging to this exact live session generation.
+/** Discover only assignments belonging to this verified owner.
  * Do not enumerate messages, destinations, prompts or other sessions' IDs. */
 export function listOutlookAssignmentsFromLiveTool(
   db: DatabaseSync, host: Pick<LiveHost, "withCurrent">, live: LiveAssignmentControl,
@@ -404,9 +439,7 @@ export function listOutlookAssignmentsFromLiveTool(
     for (const row of db.prepare("SELECT assignment_id FROM assignment_admission WHERE revoked=0").all()) {
       const assignmentId = String(row.assignment_id);
       const saved = registry.borrow(assignmentId, true);
-      const target = saved?.binding.target;
-      if (!saved || !target || target.sessionId !== live.sessionId || target.sessionKey !== live.sessionKey ||
-          target.agentId !== live.agentId || target.lifecycleRevision !== current.target.lifecycleRevision) continue;
+      if (!saved || !ownsAssignment(saved.binding, current.target, live)) continue;
       assignments.push({ assignmentId, connectionKey: saved.binding.connectionKey, paused: saved.paused });
     }
     assert();
@@ -417,7 +450,7 @@ export function listOutlookAssignmentsFromLiveTool(
 /** Content-free status only. A matching session key is insufficient after reset. */
 export function readOutlookAssignmentHealthFromLiveTool(
   db: DatabaseSync, host: Pick<LiveHost, "withCurrent">,
-  live: { agentId: string; sessionKey: string; sessionId: string; toolName: string },
+  live: LiveAssignmentControl,
   assignmentId: string,
   inspectCron?: () => Promise<string>,
 ) {
@@ -426,11 +459,8 @@ export function readOutlookAssignmentHealthFromLiveTool(
     current.assertCurrent();
     const saved = createOutlookAdmissionRegistry(db).borrow(assignmentId, true);
     if (!saved) return undefined;
-    const target = saved.binding.target;
     if (current.target.agentId !== live.agentId || current.target.sessionKey !== live.sessionKey ||
-        current.target.sessionId !== live.sessionId || target.agentId !== current.target.agentId ||
-        target.sessionKey !== current.target.sessionKey || target.sessionId !== current.target.sessionId ||
-        target.lifecycleRevision !== current.target.lifecycleRevision) return undefined;
+        current.target.sessionId !== live.sessionId || !ownsAssignment(saved.binding, current.target, live)) return undefined;
     const cronStatus = await inspectCron?.();
     current.signal.throwIfAborted();
     current.assertCurrent();
