@@ -53,6 +53,7 @@ export function requireOutlookActivationApproval(
     test.messageId ? `Read this one message and send its subject and body to the configured tool-free model for a private preview only. Message ID: ${line(test.messageId, 512)}.`
       : "Send one synthetic test notification only. No mail content will be sent.",
     `Private destination: ${line(review.destination, 200)}. No activation or Outlook changes.`,
+    ...(test.messageId && review.model ? [`Model: ${line(review.model, 200)}.`] : []),
     ...(test.messageId ? [`Connection: ${line(review.connection, 160)}. Folder: ${line(review.folder, 2048)}.`,
       `Agent: ${line(review.agent, 100)}. Assignment: ${line(review.assignment, 400)}. Expected: ${line(review.expectedOutput, 200)}.`] : []),
   ].join(" ") : [

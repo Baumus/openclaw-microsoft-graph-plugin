@@ -1,7 +1,7 @@
 import { createOutlookAdmissionRegistry } from "./mail-assignment-admission.js";
 import { assignmentServicePolicy, assertStandingConsent, type AssignmentServiceGrant, type StandingPolicy } from "./mail-assignment-standing.js";
 import { createAssignmentUi } from "./mail-assignment-ui.js";
-import { createAssignmentTools } from "./mail-assignment-tools.js";
+import { createAssignmentTools, retireConflictingProfiles } from "./mail-assignment-tools.js";
 import { checkRecipient, createAssignmentInboundRoutes, originalPrivateRecipient, type Delivery } from "./mail-assignment-delivery.js";
 import { authorizeOutlookAssignmentGraph, outlookAssignmentAccountId, createOutlookAssignmentGraphPolicyLoader } from "./mail-assignment-graph-policy.js";
 import { createActivatedOutlookDraftStore, listOutlookAssignmentsFromLiveTool, pauseOutlookAssignmentFromLiveTool, readOutlookAssignmentHealthFromLiveTool, retireOutlookAssignmentFromLiveTool } from "./mail-assignment-activation.js";
@@ -121,6 +121,8 @@ const Config = Type.Object({
   outlookAssignmentServiceGrants: Type.Optional(Type.Array(Type.Object({
     telegramAccountId: Type.String({ pattern: "^[a-z0-9][a-z0-9_-]{0,63}$" }),
     telegramSenderId: Type.String({ pattern: "^[1-9][0-9]{0,15}$" }),
+    profileId: Type.Optional(Type.String({ minLength: 1, maxLength: 128,
+      description: "Exact host-stamped personal profile for a linked Telegram owner. Omit only for an unprofiled DM." })),
     agentId: Type.String({ pattern: "^[a-z0-9][a-z0-9_-]{0,63}$" }),
     connectionKey: Type.String({ pattern: "^(default|named:[a-z][a-z0-9-]{0,62})$" }),
     folderId: Type.String({ minLength: 1, maxLength: 512 }),
@@ -4620,6 +4622,9 @@ plugin.register = (api) => {
               if (!config || config.outlookAssignmentMcpPort !== port) throw Error("assignment_service_denied");
               return config;
             };
+            // Earlier SDKs treat account:telegram:... as a literal sender, not an owner selector.
+            const [year, month, day] = api.runtime.version?.split(".").map(Number) ?? [];
+            const accountSelectors = year * 10000 + month * 100 + day >= 20261210;
             const standingPolicy: StandingPolicy = scope => {
               const cfg = api.runtime.config.current({ clone: true });
               return assignmentServicePolicy(cfg, scope,
@@ -4628,7 +4633,7 @@ plugin.register = (api) => {
                 agentId => {
                   const ref = api.runtime.modelConfig.resolveDefaultModelForAgent({ cfg, agentId });
                   return ref ? ref.provider + "/" + ref.model : "";
-                });
+                }, accountSelectors);
             };
             mcp = createGraphBackedOutlookAssignmentMcpService(async signal => {
               const files = await openOutlookAssignmentRuntimeFiles(stateResolver(process.env), signal);
@@ -4660,7 +4665,8 @@ plugin.register = (api) => {
                 },
               };
               const binding = {
-                db: files.db, ui, routes: createAssignmentInboundRoutes(), host: sessionWork, inspectCron: service.inspect, delivery, cron: service,
+                db: files.db, ui, host: sessionWork, inspectCron: service.inspect, delivery, cron: service,
+                routes: createAssignmentInboundRoutes(r => retireConflictingProfiles(files.db, r, binding.assertCurrent)),
                 standingPolicy, policy: createOutlookAssignmentGraphPolicyLoader(liveConfig, () => stateResolver(process.env)),
                 canRepair(intervalMs: number) {
                   const registry = createOutlookAdmissionRegistry(files.db);

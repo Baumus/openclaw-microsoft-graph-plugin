@@ -93,7 +93,8 @@ export function runMailAssignmentCycle(
     const processing = await processNextMailAssignment(ledger, draft, bound, async input => {
       if ("standingPolicy" in authority) await refresh();
       bound.assertCurrent();
-      return complete(input);
+      // Explicit provider/model prevents queue-time default selection and Core fallback.
+      return complete(admission.standing ? { ...input, model: admission.standing.model } : input);
     });
     if (delivery) {
       bound.assertCurrent();

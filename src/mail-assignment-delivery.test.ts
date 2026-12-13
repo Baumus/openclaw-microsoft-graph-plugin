@@ -10,6 +10,7 @@ const recipient = originalPrivateRecipient(ctx);
 
 it("distinguishes no new information from a denial or mismatch", () => {
   for (const change of [{ nativeChannelId: "-123" }, { senderIsOwner: false }, { requesterSenderId: "456" },
+    { requesterProfile: { id: "" } }, { requesterProfile: { id: "gateway-owner" } },
     { deliveryContext: { ...ctx.deliveryContext, threadId: 7 } }])
     expect(() => originalPrivateRecipient({ ...ctx, ...change })).toThrow();
   const delivery: Delivery = { observe: () => undefined, load: vi.fn(), inspectCron: vi.fn() };

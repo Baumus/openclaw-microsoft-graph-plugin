@@ -1,5 +1,5 @@
 type Complete = (input: {
-  agentId: string; message: string; extraSystemPrompt: string; timeoutMs: number; signal: AbortSignal;
+  agentId: string; model?: string; message: string; extraSystemPrompt: string; timeoutMs: number; signal: AbortSignal;
 }) => Promise<{ text: string }>;
 
 type Sample = { subject: string; bodyText: string };

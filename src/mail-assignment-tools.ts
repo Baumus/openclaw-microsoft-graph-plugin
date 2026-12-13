@@ -4,11 +4,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { previewMailAssignment } from "./mail-assignment-draft.js";
 import { createOutlookAdmissionRegistry } from "./mail-assignment-admission.js";
 import { previewAuthorizedMailSample } from "./mail-assignment-sample.js";
-import { checkRecipient, confirmedReceipt, originalPrivateRecipient, type Delivery } from "./mail-assignment-delivery.js";
+import { checkRecipient, confirmedReceipt, originalPrivateRecipient, type Delivery, type Recipient } from "./mail-assignment-delivery.js";
 import { resolveOutlookAssignmentSource, type createOutlookAssignmentGraphPolicyLoader } from "./mail-assignment-graph-policy.js";
 import {
   createActivatedOutlookDraftStore, commitAssignment,
-  activateOutlookAssignmentFromLiveTool, parseOutlookActivationToolInput,
+  activateOutlookAssignmentFromLiveTool, parseOutlookActivationToolInput, retireOutlookAssignment,
   prepareVerifiedOutlookActivationReview, OUTLOOK_ASSIGNMENT_ACTIVATE_TOOL,
 } from "./mail-assignment-activation.js";
 import {
@@ -41,6 +41,20 @@ function testInput(name: Test, params: unknown) {
   const { reviewId, messageId } = params as Record<string, unknown>;
   if (typeof messageId !== "string" || !/^[a-zA-Z0-9_+=-]{1,512}$/.test(messageId)) throw Error("invalid_sample");
   return { reviewId: parseOutlookActivationToolInput({ reviewId }), messageId };
+}
+
+/** Veto only: never use this observation to grant or redirect delivery. */
+export function retireConflictingProfiles(db: DatabaseSync, current: Recipient, assertCurrent: () => void) {
+  if (!current.profileId) return;
+  assertCurrent();
+  const registry = createOutlookAdmissionRegistry(db);
+  for (const row of db.prepare("SELECT assignment_id FROM assignment_admission WHERE revoked=0").all()) {
+    const saved = registry.borrow(String(row.assignment_id), true)?.binding;
+    const r = saved?.recipient;
+    if (saved?.standing && r?.channel === current.channel && r.accountId === current.accountId &&
+        r.chatId === current.chatId && r.senderId === current.senderId && r.profileId !== current.profileId)
+      retireOutlookAssignment(db, saved.assignmentId, saved.id, assertCurrent);
+  }
 }
 
 export function createAssignmentTools(runtime: Runtime) {
@@ -124,7 +138,7 @@ export function createAssignmentTools(runtime: Runtime) {
         const { reviewId, messageId } = testInput(test, params);
         const review = read({ reviewId }, invocation);
         return requireOutlookActivationApproval(approvals, invocation, {
-          ...review.display, canonical: JSON.stringify([test, review, messageId]),
+          ...review.display, model: review.service.model, canonical: JSON.stringify([test, review, messageId]),
         }, { messageId });
       }
       const review = read(params, invocation);
@@ -157,7 +171,7 @@ export function createAssignmentTools(runtime: Runtime) {
         return previewAuthorizedMailSample(review.draft, {
           connectionKey, folderId, agentId, messageId, listedId: true, signal: combined, assertCurrent: current,
           tokenForExactBinding: signal => policy.tokenForExactBinding(signal, current),
-        }, runtime.complete);
+        }, input => runtime.complete({ ...input, model: review.service.model }));
       });
     },
     async activate(params: unknown, invocation: Invocation, context: Context, guard: () => void, signal: AbortSignal) {

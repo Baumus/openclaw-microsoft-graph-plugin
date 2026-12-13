@@ -37,6 +37,12 @@
               "type": "string",
               "pattern": "^[1-9][0-9]{0,15}$"
             },
+            "profileId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Exact host-stamped personal profile for a linked Telegram owner. Omit only for an unprofiled DM."
+            },
             "agentId": {
               "type": "string",
               "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
@@ -1057,7 +1063,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/44b51feab959a87aaa41f9c2635baf79749116fd11782ff8a40c6489c6dce4f2/index.js"
+    "entry": "dist/control-ui/91a01ee93c0e069a7470b29e506ee1cdde524dc82563296843061c0a22d13abe/index.js"
   },
   "contracts": {
     "tools": [

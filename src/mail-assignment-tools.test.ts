@@ -54,7 +54,9 @@ it("requires a native decision and identical private chat, persists the route, a
       await expect(tools.activate(params, invocation, ctx, guard, signal)).rejects.toThrow("approval_required");
       const sample = { ...params, messageId: "sample" };
       const sampleCall = { ...invocation, callId: "sample" };
-      tools.before(sample, sampleCall, "outlook_assignment_sample").requireApproval.onResolution("allow-once");
+      const sampleApproval = tools.before(sample, sampleCall, "outlook_assignment_sample").requireApproval;
+      expect(sampleApproval.description).toContain("Model: fixture/test");
+      sampleApproval.onResolution("allow-once");
       await expect(tools.test("outlook_assignment_notify", params, sampleCall, ctx, guard, signal)).rejects.toThrow("approval_required");
       await expect(tools.test("outlook_assignment_sample", { ...sample, messageId: "other" }, sampleCall, ctx, guard, signal))
         .rejects.toThrow("approval_required");
@@ -68,7 +70,7 @@ it("requires a native decision and identical private chat, persists the route, a
       expect(await tools.test("outlook_assignment_notify", params, notify, ctx, guard, signal))
         .toEqual({ synthetic: true, confirmed: true });
       expect(fetch).toHaveBeenCalledTimes(reads);
-      expect(complete).toHaveBeenCalledOnce();
+      expect(complete).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "main", model: "fixture/test" }));
       expect(sendText).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("synthetic"), expect.any(AbortSignal));
       await expect(tools.test("outlook_assignment_notify", params, notify, ctx, guard, signal)).rejects.toThrow("approval_required");
       const approval = tools.before(params, invocation).requireApproval;

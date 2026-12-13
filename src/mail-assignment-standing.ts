@@ -4,7 +4,7 @@ import type { Recipient } from "./mail-assignment-delivery.js";
 import type { runMailAssignmentCycle } from "./mail-assignment-wake.js";
 
 export type AssignmentServiceGrant = {
-  telegramAccountId: string; telegramSenderId: string; agentId: string;
+  telegramAccountId: string; telegramSenderId: string; profileId?: string; agentId: string;
   connectionKey: string; folderId: string; model: string;
 };
 
@@ -12,17 +12,18 @@ type Binding = Parameters<typeof runMailAssignmentCycle>[1];
 type Scope = Pick<Binding, "recipient" | "analysisAgentId" | "connectionKey" | "folderId">;
 type Telegram = {
   enabled?: boolean; dmPolicy?: string; allowFrom?: readonly (string | number)[];
-  direct?: unknown;
+  direct?: Record<string, { enabled?: boolean; dmPolicy?: string; requireTopic?: boolean;
+    allowFrom?: readonly (string | number)[]; tools?: unknown; toolsBySender?: unknown } | undefined>;
 };
 type Model = string | { primary?: string; fallbacks?: readonly string[] };
 type ServiceConfig = {
   gateway?: { roles?: unknown; auth?: { identityScopes?: unknown }; openclawId?: { enabled?: boolean } };
-  commands?: { ownerAllowFrom?: readonly (string | number)[]; allowFrom?: unknown };
+  commands?: { ownerAllowFrom?: readonly (string | number)[]; allowFrom?: Record<string, readonly (string | number)[] | undefined> };
   channels?: { telegram?: Telegram & { accounts?: Record<string, Telegram | undefined> } };
-  agents?: { list?: readonly { id: string; model?: Model; tools?: unknown; sandbox?: unknown }[];
+  agents?: { entries?: Record<string, { model?: Model; tools?: unknown; sandbox?: unknown } | undefined>;
     defaults?: { model?: Model; models?: unknown; sandbox?: unknown } };
   plugins?: { enabled?: boolean; deny?: readonly string[]; allow?: readonly string[]; entries?: Record<string, {
-    enabled?: boolean; config?: Record<string, unknown>; subagent?: { allowedModels?: readonly string[] };
+    enabled?: boolean; config?: Record<string, unknown>; subagent?: { allowModelOverride?: boolean; allowedModels?: readonly string[] };
   } | undefined> };
   tools?: unknown;
 };
@@ -39,39 +40,49 @@ function allowed(list: Telegram["allowFrom"], id: string) {
  * Never infer those permissions from a stored ID, pairing or an advisory probe. */
 export function assignmentServicePolicy(
   cfg: ServiceConfig, scope: Scope, routeAgent: (recipient: Recipient) => string,
-  defaultModel: (agentId: string) => string,
+  defaultModel: (agentId: string) => string, accountSelectors = false,
 ) {
   const r = scope.recipient;
   const agentId = scope.analysisAgentId;
-  if (!r || r.profileId !== undefined || r.channel !== "telegram" || r.chatId !== r.senderId ||
+  if (!r || r.channel !== "telegram" || r.chatId !== r.senderId ||
+      (r.profileId !== undefined && (typeof r.profileId !== "string" || !r.profileId.trim() ||
+        r.profileId.length > 128 || r.profileId === "gateway-owner")) ||
       !/^[1-9]\d{0,15}$/.test(r.senderId) || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(r.accountId) ||
-      cfg.gateway?.roles || cfg.gateway?.auth?.identityScopes || cfg.gateway?.openclawId?.enabled ||
-      cfg.commands?.allowFrom || !cfg.commands?.ownerAllowFrom?.includes("account:telegram:" + r.accountId + ":" + r.senderId))
-    deny();
+      !(allowed(cfg.commands?.ownerAllowFrom, r.senderId) || (accountSelectors &&
+        cfg.commands?.ownerAllowFrom?.includes("account:telegram:" + r.accountId + ":" + r.senderId)))) deny();
+  const commands = cfg.commands?.allowFrom?.telegram ?? cfg.commands?.allowFrom?.["*"];
+  if (commands && !commands.includes("*") && !allowed(commands, r.senderId)) deny();
   const channel = cfg.channels?.telegram;
   const account = channel?.accounts?.[r.accountId];
-  if (!channel || channel.enabled === false || !account || account.enabled === false ||
-      channel.direct || account.direct || channel.dmPolicy === "disabled" ||
-      (account.dmPolicy ?? channel.dmPolicy) !== "allowlist" ||
-      !allowed(account.allowFrom ?? channel.allowFrom, r.senderId) ||
-      (channel.allowFrom && !allowed(channel.allowFrom, r.senderId)) || routeAgent(r) !== agentId) deny();
+  if (!channel || channel.enabled === false || account?.enabled === false ||
+      (!account && (r.accountId !== "default" || Object.keys(channel.accounts ?? {}).length)) ||
+      channel.dmPolicy === "disabled" || !["pairing", "allowlist"].includes(account?.dmPolicy ?? channel.dmPolicy ?? "pairing") ||
+      !allowed(account?.allowFrom ?? channel.allowFrom, r.senderId) ||
+      (channel.allowFrom?.length && !allowed(channel.allowFrom, r.senderId)) || routeAgent(r) !== agentId) deny();
+  // Pairing alone is never sufficient. Check applicable per-DM restrictions too.
+  for (const direct of [channel.direct, account?.direct]) {
+    const dm = direct?.[r.chatId] ?? direct?.["*"];
+    if (dm && (dm.enabled === false || dm.dmPolicy === "disabled" || dm.requireTopic ||
+        (dm.allowFrom && !allowed(dm.allowFrom, r.senderId)) || dm.tools || dm.toolsBySender)) deny();
+  }
 
   const plugin = cfg.plugins?.entries?.["microsoft-graph"];
-  const agents = cfg.agents?.list?.filter(agent => agent.id === agentId);
+  const entries = cfg.agents?.entries;
+  const agent = entries && Object.hasOwn(entries, agentId) ? entries[agentId] : undefined;
   if (cfg.plugins?.enabled === false || cfg.plugins?.deny?.includes("microsoft-graph") ||
-      (cfg.plugins?.allow?.length && !cfg.plugins.allow.includes("microsoft-graph")) ||
-      plugin?.enabled !== true || plugin.config?.enabled !== true || !agents || agents.length !== 1) deny();
-  const agent = agents[0];
+      (cfg.plugins?.allow?.length && (!cfg.plugins.allow.includes("microsoft-graph") || !cfg.plugins.allow.includes("telegram"))) ||
+      cfg.plugins?.deny?.includes("telegram") || cfg.plugins?.entries?.telegram?.enabled === false ||
+      plugin?.enabled !== true || plugin.config?.enabled !== true || !agent) deny();
   const model = defaultModel(agentId);
   if (!model || !/^[a-z0-9._-]+\/[a-zA-Z0-9._/-]+$/.test(model) ||
-      [agent.model, cfg.agents?.defaults?.model].some(m => typeof m === "object" && m.fallbacks?.length) ||
-      (plugin.subagent?.allowedModels && !plugin.subagent.allowedModels.includes(model))) deny();
+      plugin.subagent?.allowModelOverride !== true || !Array.isArray(plugin.subagent.allowedModels) ||
+      !plugin.subagent.allowedModels.includes(model) || plugin.subagent.allowedModels.includes("*")) deny();
   const catalog = cfg.agents?.defaults?.models;
   if (catalog && Object.keys(catalog).length && !Object.hasOwn(catalog, model)) deny();
   const grants = plugin.config.outlookAssignmentServiceGrants as AssignmentServiceGrant[] | undefined;
-  if (!Array.isArray(grants) || !grants.some(g =>
-    g.telegramAccountId === r.accountId && g.telegramSenderId === r.senderId && g.agentId === agentId &&
-    g.connectionKey === scope.connectionKey && g.folderId === scope.folderId && g.model === model)) deny();
+  if (!Array.isArray(grants) || grants.filter(g =>
+    g.profileId === r.profileId && g.telegramAccountId === r.accountId && g.telegramSenderId === r.senderId && g.agentId === agentId &&
+    g.connectionKey === scope.connectionKey && g.folderId === scope.folderId && g.model === model).length !== 1) deny();
   // Policy changes are a veto only. This fingerprint never supplies authority.
   return { model, policy: hash([cfg.tools, agent.tools, agent.sandbox, cfg.agents?.defaults?.sandbox,
     cfg.agents?.defaults?.models, agent.model, cfg.agents?.defaults?.model, plugin.subagent]) };

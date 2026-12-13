@@ -23,7 +23,7 @@ type Hook = Turn & {
 // (telegram:<positive chat id> for a DM). The tool's ambient deliveryContext
 // alone is not evidence. Bind the independent hook observation to one call,
 // never to the session's most recent message. Keep no message content.
-export function createAssignmentInboundRoutes() {
+export function createAssignmentInboundRoutes(onProfile?: (recipient: Recipient) => void) {
   const pending = new Map<string, { senderId: string; accountId: string; sessionId: string;
     expires: number; signal?: AbortSignal }>();
   function key({ agentId, sessionKey, sessionId, runId }: Turn, name: string, callId?: string) {
@@ -54,10 +54,13 @@ export function createAssignmentInboundRoutes() {
       pending.delete(k);
       if (!saved || saved.signal?.aborted || saved.expires <= Date.now() ||
           saved.accountId !== ctx.agentAccountId) throw Error("assignment_private_dm_required");
-      return { senderIsOwner: ctx.senderIsOwner, requesterSenderId: ctx.requesterSenderId,
+      const context: Context = { senderIsOwner: ctx.senderIsOwner, requesterSenderId: ctx.requesterSenderId,
         requesterProfile: ctx.requesterProfile, messageChannel: ctx.messageChannel, nativeChannelId: ctx.nativeChannelId,
         deliveryContext: ctx.deliveryContext, inputProvenance: ctx.inputProvenance, backgroundRun: ctx.backgroundRun,
         [inbound]: { senderId: saved.senderId, accountId: saved.accountId } };
+      // Only a positively attributed, verified DM can contradict an earlier link.
+      if (context.requesterProfile !== undefined) onProfile?.(originalPrivateRecipient(context));
+      return context;
     },
     clear(sessionId: string) {
       for (const [k, item] of pending) if (item.sessionId === sessionId) pending.delete(k);
@@ -70,6 +73,8 @@ export function originalPrivateRecipient(ctx: Context): Recipient {
   const id = ctx.requesterSenderId;
   const source = ctx[inbound];
   if (ctx.senderIsOwner !== true || !id || !/^[1-9]\d{0,15}$/.test(id) ||
+      (ctx.requesterProfile !== undefined && (typeof ctx.requesterProfile?.id !== "string" ||
+        !ctx.requesterProfile.id.trim() || ctx.requesterProfile.id.length > 128 || ctx.requesterProfile.id === "gateway-owner")) ||
       ctx.backgroundRun || (ctx.inputProvenance && ctx.inputProvenance.kind !== "external_user") ||
       (ctx.nativeChannelId !== undefined && ctx.nativeChannelId !== id) ||
       (source ? source.senderId !== id || source.accountId !== route?.accountId : ctx.nativeChannelId !== id) ||
