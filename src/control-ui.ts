@@ -51,10 +51,34 @@ type DocumentDraft = {
   stage: 0 | 1 | 2 | 3;
   focusHeading?: boolean;
   query?: string;
-  baseHash: string; trusted: boolean; image: string; agents: Set<string>; launcher: "packaged" | "hardened";
+  baseHash: string; sameAccount: boolean; image: string; agents: Set<string>; launcher: "packaged" | "hardened";
   status?: DocumentSetup; checking?: boolean; timer?: ReturnType<typeof setTimeout>;
   requested?: "install" | "verify"; error?: string; notice?: string;
 };
+const sameAccountKey = (basePath: string) => "microsoft-graph.documents.same-account.v1:" + (basePath || "/");
+function agentLabels(rows: ControlUiHost["agents"]["rows"], additional: string[] = []) {
+  const names = new Map(rows.map(row => [row.id, row.name?.trim() || row.id]));
+  for (const id of additional) if (!names.has(id)) names.set(id, id);
+  const groups = new Map<string, string[]>();
+  for (const id of [...names.keys()].sort()) {
+    const key = names.get(id)!.toLowerCase();
+    const group = groups.get(key) ?? [];
+    group.push(id);
+    groups.set(key, group);
+  }
+  const used = new Set(groups.keys());
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    let number = 1;
+    for (const id of group) {
+      let label: string;
+      do { label = names.get(id) + " · " + number++; } while (used.has(label.toLowerCase()));
+      names.set(id, label);
+      used.add(label.toLowerCase());
+    }
+  }
+  return (id: string) => names.get(id) ?? id;
+}
 const setupMethod = "microsoft-graph.documents.setup";
 const documentTool = "microsoft_graph_document_process";
 const imageId = /^[a-f0-9]{64}$/;
@@ -66,7 +90,7 @@ function readyForDocuments(status: DocumentSetup | undefined, draft: DocumentDra
   return draft.agents.size > 0 && workspaceReady(status, draft);
 }
 function workspaceReady(status: DocumentSetup | undefined, draft: DocumentDraft) {
-  return draft.trusted && imageId.test(draft.image)
+  return draft.sameAccount && imageId.test(draft.image)
     && status?.supported === true && status.state === "ready" && status.image === draft.image
     && (draft.launcher === "packaged" || status.hardenedAvailable === true);
 }
@@ -592,8 +616,11 @@ class ConfigurationPage {
     this.closeDocuments();
     if (!this.authorized || !this.snapshot || this.disposed || this.signal.aborted) return;
     const saved = savedDocuments(this.snapshot);
+    let sameAccount = true;
+    try { sameAccount = localStorage.getItem(sameAccountKey(this.host.basePath)) !== "false"; }
+    catch { /* Optional host storage. A preference never authorizes an action. */ }
     this.documents = {
-      stage: 0, baseHash: this.snapshot.hash, trusted: false, image: saved?.image ?? "",
+      stage: 0, baseHash: this.snapshot.hash, sameAccount, image: saved?.image ?? "",
       agents: new Set(saved?.agents), launcher: saved ? saved.launcher ?? "hardened" : "packaged",
     };
     if (saved) void this.checkDocuments(this.documents);
@@ -605,9 +632,9 @@ class ConfigurationPage {
     if (!this.viewingDocuments(draft) || draft.checking) return;
     if (action !== "status") {
       if (this.dirty || this.statusInFlight || this.authBusy || this.authState === "pending") return;
-      if (!draft.trusted || !draft.status?.supported || draft.status.state === "running" || this.locked) return;
+      if (!draft.sameAccount || !draft.status?.supported || draft.status.state === "running" || this.locked) return;
       if (action === "verify" && !imageId.test(draft.image)) return;
-      if (!window.confirm(localize(action === "install" ? "documents.confirmBuild" : "documents.confirmVerify"))) return;
+      if (!this.confirmDocuments(action === "install" ? "documents.confirmBuild" : "documents.confirmVerify")) return;
       draft.requested = action;
     }
     clearTimeout(draft.timer);
@@ -654,11 +681,14 @@ class ConfigurationPage {
     if (!this.viewingDocuments(draft)) return;
     return this.read<ConfigSnapshot>("config.get");
   }
+  private confirmDocuments(action: string) {
+    return window.confirm(localize(action) + "\n\n" + localize("documents.attest"));
+  }
   private async saveDocuments(draft: DocumentDraft, disable: boolean) {
     if (!this.viewingDocuments(draft) || !this.snapshot || this.locked || this.dirty || this.statusInFlight
       || this.authBusy || this.authState === "pending" || draft.checking) return;
     if (!disable && !readyForDocuments(draft.status, draft)) return;
-    if (disable && !window.confirm(localize("documents.confirmDisable"))) return;
+    if (disable ? !window.confirm(localize("documents.confirmDisable")) : !this.confirmDocuments("documents.confirmSave")) return;
     const agents = disable ? [] : [...draft.agents];
     const runtime: DocumentRuntime | null = disable ? null : {
       trustedDedicatedHost: true, agents, launcher: draft.launcher, image: draft.image,
@@ -671,7 +701,6 @@ class ConfigurationPage {
       draft.stage = 0;
       draft.focusHeading = true;
       if (disable) {
-        draft.trusted = false;
         draft.launcher = "packaged";
         draft.query = "";
       }
@@ -727,7 +756,6 @@ class ConfigurationPage {
         }
         accept(updated);
       }
-      draft.trusted = false;
       draft.query = "";
       draft.notice = "documents.saved";
     } catch (error) {
@@ -773,12 +801,15 @@ class ConfigurationPage {
     const running = status?.state === "running" || !!draft.checking;
     const applied = this.snapshot.configRevisionHash && this.snapshot.configRevisionHash === this.snapshot.appliedConfigHash;
     const blocked = this.dirty || this.statusInFlight || this.authBusy || this.authState === "pending";
-    const names = new Map(this.host.agents.rows.map(row => [row.id, row.name?.trim()]));
-    const display = (id: string) => names.get(id) && names.get(id) !== id ? names.get(id) + " (" + id + ")" : id;
+    const display = agentLabels(this.host.agents.rows, saved?.agents);
     const roster = (ids: string[]) => {
-      const line = el("strong");
-      line.textContent = ids.map(display).join(", ");
-      return line;
+      const list = el("ul", "mg-doc-roster");
+      for (const id of ids) {
+        const item = el("li", "mg-doc-badge");
+        item.textContent = display(id);
+        append(list, item);
+      }
+      return list;
     };
     const stage = draft.stage;
     const root = el("div", "mg-documents");
@@ -793,7 +824,6 @@ class ConfigurationPage {
       else this.render();
     };
     const back = this.action("documents.back", () => {
-      if (stage !== 3) draft.trusted = false;
       go(stage === 3 ? 2 : 0);
     }, "ghost");
     back.disabled = running;
@@ -870,10 +900,17 @@ class ConfigurationPage {
     }
     const changed = !saved || runtimeChanged || repair || saved.agents.length !== draft.agents.size
       || saved.agents.some(agent => !draft.agents.has(agent));
-    const trustPanel = () => {
+    const preferencePanel = () => {
       const panel = el("div", "mg-doc-block");
-      const trust = this.checkbox(panel, "documents.trust", draft.trusted, value => { draft.trusted = value; this.render(); });
-      trust.disabled = running;
+      const preference = this.checkbox(panel, "documents.trust", draft.sameAccount, value => {
+        draft.sameAccount = value;
+        try { localStorage.setItem(sameAccountKey(this.host.basePath), String(value)); }
+        catch { /* Keep the choice in this view if host storage is unavailable. */ }
+        this.render();
+      });
+      preference.disabled = running;
+      append(panel, el("small", "mg-hint", "documents.recommended"));
+      if (!draft.sameAccount) append(panel, el("small", "mg-warning", "documents.paused"));
       const why = el("details");
       append(why, el("summary", "", "documents.why"), el("p", "mg-hint", "documents.unsure"), el("small", "mg-hint", "documents.exec"));
       append(panel, why);
@@ -892,7 +929,6 @@ class ConfigurationPage {
         if (!editing) {
           const agents = el("div", "mg-doc-row");
           const edit = this.action("documents.edit", () => {
-            draft.trusted = false;
             draft.notice = undefined;
             go(3);
           }, "primary");
@@ -913,17 +949,17 @@ class ConfigurationPage {
       if (failed) append(workspace, retry);
       if (saved && editing && draft.image !== saved.image && matches) append(workspace, el("p", "mg-hint", "documents.newImage"));
       if (draft.launcher === "hardened" && !status?.hardenedAvailable) append(workspace, el("p", "mg-warning", "documents.hardenedMissing"));
-      if (!saved && status?.supported) append(workspace, trustPanel());
+      if (!saved && status?.supported) append(workspace, preferencePanel());
       const install = this.action("documents.build", () => void this.checkDocuments(draft, "install"), saved ? "secondary" : "primary");
-      install.disabled = blocked || running || !draft.trusted || !status?.supported;
+      install.disabled = blocked || running || !draft.sameAccount || !status?.supported;
       const verify = this.action(saved ? "documents.test" : "documents.verify", () => void this.checkDocuments(draft, "verify"));
       verify.disabled = install.disabled || !imageId.test(draft.image);
       append(advanced, el("summary", "", saved ? "documents.details" : "documents.manual"));
-      const settings = el("div", "mg-doc-block");
-      if (status?.version) append(settings, el("small", "mg-hint", format("documents.version", { version: status.version })));
-      if (saved) append(settings, el("small", "mg-hint", "documents.savedImage"), el("code", "", saved.image),
-        el("small", "mg-hint", saved.launcher === "packaged" ? "documents.packaged" : "documents.hardened"));
-      if (verified) append(settings, el("small", "mg-hint", "documents.checkedImage"), el("code", "", status.image));
+      const settings = el("details", "mg-doc-group");
+      append(settings, el("summary", "", "documents.overrides"));
+      if (saved && saved.image !== draft.image) append(settings, el("small", "mg-hint", "documents.savedImage"), el("code", "", saved.image));
+      if (verified && status.image !== saved?.image && status.image !== draft.image)
+        append(settings, el("small", "mg-hint", "documents.checkedImage"), el("code", "", status.image));
       const image = this.field(settings, "documents.image", draft.image, value => {
         draft.image = value; this.render();
       }, "documents.idHint");
@@ -936,13 +972,22 @@ class ConfigurationPage {
         option.value = kind; option.selected = kind === draft.launcher; append(launcher, option);
       }
       launcher.addEventListener("change", () => { draft.launcher = launcher.value === "packaged" ? "packaged" : "hardened"; this.render(); });
-      append(label, launcher); append(settings, label); append(advanced, settings);
+      append(label, launcher); append(settings, label);
       if (saved) {
-        if (!running && !failed) append(settings, result);
-        if (status?.supported && (!editing || !changed)) append(settings, trustPanel());
-        append(settings, verify, el("small", "mg-hint", "documents.testHint"), install, disable);
+        const diagnosis = el("section", "mg-doc-group mg-doc-block");
+        append(diagnosis, el("h3", "", "documents.diagnosis"));
+        if (!running && !failed) append(diagnosis, result);
+        if (!failed && status?.version) append(diagnosis, el("small", "mg-hint", format("documents.version", { version: status.version })));
+        append(diagnosis, el("small", "mg-hint", "documents.testHint"), verify);
+        const maintenance = el("section", "mg-doc-group mg-doc-block");
+        append(maintenance, el("h3", "", "documents.maintenance"));
+        if (status?.supported && (!editing || !changed)) append(maintenance, preferencePanel());
+        append(maintenance, install);
+        const danger = el("section", "mg-doc-group mg-doc-danger mg-doc-block");
+        append(danger, el("h3", "", "documents.danger"), el("small", "mg-hint", "documents.disableHint"), disable);
+        append(advanced, diagnosis, maintenance, settings, danger);
       } else {
-        append(settings, verify, el("small", "mg-hint", "documents.testHint"));
+        append(advanced, settings, verify, el("small", "mg-hint", "documents.testHint"));
         append(workspace, advanced);
         const nav = el("div", "mg-doc-actions");
         append(nav, back, install);
@@ -963,24 +1008,23 @@ class ConfigurationPage {
       if (!saved) append(access, result, el("small", "mg-hint", "documents.off"));
       append(access, row, el("small", "mg-hint", "documents.policy"));
       const list = el("div", "mg-doc-list");
-      const configured = [...names.keys()].filter(agent => documentAgent.test(agent)
+      const configured = this.host.agents.rows.map(row => row.id).filter(agent => documentAgent.test(agent)
         && Object.hasOwn(this.snapshot!.config.agents?.entries ?? {}, agent));
       const search = this.field(access, "documents.search", draft.query ?? "", value => {
         draft.query = value; this.render();
       });
       search.type = "search";
       for (const agent of new Set([...configured, ...draft.agents])) {
-        if (!display(agent).toLowerCase().includes(search.value.trim().toLowerCase())) continue;
+        if (![display(agent), agent].some(value => value.toLowerCase().includes(search.value.trim().toLowerCase()))) continue;
         const input = this.checkbox(list, "", draft.agents.has(agent), checked => {
           if (checked) draft.agents.add(agent); else draft.agents.delete(agent);
-          if (saved) draft.trusted = false;
           this.render();
         });
         const identity = input.nextElementSibling!;
         identity.textContent = display(agent);
         const avatar = el("b", "mg-doc-avatar");
         avatar.setAttribute("aria-hidden", "true");
-        avatar.textContent = (names.get(agent) || agent).split(/[\s_-]+/).slice(0, 2).map(word => word[0]).join("").toUpperCase();
+        avatar.textContent = display(agent).split(/[\s_-]+/).slice(0, 2).map(word => word[0]).join("").toUpperCase();
         identity.before(avatar);
         input.dataset.focusKey = "document-" + agent;
       }
@@ -995,7 +1039,7 @@ class ConfigurationPage {
       if (runtimeChanged)
         append(review, el("p", "mg-warning", "documents.changed"));
       if (saved && repair) append(review, el("p", "mg-warning", "documents.repair"));
-      if (saved && changed && status?.supported) append(review, trustPanel());
+      if (saved && changed && status?.supported) append(review, preferencePanel());
       if (changed && (!matches || (draft.launcher === "hardened" && !status?.hardenedAvailable)))
         append(review, el("small", "mg-hint", saved ? "documents.reviewHint" : "documents.verifyAgain"));
       const save = this.action(saved ? "documents.enable" : "documents.complete", () => void this.saveDocuments(draft, false), "primary");
@@ -1008,7 +1052,6 @@ class ConfigurationPage {
           draft.launcher = saved.launcher ?? "hardened";
           draft.query = "";
           draft.error = draft.notice = undefined;
-          draft.trusted = false;
           go(0);
         });
         discard.disabled = running;
@@ -1235,10 +1278,9 @@ class ConfigurationPage {
     append(status, el("strong", "", title), el("p", "mg-status-detail", detail));
     if (missingTools) {
       if (this.reconciliationPaused) append(status, el("p", "mg-warning", "Automatischer Tool-Abgleich pausiert. Prüfe den Status, laufende Einrichtungsvorgänge und die Agent-Konfiguration. Ein unbestätigter Tool-Schritt wird nicht wiederholt."));
-      append(status, el("p", "mg-hint", format("Ausgewählter Agent: {agent}", { agent: this.selectedAgent })));
+      append(status, el("p", "mg-hint", format("Ausgewählter Agent: {agent}", { agent: this.agentLabel(this.selectedAgent) })));
       for (const [agent, issue] of Object.entries(this.toolDrift)) {
-        const name = this.host.agents.rows.find(row => row.id === agent)?.name;
-        const label = name ? `${name} (${agent})` : agent;
+        const label = this.agentLabel(agent);
         if (issue.missing.length) append(status, el("p", "mg-status-detail", format("{agent}: fehlende Tools: {tools}", { agent: label, tools: issue.missing.join(", ") })));
         if (issue.stale.length) append(status, el("p", "mg-status-detail", format("{agent}: überzählige Tools: {tools}", { agent: label, tools: issue.stale.join(", ") })));
         if (issue.blocked.length) append(status, el("p", "mg-status-detail", format("{agent}: durch Deny-Regeln gesperrt: {tools}", { agent: label, tools: issue.blocked.join(", ") })));
@@ -1752,6 +1794,19 @@ class ConfigurationPage {
     if (this.authError && (this.authState !== "failed" || this.authFailureCode === "device_authorization_cancelled")) append(card, el("p", "mg-error", this.authError));
     append(main, card);
   }
+  private agentLabel(id: string) {
+    const ids = new Set(Object.keys(this.toolDrift ?? {}));
+    for (const policy of [this.initial, this.policy]) {
+      if (!policy) continue;
+      for (const service of Object.values(policy.services)) {
+        if ("agents" in service) for (const key of Object.keys(service.agents)) ids.add(key);
+      }
+      for (const root of policy.services.onedrive.allowed_roots)
+        for (const key of Object.keys(root.agents)) ids.add(key);
+    }
+    return agentLabels(this.host.agents.rows, [...ids])(id);
+  }
+
   private recentAgents: string[] = [];
 
   private renderAgentPicker(body: HTMLElement): string {
@@ -1760,7 +1815,7 @@ class ConfigurationPage {
     if (!current) return "";
     const context = el("div", "mg-agent-context");
     const identity = el("div");
-    append(identity, el("span", "mg-hint", "Ausgewählter Agent"), el("strong", "", current.name ?? current.id));
+    append(identity, el("span", "mg-hint", "Ausgewählter Agent"), el("strong", "", this.agentLabel(current.id)));
     const dialog = el("dialog", "mg-agent-picker");
     dialog.setAttribute("aria-label", localize("Agent auswählen"));
     const search = el("input");
@@ -1779,7 +1834,7 @@ class ConfigurationPage {
       });
       count.textContent = matches.length ? format("{count} Agenten", { count: matches.length }) : localize("Keine Agenten gefunden.");
       list.replaceChildren(...matches.map(agent => {
-        const option = this.action(agent.name ?? agent.id, () => {
+        const option = this.action(this.agentLabel(agent.id), () => {
           this.selectedAgent = agent.id;
           this.recentAgents = [agent.id, ...this.recentAgents.filter(id => id !== agent.id)].slice(0, 4);
           dialog.close();
@@ -1787,7 +1842,6 @@ class ConfigurationPage {
           this.container.querySelector<HTMLButtonElement>(".mg-switch-agent")?.focus();
         });
         option.setAttribute("aria-pressed", String(agent.id === current.id));
-        if (agent.name && agent.name !== agent.id) append(option, el("small", "mg-hint", agent.id));
         return option;
       }));
     };
@@ -1974,7 +2028,7 @@ class ConfigurationPage {
       }
       for (const [agentId, grant] of agents) {
         const row = el("div", "mg-agent-row");
-        const agentName = this.host.agents.rows.find(agent => agent.id === agentId)?.name || agentId;
+        const agentName = this.agentLabel(agentId);
         const agentLabel = el("strong", "mg-agent-name", agentName);
         const rights = el("div", "mg-rights");
         for (const [op, label] of [["read", "Lesen"], ["write", "Schreiben"], ["delete", "Löschen"]] as const) {
@@ -2117,7 +2171,7 @@ class ConfigurationPage {
       // This edits only the explicit assignment in the private draft. Root caps,
       // other agents and ancestor grants are deliberately left untouched.
       panel.hidePopover?.();
-      const confirmed = window.confirm(format("Zugriff von {agent} ({id}) auf {path} entfernen? Nur diese direkte Zuweisung wird entfernt. Andere Agenten bleiben unverändert. Zugriffe über übergeordnete Ordner bleiben wirksam. Die Änderung wird erst nach Prüfen und Speichern wirksam.", { agent: agentName, id: agentId, path: root.path }));
+      const confirmed = window.confirm(format("Zugriff von {agent} auf {path} entfernen? Nur diese direkte Zuweisung wird entfernt. Andere Agenten bleiben unverändert. Zugriffe über übergeordnete Ordner bleiben wirksam. Die Änderung wird erst nach Prüfen und Speichern wirksam.", { agent: agentName, path: root.path }));
       if (!confirmed || this.locked) { trigger.focus(); return; }
       delete root.agents[agentId];
       this.render();
@@ -2192,7 +2246,7 @@ class ConfigurationPage {
     const label = el("label", "mg-field"); append(label, el("span", "mg-label", "Agent"));
     const select = el("select");
     for (const agent of this.host.agents.rows.filter(agent => !Object.values(root.agents[agent.id]?.permissions ?? {}).some(Boolean))) {
-      const option = el("option", "", agent.name || agent.id); option.value = agent.id; option.selected = agent.id === editing.agentId; append(select, option);
+      const option = el("option", "", this.agentLabel(agent.id)); option.value = agent.id; option.selected = agent.id === editing.agentId; append(select, option);
     }
     select.addEventListener("change", () => { editing.agentId = select.value; }); append(label, select); append(panel, label);
     const rights = el("div", "mg-editor-rights");
@@ -2342,12 +2396,12 @@ class ConfigurationPage {
           append(body, el("p", "mg-warning", "Die bisher dynamische Verknüpfungsreichweite entfällt."));
         for (const [agentId, grant] of Object.entries(after.agents)) {
           const rights = (["read", "write", "delete"] as const).filter(op => after.permissions[op] && grant.permissions[op]);
-          if (rights.length) append(body, el("p", "", (this.host.agents.rows.find(agent => agent.id === agentId)?.name ?? agentId) +
+          if (rights.length) append(body, el("p", "", (this.agentLabel(agentId)) +
             " · " + rights.map(op => localize(({ read: "Lesen", write: "Schreiben", delete: "Löschen" })[op])).join(", ")));
         }
       }
       for (const agentId of new Set([...Object.keys(before?.agents ?? {}), ...Object.keys(after?.agents ?? {})])) {
-        const name = this.host.agents.rows.find(agent => agent.id === agentId)?.name ?? agentId;
+        const name = this.agentLabel(agentId);
         for (const [right, rightLabel] of [["read", "Lesen"], ["write", "Schreiben"], ["delete", "Löschen"]] as const) {
           const had = before?.agents[agentId]?.permissions[right] === true;
           const has = after?.agents[agentId]?.permissions[right] === true;
@@ -2359,7 +2413,7 @@ class ConfigurationPage {
       const before = this.initial?.services.calendar.agents[agentId]?.resources ?? (this.initial?.services.calendar.agents[agentId] ? ["me"] : []);
       const after = this.policy.services.calendar.agents[agentId]?.resources ?? (this.policy.services.calendar.agents[agentId] ? ["me"] : []);
       const added = after.filter(id => !before.includes(id)); const removed = before.filter(id => !after.includes(id));
-      const name = this.host.agents.rows.find(agent => agent.id === agentId)?.name || agentId;
+      const name = this.agentLabel(agentId);
       if (added.length) append(body, el("p", "mg-calendar-review", format("{agent}: freigegeben · {calendars}", { agent: name, calendars: added.map(id => this.calendarName(id)).join(", ") })));
       if (removed.length) append(body, el("p", "mg-calendar-review", format("{agent}: entzogen · {calendars}", { agent: name, calendars: removed.map(id => this.calendarName(id)).join(", ") })));
     }

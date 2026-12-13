@@ -44,8 +44,8 @@ try {
     GraphFixture.default.activate(host); pageDefinition.mount(document.querySelector("#fixture"),{host,signal:new AbortController().signal});
     window.fixture={calls,restrictive:()=>{entries.retired={tools:{allow:["outlook_calendar_read"]}};host.agents.rows.push({id:"retired",name:"Retired agent"});revision="r4";listener();},releaseClaim:()=>finishClaim(),releasePatch:()=>finishPatch(),deny:()=>{entries.main.tools.alsoAllow=["read","microsoft_graph_capabilities"];entries.main.tools.deny=["outlook_mail_*"];revision="r3";listener();}};
   },{policy,policyHash});
-  await page.getByText("Synthetic agent (main): fehlende Tools: outlook_mail_read, microsoft_graph_capabilities",{exact:true}).waitFor();
-  assert.ok(await page.getByText("Synthetic agent (main): überzählige Tools: outlook_mail_write",{exact:true}).count());
+  await page.getByText("Synthetic agent: fehlende Tools: outlook_mail_read, microsoft_graph_capabilities",{exact:true}).waitFor();
+  assert.ok(await page.getByText("Synthetic agent: überzählige Tools: outlook_mail_write",{exact:true}).count());
   await page.screenshot({path:path.join(output,"drift-detected.png"),fullPage:true});
   await page.evaluate(()=>window.fixture.releaseClaim());
   await page.waitForFunction(()=>window.fixture.calls.some(c=>c.method==="config.patch"));
@@ -55,10 +55,10 @@ try {
   await page.getByText("Gespeichert und aktiv",{exact:true}).waitFor();
   await page.screenshot({path:path.join(output,"repair-complete.png"),fullPage:true});
   await page.evaluate(()=>window.fixture.deny()); await page.getByRole("button",{name:"Status prüfen",exact:true}).click();
-  await page.getByText("Synthetic agent (main): durch Deny-Regeln gesperrt: outlook_mail_read",{exact:true}).waitFor();
+  await page.getByText("Synthetic agent: durch Deny-Regeln gesperrt: outlook_mail_read",{exact:true}).waitFor();
   await page.screenshot({path:path.join(output,"explicit-deny-preserved.png"),fullPage:true});
   await page.evaluate(()=>window.fixture.restrictive()); await page.getByRole("button",{name:"Status prüfen",exact:true}).click();
-  await page.getByText("Retired agent (retired): Die letzte restriktive Tool-Freigabe bleibt erhalten.",{exact:false}).waitFor();
+  await page.getByText("Retired agent: Die letzte restriktive Tool-Freigabe bleibt erhalten.",{exact:false}).waitFor();
   await page.screenshot({path:path.join(output,"restrictive-allow-preserved.png"),fullPage:true});
   const calls=await page.evaluate(()=>window.fixture.calls);
   assert.equal(calls.filter(c=>c.method==="config.patch").length,1); assert.equal(calls.filter(c=>c.method==="plugins.reload").length,0);

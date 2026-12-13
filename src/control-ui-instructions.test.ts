@@ -10,7 +10,7 @@ const initial = () => ({ version: 2, rules: { default: "deny", warningApprovalsB
 type Policy = ReturnType<typeof initial>;
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const stop of cleanup.splice(0)) stop(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-function mount(locale = "de", roots?: Root[]) {
+function mount(locale = "de", roots?: Root[], readerName = "Reader") {
   let saved = initial();
   if (roots) saved.services.onedrive.allowed_roots = roots;
   const baseline = structuredClone(saved);
@@ -19,7 +19,7 @@ function mount(locale = "de", roots?: Root[]) {
   let page!: { mount(container: HTMLElement, context: unknown): { dispose(): void } };
   let listener = () => {};
   const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
-  const host = { locale, connection: { connected: true, canAdmin: true }, agents: { rows: [{ id: "reader", name: "Reader" }, { id: "editor", name: "Editor" }] },
+  const host = { locale, connection: { connected: true, canAdmin: true }, agents: { rows: [{ id: "reader", name: readerName }, { id: "editor", name: "Editor" }] },
     subscribe: (fn: () => void) => { listener = fn; return () => {}; },
     request: async (method: string, params: Record<string, unknown>) => {
       calls.push({ method, params: structuredClone(params) });
@@ -52,11 +52,19 @@ function mount(locale = "de", roots?: Root[]) {
 describe("OneDrive per-agent access removal", () => {
   const menu = (h: ReturnType<typeof mount>, index = 0) => h.container.querySelectorAll<HTMLButtonElement>(".mg-agent-menu-trigger")[index]!;
   const remove = (h: ReturnType<typeof mount>, index = 0) => h.container.querySelectorAll<HTMLButtonElement>(".mg-agent-menu [role=menuitem]")[index]!;
+  it("distinguishes a display name from an offline assignment in removal prompts", async () => {
+    const folder = root("Documents");
+    folder.agents = { reader: folder.agents.reader!, offline: { permissions: { read: true } } };
+    const h = mount("de", [folder], "offline"); await h.settle(); h.click("OneDrive-Ordner"); await h.settle();
+    const confirm = vi.fn(() => false); vi.stubGlobal("confirm", confirm);
+    remove(h, 0).click(); remove(h, 1).click();
+    for (const n of [1, 2]) expect(confirm).toHaveBeenCalledWith(expect.stringContaining("offline · " + n + " auf /Synthetic/Documents"));
+  });
   it("removes only the selected explicit assignment and preserves root caps, other roots/services and grants", async () => {
     const h = mount(); await h.settle(); h.click(h.container.querySelector("main")?.textContent?.includes("OneDrive-Ordner") ? "OneDrive-Ordner" : "OneDrive folders"); await h.settle();
     const confirm = vi.fn(() => true); vi.stubGlobal("confirm", confirm);
     remove(h).click();
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Reader (reader) auf /Synthetic/Documents"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Reader auf /Synthetic/Documents"));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Andere Agenten bleiben unverändert"));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("übergeordnete Ordner bleiben wirksam"));
     const expected = structuredClone(h.baseline); delete expected.services.onedrive.allowed_roots[0]!.agents.reader;
