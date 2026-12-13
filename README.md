@@ -372,6 +372,120 @@ Apply requires `RESTORE MICROSOFT GRAPH CREDENTIAL`. A `complete` receipt means 
 - Unknown actions, malformed resources, missing grants, missing credentials, unsafe files, and unsupported filesystem conditions fail closed.
 - Process-local access-token, continuation, instruction, and warning allow-always trust is lost on restart. Retry from a fresh read/status check rather than assuming an interrupted mutation failed.
 
+## Outlook folder assignments (optional, experimental)
+
+An assignment asks one agent to analyze later additions to one Outlook
+folder and report privately to the owner's **original Telegram DM**. It
+does not send Outlook mail, open links or process attachments. Normal mail
+access alone does not start monitoring. Once an operator enables owner
+setup, you can start directly in your private Telegram chat. For example:
+
+> Watch my Outlook folder “Invoices”. For new messages, tell me the payment
+> deadline and quote the relevant sentence. Notify me here as soon as possible.
+
+The agent resolves the folder and prepares the settings. If the mailbox or
+folder is ambiguous, clarify it first. Check the summary, then choose
+**Allow once** to set up **that assignment and run it until revoked**.
+Declining does not start monitoring. You do not need a browser, a trial
+message, a separate per-folder config edit or weekly reapproval.
+Live approval routing and Telegram delivery remain unqualified.
+
+**Operator setup.** Enable the plugin and connector. The selected connection
+needs delegated `Mail.Read` and the agent needs both `read` on `me` and
+`delta_messages` for that folder (inherited from Read unless restricted by
+explicit pins). Allow the optional assignment tools named below
+in the agent's effective tool policy. Use `outlook_mail_read` for folder
+and sample selection. Set
+`plugins.entries["microsoft-graph"].config.outlookAssignmentMcpPort` to an
+unused loopback port (1024–65535; omitted means off). The port **does not**
+provision certificates, the private assignment database or Core's MCP
+client. See the [operator guide in the source checkout](docs/investigations/outlook-assignment-host-admission.md)
+for those prerequisites, Core capabilities, isolated verification and repair.
+
+Choose **one** service policy in the same plugin config:
+
+- **Owner setup**: set `outlookAssignmentOwnerSetup: true` and omit
+  `outlookAssignmentServiceGrants`. This lets eligible Telegram owners
+  approve assignments for folders already permitted to their agent. No
+  additional mailbox or model access is granted.
+- **Operator-managed scope**: leave owner setup off and configure
+  `outlookAssignmentServiceGrants` per exact owner, bot, agent, connection,
+  folder and model. Keep this mode if the operator must restrict individual
+  combinations. Include `profileId` only when Core supplies it in the DM.
+
+Both modes require `subagent.allowModelOverride: true` and an explicit
+`subagent.allowedModels` list containing the resolved `provider/model`
+on the plugin entry, alongside `config`. See the
+[operator example](docs/investigations/outlook-assignment-host-admission.md#standing-service-grant).
+The DM must be explicitly allowlisted and routed to that agent. Pairing,
+a wildcard or a browser login alone is not enough.
+
+**Optional UI and tool details**
+
+1. In **Control UI → Agent access → Outlook assignment draft**, choose
+   the connection, agent and exact folder ID from `list_folders`. For
+   example, filter subjects containing “Invoice”, ask “Identify any payment
+   deadline”, request “Date and supporting quote, or unclear”, and choose
+   digest. Select **Show request for private chat**. Inspect and paste the
+   request only in the selected agent's private owner DM. This shares the
+   settings with Telegram and the chat model, not an activation or recipient.
+   On Core 2026.12.10, expect no browser profile in Telegram: omit `profileId`
+   in any explicit grant and manage the assignment in the original DM.
+
+   Alternatively, **Prepare private review** requires a personal `operator.admin`
+   and a host that identifies the same personal profile in the DM.
+   Within five minutes send `Review Outlook assignment draft <draftId> with
+   <agent>. Do not activate yet.` in that profile's owner DM with the agent.
+   The browser cannot set the destination or activate monitoring.
+2. The agent calls `outlook_assignment_review` with `{draftId}`, or starts
+   directly in the DM with `connectionKey` (`default` or `named:<id>`),
+   `folderId`, `assignment`, `expectedOutput`, `delivery` (`prompt` or
+   `digest`) and optional `sender` and `subjectContains`. Both filters
+   must match if supplied; neither means all detected additions. Sender
+   is not authentication. Check the mailbox fingerprint, full path, agent,
+   instructions, selection, model, timing, duration and Telegram bot/chat
+   before approving.
+3. Optional and separately approved: `outlook_assignment_sample` takes
+   `reviewId` and one selected `list_messages` ID as `messageId` for a
+   model preview without notification. `outlook_assignment_notify` takes
+   only `reviewId` and **sends** fixed synthetic text to the DM without
+   reading mail. Neither activates. Use the UI's synthetic selection check
+   instead for a no-read, no-send demonstration.
+4. In the same session, `outlook_assignment_activate` takes only the
+   five-minute `reviewId`. Each approval requires native **Allow once**
+   within two minutes. Activation permits future candidate reads and
+   matching analysis without per-message prompts. Save the returned `assignmentId`.
+   Monitoring starts as `initializing`: the first complete check skips
+   existing contents. Later deliveries, rules and moves of older mail can
+   qualify; read-state changes do not. Five-minute polling can miss brief
+   moves. Prompt results are eligible after processing; digests group up
+   to five per send after the next UTC hour boundary.
+
+**Privacy and controls.** The plugin reads each candidate's sender, subject
+and plain-text body **before** applying the filters. Only selected, in-limit
+subjects and bodies go to the configured tool-free model. Results may
+contain evidence, suggested replies and source IDs. Local pending results
+expire after 24 hours or are removed earlier on
+confirmed delivery, pause, detected access loss or revocation. Model and
+Telegram retention are separate. The service rechecks the approved settings,
+service policy, owner and DM route, agent/model policy and Graph access
+during background work. Disabling owner setup or removing a matching grant blocks work
+while that permission is absent; it does not permanently revoke the assignment. A restart or
+session reset is not revocation either. Do not rely on a profile unlink
+to stop service work; revoke the assignment explicitly.
+
+Use `outlook_assignment_status` with `{}` to list assignments in the original
+owner DM or `{assignmentId}` to check the last poll, gaps and delivery counts.
+Processed does not mean delivered; do not retry an uncertain send.
+`outlook_assignment_pause` drops queued work and pending results.
+Use `outlook_assignment_revise` with the ID and changes (or none), then
+approve the new review via `outlook_assignment_activate` to resume. A fresh
+baseline skips paused mail. `outlook_assignment_revoke` permanently disables
+that ID. Use a new assignment for a different source, agent or destination.
+Legacy session-bound assignments cannot run under the standing service
+or be upgraded by adding a grant. Revoke them from the original session,
+review and activate anew, and check any gap manually.
+
 ## Track message changes in one Outlook folder (manual)
 
 `outlook_mail_read` supports manual, metadata-only `delta_messages` under the
@@ -405,8 +519,9 @@ folder and cursor kind. They live only in bounded process memory: continuation
 expires after five minutes, checkpoint after 24 hours, and either can be
 evicted or lost on reload/restart. If the connection is replaced, discard old
 handles and rebaseline. If Graph expires state or a handle is unavailable,
-start a fresh explicit baseline; continuity is not proven. The plugin does
-not persist or automatically advance checkpoints.
+start a fresh explicit baseline; continuity is not proven. Manual calls do
+not persist or automatically advance checkpoints. Assignments maintain
+separate private checkpoints.
 
 Results contain immutable message IDs, select timestamps/read status when
 present, and removal markers. A removal means an item left this folder's

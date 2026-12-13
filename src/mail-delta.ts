@@ -1,9 +1,13 @@
+import type { MailAssignmentDeltaRound } from "./mail-assignment-reconcile.js";
 import { ContinuationStore, type ContinuationBinding } from "./continuation.js";
 import { canonicalProviderContinuation, graphHttpErrorStatus, graphRequest, safeId } from "./graph.js";
 
 const fields = "id,receivedDateTime,lastModifiedDateTime,isRead";
 const pageStore = new ContinuationStore();
 const checkpointStore = new ContinuationStore(24 * 60 * 60 * 1000);
+export class InvalidMailDeltaState extends Error {
+  constructor() { super("invalid_delta_state"); }
+}
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid_provider_response");
@@ -15,7 +19,7 @@ function item(value: unknown) {
   if (typeof row.id !== "string" || !row.id || row.id.length > 512 || /[\u0000-\u0020\u007f]/.test(row.id)) throw new Error("invalid_provider_response");
   if (Object.hasOwn(row, "@removed")) {
     record(row["@removed"]);
-    return { id: row.id, kind: "removed" };
+    return { id: row.id, kind: "removed" as const };
   }
   const metadata: Record<string, string | boolean> = {};
   for (const key of ["receivedDateTime", "lastModifiedDateTime"] as const) {
@@ -28,7 +32,7 @@ function item(value: unknown) {
     if (typeof row.isRead !== "boolean") throw new Error("invalid_provider_response");
     metadata.isRead = row.isRead;
   }
-  return { id: row.id, kind: "present", ...metadata };
+  return { id: row.id, kind: "present" as const, ...metadata };
 }
 
 function checkedLink(raw: unknown, path: string, tokenKey: "$skiptoken" | "$deltatoken", changeType: unknown): string {
@@ -52,26 +56,59 @@ export function prepareMailDelta(binding: ContinuationBinding, folderId: string,
     : `${path}?$select=${fields}${changeType === "created" ? "&changeType=created" : ""}`;
 
   return async (token: string, signal: AbortSignal) => {
-    let payload: unknown;
-    try {
-      payload = await graphRequest(token, request, {
-        signal, redirect: "error", maxBytes: 512 * 1024,
-        headers: { Prefer: 'IdType="ImmutableId", odata.maxpagesize=25' },
-      });
-    } catch (error) {
-      if ((checkpoint !== undefined || continuation !== undefined) && graphHttpErrorStatus(error) === 410) {
-        throw new Error("invalid_delta_state");
-      }
-      throw error;
-    }
-    const page = record(payload);
-    const hasNext = Object.hasOwn(page, "@odata.nextLink");
-    const hasDelta = Object.hasOwn(page, "@odata.deltaLink");
-    if (hasNext === hasDelta || !Array.isArray(page.value) || page.value.length > 100) throw new Error("invalid_provider_response");
-    const items = page.value.map(item);
-    const next = hasNext
-      ? { continuation: pageStore.issue(binding, checkedLink(page["@odata.nextLink"], path, "$skiptoken", changeType), path) }
-      : { checkpoint: checkpointStore.issue(binding, checkedLink(page["@odata.deltaLink"], path, "$deltatoken", changeType), path) };
-    return { ok: true, action: "delta_messages", items, truncated: hasNext, ...next };
+    const page = await readPage(token, signal, request, path, changeType, checkpoint !== undefined || continuation !== undefined);
+    const next = page.kind === "next"
+      ? { continuation: pageStore.issue(binding, page.link, path) }
+      : { checkpoint: checkpointStore.issue(binding, page.link, path) };
+    return { ok: true, action: "delta_messages", items: page.items, truncated: page.kind === "next", ...next };
   };
+}
+
+async function readPage(token: string, signal: AbortSignal, request: string, path: string, changeType: unknown, resumed: boolean, assertRequestCurrent?: () => void) {
+  let payload: unknown;
+  try {
+    payload = await graphRequest(token, request, {
+      assertRequestCurrent,
+      signal, redirect: "error", maxBytes: 512 * 1024,
+      headers: { Prefer: 'IdType="ImmutableId", odata.maxpagesize=25' },
+    });
+  } catch (error) {
+    if (resumed && graphHttpErrorStatus(error) === 410) throw new InvalidMailDeltaState();
+    throw error;
+  }
+  const page = record(payload);
+  const hasNext = Object.hasOwn(page, "@odata.nextLink");
+  const hasDelta = Object.hasOwn(page, "@odata.deltaLink");
+  if (hasNext === hasDelta || !Array.isArray(page.value) || page.value.length > 100) throw new Error("invalid_provider_response");
+  const items = page.value.map(item);
+  return hasNext
+    ? { kind: "next" as const, link: checkedLink(page["@odata.nextLink"], path, "$skiptoken", changeType), items }
+    : { kind: "delta" as const, link: checkedLink(page["@odata.deltaLink"], path, "$deltatoken", changeType), items };
+}
+
+/** Internal only. Bind the checkpoint to the authorized assignment before calling.
+ * The current authority assertion must cover the exact account, folder and assignment.
+ */
+export async function collectMailAssignmentDeltaRound(
+  folderId: string, from: string | null, token: string, signal: AbortSignal, assertCurrent: () => void,
+): Promise<MailAssignmentDeltaRound> {
+  const path = `/me/mailFolders/${safeId(folderId)}/messages/delta`;
+  // Stored links are canonical Graph-relative paths; validate again before use.
+  const resume = from === null ? null : checkedLink(`https://graph.microsoft.com/v1.0${from}`, path, "$deltatoken", "created");
+  let request = resume ?? `${path}?$select=${fields}&changeType=created`;
+  const visited = new Set<string>();
+  const entries: Array<MailAssignmentDeltaRound["entries"][number]> = [];
+  for (let count = 0; count < 100; count++) {
+    signal.throwIfAborted();
+    assertCurrent();
+    if (visited.has(request)) throw new Error("invalid_provider_response");
+    visited.add(request);
+    const page = await readPage(token, signal, request, path, "created", resume !== null || count > 0, assertCurrent);
+    signal.throwIfAborted();
+    assertCurrent();
+    if (from !== null) for (const { id, kind } of page.items) entries.push({ id, kind });
+    if (page.kind === "delta") return { source: "created", from, next: page.link, entries };
+    request = page.link;
+  }
+  throw new Error("assignment_delta_round_limit");
 }

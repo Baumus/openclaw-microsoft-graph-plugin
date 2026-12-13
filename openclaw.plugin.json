@@ -16,6 +16,67 @@
   "configSchema": {
     "type": "object",
     "properties": {
+      "outlookAssignmentOwnerSetup": {
+        "type": "boolean",
+        "description": "Off by default. Allow explicitly admitted Telegram owners to approve individual Outlook assignments in their private DM under existing access controls. Incompatible with outlookAssignmentServiceGrants, even an empty list."
+      },
+      "outlookAssignmentServiceGrants": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "telegramAccountId",
+            "telegramSenderId",
+            "agentId",
+            "connectionKey",
+            "folderId",
+            "model"
+          ],
+          "properties": {
+            "telegramAccountId": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "telegramSenderId": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,15}$"
+            },
+            "profileId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Exact host-stamped personal profile for a linked Telegram owner. Omit only for an unprofiled DM."
+            },
+            "agentId": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "connectionKey": {
+              "type": "string",
+              "pattern": "^(default|named:[a-z][a-z0-9-]{0,62})$"
+            },
+            "folderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "model": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 200
+            }
+          },
+          "additionalProperties": false
+        },
+        "maxItems": 128,
+        "description": "Exact service grants for standing Outlook assignments. Each also requires live owner approval, current Telegram and Graph permissions and the agent's configured model."
+      },
+      "outlookAssignmentMcpPort": {
+        "type": "integer",
+        "minimum": 1024,
+        "maximum": 65535,
+        "description": "Optional loopback port for the certificate-authenticated Outlook assignment tick. Unset keeps the listener off."
+      },
       "documentRuntime": {
         "type": "object",
         "required": [
@@ -1006,7 +1067,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/362399aa6369e91c1629140e55682984977921436454d4f1622b8580cf703e92/index.js"
+    "entry": "dist/control-ui/e71cf57baeb84bb92a402afcc6d987a013b141acb1c2935bc32d4dc7d0f2504a/index.js"
   },
   "contracts": {
     "tools": [
@@ -1029,6 +1090,14 @@
       "microsoft_todo_write",
       "onedrive_agents_instructions",
       "microsoft_graph_capabilities",
+      "outlook_assignment_review",
+      "outlook_assignment_revise",
+      "outlook_assignment_sample",
+      "outlook_assignment_notify",
+      "outlook_assignment_activate",
+      "outlook_assignment_status",
+      "outlook_assignment_pause",
+      "outlook_assignment_revoke",
       "microsoft_graph_stage_sandbox_upload",
       "microsoft_graph_document_process"
     ]
@@ -1124,6 +1193,30 @@
       "optional": true,
       "replaySafe": true,
       "sideEffecting": false
+    },
+    "outlook_assignment_review": {
+      "optional": true
+    },
+    "outlook_assignment_revise": {
+      "optional": true
+    },
+    "outlook_assignment_sample": {
+      "optional": true
+    },
+    "outlook_assignment_notify": {
+      "optional": true
+    },
+    "outlook_assignment_activate": {
+      "optional": true
+    },
+    "outlook_assignment_status": {
+      "optional": true
+    },
+    "outlook_assignment_pause": {
+      "optional": true
+    },
+    "outlook_assignment_revoke": {
+      "optional": true
     },
     "microsoft_graph_stage_sandbox_upload": {
       "optional": true

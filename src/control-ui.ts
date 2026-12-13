@@ -9,6 +9,7 @@ import { canonicalPolicy } from "./config-policy-identity.js";
 import { isConnectionEstablished } from "./control-ui-status.js";
 import { planToolExposure, oneDriveToolExposureSaved, planChangedToolExposure, planSelectedServiceToolExposure, planPolicyToolReconciliation } from "./control-ui-tool-exposure.js";
 import { validClientId, validTenant } from "./app-identifiers.js";
+import { blankMailAssignmentDraft, renderMailAssignmentDraft } from "./control-ui-mail-assignment.js";
 
 type Grant = { operations: string[]; resources?: string[] };
 type Root = { label: string; path: string; drive_id: string; item_id: string; include_descendants: true; shortcut_bindings?: ShortcutBinding[]; agents_instructions?: "trusted"; permissions: Record<"read" | "write" | "delete", boolean>; agents: Record<string, { permissions: Partial<Record<"read" | "write" | "delete", boolean>> }> };
@@ -239,6 +240,7 @@ class ConfigurationPage {
   private includeName = "";
   private step = 4;
   private accountId?: string;
+  private mailAssignmentDraft = blankMailAssignmentDraft();
   private newAccountName = "";
   private accountWriteError = "";
   private accountWriteUnconfirmed = false;
@@ -2299,6 +2301,18 @@ class ConfigurationPage {
         : existing.operations.length < operations[service].length ? "Eingeschränkter Dienstzugriff" : "Alle Dienstfunktionen freigegeben"));
       if (service === "calendar") this.renderCalendarAccess(card, agentId, existing);
       append(services, card);
+      if (service === "mail") {
+        renderMailAssignmentDraft(services, this.mailAssignmentDraft,
+          this.accountOptions.filter(accountId => policyAt(this.snapshot?.config.plugins?.entries?.[id]?.config, accountId) !== undefined)
+            .map(accountId => ({ key: accountId === undefined ? "default" : `named:${accountId}`, label: accountId === undefined ? this.accountLabel() : `${this.accountLabel(accountId)} (${accountId})` })),
+          this.host.agents.rows.map(agent => ({ id: agent.id, label: agent.name === undefined ? agent.id : `${agent.name} (${agent.id})` })),
+          this.locked, params => this.read("microsoft-graph.assignments.manage", params),
+          (key, agent) => {
+            const accountId = key === "default" ? undefined : key.slice(6);
+            const grant = policyAt(this.snapshot?.config.plugins?.entries?.[id]?.config, accountId)?.services.mail.agents[agent];
+            return grant?.resources?.filter(resource => resource.startsWith("folder:")).map(resource => resource.slice(7)) ?? [];
+          });
+      }
     }
   }
   private calendarChoices(): Array<{ id: string; name: string }> {
