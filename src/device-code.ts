@@ -67,8 +67,14 @@ export class DeviceCodeSignIn {
     this.starting = true;
     try {
       const key = this.config.credentialVaultKey;
-      if (typeof key !== "string") throw new Error("credential_vault_unavailable");
-      decodeVaultKey(key);
+      if (typeof key !== "string") {
+        if (mode !== "create") throw new Error("credential_vault_unavailable");
+        if (key === undefined) throw new Error("credential_vault_key_missing");
+        if (key !== null && typeof key === "object") throw new Error("credential_vault_key_unresolved");
+        throw new Error("credential_vault_key_invalid");
+      }
+      try { decodeVaultKey(key); }
+      catch { throw new Error(mode === "create" ? "credential_vault_key_invalid" : "credential_vault_unavailable"); }
       const policy = validatePolicy(this.config.policy);
       const scopes = checkedScopes(policy, mode !== "reauthorize" && this.allowFolderSetup, oneDriveSetup);
       if (scopes.length < 2) throw new Error("invalid_policy");

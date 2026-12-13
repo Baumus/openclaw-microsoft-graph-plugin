@@ -117,6 +117,18 @@ describe("single credential operator surfaces", () => {
     await expect(recoverCredential(config, state, status.credential.binding!, true)).resolves.toMatchObject({ result: "recovered" });
   });
 
+  it("returns only a safe diagnostic for an unresolved first sign-in key", async () => {
+    const handlers = new Map<string, (context: any) => void | Promise<void>>();
+    const state = await stateDir();
+    registerCredentialGatewayMethods({
+      registerGatewayMethod(method, handler) { handlers.set(method, handler); },
+    }, { policy: graphPolicyFixture(), credentialVaultKey: { source: "store", provider: "default", id: "private-fixture" } }, () => state);
+    const respond = vi.fn();
+    const params = { clientId: "11111111-1111-4111-8111-111111111111", tenant: "organizations" };
+    await handlers.get(CREDENTIAL_GATEWAY_METHODS.deviceStart)!({ params, respond });
+    expect(respond.mock.calls).toEqual([[true, { ok: false, error: "credential_vault_key_unresolved" }]]);
+  });
+
   it("registers strict scoped Gateway methods and sanitizes all failures", async () => {
     const registrations = new Map<string, { handler: (context: any) => Promise<void>; options: { scope: string } }>();
     const api = { registerGatewayMethod: vi.fn((method: string, handler: (context: any) => Promise<void>, options: { scope: string }) => registrations.set(method, { handler, options })) };
