@@ -4,10 +4,6 @@ import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-
-// Operation-regression fixtures use an explicit account-admission test double.
-// The real V2 host/profile/account boundary is exercised unmocked in account-runtime.integration.test.ts.
-vi.mock("./account-runtime.js", () => ({ createAccountRuntime: (api: unknown, config: unknown) => ({ registrationApi: api, config, store: undefined, clearSession: () => {}, hook: (_event: unknown, _ctx: unknown, action: () => unknown) => action() }) }));
 import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
 import entry, { approvalInventory, assertOwnedTodoList, assertWriteActionFields, attachmentWritePlan, boundedCollectionPage, calendarApprovalCriteria, calendarCollectionPath, calendarEventPath, calendarEventPayload, calendarPageIsTruncated, calendarViewPath, calendarViewQuery, calendarWindowDateTime, classifyApproval, collectFilteredCollection, dateTimeTimeZone, deadlineSignal, enforceOneDriveInstructionPreflight, eventGetFields, eventMatchesSearch, eventReadFields, fileAttachmentPayload, listMailFolders, mailFolderCollectionPath, mailListQuery, mailMessageActionPath, mailMessageCollectionPath, mailMessagePayload, mailReplyForwardPlan, NativeApprovalSnapshotStore, nextGraphPath, normalizedWarningApprovalAction, oneDriveAgentsInstructions, oneDriveInstructionDirectories, oneDriveWriteApprovalCriteria, readProtectedMediaSource, readOperationTimeout, schedulePage, taskPayload, todoTaskChildPath, todoTaskMatches, todoTaskPath, validateAttachmentContent, validateProtectedMediaUri, WarningApprovalTrustStore, WRITE_ACTION_FIELDS } from "./index.js";
 import { beforeMicrosoftGraphToolCall, enforceOneDriveInstructionExecution } from "./index.js";
@@ -62,12 +58,22 @@ describe("microsoft-graph plugin contract", () => {
     expect(() => entry.register(api as any)).not.toThrow();
     expect(registerTool).toHaveBeenCalled();
     expect(registerCli).toHaveBeenCalledTimes(1);
-    expect(registerGatewayMethod).toHaveBeenCalledTimes(4);
+    expect(registerGatewayMethod).toHaveBeenCalledTimes(14);
     expect(registerGatewayMethod.mock.calls.map(([method, _handler, options]) => [method, options.scope])).toEqual([
+      ["microsoft-graph.configuration.activation", "operator.admin"],
       ["microsoft-graph.configuration.applicationStatus", "operator.admin"],
       ["microsoft-graph.configuration.validate", "operator.admin"],
       ["microsoft-graph.configuration.resolveFolder", "operator.admin"],
+      ["microsoft-graph.configuration.calendars", "operator.admin"],
+      ["microsoft-graph.documents.setup", "operator.admin"],
       ["microsoft-graph.updateStatus", "operator.admin"],
+      ["microsoft-graph.credentials.status", "operator.read"],
+      ["microsoft-graph.credentials.restore-pass", "operator.admin"],
+      ["microsoft-graph.credentials.recover-refresh", "operator.admin"],
+      ["microsoft-graph.credentials.device-start", "operator.admin"],
+      ["microsoft-graph.credentials.reauthorize-start", "operator.admin"],
+      ["microsoft-graph.credentials.device-status", "operator.admin"],
+      ["microsoft-graph.credentials.device-cancel", "operator.admin"],
     ]);
   });
 
@@ -75,8 +81,8 @@ describe("microsoft-graph plugin contract", () => {
     const metadata = getToolPluginMetadata(entry)!;
     expect(metadata.tools.map((tool) => tool.name)).toEqual([
       "onedrive_search", "onedrive_list", "onedrive_read", "onedrive_download", "onedrive_upload", "onedrive_update", "onedrive_metadata_update", "onedrive_create_folder", "onedrive_delete",
-      "outlook_calendar_read", "outlook_calendar_write", "outlook_mail_read", "outlook_mail_write", "microsoft_todo_read", "microsoft_todo_write",
-      "onedrive_agents_instructions", "microsoft_graph_capabilities",
+      "outlook_calendar_read", "outlook_calendar_write", "outlook_mail_read", "outlook_mail_write", "outlook_contacts_read", "outlook_contacts_write", "microsoft_todo_read", "microsoft_todo_write",
+      "onedrive_agents_instructions", "microsoft_graph_capabilities", "microsoft_graph_stage_sandbox_upload", "microsoft_graph_document_process",
     ]);
     expect(metadata.tools.every((tool) => tool.optional)).toBe(true);
     for (const tool of metadata.tools) expect(JSON.stringify(tool.parameters)).not.toMatch(/agent_?id|access_?token|refresh_?token|secret/i);
@@ -121,7 +127,7 @@ describe("microsoft-graph plugin contract", () => {
     const metadata = getToolPluginMetadata(entry)!;
     const tool = metadata.tools.find((candidate) => candidate.name === "onedrive_agents_instructions")!;
     expect(tool.optional).toBe(true);
-    expect(Object.keys((tool.parameters as any).properties)).toEqual(["rootLabel", "relativeDirectory", "acknowledgement"]);
+    expect(Object.keys((tool.parameters as any).properties)).toEqual(["rootLabel", "relativeDirectory", "acknowledgement", "accountId"]);
     expect((tool.parameters as any).required).toEqual(["rootLabel"]);
     expect((tool.parameters as any).additionalProperties).toBe(false);
     expect((tool.parameters as any).properties.relativeDirectory).toMatchObject({ type: "string", maxLength: 1024, default: "" });
@@ -479,11 +485,23 @@ describe("microsoft-graph plugin contract", () => {
     expect(() => validateAttachmentContent({ contentBytes: "YR==" }, 1024)).toThrow("invalid_provider_response");
   });
 
+  it("marks a verified inline image with a CID without changing ordinary attachments", () => {
+    const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from("synthetic-image")]);
+    const params = { attachmentName: "chart.png", attachmentContentType: "image/png", inlineContentId: "chart-1" };
+    expect(fileAttachmentPayload(params, png)).toMatchObject({ isInline: true, contentId: "chart-1", contentType: "image/png", contentBytes: png.toString("base64") });
+    expect(attachmentWritePlan(params, "#microsoft.graph.fileAttachment", 150 * 1024 * 1024, Buffer.concat([png, Buffer.alloc(3 * 1024 * 1024)])).mode).toBe("session");
+    expect(fileAttachmentPayload({ attachmentName: "chart.png", attachmentContentType: "image/png" }, png)).not.toHaveProperty("isInline");
+    expect(() => fileAttachmentPayload({ ...params, inlineContentId: "bad<id" }, png)).toThrow("invalid_inline_image");
+    expect(() => fileAttachmentPayload({ ...params, attachmentContentType: "text/plain" }, png)).toThrow("invalid_inline_image");
+    expect(() => fileAttachmentPayload(params, Buffer.from("not a png"))).toThrow("invalid_inline_image");
+    expect(() => attachmentWritePlan(params, "#microsoft.graph.taskFileAttachment", 1024, png)).toThrow("invalid_inline_image");
+  });
+
   it("rejects direct OneDrive mutations without an approval snapshot before policy, credentials, or network", async () => {
     const factories: Array<(context: any) => any> = [];
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     try {
-      entry.register({ pluginConfig: { enabled: true }, registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
+      entry.register({ pluginConfig: { enabled: true }, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
       for (const index of [4, 5]) {
         const tool = factories[index]({ agentId: "main" });
         const response = await tool.execute("x", { rootLabel: "synthetic_documents", relativePath: "a.bin", sourceMediaUri: "/tmp/a.bin" });
@@ -499,7 +517,7 @@ describe("microsoft-graph plugin contract", () => {
     const factories: Array<(context: any) => any> = [];
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     try {
-      entry.register({ pluginConfig: { enabled: false }, registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
+      entry.register({ pluginConfig: { enabled: false }, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
       const tools = Object.fromEntries(factories.map((factory) => {
         const tool = factory({ agentId: "main" });
         return [tool.name, tool];
@@ -585,9 +603,9 @@ describe("microsoft-graph plugin contract", () => {
   it("fully validates reply and forward patches before any Graph draft creation", () => {
     expect(mailReplyForwardPlan({ action: "reply_draft", bodyText: "Reply" })).toEqual({
       endpoint: "createReply",
-      body: { message: { body: { contentType: "Text", content: "Reply" } } },
+      body: {}, replyHtml: "<div>Reply</div>",
     });
-    expect(mailReplyForwardPlan({ action: "reply_all_draft", bodyText: "Reply all" })).toEqual({ endpoint: "createReplyAll", body: { message: { body: { contentType: "Text", content: "Reply all" } } } });
+    expect(mailReplyForwardPlan({ action: "reply_all_draft", bodyText: "Reply all" })).toEqual({ endpoint: "createReplyAll", body: {}, replyHtml: "<div>Reply all</div>" });
     expect(mailReplyForwardPlan({ action: "forward_draft", bodyHtml: "<p>Forward</p>", to: ["person@example.invalid"] })).toEqual({ endpoint: "createForward", body: { message: { body: { contentType: "HTML", content: "<p>Forward</p>" }, toRecipients: [{ emailAddress: { address: "person@example.invalid" } }] } } });
     expect(() => mailReplyForwardPlan({ action: "reply_draft", bodyText: "Reply", categories: ["Blue category"] })).toThrow("invalid_write_parameter");
     expect(() => mailReplyForwardPlan({ action: "reply_draft", bodyText: "Reply", bodyHtml: "<p>Reply</p>" })).toThrow("invalid_body_format");
@@ -603,7 +621,7 @@ describe("microsoft-graph plugin contract", () => {
     const factories: Array<(context: any) => any> = [];
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     try {
-      entry.register({ pluginConfig: { enabled: true }, registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
+      entry.register({ pluginConfig: { enabled: true }, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
       const tool = factories[12]({ agentId: "main" });
       const response = await tool.execute("x", { action: "reply_draft", messageId: "message", bodyText: "Reply", bodyHtml: "<p>Reply</p>" });
       expect(response.details).toMatchObject({ ok: false, error: "approval_context_invalid_or_changed" });
@@ -633,9 +651,9 @@ describe("microsoft-graph plugin contract", () => {
 
   it("covers every shared write-schema field with an explicit action allowlist", () => {
     const metadata = getToolPluginMetadata(entry)!;
-    for (const [domain, toolName] of [["calendar", "outlook_calendar_write"], ["mail", "outlook_mail_write"], ["todo", "microsoft_todo_write"]] as const) {
+    for (const [domain, toolName] of [["calendar", "outlook_calendar_write"], ["mail", "outlook_mail_write"], ["contacts", "outlook_contacts_write"], ["todo", "microsoft_todo_write"]] as const) {
       const schema = metadata.tools.find((tool) => tool.name === toolName)?.parameters as any;
-      const schemaFields = Object.keys(schema.properties).sort();
+      const schemaFields = Object.keys(schema.properties).filter((field) => field !== "accountId").sort();
       const matrixFields = [...new Set([...Object.values(WRITE_ACTION_FIELDS[domain]).flat(), "chatConfirmed", "chatConfirmationToken", "timeoutMs"])].sort();
       expect(matrixFields, domain).toEqual(schemaFields);
       for (const [action, allowed] of Object.entries(WRITE_ACTION_FIELDS[domain])) {
@@ -650,13 +668,14 @@ describe("microsoft-graph plugin contract", () => {
 
   it("exhaustively classifies only explicit read tools as approval-free", () => {
     const metadata = getToolPluginMetadata(entry)!;
-    const readTools = new Set(["onedrive_search", "onedrive_list", "onedrive_read", "onedrive_download", "onedrive_agents_instructions", "microsoft_graph_capabilities", "outlook_calendar_read", "outlook_mail_read", "microsoft_todo_read"]);
+    const readTools = new Set(["microsoft_graph_stage_sandbox_upload", "onedrive_search", "onedrive_list", "onedrive_read", "onedrive_download", "onedrive_agents_instructions", "microsoft_graph_capabilities", "outlook_calendar_read", "outlook_mail_read", "outlook_contacts_read", "microsoft_todo_read"]);
     const oneDriveWrites = new Set(["onedrive_upload", "onedrive_update", "onedrive_metadata_update", "onedrive_create_folder", "onedrive_delete"]);
     for (const tool of metadata.tools) {
       const actions = (tool.parameters as any).properties?.action?.anyOf?.map((value: any) => value.const) ?? [undefined];
       for (const action of actions) {
         const level = classifyApproval(tool.name, action === undefined ? {} : { action });
-        if (readTools.has(tool.name)) expect(level, `${tool.name}:${action ?? "call"}`).toBe("none");
+        if (tool.name === "microsoft_graph_document_process") expect(level).toBe(["prepare", "collect"].includes(action) ? "none" : "critical");
+        else if (readTools.has(tool.name)) expect(level, `${tool.name}:${action ?? "call"}`).toBe("none");
         else {
           expect(oneDriveWrites.has(tool.name) || tool.name.endsWith("_write"), tool.name).toBe(true);
           expect(level, `${tool.name}:${action ?? "call"}`).not.toBe("none");
@@ -666,11 +685,11 @@ describe("microsoft-graph plugin contract", () => {
   });
 
   it("fails closed for unknown or missing actions on current write tools", () => {
-    for (const toolName of ["outlook_calendar_write", "outlook_mail_write", "microsoft_todo_write"]) {
+    for (const toolName of ["outlook_calendar_write", "outlook_mail_write", "outlook_contacts_write", "microsoft_todo_write"]) {
       expect(classifyApproval(toolName, { action: "future_action" })).toBe("warning");
       expect(classifyApproval(toolName, {})).toBe("warning");
     }
-    for (const toolName of ["outlook_calendar_read", "outlook_mail_read", "microsoft_todo_read"]) {
+    for (const toolName of ["outlook_calendar_read", "outlook_mail_read", "outlook_contacts_read", "microsoft_todo_read"]) {
       expect(classifyApproval(toolName, { action: "future_action" })).toBe("warning");
       expect(classifyApproval(toolName, {})).toBe("warning");
     }
@@ -688,7 +707,7 @@ describe("microsoft-graph plugin contract", () => {
     expect(inventory.approvals).toContainEqual({ tool: "onedrive_agents_instructions", condition: "read", level: "none" });
     expect(inventory.approvals).toContainEqual({ tool: "outlook_calendar_write", action: "create", level: "warning" });
     expect(inventory.confirmationModes).toEqual({ none: "none", warning: "native-plugin-approval", critical: "native-plugin-approval" });
-    for (const tool of ["outlook_calendar_write", "outlook_mail_write", "microsoft_todo_write"]) {
+    for (const tool of ["outlook_calendar_write", "outlook_mail_write", "outlook_contacts_write", "microsoft_todo_write"]) {
       expect(inventory.approvals).toContainEqual({ tool, condition: "unknown_or_missing_action", level: "warning" });
     }
     expect(JSON.stringify(inventory)).not.toMatch(/credentials|secret|token|password/i);
@@ -719,11 +738,19 @@ describe("microsoft-graph plugin contract", () => {
     expect((await serviceScoped.before_tool_call({ toolName: "microsoft_todo_write", toolCallId: "scoped-todo", params: { action: "create_list", title: "List" } }, context)).requireApproval).toMatchObject({ severity: "warning" });
     expect((await serviceScoped.before_tool_call({ toolName: "outlook_mail_write", toolCallId: "scoped-critical", params: { action: "send_draft", messageId: "message-1" } }, context)).requireApproval).toMatchObject({ severity: "critical", allowedDecisions: ["allow-once", "deny"] });
 
+    const noMailCritical = register({ policy: { ...graphPolicyFixture(), rules: { default: "deny", criticalApprovalsByService: { mail: false } } } });
+    const send = { toolName: "outlook_mail_write", toolCallId: "no-mail-critical", params: { action: "send_draft", messageId: "message-1" } };
+    expect(await noMailCritical.before_tool_call(send, context)).toEqual({ params: send.params });
+    expect((await noMailCritical.before_tool_call(warningEvent, context)).requireApproval.severity).toBe("warning");
+    expect(await noMailCritical.before_tool_call({ ...send, toolCallId: "bad-action", params: { action: "delete_future" } }, context)).toMatchObject({ block: true });
+    expect(await noMailCritical.before_tool_call({ ...send, toolCallId: undefined }, context)).toMatchObject({ block: true });
+    expect(await noMailCritical.before_tool_call({ ...send, toolCallId: "denied-send" }, { ...context, agentId: "unknown" })).toMatchObject({ block: true });
+
     const hooks = register({ warningApprovalsRequired: true });
     const first = await hooks.before_tool_call(warningEvent, context);
-    first.requireApproval.onResolution("allow-once");
+    await first.requireApproval.onResolution("allow-once");
     expect((await hooks.before_tool_call(warningEvent, context)).requireApproval).toBeTruthy();
-    first.requireApproval.onResolution("allow-always");
+    await first.requireApproval.onResolution("allow-always");
     expect(await hooks.before_tool_call(warningEvent, context)).toEqual({ params: warningEvent.params });
     expect(await hooks.before_tool_call({ ...warningEvent, toolCallId: "other-agent-call" }, { ...context, agentId: "other" })).toEqual({ block: true, blockReason: "access_denied" });
     expect((await hooks.before_tool_call({ ...warningEvent, toolCallId: "move-call", params: { action: "move", messageId: "message-1", destination: "archive" } }, context)).requireApproval).toBeTruthy();
@@ -787,7 +814,7 @@ describe("microsoft-graph plugin contract", () => {
     const factories: Array<(context: any) => any> = [];
     entry.register({
       pluginConfig: { enabled: true, policy: graphPolicyFixture() },
-      registerTool: (factory: any) => factories.push(factory),
+      registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create),
       on: (name: string, handler: any) => { hooks[name] = handler; },
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     } as any);
@@ -800,7 +827,7 @@ describe("microsoft-graph plugin contract", () => {
     const approval = await hooks.before_tool_call({ toolName: "outlook_mail_write", toolCallId: "single-use-call", params }, context);
     expect(approval.requireApproval).toMatchObject({ severity: "warning" });
     expect((await tools.outlook_mail_write.execute("single-use-call", params)).details).toMatchObject({ ok: false, error: "approval_context_invalid_or_changed" });
-    approval.requireApproval.onResolution("allow-once");
+    await approval.requireApproval.onResolution("allow-once");
 
     expect((await tools.outlook_mail_write.execute("", params)).details).toMatchObject({ ok: false, error: "approval_context_invalid_or_changed" });
     expect((await tools.outlook_mail_write.execute("wrong-call", params)).details).toMatchObject({ ok: false, error: "approval_context_invalid_or_changed" });
@@ -813,7 +840,7 @@ describe("microsoft-graph plugin contract", () => {
     const factories: Array<(context: any) => any> = [];
     entry.register({
       pluginConfig: { enabled: true, policy: graphPolicyFixture() },
-      registerTool: (factory: any) => factories.push(factory),
+      registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create),
       on: (name: string, handler: any) => { hooks[name] = handler; },
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     } as any);
@@ -822,7 +849,7 @@ describe("microsoft-graph plugin contract", () => {
     const params = { action: "send_draft", messageId: "draft-1" };
     const toolCallId = `approval-${decision}`;
     const approval = await hooks.before_tool_call({ toolName: "outlook_mail_write", toolCallId, params }, context);
-    approval.requireApproval.onResolution(decision);
+    await approval.requireApproval.onResolution(decision);
 
     expect((await tool.execute(toolCallId, params)).details).toMatchObject({ ok: false, error: "approval_context_invalid_or_changed" });
   });
@@ -836,7 +863,7 @@ describe("microsoft-graph plugin contract", () => {
     const factories: Array<(context: any) => any> = [];
     entry.register({
       pluginConfig: { enabled: true, policy },
-      registerTool: (factory: any) => factories.push(factory),
+      registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create),
       on: (name: string, handler: any) => { hooks[name] = handler; },
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     } as any);
@@ -849,7 +876,7 @@ describe("microsoft-graph plugin contract", () => {
     const toolCallId = `root-identity-${identityField}`;
     const approval = await hooks.before_tool_call({ toolName: "onedrive_metadata_update", toolCallId, params }, context);
     expect(approval.requireApproval).toMatchObject({ severity: "warning" });
-    approval.requireApproval.onResolution("allow-once");
+    await approval.requireApproval.onResolution("allow-once");
 
     root[identityField] = `${root[identityField]}-changed`;
     expect((await tools.onedrive_metadata_update.execute(toolCallId, params)).details).toMatchObject({ ok: false, error: "approval_context_invalid_or_changed" });
@@ -1060,7 +1087,7 @@ describe("microsoft-graph plugin contract", () => {
 
     const challenge = await hooks.before_tool_call({ toolName: "outlook_calendar_write", toolCallId: "timezone-challenge", params: intended }, approvalContext);
     expect(challenge.requireApproval).toMatchObject({ severity: "warning" });
-    challenge.requireApproval.onResolution("allow-always");
+    await challenge.requireApproval.onResolution("allow-always");
     const equivalentAlias = await hooks.before_tool_call({
       toolName: "outlook_calendar_write",
       toolCallId: "timezone-alias-call",
@@ -1071,7 +1098,7 @@ describe("microsoft-graph plugin contract", () => {
 
   it("fails closed before secret access without runtime identity", async () => {
     const factories: Array<(context: any) => any> = [];
-    entry.register({ pluginConfig: { enabled: true, credentialVaultKey: randomBytes(32).toString("base64url"), policy: graphPolicyFixture() }, registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
+    entry.register({ pluginConfig: { enabled: true, credentialVaultKey: randomBytes(32).toString("base64url"), policy: graphPolicyFixture() }, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
     const tool = factories[9]({ agentId: undefined });
     const response = await tool.execute("x", { action: "list_calendars" });
     expect(response.details).toMatchObject({ ok: false, error: "trusted_agent_identity_required" });
@@ -1294,13 +1321,13 @@ describe("microsoft-graph plugin contract", () => {
     const factories: Array<(context: any) => any> = [];
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     try {
-      entry.register({ pluginConfig: { enabled: false }, registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
+      entry.register({ pluginConfig: { enabled: false }, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
       const raw = "https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=raw";
       const calls = [
         [factories[1]({ agentId: "fixture-reader" }), { rootLabel: "synthetic_documents", relativePath: "", continuation: raw }],
         [factories[9]({ agentId: "main" }), { action: "list_events", startDateTime: "2026-09-01T00:00:00Z", endDateTime: "2026-09-02T00:00:00Z", continuation: raw }],
         [factories[11]({ agentId: "main" }), { action: "list_messages", continuation: raw }],
-        [factories[13]({ agentId: "main" }), { action: "list_lists", continuation: raw }],
+        [factories[15]({ agentId: "main" }), { action: "list_lists", continuation: raw }],
       ] as const;
       for (const [tool, params] of calls) expect((await tool.execute("x", params)).details).toMatchObject({ ok: false, error: "invalid_continuation" });
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -1311,7 +1338,7 @@ describe("microsoft-graph plugin contract", () => {
 
   it("rejects calendarId where the action is not calendar-scoped before credential access", async () => {
     const factories: Array<(context: any) => any> = [];
-    entry.register({ pluginConfig: {}, registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
+    entry.register({ pluginConfig: {}, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
     const tool = factories[9]({ agentId: "main" });
     const response = await tool.execute("x", { action: "list_calendars", calendarId: "fixture-calendar" });
     expect(response.details).toMatchObject({ ok: false, error: "invalid_calendar_target" });
@@ -1321,7 +1348,7 @@ describe("microsoft-graph plugin contract", () => {
     const factories: Array<(context: any) => any> = [];
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     try {
-      entry.register({ pluginConfig: {}, registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
+      entry.register({ pluginConfig: {}, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
       const tool = factories[9]({ agentId: "main" });
       const malformed = "2026-02-30T09:00:00Z";
       const valid = "2026-03-01T10:00:00Z";
@@ -1347,7 +1374,7 @@ describe("microsoft-graph plugin contract", () => {
 
   it("rejects direct calendar mutations without an approval snapshot before credential access", async () => {
     const factories: Array<(context: any) => any> = [];
-    entry.register({ pluginConfig: {}, registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
+    entry.register({ pluginConfig: {}, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
     const tool = factories[10]({ agentId: "main" });
     const response = await tool.execute("x", { action: "respond", eventId: "event", response: "forward" });
     expect(response.details).toMatchObject({ ok: false, error: "approval_context_invalid_or_changed" });

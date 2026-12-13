@@ -1,12 +1,25 @@
 # Connect Microsoft 365 to OpenClaw
 
+### Temporary Graph media
+
+With gateway state resolution available, Graph downloads (OneDrive, Outlook and To Do) are temporary. Save anything you want to keep separately. After 24 hours the plugin checks for expired downloads at registration and hourly alongside workspace staging recovery, without an agent or cron. The host can independently expire inbound media earlier. Pending approval admission pins last 15 minutes; executing tools hold their own references. Document preparation reads inputs into memory; completed document outputs are **not** expired by this mechanism.
+
+A private `baumus-msgraph-transfers-v1` journal under gateway state records SDK media IDs, local file identity, process identity and creation time, not file contents or account credentials. Failed document batches are rolled back; recorded writes from demonstrably dead processes are recovered. Cleanup skips untracked files (including legacy downloads), replacements, unsafe links, originals and sandbox results. Failed removals are retried. Never remove this journal to free media space: losing a receipt leaves its file under host retention. The same applies if a process dies between SDK publication and receipt persistence. Active references are shared across imports in one gateway process, not across separate gateways sharing state.
+
+**Optional isolated documents:** [Control UI setup, host requirements and rollback](docs/DOCUMENTS.md).
+Install the normal ClawHub plugin, then explicitly enable document processing
+on a supported trusted Linux host. No separate launcher install in packaged mode.
+
+
 **Independent community plugin by Baumus**
 
-Your Outlook messages, calendar, OneDrive files, and Microsoft To Do tasks are part of your day. Bring the parts you choose into OpenClaw so your agents can help you find information and work with it—under access rules you control.
+[Optional isolated Python document processing](docs/DOCUMENTS.md) is disabled by default and requires separate host execution authorization.
 
-This plugin connects one signed-in Microsoft user to OpenClaw under administrator-controlled access rules. Grant named agents specific access to Outlook Mail, Outlook Calendar, OneDrive, and Microsoft To Do. Access is denied by default. Changes require OpenClaw approval by default; sending, deleting, and responding always require call-bound approval. An administrator can turn off warning-level approval, so review that setting before granting write access.
+Your Outlook messages, calendar, personal contacts, OneDrive files, and Microsoft To Do tasks are part of your day. Bring the parts you choose into OpenClaw so your agents can help you find information and work with it—under access rules you control.
 
-For example, an authorized agent can find a file in an approved OneDrive folder, check an upcoming event, find an Outlook message, or review permitted tasks. The plugin does not provide Teams, SharePoint, arbitrary Microsoft Graph access, or a service-principal connection.
+This plugin connects one signed-in Microsoft user to OpenClaw under administrator-controlled access rules. Grant named agents specific access to Outlook Mail, Outlook Calendar, personal Contacts, OneDrive, and Microsoft To Do. Access is denied by default. Changes require OpenClaw approval by default; sending, deleting, and responding always require call-bound approval. An administrator can turn off warning-level approval, so review that setting before granting write access.
+
+For example, an authorized agent can find a file in an approved OneDrive folder, check an upcoming event, find an Outlook message or personal contact, or review permitted tasks. The plugin does not provide Teams, SharePoint, arbitrary Microsoft Graph access, or a service-principal connection.
 
 **Start here:** [Check requirements and install from ClawHub](#1-check-requirements-and-install), then [choose access](#2-choose-access-and-connect-microsoft), then [verify a read-only request](#3-verify-your-first-request).
 
@@ -16,7 +29,7 @@ This is not an official Microsoft or OpenClaw product. It carries no enterprise,
 
 ### 1. Check requirements and install
 
-You need a supported OpenClaw host (`>=2026.10.1`), Node.js (`>=24.16.0 <25` or `>=26.1.0`), permission to edit its configuration, and an approved Microsoft Entra public-client app registration for the account you will connect. Check your local versions:
+You need a supported OpenClaw host (`>=2026.10.5`), Node.js (`>=24.16.0 <25` or `>=26.1.0`), permission to edit its configuration, and an approved Microsoft Entra public-client app registration for the account you will connect. Check your local versions:
 
 ```bash
 node --version
@@ -29,53 +42,83 @@ Review the [ClawHub listing](https://clawhub.ai/packages/@baumus/openclaw-micros
 openclaw plugins install clawhub:@baumus/openclaw-microsoft-graph
 ```
 
-**Upgrade with an existing connection (OpenClaw 2026.10.1 or 2026.10.2):** after an enabled plugin is activated and the Gateway starts, the plugin automatically checks this exact host's complete user directory. Exactly one canonical personal user (excluding the technical `gateway-owner` and resolving merged aliases) receives the existing valid connection with its nonwidening rights. **No Control UI, personal login, administrator role, confirmation button, session binding or worker configuration is required.** Merely extracting an archive is not activation; admission remains fail-closed while startup setup is pending. The encrypted legacy backup is retained.
+Installation alone does not sign you in, grant an agent access, or make an incomplete configuration usable. Existing installations should review changes before updating; this guide does not silently upgrade them.
 
-**Installation type:** the regular plugin setting `installationMode` accepts `auto` (initialize once, keep the result), `single-user`, or `multi-user`. Updates never overwrite the protected effective selection. Single-user keeps existing jobs/automations/delegation and agent rights without recurring user-directory queries or per-job changes. **Switch to multi-user and apply BEFORE admitting another person.** See [the exact deployment contract](docs/MULTI_USER.md#persistent-installation-mode).
+**Earlier ClawHub validation notice:** Older validation runs flagged `contracts.tools` as an unsupported manifest contract (`manifest-unknown-contracts`). OpenClaw requires this field to discover the plugin's agent tools. The [upstream Inspector fix](https://github.com/openclaw/plugin-inspector/commit/d0cfd5ef980e6fc9c10a2252760249a79baa8e3c) has merged, and the current local package validation reports no findings. Check the hosted result for each published version separately.
 
-**New installations, multiple users or an unprovable directory:** no account is guessed. Use the explicit setup routine:
+### Automatic failure diagnostics (3.24)
 
-1. Open this Gateway's Control UI. Enable **Settings → Labs → Custom plugin UI** if Microsoft pages are absent.
-2. Check **Settings → Profile → Identity** for your verified personal profile. A shared `gateway-owner`/dashboard token or display-name change is not personal authentication. Use the administrator-configured identity-bearing login route.
-3. Choose **Microsoft-Einrichtung** or **Mein Microsoft-Konto**. Save personal rights and sign into Microsoft for a new connection. Explicit legacy migration requires administrator authority; **Limited access → Request admin** grants authority, not identity.
-4. Verify the [first permitted read](#3-verify-your-first-request) with the intended account authority. Unknown/quarantined credentials remain incomplete; no global fallback exists.
+Relevant Microsoft Graph failures automatically include `serviceHealth` evidence in the existing tool result; no extra agent call or tool is required. Local policy/approval denials and successful requests never trigger a privileged status probe. OAuth/token-endpoint failures are not evidence that mail, calendar, contacts, tasks or files are down.
 
-`openclaw microsoft-graph accounts` prints guidance only. The bounded automatic upgrade uses the supported post-ready `gateway_start` hook and a lifetime-owned scheduler, not an authenticated installer callback or a browser wizard. See [the persistent installation mode and supported-host boundaries](docs/MULTI_USER.md#persistent-installation-mode). Existing installations should review changes before updating; this guide does not change the running installation.
+The optional check uses [Graph v1.0 service issues](https://learn.microsoft.com/en-us/graph/api/serviceannouncement-list-issues?view=graph-rest-1.0), requiring **ServiceHealth.Read.All** with administrator consent in an organizational tenant. This plugin currently uses delegated refresh-token credentials, not application credentials. Personal accounts and ambiguous `common` tenants are unsupported. Default Control UI sign-in does not add this permission. An operator must separately review/consent and provision an organizational vault credential explicitly containing the scope; this release never changes live consent, credentials or configuration. Data-operation tokens continue requesting only their existing service scope, including the read-only scope ceiling.
+
+Without that existing grant the result reports `not_authorized`; credential/status failures report `unavailable`, unsupported account/service combinations report `unsupported`. These are not successful health checks and do not replace the original error. Checks add at most 1500 ms to the caller, use at most three bounded pages without retries, share concurrent checks, and cache sanitized results for 30 seconds using isolated vault-generation/service identities. Caller cancellation takes precedence without cancelling another caller's diagnostic. A rotating credential refresh is independent of diagnostic deadlines/cancellation: once started it may finish in the background under the normal 10-second token-request timeout, retaining its singleflight/capacity slot until settlement and durably saving any replacement refresh token. Expired diagnostics skip the status request after refresh. Genuine transport or publication uncertainty still follows the vault's existing fail-closed quarantine rules; a diagnostic timeout alone does not cancel the refresh.
+
+Only fresh, unresolved Microsoft incidents with exact service/feature matches are returned as IDs, status and timestamps. Unknown feature names remain unmatched. An incomplete listing or no matching incident never means healthy; repeated 503s never imply a global outage. Provider titles, posts, impact descriptions, raw error bodies, URLs and account data are not agent-facing diagnostic content. Existing `error`/`code`, `nextAction`, `retrySafety` and `mutationApplied` remain authoritative. Uncertain writes must be read back before retrying and are never automatically replayed.
+
+**OpenClaw SDK migration:** Version 3.16.0 uses the awaited `getSessionEntryAsync` reader for session-bound approval checks, eliminating the `getSessionEntry` deprecation warning. This API requires OpenClaw 2026.10.5 or newer. Earlier plugin releases remain available for older hosts; this change does not itself alter Microsoft permissions or stored credentials.
 
 ### 2. Choose access and connect Microsoft
 
-Create the vault-key SecretRef and a default-deny policy for named agents. Begin with one read-only grant. OneDrive access requires immutable drive and item IDs, not just a folder name. Configure and enable the plugin, then use **Mein Microsoft-Konto** for personal rights, sign-in, consent and session selection. Connect the approved Microsoft account only after your account rights are saved. Review the Microsoft permissions shown during sign-in.
+Create the vault-key SecretRef and a default-deny policy for named agents. Begin with one read-only grant. OneDrive access requires immutable drive and item IDs, not just a folder name. Configure and enable the plugin, then follow the setup checklist in **Plugins → Connect Microsoft 365 to OpenClaw**. It shows the next actionable prerequisite before sign-in. Connect the approved Microsoft account only after the policy is saved and applied. Review the Microsoft permissions shown during sign-in.
 
-The [detailed configuration guide](#configuration-reference) has the exact key command, policy example, host configuration, and sign-in steps. Version 4 uses one personal delegated connection per canonical authenticated OpenClaw profile; it does not support application permissions, client secrets, or unattended service-principal access.
+The [detailed configuration guide](#configuration-reference) has the exact key command, policy example, host configuration, and sign-in steps. This plugin uses delegated access for one signed-in user; it does not support application permissions, client secrets, or unattended service-principal access.
 
 ### 3. Verify your first request
 
 Wait until the Control UI confirms that the Gateway has applied your rules. Run the [local checks](#validate-the-setup), then ask an explicitly allowed agent for one read-only item within its grant. Confirm that an ungranted agent or resource is denied. A visible installed-plugin entry alone does not prove the running Gateway can serve the request.
 
+**Try a practical first request:** [Get your Outlook agenda in OpenClaw with read-only access](docs/OUTLOOK_AGENDA.md).
+
+## Support this project
+
+If this plugin is part of your Microsoft 365 workflow, [sponsor its maintenance](https://github.com/sponsors/Baumus). Sponsorship helps fund maintenance resources for compatibility checks, regression testing, bug fixes, and clearer setup documentation. The plugin remains open source and freely available. Sponsorship does not include dedicated support or guaranteed response times.
+
+## OneDrive indexed full-text search
+
+Call `onedrive_search` with the exact authorized `rootLabel`, `mode: "full_text"`, and a `query` to search the Microsoft Graph DriveItem index. This opts into indexed search even for filename-shaped queries and uses the existing delegated OneDrive read permission. On roots already eligible for shortcut traversal, the plugin also searches Graph-discovered folder shortcuts with that same read credential, where Microsoft supports indexing the target. It verifies hits inside the linked folder and returns their OneDrive alias paths. It never searches unlinked sibling folders or downloads files to inspect them.
+
+To search one exact folder, add the root-relative `relativePath` returned by `onedrive_list`. The plugin searches that folder and its descendants, including when that folder is an eligible OneDrive shortcut. Set `directOnly: true` to return only direct children of that folder. It does not follow further shortcuts inside the selected tree or fall back to the wider root. You can optionally filter by `fileExtension` (without a dot), `modifiedAfter` (inclusive), and `modifiedBefore` (exclusive, both ISO 8601 with timezone). Scoped filename modes inspect filenames directly; indexed modes return `match_basis: "provider_index"`, not a body excerpt or proof. With scoped `full_text`, set `fileName` only if you know the exact filename, including extension (case-insensitive, Unicode-normalized). Leave `query` as the Microsoft index search term. The plugin applies the filename filter to verified hits and continues past nonmatching pages within its existing budget. If you only know the file type, use `fileExtension` instead. For recursive searches the plugin can also search indexes of verified physical subfolders. Follow `nextAction`: continue with identical criteria and the opaque cursor only when needed; an incomplete response is not a confirmed miss. Without a cursor, check `coverage.terminal_reason` rather than retrying unchanged.
+
+Scoped results include reusable `items[].relative_path` values and `coverage`. Repeat the same account, root, folder, and search criteria with the opaque `continuation` if you need more results. A filtered page can be empty before the search ends. `scan_complete: true` in indexed modes means available index results were exhausted, not that every file was indexed. Partial coverage can remain even when there is no continuation.
+
+
+Microsoft can match indexed document text, names, or metadata. Results return item metadata and `match_basis: "provider_index"`, not snippets or proof of where the match occurred. To confirm a text match, separately read the authorized file. Follow opaque continuations with the same inputs. `scan_complete: false` can indicate inaccessible targets, unsupported index routes, unverified hits, or search limits, even when there is no continuation. A complete scan means the available pages ended, not that Microsoft indexed every file.
+
+## OneDrive file downloads
+
+An agent with read access to a OneDrive folder in the Control UI can use `onedrive_download` for any file type in that grant, including Word, PowerPoint, custom binary, and HTML files. Locate the file with list/search, then supply the exact `rootLabel` and `relativePath`. Downloads return an opaque `media://inbound/...` file reference, byte count, and SHA-256—not inline file bytes or a host path.
+
+Downloading transfers untrusted bytes; it does not parse, render, execute, or grant trust to file content. Content inspection remains separately type-restricted. Subsequent uploads accept any syntactically valid MIME type but require their own write grant, native approval, protected source, and integrity checks. Missing MIME metadata falls back to `application/octet-stream`; malformed MIME metadata is rejected. Filename, folder, policy, size, timeout, cancellation, and integrity checks still apply.
+
 ## Security model
 
 - Every operation is checked against a credential-free, default-deny per-agent policy before plugin-side key selection, vault I/O, OAuth, or Graph access.
-- Warning-level mutations require OpenClaw-native call approval by default. Operators may explicitly set `warningApprovalsRequired: false`; critical delete, send, and respond operations always retain native call-bound approval.
-- Every execution context has one fixed personal delegated account, selected by explicit binding/worker or the bounded host-startup single-user assistant. Accounts, policy/consent, refresh locks, approvals and caches are separated. There is no implicit global account fallback; token exchanges request only the operation-specific scope.
+- Warning-level mutations require OpenClaw-native call approval by default. Operators may explicitly set `warningApprovalsRequired: false`; critical delete, send, and respond operations have separate, default-on prompts.
+- One shared delegated OAuth credential serves every authorized read and write operation. The plugin requests only the operation-specific scope for each exchange.
 - One AES-256-GCM encrypted vault record, one fail-closed lock, and one authenticated quarantine marker protect the rotating refresh-token lifecycle.
 - Access-token caching is bounded and transactional: a token associated with a rotated refresh token is admitted only after durable vault replacement and verification.
-- Every refresh durably publishes authenticated `in_flight` state before OAuth dispatch; uncertainty transitions it to `quarantined`, and either state blocks another exchange until verified completion, explicit recovery, or reauthorization.
+- Every refresh durably publishes authenticated `in_flight` state before OAuth dispatch. New OAuth-only uncertainty may recover once on a later authorized operation after 60 seconds; its authenticated retry budget is consumed durably before dispatch. Crashes, legacy markers, exhausted recovery, uncertain local publication and changed vault bindings remain blocked for reviewed operator recovery. No data operation is replayed.
 - HTTP-200 OAuth responses require a 1–16 KiB RFC 6750 `b64token`/header-safe access token and a positive integer `expires_in` no greater than 86,400 seconds. Cache residency is capped at one hour with a 60-second skew.
 
-Each personal credential has an explicit tradeoff: compromise of the credential, vault key, or a plugin bypass can expose the union of Microsoft delegated scopes granted to that credential. The policy and write-approval gates constrain normal plugin behavior; they are not provider-side credential isolation.
+This simpler shared-credential model has an explicit tradeoff: compromise of the credential, vault key, or a plugin bypass can expose the union of Microsoft delegated scopes granted to that credential. The policy and write-approval gates constrain normal plugin behavior; they are not provider-side credential isolation.
+
+Contacts tools include business/home/other postal addresses and Outlook-compatible business/home/primary fax numbers. Address writes require all five components (or `null` to clear); omit fields to preserve them. See [contact address and fax semantics](docs/CONTACT_ADDRESS_FAX.md).
+
+Contacts access is optional and denied for existing policies until an administrator grants it. Read requires delegated `Contacts.Read`; create, update, and delete require `Contacts.ReadWrite`. Existing vault credentials do not gain newly requested scopes automatically. After saving and applying a new grant, the Control UI shows missing scopes and guides the administrator through renewal on Microsoft’s device page without entering identifiers or CLI commands. Affected operations fail closed until reauthorization succeeds; the old vault remains in place until the new grant is verified and atomically published.
 
 See [architecture](docs/ARCHITECTURE.md), [OAuth access matrix](docs/OAUTH_ACCESS_MATRIX.md), [vault design](docs/CREDENTIAL_VAULT_DESIGN.md), and [support](docs/SUPPORT.md).
 
 ## Configuration reference
 
-Version 4 uses profile-owned encrypted vaults and a protected account/session registry. See the [personal account and migration guide](docs/MULTI_USER.md) before upgrading; existing tools now require explicit account authority or a qualifying authenticated sole-user receipt. The policy contains authorization rules only; it never contains credential locations or credential material.
+Version 3.5.3 uses one Microsoft delegated OAuth credential and one encrypted local vault. The policy contains authorization rules only; it never contains credential locations or credential material.
 
 ### Detailed prerequisites
 
 You need:
 
 - Node.js `>=24.16.0 <25` or `>=26.1.0`.
-- OpenClaw `>=2026.10.1` running as the OS account that will own the plugin state.
+- OpenClaw `>=2026.10.5` running as the OS account that will own the plugin state.
 - A Microsoft Entra app registration and one delegated user grant for the account the plugin will use. Application permissions, client secrets, certificates, and daemon/service-principal flows are not supported.
 - GNU `pass` and GPG only if you choose the optional emergency `restore-pass` backup. Do not invoke that export when credentials must remain exclusively in the local encrypted vault. Normal setup and tool calls do not use `pass`.
 - Permission to edit the OpenClaw configuration and to review the third-party plugin's declared capabilities.
@@ -153,7 +196,7 @@ A conservative OneDrive read-only policy looks like this:
 }
 ```
 
-Use agent IDs from the OpenClaw host configuration; the plugin does not infer policy grants from local workspace content. For OneDrive, obtain the immutable drive and item IDs with Microsoft Graph Explorer or another tenant-approved administrative client; the display path alone is not an authorization boundary. Calendar grants may use `me` or exact calendar IDs. Mail and To Do use fixed signed-in-user `/me` routes. Add only the operations and resources you intend to permit, and add the corresponding delegated scopes to the one credential.
+Use agent IDs from the OpenClaw host configuration; the plugin does not infer policy grants from local workspace content. For OneDrive, obtain the immutable drive and item IDs with Microsoft Graph Explorer or another tenant-approved administrative client; the display path alone is not an authorization boundary. Calendar grants may use `me` or exact calendar IDs. Mail, Contacts, and To Do use fixed signed-in-user `/me` routes. Contacts are limited to the default `/me/contacts` collection. Add only the operations and resources you intend to permit, and add the corresponding delegated scopes to the one credential.
 
 Keep `rules.default: "deny"`. `include_descendants` must be literal `true`; remove a root entirely if descendants must not be available. Leave `agents_instructions` absent unless trusted administrators control every writer to that root and you intentionally set `agents_instructions: "trusted"`. This optional plugin feature applies OpenClaw's standard `AGENTS.md` instruction format to policy-pinned OneDrive content; it does not read, copy, or modify the host agent's local workspace `AGENTS.md`.
 
@@ -221,25 +264,56 @@ If your current layout differs from that exact legacy shape, do not force the he
 
 If the plugin remains disabled after saving valid configuration, enable it explicitly and accept capabilities only after review:
 
+In **Control UI → Approval rules**, each account has independent warning and critical prompts per service (`onedrive`, `calendar`, `mail`, `contacts`, `todo`). Set `rules.criticalApprovalsByService` on the policy or named account, e.g. `{ "mail": false }` allows authorized sends and deletes without asking. Omitted entries require a fresh approval. This does not affect local Documents execution. Restore `true` to require prompts again.
+
+`rules.warningApprovalsByService` overrides the global warning setting. Legacy shortcut updates and first uploads follow the same warning rules, including scoped trust. Target resolution, parent binding, content fingerprints and version checks still apply.
+
 `warningApprovalsRequired` defaults to `true` when omitted. Set it to `false` only when policy-authorized warning-level mutations should run without an approval prompt. This setting never affects critical approvals and never bypasses policy authorization, parameter validation, managed-root instruction checks, protected-media checks, or write preconditions.
 
 ```bash
 openclaw plugins enable microsoft-graph
 ```
 
-### Connect and bind your personal account
+### Sign in from the browser UI
 
-Open **Mein Microsoft-Konto** in the authenticated Control UI. Create your own account, choose account-specific agent rights within the administrator's policy ceiling, save them, and sign in using the approved Microsoft app and your device code. Team sharing and unattended-worker consent are separate default-off choices. Select a controllable session and explicitly bind your account or an owner-shared account. The plugin does not infer account ownership from request text or the most recent speaker.
+Open **Plugins → Connect Microsoft 365 to OpenClaw** in an administrator Control UI session. Save the access rules and wait until the page confirms that the Gateway has applied them. Under **Connect to Microsoft**, enter the approved public application's client ID and tenant ID/domain, then select **Start sign-in**. Open the Microsoft link, enter the one-time code shown on this page, and approve the displayed delegated permissions. The page detects completion automatically; you can cancel before authorization finishes.
 
-On supported single-user installations, post-ready Gateway startup automatically preserves the existing connection and nonwidening rights; no manual session/worker configuration is needed. The installation type is initialized once and retained. Single-user tools and ordinary restarts do not query the directory. Set installationMode to multi-user and apply BEFORE admitting additional people; this is an operator deployment contract, not automatic isolation of new humans. Other installations retain the explicit self-migration operation. See [MULTI_USER.md](docs/MULTI_USER.md) for exact supported-host, bootstrap and safety boundaries. No production migration or activation has been performed. Legacy global credential RPCs and token-export CLI commands are not registered in version 4. Use `openclaw microsoft-graph accounts` for setup guidance.
+The Gateway, not the browser, polls Microsoft's token endpoint, verifies the granted scopes against the applied policy, and writes the refresh token directly to an **empty encrypted local vault**. The device-code flow makes outbound requests to Microsoft; it does not operate or require an inbound OAuth callback service. The UI only receives a one-time code, scoped status, and sanitized errors. It never receives OAuth tokens or the vault key. The code expires within 15 minutes. A CLI alternative remains available from an interactive host terminal:
 
-Verify a read-only request in each of two separately bound sessions, then a denied unbound/foreign-account request. Synthetic tests are not a production OAuth canary. The source candidate does not modify live configuration or credentials.
+```text
+openclaw microsoft-graph credentials status
+openclaw microsoft-graph credentials sign-in --client-id <approved-app-id> --tenant <tenant-id>
+```
+
+Tenant consent and conditional-access rules remain authoritative. Initial sign-in will not overwrite an existing or quarantined vault. For an existing valid vault needing additional policy scopes, save and apply the policy, then choose **Renew Microsoft permissions** in the Control UI. The admin-scoped renewal action reuses the app and tenant from the encrypted vault, not browser storage; no identifiers or commands need to be entered. Open the Microsoft link, enter the displayed code there, review the permissions, and return to the UI for the verified result. Cancellation, expiry, and sanitized failures are shown in that same flow.
+
+Use the **same Microsoft account** on Microsoft's device page. The Gateway requests all scopes required by the active policy, checks Microsoft's returned scopes, and replaces the existing credential only after successful consent. It refuses a different app/tenant, quarantined vault, stale vault binding, or changed policy; an unsuccessful sign-in leaves the original credential in place. The existing vault does not record an independently verified account identity, so the operator must confirm the account shown by Microsoft. Codes stay on the local authenticated UI and Microsoft's page, not chat. `status` requires `operator.read`; sign-in, reauthorization, cancellation, recovery, and optional `restore-pass` require `operator.admin`. Gateway RPC parameters and responses have closed validated shapes and do not include OAuth tokens, the vault key, `pass` contents, or raw errors. Existing explicit-ID CLI callers remain supported for compatibility; the UI does not require that fallback.
+
+`missingScopes` compares the active policy with scopes stored when Microsoft issued the credential; it does not call Microsoft to detect a later consent revocation. If Microsoft subsequently denies an operation despite `missingScopes: []`, check the policy, account, and tenant first. The Control UI also keeps a collapsible renewal action available for that case.
+
+Agent-facing tool errors distinguish missing stored consent, blocked credential refresh, and Microsoft HTTP 401/403. They point to credential status and the guided operator flow; a provider denial alone is not treated as proof that reauthorization is required.
+
+### Validate the setup
+
+Run the local checks in this order:
+
+```bash
+openclaw config validate
+openclaw plugins doctor --json
+openclaw plugins inspect microsoft-graph --runtime --json
+openclaw secrets audit --check
+openclaw microsoft-graph credentials status
+```
+
+Expected credential status is `result: "valid"` with `missingScopes: []` and secret-free metadata. Then, from an agent explicitly granted in policy, make one read-only request against an allowlisted resource and confirm that an ungranted agent or resource is denied. Do not start validation with a write or destructive action. `plugins list` or a cold manifest inspection alone does not prove that the running Gateway registered the plugin.
 
 ### Understand approvals
 
-Agents can call `microsoft_graph_capabilities` first to see only their effective root labels, service actions/resources, and prerequisites. It never checks sign-in, accesses credentials, or calls Graph; connection and sign-in remain operator-owned. All concrete tools include action, exact-ID discovery, approval, result, and next-step guidance, so no bundled skill is required.
+Agents must start with `microsoft_graph_capabilities({})` to discover their own effective root labels, configured `rootPath`, service actions/resources, and prerequisites. Use `rootPath` to identify the requested folder and pass the exact returned `rootLabel`; agent IDs, folder titles, and paths are not labels. For example, `/Synthetic/Studio` may be exposed as `folder_42` to agent `studio`. Ask if discovery is unavailable, the requested root/action is absent, or the folder match is ambiguous; never guess or broaden access. A local `access_denied` calls for rediscovery and policy review, not an unchanged retry, automatic reauthorization, or a claim that the UI contradicts enforcement. It never checks sign-in, accesses credentials, or calls Graph; connection and sign-in remain operator-owned. Saved grants opt in this discovery helper alongside operation-specific tools; trusted roots also opt in `onedrive_agents_instructions` only for callers with read permission. Existing explicit denies still win. Trusted instructions require read authorization even for write/delete operations; write-only callers receive that prerequisite, not implicit read access. Existing installations are reconciled when an administrator opens the Control UI or checks status after the saved policy is confirmed active. All concrete tools include action, exact-ID discovery, approval, result, and next-step guidance, so no bundled skill is required.
 
 Mutation schemas accept optional `timeoutMs` as **OpenClaw outer transport metadata**, not a Graph parameter or approval. Set at least `180000` for calls that may wait through the native 120-second approval prompt, and include expected execution time up to the host's ordinary 600-second cap. The host default is 90 seconds; `timeoutSeconds` adds 30 seconds but is not part of this plugin's schema. The plugin strips `timeoutMs` before semantic validation, approval snapshot binding, and provider payload construction. Long OneDrive transfers configured for up to 24 hours cannot fit a single ordinary dynamic tool call; if the outer call ends, read back the exact target before retrying. A larger timeout never grants permission or extends an expired approval.
+
+Writes include `writeStatus`: `accepted` (Microsoft receipt), `failed` (rejected or not attempted), `conflict` (reconcile first), or `uncertain` (inspect the exact target before retrying). Do not replay automatically. For batches, inspect individual operations. OneDrive reported size and `size_match` are informational: Office normalization is not a write failure. No extra download is needed for a valid receipt. Empty partial searches can advance one extra batch within the same deadline.
 
 Results retain their previous fields and add `phase`, `code`, `nextAction`, `retrySafety`, and `mutationApplied` (`true`, `false`, or `"unknown"`). A send receipt means Graph accepted the request, **not** recipient delivery; inspect Sent Items before any uncertain retry. Paginated reads set `noResults` only when an empty page is complete; follow `continuation` or narrow a capped query when completeness is partial or unknown. Calendar multiwrite remains non-atomic: inspect each operation and retry only after readback.
 
@@ -247,11 +321,11 @@ Results retain their previous fields and add `phase`, `code`, `nextAction`, `ret
 | --- | --- | --- |
 | none | Explicitly recognized read actions | No mutation approval; policy authorization still applies. |
 | warning | Create/update/draft/move/mark operations | By default, use OpenClaw's native approval and choose `allow-once`, `allow-always`, or `deny`. With `warningApprovalsRequired: false`, no approval is requested. |
-| critical | Delete, send, and calendar respond operations | Use OpenClaw's native call-bound approval and choose `allow-once` or `deny`. Warning configuration and legacy chat fields cannot downgrade or replace this approval. |
+| critical | Delete, send, and calendar respond operations | By default use OpenClaw's native call-bound approval and choose `allow-once` or `deny`. Warning configuration and legacy chat fields cannot downgrade or replace this approval. |
 
 For warning requests, `allow-always` trusts only the authenticated agent ID, exact tool name, and normalized action (for example, `outlook_mail_write` + `mark_read`). It does not trust a resource, arbitrary future action, or another agent/tool/action. Trust is held only in plugin process memory and is revoked by plugin reload or process restart; it is not written to OpenClaw config or disk. Every trusted future call still runs authorization, validation, managed-root instruction discovery, protected-media validation, and execution preconditions. Approval-free trusted/configured warning calls also require the host's call identity so the plugin can bind and reverify their exact execution parameters. Critical calls never offer `allow-always`.
 
-The deprecated `chatConfirmed` and `chatConfirmationToken` tool fields remain accepted for compatibility but are ignored and can never authorize execution. The plugin returns the exact parameters it inspected with each native approval so OpenClaw freezes that snapshot while approval is pending. It also binds the host tool-call identity to that snapshot and consumes it at execution; any later composed rewrite fails closed before plugin execution. If no approval route is available, or approval is denied, cancelled, malformed, or times out, the host blocks the call. For critical deletion, the host approval client must carry `operator.approvals`; a missing scope is an authorization failure, not Gateway unavailability. The plugin cannot grant this host scope or bypass a failed approval. After repairing the host approval route, request a fresh allow-once approval for the exact deletion.
+The deprecated `chatConfirmed` and `chatConfirmationToken` tool fields remain accepted for compatibility but are ignored and can never authorize execution. The plugin returns the exact parameters it inspected with each native approval so OpenClaw freezes that snapshot while approval is pending. It also binds the host tool-call identity to that snapshot and consumes it at execution; any later composed rewrite fails closed before plugin execution. If no approval route is available, or approval is denied, cancelled, malformed, or times out, the host blocks the call. When a critical deletion requires confirmation, the host approval client must carry `operator.approvals`; a missing scope is an authorization failure, not Gateway unavailability. The plugin cannot grant this host scope or bypass a failed approval. After repairing the host approval route, request a fresh allow-once approval for the exact deletion.
 
 Native approval text identifies the mutation action, a minimized target, and the relevant risk without including message bodies, event bodies, subjects, recipient addresses, or To Do titles. OneDrive upload/update approvals include the allowlisted root, relative path, plugin-computed SHA-256, and byte size. For an agent-created workspace file, agents make one `onedrive_upload` (or `onedrive_update`) call with `rootLabel`, destination `relativePath`, and `sourceWorkspacePath` relative to their own workspace, for example `reports/onepager.pdf`. The plugin securely stages, hashes, requests native approval, and transfers the file without a separate staging call. Workspace staging is limited to 64 MiB per file and 128 MiB and 64 files in aggregate across gateway processes sharing the same state directory (including concurrent reservations, pending approvals, and orphaned copies); larger files must already exist as private media. Plugin-created copies are removed after denial, cancellation, timeout, failed preflight, or execution. Files already returned as `media://inbound/...` use `sourceMediaUri` instead and are never deleted by this cleanup. Supply exactly one source; `sourceSha256` and `sourceByteSize` are optional paired assertions. Do not construct a `media://` URI from a workspace filename. Preflight and execution each securely open the protected artifact and fail before their downstream credential or Graph boundary if that exact content identity does not match. A failed preflight does not request approval. Calendar approvals include calendar/event identity, and multiwrite approvals include the operation count. Mail send approval identifies that recipients come from the stored draft and explicitly notes that the recipient count is unavailable from the send call itself.
 
@@ -259,18 +333,135 @@ Staged workspace copies live in a plugin-owned inbound subdirectory. On startup 
 
 OneDrive mutation authorization occurs before a warning approval request or approval-free warning continuation. For upload/update, the protected artifact's opened-file identity, exact lowercase SHA-256, and byte size are verified before any applicable managed-root instruction discovery. Discovery requires its own read authority before credential or Graph access. Execution independently reopens and revalidates the artifact plus policy authorization and all media/write preconditions before selecting the key, reading the vault, exchanging OAuth, or calling Graph.
 
-### Status, recovery, and rollback
+### 10. Status, recovery, and rollback
 
-The personal page reports your connection as missing, valid, quarantined, or unavailable. Never overwrite an unavailable vault. Automatic and explicit legacy migration both deny blocking/malformed refresh markers and unsafe source/destination locks; neither silently recovers refresh state. Reconnect a quarantined account into a new connection generation; old encrypted records remain retained but are not implicit execution authority. See [MULTI_USER.md](docs/MULTI_USER.md) for explicit migration and rollback rules. Never roll back to implicit-global access; disable Graph until a reviewed rollback is accepted.
+`openclaw microsoft-graph credentials status` returns one of:
+
+- `missing`: no vault exists; use the browser sign-in above.
+- `valid` with nonempty `missingScopes`: the saved policy requires consent absent from the stored credential; use **Renew Microsoft permissions** in the Control UI. Do not delete the vault.
+- `valid`: the vault decrypts and has no authenticated refresh marker.
+- `quarantined`: an authenticated refresh marker exists. A new explicitly OAuth-uncertain marker permits one bounded recovery on a later authorized operation after a 60-second cooldown; other markers remain blocked. Status itself does not attempt OAuth or clear state.
+- `unavailable`: the key, record, permissions, ownership, filesystem, or authenticated envelope could not be validated. Stop and investigate; do not overwrite the vault.
+
+For `quarantined`, open **Accounts → Recover Microsoft access** as an administrator. Check the linked missing delegated permissions in Entra, then sign in with the same Microsoft account. This flow does not reuse the blocked token or clear the quarantine up front: it replaces the credential only after Microsoft returns the required scopes and the original vault and marker still match.
+
+For manual recovery, the ordinary `reauthorize` command refuses to replace the vault. Automatic recovery is only for authenticated v3 OAuth-only uncertainty matching the exact current vault generation, key and digest. It never runs in the background or retries a Graph data request; failure exhausts its one durable attempt even across process restart. Microsoft documents that issuing a new token pair does not automatically revoke the previous refresh token ([refresh-token lifecycle](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens)); the recovery may still receive a real reauthorization error. Definitive `invalid_grant` / `interaction_required` responses on an ordinary fresh refresh require guided sign-in instead, and do not leave an OAuth marker blocking that flow. A failed claimed recovery never clears its consumed retry budget, even for a definitive authentication/reauthorization error; exhausted state requires reviewed operator recovery before guided sign-in. Legacy v1/v2 markers cannot distinguish an uncertain OAuth response from an uncertain local credential publication, so they are never cleared automatically. Arrange separately reviewed recovery or replacement for all remaining blocked states. Only if an operator has independently established that the current vault credential remains usable should they copy the current **sanitized binding** from `status` and run:
+
+```text
+openclaw microsoft-graph credentials recover-refresh --expected-binding <binding> --dry-run
+openclaw microsoft-graph credentials recover-refresh --expected-binding <binding> --apply
+```
+
+Apply requires the exact typed confirmation `RECOVER MICROSOFT GRAPH REFRESH`. The binding prevents recovery against a changed record. Do not blindly repeat a refresh or recovery after an uncertain result. A package downgrade to 3.20.1 or earlier rejects v3 markers and fails closed: finish verified recovery first, or use separately reviewed operator recovery with the current package. Never delete or downgrade a marker to reset its retry budget.
+
+To create a verified emergency copy in a separate `pass` destination without changing vault operation:
+
+```text
+openclaw microsoft-graph credentials restore-pass --destination <pass-ref> --dry-run
+openclaw microsoft-graph credentials restore-pass --destination <pass-ref> --apply
+```
+
+Apply requires `RESTORE MICROSOFT GRAPH CREDENTIAL`. A `complete` receipt means the destination was written and read back; `unknown` means the local result could not be verified and must be inspected before retrying. The plugin never deletes a `pass` entry automatically.
 
 ### Safety notes
 
 - Keep the SecretRef provider, vault files, and any `pass` backup private and backed up separately. Never store the key beside an exported vault backup.
 - Vault generations have no external monotonic anchor. Replaying an older valid encrypted record with its matching key cannot be detected cryptographically; compare sanitized bindings and prefer reauthorization after uncertainty.
-- Each personal credential has the union of its consented Microsoft scopes. Policy and approval gates constrain normal plugin use but do not provide provider-side read/write isolation after credential, key, host-account, or plugin compromise.
+- One shared credential has the union of its consented Microsoft scopes. Policy and approval gates constrain normal plugin use but do not provide provider-side read/write isolation after credential, key, host-account, or plugin compromise.
 - OpenClaw may resolve declared SecretInputs while loading configuration. The plugin guarantees authorization before plugin-side key selection and vault/provider access, not suppression of host-level SecretRef materialization.
 - Unknown actions, malformed resources, missing grants, missing credentials, unsafe files, and unsupported filesystem conditions fail closed.
 - Process-local access-token, continuation, instruction, and warning allow-always trust is lost on restart. Retry from a fresh read/status check rather than assuming an interrupted mutation failed.
+
+## Track message changes in one Outlook folder (manual)
+
+`outlook_mail_read` supports manual, metadata-only `delta_messages` under the
+normal Outlook `read` grant for the connection's own mailbox (`me`). Each call
+still requires one exact folder ID from `list_folders`; aliases such as `inbox`,
+folder names and mailbox-wide targets are not accepted. The standard Read
+toggle includes this operation. It does not activate monitoring or grant any
+write operations.
+
+Existing explicit `delta_messages` grants keep their exact
+`folder:<folder ID>` restrictions, even alongside ordinary mailbox read.
+A delta-only grant still needs neither `read` nor `me`. Discovery reports
+`deltaScope: "mailbox"` for inherited read access or `deltaFolderIds` for explicit
+pins. The tool must be enabled for the agent, and the connection still needs
+delegated `Mail.Read`.
+
+1. Call with `{ action: "delta_messages", folderId }` and the selected
+   `accountId` if named. The first round enumerates current folder state.
+2. Repeat the same account and folder with the returned `continuation` until
+   the response has a `checkpoint`. Follow continuation even on empty pages.
+3. For a later round, pass the last completed `checkpoint` instead of a
+   continuation. Commit it to your own tracking only after processing all
+   pages. Replays and duplicate entries are possible.
+
+Optionally pass `changeType: "created"` on the initial request and on every
+resumption. Filtered and unfiltered handles are not interchangeable. This
+filters folder changes in Graph; it does not identify fresh mail delivery.
+
+The handles are opaque and bound to the calling agent, connection, exact
+folder and cursor kind. They live only in bounded process memory: continuation
+expires after five minutes, checkpoint after 24 hours, and either can be
+evicted or lost on reload/restart. If the connection is replaced, discard old
+handles and rebaseline. If Graph expires state or a handle is unavailable,
+start a fresh explicit baseline; continuity is not proven. The plugin does
+not persist or automatically advance checkpoints.
+
+Results contain immutable message IDs, select timestamps/read status when
+present, and removal markers. A removal means an item left this folder's
+tracked set, not necessarily that it was deleted. A present item may be
+existing, moved, newly received, or updated; delta is not a delivery receipt
+or an exactly-once feed. No message content, rules, subscriptions, polling
+job, assignment, or private delivery is created.
+
+## Attach original Outlook emails to an existing draft
+
+Use `outlook_mail_write` with `add_message_attachment`. Resolve the original IDs using `outlook_mail_read`, and use an existing draft ID (including the ID returned by `reply_all_draft`):
+
+```json
+{ "action": "add_message_attachment", "messageId": "<existing-draft-id>", "sourceMessageId": "<original-message-id>", "attachmentName": "original-message.eml" }
+```
+
+The plugin reads the original message's complete Microsoft Graph MIME (`/$value`) and attaches those unchanged bytes as a `message/rfc822` `.eml` file. Headers, body and embedded attachments are retained as supplied by Graph; the message is not reconstructed from selected fields. `attachmentName` is optional (default `original-message.eml`) and must be a leaf `.eml` name. This action requires **both Mail `read` and `update` policy access**, delegated `Mail.ReadWrite`, and the normal native warning approval. Both IDs and the optional filename are bound to the approved call. It validates that the target is still a draft before reading and again before attaching; it never sends mail or edits recipients/body.
+
+One original is attached per call. MIME can be **up to Microsoft Graph’s 150 MB attachment maximum** (157,286,400 bytes). The plugin automatically uses a direct attachment below 3 MiB and a chunked upload session at or above 3 MiB; larger originals are rejected before any upload. Microsoft mailbox/message-size policies can impose a lower limit (the typical default message limit is 35 MB), which the plugin cannot override. `attachmentDownloadTimeoutMs` bounds the complete read-and-upload operation (default 10 minutes); each MIME read/upload request remains separately bounded (default 30 seconds, configurable through `requestTimeoutMs`). Include a sufficient outer tool `timeoutMs` for a large original. Call separately with distinct names for multiple originals. A failure after an attachment POST can have an unknown outcome: inspect `list_attachments` on the draft before retrying to avoid duplicates. Concurrent edits/sends by another client cannot be locked atomically; review the completed draft before sending. MIME bytes are never returned in model-facing results or logged.
+
+## Attach a file from the calling agent workspace
+
+Call `outlook_mail_write` with a finished workspace-relative file:
+
+```json
+{ "action": "add_attachment", "messageId": "<returned-draft-id>", "attachmentName": "report.pdf", "sourceWorkspacePath": "reports/report.pdf" }
+```
+
+Supply exactly one of `sourceWorkspacePath` or an existing `attachmentMediaUri`. Workspace sources use the existing private automatic staging mechanism (64 MiB per file and shared staging quotas); existing media sources retain the 150 MB Outlook limit. Absolute host paths, traversal, symlinks and hardlinks are rejected. The trusted calling agent/session selects the workspace, not tool arguments. Common extensions infer MIME; supply `attachmentContentType` to override it.
+
+The plugin computes SHA-256 and size before native approval, binds the exact call including its original relative path and private artifact, and rechecks bytes before credentials or provider access. Optional `sourceSha256` and `sourceByteSize` are paired assertions, not prerequisites. Native approval remains authoritative; no chat tokens, Base64 arguments, extra Microsoft scopes or manual staging are needed. Approved content is the private snapshot: later edits to the original workspace file do not change it. A changed staged artifact requires a fresh call. Plugin-owned copies are cleaned on settlement or bounded expiry. This action adds an attachment to the draft and never sends it.
+
+## Place images within an Outlook mail body
+
+Use an HTML draft and a matching CID attachment. Put `<img src="cid:chart-1" alt="Chart">` at the precise position in `bodyHtml` where the image should appear, then add the private image to that draft with `inlineContentId: "chart-1"`:
+
+```json
+{ "action": "create_draft", "subject": "Results", "bodyHtml": "<p>Here are the results:</p><img src=\"cid:chart-1\" alt=\"Chart\"><p>What do you think?</p>" }
+```
+
+Use the returned draft `messageId` in a second `outlook_mail_write` call:
+
+```json
+{ "action": "add_attachment", "messageId": "<returned-draft-id>", "attachmentName": "chart.png", "attachmentContentType": "image/png", "attachmentMediaUri": "media://inbound/<actual-private-media-id>", "inlineContentId": "chart-1" }
+```
+
+The media URI must be a real OpenClaw private-media artifact, not a path or invented URI. PNG, JPEG, and GIF are supported for inline placement; the plugin checks their file signatures. Each image needs a distinct CID, and the same CID must appear in its HTML `<img src>` reference. For an existing draft, use `update_draft` to position or reposition the reference, then `add_attachment` for a new image. Ordinary attachments omit `inlineContentId` and retain their previous behavior. Review the completed draft before `send_draft`; draft changes and attachment upload are separate writes, so either can succeed if the other fails. Rendering details can differ between email clients.
+
+## Reading To Do tasks
+
+`list_tasks` and `search_tasks` return summaries: exact `id`, `title`, `status`, `importance`, and `dueDateTime` when supplied by Graph. `view: "summary"`, `omittedFields`, and `detailAction: "get_task"` identify the deliberately omitted details; retrieve those with the existing `get_task` action and exact `listId`/`taskId`. Search still matches the original title, body, and categories before projecting summaries. The full-detail action is unchanged and can return large content.
+
+Each task collection result is limited to 8 KiB of UTF-8 JSON, including lifecycle metadata and one additional layer of JSON string escaping for host dispatch. A smaller `maxReadOutputBytes` further lowers this ceiling; other tools retain their existing budgets. Whole tasks are paged, never string-clipped. `list_tasks` retains fetched-but-unreturned summaries before following the validated Graph next link. Follow its opaque, caller/criteria-bound continuation within five minutes; after expiry or a plugin restart, restart listing. As with other Graph paging, concurrent provider changes are not a snapshot guarantee.
+
+`truncated: true` / `completeness: "partial"` never proves absence. `outputLimited: true` means the output byte ceiling left records unreturned. Capped `search_tasks` intentionally has no continuation: narrow the search if incomplete. A single summary that cannot fit fails explicitly with `invalid_collection_item_too_large`; no successful empty result, shortened title, or skipped task is substituted.
 
 ## Creating a task in the default To Do list
 
@@ -282,13 +473,13 @@ Use the existing `microsoft_todo_write` tool with `action: "create_task"`, `titl
 
 The default selector requires independently allowed To Do `read` and `create` operations. Before native approval, the plugin validates the task payload and follows at most 20 safe list pages / 500 lists to identify the unique owned, non-shared list whose Microsoft `wellknownListName` is `defaultList`. Missing, ambiguous, unsafe, or incomplete discovery fails closed; list names and arbitrary sole lists are never used as fallback. Approval identifies and binds the concrete list ID, and execution uses that same target even if the account's default changes. The existing owner check remains; no post-write GET is added. Known `listId` calls do not discover lists or require separate discovery read access. The selector is not accepted for other actions. Warning approval and per-service overrides continue to apply.
 
-## Configuration UI (OpenClaw 2026.10.1+)
+## Configuration UI (OpenClaw 2026.10.5+)
 
-Administrators can enable **Settings → Labs → Custom plugin UI**, then open **Connect Microsoft 365 to OpenClaw** in the Control UI. The page offers English, German, Spanish, and Arabic; other host locales fall back to English. When a newer security-clean stable release is published on ClawHub, an administrator-only, read-only Gateway check shows an update badge beside the established-connection status. It contacts ClawHub with no Microsoft credentials or policy data, and the badge never installs or activates an update. The page edits OneDrive folder/agent rights, per-agent Calendar/Mail/To Do access, and warning-level approval choices for each service. New OneDrive paths are resolved to immutable drive/item IDs by an admin-only Gateway method. Critical delete, send, and respond actions always retain call-bound approval.
+Administrators can enable **Settings → Labs → Custom plugin UI**, then open **Connect Microsoft 365 to OpenClaw** in the Control UI. The page offers English, German, Spanish, and Arabic; other host locales fall back to English. When a newer security-clean stable release is published on ClawHub, an administrator-only, read-only Gateway check shows an update badge beside the established-connection status. It contacts ClawHub with no Microsoft credentials or policy data, and the badge never installs or activates an update. The page edits OneDrive folder/agent rights, per-agent Calendar/Mail/Contacts/To Do access, and warning-level approval choices for each service. On **Services**, Calendar shows the effective scope for the selected agent: a grant without `resources` means **default calendar only**. An admin-only Gateway lookup retrieves calendar IDs and names (never events); selecting a calendar changes only that agent's resource list, not its operation rights. Unavailable lists do not imply full access, and configured IDs absent from the list remain visible and retained unless explicitly unchecked. The **Review** step names added and removed calendar grants before save. New OneDrive paths are resolved to immutable drive/item IDs by an admin-only Gateway method. Critical delete, send, and respond actions always retain call-bound approval.
 
-The page validates the policy and submits a revision-checked, policy-only `config.patch`. A supported single-file object-key `$include` is written through by OpenClaw; an unsupported include layout or concurrent change fails closed. The page immediately locks duplicate writes and re-reads the effective policy independently of the save response. A timeout or disconnect does not imply that saving failed: unknown outcomes are reconciled without resaving. Drafts and operation state remain only in authenticated host memory across page remounts (not browser storage). An administrator-only read-only status method compares the running Microsoft Graph generation’s canonical policy hash with the saved target; unrelated Gateway changes do not make Graph rules appear inactive. Pending application is checked automatically for up to 12 checks, with bounded read timeouts and a manual recheck available. After a persisted save, the page can request a targeted, drain-aware plugin reload; **Apply saved rules** retries application without rewriting policy or interrupting admitted work. A disconnect during application may require another application attempt. Concurrent policy changes fail closed and require loading the current state. Confirmed Microsoft account connection remains visible during pending activation. Do not treat “saved” as proof that the Gateway is using the new rules.
+The page validates the policy and submits one revision-checked `config.patch` for the policy and any missing, operation-matched OneDrive tool opt-ins for granted agents. A supported single-file object-key `$include` is written through by OpenClaw; an unsupported include layout or concurrent change fails closed. The page immediately locks duplicate writes and re-reads the effective policy independently of the save response. A timeout or disconnect does not imply that saving failed: unknown outcomes are reconciled without resaving. Drafts and operation state remain only in authenticated host memory across page remounts (not browser storage). An administrator-only read-only status method compares the running Microsoft Graph generation’s canonical policy hash with the saved target; unrelated Gateway changes do not make Graph rules appear inactive. Pending application is checked automatically for up to 12 checks, with bounded read timeouts and a manual recheck available. After a persisted save, the page can request a targeted, drain-aware plugin reload; **Apply saved rules** retries application without rewriting policy or interrupting admitted work. A disconnect during application may require another application attempt. Concurrent policy changes fail closed and require loading the current state. Confirmed Microsoft account connection remains visible during pending activation. Do not treat “saved” as proof that the Gateway is using the new rules.
 
-When new delegated scopes would be required, the page blocks saving while the plugin is enabled until Microsoft consent is verified through the separate operator workflow. The browser sign-in is a guided Microsoft device-code flow; only the one-time code is displayed. Tokens and the vault key stay on the Gateway. Personal connection recovery uses the profile-authenticated disconnect/reconnect page; legacy global recovery/export CLI operations are not registered. Generic plugin settings and CLI paths remain available when Custom plugin UI is disabled.
+When new delegated scopes are required, the page warns before saving. After the policy is applied, it displays the missing scopes and a guided renewal action; affected tools remain denied until the new grant is verified. Initial sign-in remains create-only; renewal reuses the existing app/tenant and requires administrator authority. Tokens and the vault key stay on the Gateway. Generic plugin settings and CLI paths remain available when Custom plugin UI is disabled.
 
 ## Development
 
@@ -308,3 +499,109 @@ Tests use synthetic fixtures and mocked provider boundaries. They must not use r
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
+
+### Automatic tool-access reconciliation
+
+The saved Microsoft access policy is the source of truth for this plugin's **exact** tool opt-ins. When an authenticated administrator opens the native Control UI, checks status, or completes a save, the UI first verifies the active policy fingerprint and then repairs missing or obsolete exact Microsoft Graph tool entries across the configured agents. This is an administrator-UI lifecycle mechanism, not a continuous background daemon. It does not contact Microsoft or change access resources, Microsoft consent, approvals, global policies or explicit denies.
+
+Only exact Graph tool names are synchronized, using the union of all saved grants for each agent. Unrelated names, wildcard/group grants and non-Graph settings stay untouched. Denied tools remain denied and appear by agent/tool in the warning; valid peers can still heal. Missing or conflicting agent configurations require administrator review rather than invented entries. Removing the final restrictive `tools.allow` entry is also blocked: Core treats an empty allowlist as unrestricted, so the UI asks the administrator to choose the intended tool policy first instead of widening access. Other host policy layers can still restrict effective execution; a repaired opt-in is not a provider-access test.
+
+Each repair uses the existing authenticated, private activation journal and one native config CAS. Root agent tools and included plugin policy are never combined in a repair write. Uncertain writes are observed without automatic replay; a changed revision, revoked administrator session or pending save stops dispatch. The UI confirms persistence separately from application and never forces a restart, interrupts retained work or schedules an extra plugin reload. If a repair remains ambiguous, use the current-state review action; do not repeatedly save the rules.
+
+### Complete contact fields
+
+The contact tools expose every scalar/structured property of the [Microsoft Graph v1.0 contact resource](https://learn.microsoft.com/en-us/graph/api/resources/contact?view=graph-rest-1.0). See [contact field coverage](docs/CONTACT_FIELDS.md) for writable fields, clearing semantics, metadata, and relationship boundaries.
+
+## Native reply history (3.25.0)
+
+`reply_draft` and `reply_all_draft` now create a native Microsoft reply with no replacement body. Supply **only the new answer** in `bodyHtml` (an HTML fragment) or `bodyText`; never reconstruct or include the quote. The plugin reads the created draft and inserts the new answer immediately inside its existing `<body>` without sanitizing, reformatting or fetching the provider history. Omit both body fields to create the native draft unchanged.
+
+```json
+{"action":"reply_draft","messageId":"resolved-original-id","bodyHtml":"<p>Thank you for the update.</p>"}
+```
+
+To insert new content above an existing draft, use `prepend_reply_draft` with that draft's `messageId` and only the new fragment. This action prepends; it does not replace previous answers and is not idempotent. `update_draft` still replaces supplied fields and retains its original authored-HTML validation; do not pass copied history to it.
+
+Remote signature images, Outlook CSS/conditional comments and CID references in existing history pass through unchanged. Existing inline attachments are left on the same native draft, not downloaded or recreated. Attachment listings expose `contentId` when Microsoft provides it. New authored remote images remain blocked. New reply fragments cannot contain document wrappers, style blocks or event handlers. No new Graph scopes or agent grants are required.
+
+New content remains bounded to 65,536 characters; the internally retained history plus answer has a separate 4 MiB UTF-8 limit and is never truncated to fit. This is an insertion operation, not an after-write history comparison or concurrent-edit locking feature. No Outlook UI certification is claimed, and client-managed signatures are not generated by the plugin.
+
+If native creation succeeds but content insertion fails, `draftCreated: true` and `item.id` identify the retained draft. Inspect that exact draft before any retry; do not create another reply or blindly prepend again. The operation never sends or deletes a message. Update existing callers that previously supplied a full composed body: supply only the new answer instead. Rollback is the prior plugin release, with callers restored to its previous composition contract.
+
+### Additional Microsoft Graph connections
+
+In the Control UI, open **Accounts** to add a named connection or switch between
+configured connections. Select the connection before editing agent grants or
+signing in. The UI shows configured connection IDs, not verified email addresses.
+Do not reuse a connection ID for a different Microsoft identity.
+
+For configuration-managed setups, `plugins.entries.microsoft-graph.config.accounts`
+maps stable connection IDs to complete version-2 policies. The existing top-level
+`policy` and its vault remain the default connection. Agent, operation and
+resource grants are not inherited across connections. Tool opt-ins are shared by
+OpenClaw, so the automatic UI reconciliation adds needed tools without pruning
+shared opt-ins in multi-account mode. Account policies still enforce access.
+
+After applying the configuration, sign in separately for each named connection:
+
+```sh
+openclaw microsoft-graph credentials sign-in --account work --client-id <app-id> --tenant <tenant>
+openclaw microsoft-graph credentials status --account work
+openclaw microsoft-graph credentials reauthorize --account work --client-id <app-id> --tenant <tenant>
+```
+
+The credential and resource-discovery RPCs use the selected `accountId`.
+Removing a named policy disables routing after the new configuration takes
+effect; it does not erase the encrypted credential or revoke Microsoft consent.
+
+Agents call `microsoft_graph_capabilities` to discover their granted connection
+IDs and the corresponding resources. Pass the same `accountId` on every tool
+call for that connection, including pagination, OneDrive instruction
+acknowledgements, and follow-up writes. Omission is not an automatic account
+selection: it always targets the legacy connection.
+
+
+### Cross-list Microsoft To Do overview
+
+Use `microsoft_todo_read` with `{"action":"aggregate_open_tasks","limit":5}`
+(and the existing account selector where applicable). It reads at most 20 visible
+lists, up to four pages and 100 tasks per list. It filters out completed tasks
+before ordering by earliest due instant, with undated tasks last. The read
+shares the existing request slots and has a five-second maximum deadline.
+
+`completeness: "partial"` means the ranking covers only usable rows actually
+read. Inspect `inventoryComplete` and the per-list `coverage`; unknown statuses
+and dates that cannot be safely converted (e.g. a non-UTC timezone without an
+offset) are reported as invalid rows. `outputLimited` and
+`coverageOutputLimited` mark omissions made to fit the response byte budget.
+Use `get_task` with the same account and the exact `listId` and `taskId` to get details.
+
+### Experimental library index comparison
+
+See [the scoped benchmark guide](https://github.com/Baumus/openclaw-microsoft-graph-plugin/blob/v3.35.0/ONEDRIVE-INDEX-SPIKE.md). The probe is off unless the Gateway operator explicitly selects one named account and root.
+
+### Explicit OneDrive folder shortcuts
+
+In the Control UI, open a OneDrive folder grant and enter the relative path of an
+actual OneDrive folder shortcut (for example, 'Local/Shared library'). Verify
+and accept the displayed target, then review the resulting alias-to-target
+mapping and per-agent permissions before saving. To authorize a nested shortcut,
+first accept its outer shortcut. This never accepts a URL or creates a Microsoft
+sharing invitation.
+
+The root label is unchanged; agents use paths such as
+'Local/Shared library/Reports/2026/report.txt'. Local and explicitly linked
+descendants use the intersection of root rights, agent rights and Microsoft
+delegated access. Writes and separately approved deletions affect the original;
+linking a data tree does not make its AGENTS.md files trusted. The mount
+boundaries themselves cannot be renamed, moved or deleted through the
+agent tools. Moves across drives are rejected. Provider and full-text results
+are subject to Microsoft indexing and the bounded search coverage shown by the
+tool.
+
+The policy pins the relative alias path, alias drive/item and original drive/item.
+New, replaced, retargeted or cyclic shortcuts are not automatically followed.
+Removing a binding disables that path, including any bindings below it. New
+Control UI grants start with an empty explicit list. Existing grants are not
+migrated; the legacy whole-drive read behavior remains until an administrator
+explicitly switches that grant to a pinned list.

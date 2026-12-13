@@ -21,11 +21,15 @@ const CREDENTIAL_FIELDS = new Set(["clientId", "refreshToken", "tenant", "scopes
 const QUARANTINE_FORMAT = "openclaw-microsoft-graph-refresh-quarantine" as const;
 const LEGACY_QUARANTINE_FIELDS = new Set(["format", "version", "generation", "keyId", "vaultDigest", "reason", "createdAt", "mac"]);
 const REFRESH_STATE_FIELDS = new Set(["format", "version", "generation", "keyId", "vaultDigest", "state", "createdAt", "updatedAt", "mac"]);
-const REFRESH_STATE_ALL_FIELDS = new Set([...LEGACY_QUARANTINE_FIELDS, ...REFRESH_STATE_FIELDS]);
+const RECOVERY_FIELDS = new Set([...REFRESH_STATE_FIELDS, "reason", "recoveryUsed"]);
+const REFRESH_STATE_ALL_FIELDS = new Set([...LEGACY_QUARANTINE_FIELDS, ...RECOVERY_FIELDS]);
+export const REFRESH_RECOVERY_COOLDOWN_MS = 60_000;
+type RefreshReason = "oauth_pending" | "oauth_uncertain" | "publication" | "exhausted";
 type RefreshState = "in_flight" | "quarantined";
 type LegacyQuarantineMarker = { format: typeof QUARANTINE_FORMAT; version: 1; generation: number; keyId: string; vaultDigest: string; reason: "oauth_outcome_uncertain"; createdAt: string; mac: string };
 type RefreshStateMarker = { format: typeof QUARANTINE_FORMAT; version: 2; generation: number; keyId: string; vaultDigest: string; state: RefreshState; createdAt: string; updatedAt: string; mac: string };
-type ParsedRefreshStateMarker = RefreshStateMarker | (LegacyQuarantineMarker & { state: "quarantined"; updatedAt: string });
+type RecoveryMarker = Omit<RefreshStateMarker, "version"> & { version: 3; reason: RefreshReason; recoveryUsed: 0 | 1 };
+type ParsedRefreshStateMarker = RecoveryMarker | RefreshStateMarker | (LegacyQuarantineMarker & { state: "quarantined"; updatedAt: string });
 type MutationHooks = {
   beforePublication?: () => void | Promise<void>;
   afterPublication?: () => void | Promise<void>;
@@ -169,7 +173,13 @@ export async function ensureVaultCredentialDirectory(stateDir: string): Promise<
       const existing = await readSecureFile({ filePath: sentinel, label: "Microsoft Graph credential vault directory sentinel", trust: { trustedDirs: [directory] }, io: { maxBytes: 128, timeoutMs: READ_TIMEOUT_MS } });
       if (existing.buffer.toString("utf8") !== "openclaw-microsoft-graph-credential-vault\n" || (process.platform !== "win32" && (existing.stat.mode & 0o777) !== 0o600)) throw unavailable();
       return true;
-    } catch (error) { if (missing(error)) return false; throw unavailable(); }
+    } catch (error) {
+      const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+      if (code === "insecure-permissions") throw new Error("credential_vault_permissions_insecure");
+      if (code === "permission-unverified" || code === "not-owned") throw new Error("credential_vault_permissions_unverified");
+      if (missing(error)) return false;
+      throw unavailable();
+    }
   };
   if (!await validSentinel()) {
     try { await createSecretFileAtomic({ rootDir: stateDir, filePath: sentinel, content: "openclaw-microsoft-graph-credential-vault\n", mode: 0o600, dirMode: 0o700, durable: true }); }
@@ -193,25 +203,23 @@ export async function readVaultCredential(stateDir: string, keyValue: unknown): 
   try { const raw = await readVaultRaw(stateDir); const envelope = parseVaultEnvelope(raw.toString("utf8")); return { envelope, credential: decryptVaultEnvelope(envelope, keyValue), digest: digest(raw), raw }; }
   catch { throw unavailable(); }
 }
-export async function createVaultCredential(stateDir: string, credential: VaultCredential, keyValue: unknown, _reserved?: undefined, assertCurrent: () => void = () => {}): Promise<VaultRecord> {
+export async function createVaultCredential(stateDir: string, credential: VaultCredential, keyValue: unknown): Promise<VaultRecord> {
   const content = serializeVaultEnvelope(encryptVaultCredential(1, credential, keyValue));
   try {
-    assertCurrent();
     await createSecretFileAtomic({ rootDir: stateDir, filePath: vaultCredentialPath(stateDir), content, mode: 0o600, dirMode: 0o700, durable: true });
-    assertCurrent();
     const record = await readVaultCredential(stateDir, keyValue);
     if (record.envelope.generation !== 1 || record.digest !== digest(Buffer.from(content))) throw unavailable();
     return record;
   } catch { throw new Error("credential_vault_write_failed"); }
 }
 export async function acquireVaultLock(stateDir: string, operation: string): Promise<FileLockHandle> {
+  await ensureVaultCredentialDirectory(stateDir);
   try {
-    await ensureVaultCredentialDirectory(stateDir);
     return await acquireFileLock(vaultCredentialPath(stateDir), { managerKey: "microsoft-graph-credential-vault", staleMs: 5 * 60_000, timeoutMs: 1_000, retry: { retries: 20, factor: 1.2, minTimeout: 20, maxTimeout: 250, randomize: true }, staleRecovery: "fail-closed", payload: () => ({ pid: process.pid, operation, startedAt: new Date().toISOString() }), compromiseCheckIntervalMs: 250 });
   } catch { throw new Error("credential_vault_locked"); }
 }
 
-function markerMac(marker: Omit<LegacyQuarantineMarker, "mac"> | Omit<RefreshStateMarker, "mac">, keyValue: unknown): string { return createHmac("sha256", decodeVaultKey(keyValue)).update(JSON.stringify(marker)).digest("base64url"); }
+function markerMac(marker: Omit<LegacyQuarantineMarker, "mac"> | Omit<RefreshStateMarker, "mac"> | Omit<RecoveryMarker, "mac">, keyValue: unknown): string { return createHmac("sha256", decodeVaultKey(keyValue)).update(JSON.stringify(marker)).digest("base64url"); }
 function parseMarker(raw: string, keyValue: unknown): ParsedRefreshStateMarker {
   const value = parseStrictObject(raw, REFRESH_STATE_ALL_FIELDS);
   if (value.format !== QUARANTINE_FORMAT || typeof value.mac !== "string") throw unavailable();
@@ -223,12 +231,14 @@ function parseMarker(raw: string, keyValue: unknown): ParsedRefreshStateMarker {
     if (!timingSafeEqual(strictBase64Url(mac, 32), strictBase64Url(markerMac(payload, keyValue), 32))) throw unavailable();
     return { ...marker, state: "quarantined", updatedAt: marker.createdAt };
   }
-  if (value.version !== 2 || Object.keys(value).length !== REFRESH_STATE_FIELDS.size || Object.keys(value).some((field) => !REFRESH_STATE_FIELDS.has(field))
+  const fields = value.version === 3 ? RECOVERY_FIELDS : REFRESH_STATE_FIELDS;
+  if ((value.version !== 2 && value.version !== 3) || Object.keys(value).length !== fields.size || Object.keys(value).some((field) => !fields.has(field))
+    || (value.version === 3 && (!(["oauth_pending", "oauth_uncertain", "publication", "exhausted"] as unknown[]).includes(value.reason) || (value.recoveryUsed !== 0 && value.recoveryUsed !== 1)))
     || !Number.isSafeInteger(value.generation) || Number(value.generation) < 1 || typeof value.keyId !== "string" || typeof value.vaultDigest !== "string"
     || (value.state !== "in_flight" && value.state !== "quarantined")
     || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt))
     || typeof value.updatedAt !== "string" || !Number.isFinite(Date.parse(value.updatedAt))) throw unavailable();
-  const marker = value as unknown as RefreshStateMarker; const { mac, ...payload } = marker;
+  const marker = value as unknown as RefreshStateMarker | RecoveryMarker; const { mac, ...payload } = marker;
   if (!timingSafeEqual(strictBase64Url(mac, 32), strictBase64Url(markerMac(payload, keyValue), 32))) throw unavailable();
   return marker;
 }
@@ -242,11 +252,14 @@ async function readMarker(stateDir: string, keyValue: unknown): Promise<ParsedRe
     await pinned.assertCurrent(); return parseMarker(result.buffer.toString("utf8"), keyValue);
   } finally { await pinned.close(); }
 }
-function markerPayload(record: VaultRecord, state: RefreshState, createdAt = new Date().toISOString()): Omit<RefreshStateMarker, "mac"> {
-  return { format: QUARANTINE_FORMAT, version: 2, generation: record.envelope.generation, keyId: record.envelope.keyId, vaultDigest: record.digest, state, createdAt, updatedAt: new Date().toISOString() };
+function markerPayload(record: VaultRecord, state: RefreshState, createdAt = new Date().toISOString(), reason: RefreshReason = "publication", recoveryUsed: 0 | 1 = 0): Omit<RecoveryMarker, "mac"> {
+  return { format: QUARANTINE_FORMAT, version: 3, generation: record.envelope.generation, keyId: record.envelope.keyId, vaultDigest: record.digest, state, createdAt, updatedAt: new Date().toISOString(), reason, recoveryUsed };
 }
-async function publishInitialMarker(stateDir: string, record: VaultRecord, keyValue: unknown, lock: FileLockHandle, hooks?: MutationHooks): Promise<void> {
-  const payload = markerPayload(record, "in_flight");
+function markerMatches(marker: ParsedRefreshStateMarker, record: VaultRecord): boolean {
+  return marker.generation === record.envelope.generation && marker.keyId === record.envelope.keyId && marker.vaultDigest === record.digest;
+}
+async function publishInitialMarker(stateDir: string, record: VaultRecord, keyValue: unknown, lock: FileLockHandle, hooks?: MutationHooks, reason: RefreshReason = "publication"): Promise<void> {
+  const payload = markerPayload(record, "in_flight", undefined, reason);
   const marker = { ...payload, mac: markerMac(payload, keyValue) };
   try {
     if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
@@ -254,23 +267,28 @@ async function publishInitialMarker(stateDir: string, record: VaultRecord, keyVa
     await hooks?.afterMarkerPublication?.("in_flight");
     if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
     const published = await readMarker(stateDir, keyValue);
-    if (!published || published.state !== "in_flight" || published.vaultDigest !== record.digest) throw unavailable();
+    if (!published || published.version !== 3 || published.state !== "in_flight" || published.reason !== reason || published.recoveryUsed !== 0 || !markerMatches(published, record)) throw unavailable();
     if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
   } catch (error) { if (error instanceof Error && error.message === "credential_vault_locked") throw error; throw new Error("credential_vault_write_failed"); }
 }
-async function transitionMarkerToQuarantined(stateDir: string, record: VaultRecord, keyValue: unknown, lock: FileLockHandle, hooks?: MutationHooks): Promise<void> {
+async function transitionMarker(stateDir: string, record: VaultRecord, keyValue: unknown, lock: FileLockHandle, hooks: MutationHooks | undefined, state: RefreshState, reason: RefreshReason, recoveryUsed?: 0 | 1): Promise<void> {
   const existing = await readMarker(stateDir, keyValue);
   if (!existing) throw new Error("credential_vault_write_failed");
-  const payload = markerPayload(record, "quarantined", existing.createdAt);
+  const payload = markerPayload(record, state, existing.createdAt, reason, recoveryUsed ?? (existing.version === 3 ? existing.recoveryUsed : 0));
   const marker = { ...payload, mac: markerMac(payload, keyValue) };
   try {
     await replaceFileAtomic({
       filePath: vaultQuarantinePath(stateDir), content: `${JSON.stringify(marker)}\n`, mode: 0o600, dirMode: 0o700,
       preserveExistingMode: false, copyFallbackOnPermissionError: false, destinationHardlinks: "reject", syncTempFile: true, syncParentDir: true,
-      beforeRename: async () => { if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked"); await hooks?.beforeMarkerTransition?.(); },
+      beforeRename: async () => { if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+        const observed = await readMarker(stateDir, keyValue);
+        if (JSON.stringify(observed) !== JSON.stringify(existing) || !markerMatches(existing, record) || (await readVaultCredential(stateDir, keyValue)).digest !== record.digest) throw unavailable();
+        await hooks?.beforeMarkerTransition?.(); },
     });
+    await hooks?.afterMarkerPublication?.(state);
     const published = await readMarker(stateDir, keyValue);
-    if (!published || published.state !== "quarantined" || published.vaultDigest !== record.digest) throw unavailable();
+    if (!published || published.version !== 3 || published.state !== state || published.reason !== reason || published.recoveryUsed !== payload.recoveryUsed || !markerMatches(published, record)) throw unavailable();
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
   } catch (error) { if (error instanceof Error && error.message === "credential_vault_locked") throw error; throw new Error("credential_vault_write_failed"); }
 }
 async function clearMarker(stateDir: string, keyValue: unknown, lock: FileLockHandle): Promise<void> {
@@ -292,56 +310,109 @@ async function replaceRecord(stateDir: string, current: VaultRecord, credential:
   catch { throw new Error("credential_vault_write_failed"); }
 }
 
-/** Migration admission shares refresh's lock/marker contract; it never recovers a marker. */
-export async function readMigrationVault(stateDir: string, keyValue: unknown, lock: FileLockHandle): Promise<VaultRecord> {
-  await assertMigrationRefreshClear(stateDir, keyValue, lock);
-  const record = await readVaultCredential(stateDir, keyValue);
-  await assertMigrationRefreshClear(stateDir, keyValue, lock);
-  return record;
-}
-export async function assertMigrationRefreshClear(stateDir: string, keyValue: unknown, lock: FileLockHandle): Promise<void> {
-  if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-  // Any authenticated marker (including one bound to an uncertain predecessor)
-  // denies copying; malformed/unreadable/orphan state also fails closed.
-  if (await readMarker(stateDir, keyValue)) throw new Error("credential_reauthorization_required");
-  if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+/** Snapshot the authenticated quarantine without clearing it or using the old token. */
+export async function readVaultRecoveryBasis(stateDir: string, keyValue: unknown) {
+  const lock = await acquireVaultLock(stateDir, "prepare-reauthorization-recovery");
+  try {
+    const current = await readVaultCredential(stateDir, keyValue);
+    const marker = await readMarker(stateDir, keyValue);
+    if (!marker) throw new Error("credential_vault_conflict_changed");
+    return { current, markerMac: marker.mac };
+  } finally { await lock.release().catch(() => undefined); }
 }
 
-export async function refreshVaultCredential(params: { stateDir: string; key: unknown; signal?: AbortSignal; exchange: (credential: VaultCredential, binding: VaultBinding) => Promise<VaultRefreshResult>; onDurableResult?: (result: VaultRefreshResult, predecessor: VaultBinding, durable: VaultBinding) => void; testHooks?: MutationHooks }): Promise<string> {
+/** Publish a newly consented credential only after OAuth scope validation. The
+ * original record remains intact through sign-in and every pre-publication check. */
+export async function replaceVaultCredentialAfterReauthorization(stateDir: string, keyValue: unknown, expectedBinding: string, credential: VaultCredential, recoveryMarkerMac?: string): Promise<VaultRecord> {
+  const lock = await acquireVaultLock(stateDir, "reauthorize");
+  try {
+    const current = await readVaultCredential(stateDir, keyValue);
+    if (vaultRecordBinding(current).binding !== expectedBinding) throw new Error("credential_vault_conflict_changed");
+    const marker = await readMarker(stateDir, keyValue);
+    if (recoveryMarkerMac === undefined && marker) throw new Error("credential_vault_conflict_quarantined");
+    if (recoveryMarkerMac !== undefined && marker?.mac !== recoveryMarkerMac) throw new Error("credential_vault_conflict_changed");
+    if (current.credential.clientId.toLowerCase() !== credential.clientId.toLowerCase()
+      || current.credential.tenant.toLowerCase() !== credential.tenant.toLowerCase()) throw new Error("credential_vault_conflict_identity");
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    // Keep the original authenticated quarantine in place until a new record is durable.
+    if (!marker) await publishInitialMarker(stateDir, current, keyValue, lock);
+    try {
+      const published = await replaceRecord(stateDir, current, credential, keyValue, lock);
+      await clearMarker(stateDir, keyValue, lock);
+      return published;
+    } catch (error) {
+      // A verified unchanged record means the old credential can safely resume.
+      // Ambiguous publication retains the authenticated marker and fails closed.
+      const observed = await readVaultCredential(stateDir, keyValue).catch(() => undefined);
+      if (!marker && observed?.digest === current.digest && await lock.verifyStillHeld()) await clearMarker(stateDir, keyValue, lock);
+      throw error;
+    }
+  } finally { await lock.release().catch(() => undefined); }
+}
+
+export async function refreshVaultCredential(params: { stateDir: string; key: unknown; signal?: AbortSignal; preflight?: (credential: VaultCredential) => void; exchange: (credential: VaultCredential, binding: VaultBinding) => Promise<VaultRefreshResult>; onDurableResult?: (result: VaultRefreshResult, predecessor: VaultBinding, durable: VaultBinding) => void; testHooks?: MutationHooks }): Promise<string> {
   params.signal?.throwIfAborted(); const lock = await acquireVaultLock(params.stateDir, "refresh");
   try {
     const current = await readVaultCredential(params.stateDir, params.key);
-    if (await readMarker(params.stateDir, params.key)) throw new Error("credential_reauthorization_required");
-    await publishInitialMarker(params.stateDir, current, params.key, lock, params.testHooks);
+    const existing = await readMarker(params.stateDir, params.key);
+    let recovering = false;
+    if (existing) {
+      // Legacy markers and crash/publication uncertainty cannot prove an OAuth-only failure.
+      if (existing.version !== 3 || existing.state !== "quarantined" || existing.reason !== "oauth_uncertain" || existing.recoveryUsed !== 0 || !markerMatches(existing, current)) throw new Error("credential_reauthorization_required");
+      if (Date.now() < Date.parse(existing.updatedAt) + REFRESH_RECOVERY_COOLDOWN_MS) throw new Error("credential_refresh_retry_later");
+    }
+    // Reject local prerequisites before arming a durable OAuth marker.
+    params.preflight?.(current.credential);
     params.signal?.throwIfAborted();
+    if (existing) {
+      // Consume the one retry durably BEFORE dispatch. A crash or failed readback cannot reset it.
+      await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "in_flight", "oauth_pending", 1);
+      recovering = true;
+    } else await publishInitialMarker(params.stateDir, current, params.key, lock, params.testHooks, "oauth_pending");
     if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    if ((await readVaultCredential(params.stateDir, params.key)).digest !== current.digest) throw new Error("credential_vault_conflict");
+    if (params.signal?.aborted) {
+      if (!recovering) await clearMarker(params.stateDir, params.key, lock);
+      params.signal.throwIfAborted();
+    }
     let result: VaultRefreshResult;
     try {
       result = await params.exchange(current.credential, vaultRecordBinding(current));
       await params.testHooks?.afterExchange?.();
     } catch (error) {
-      if (error instanceof Error && error.message === "authentication_failed") {
+      if (recovering) {
+        // Every failed recovery consumes the one durable attempt, including a
+        // definitive auth rejection. Never fall through to ordinary cleanup.
+        // If binding/lock/storage checks prevent this transition, the claimed
+        // in-flight marker still retains recoveryUsed: 1 and fails closed.
+        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", "exhausted");
+        throw error;
+      }
+      if (error instanceof Error && ["authentication_failed", "credential_reauthorization_required", "credential_refresh_temporarily_unavailable"].includes(error.message)) {
+        if ((await readVaultCredential(params.stateDir, params.key)).digest !== current.digest) throw new Error("credential_vault_conflict");
         await clearMarker(params.stateDir, params.key, lock);
         throw error;
       }
       if (error instanceof Error && error.message === "credential_refresh_outcome_uncertain") {
-        try { await transitionMarkerToQuarantined(params.stateDir, current, params.key, lock, params.testHooks); }
+        try { await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", recovering ? "exhausted" : "oauth_uncertain"); }
         catch (transitionError) { if (transitionError instanceof Error && transitionError.message === "credential_vault_locked") throw transitionError; }
       }
       throw error;
     }
     if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
     if (typeof result.accessToken !== "string" || !result.accessToken || (result.replacementRefreshToken !== undefined && (!result.replacementRefreshToken || result.replacementRefreshToken.length > 32 * 1024))) {
-      try { await transitionMarkerToQuarantined(params.stateDir, current, params.key, lock, params.testHooks); }
+      try { await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", recovering ? "exhausted" : "oauth_uncertain"); }
       catch (transitionError) { if (transitionError instanceof Error && transitionError.message === "credential_vault_locked") throw transitionError; }
       throw new Error("credential_refresh_outcome_uncertain");
     }
     let durable = current;
     if (result.replacementRefreshToken !== undefined && result.replacementRefreshToken !== current.credential.refreshToken) {
-      try { durable = await replaceRecord(params.stateDir, current, { ...current.credential, refreshToken: result.replacementRefreshToken }, params.key, lock, params.testHooks); }
+      try {
+        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "in_flight", "publication");
+        durable = await replaceRecord(params.stateDir, current, { ...current.credential, refreshToken: result.replacementRefreshToken }, params.key, lock, params.testHooks); }
       catch {
-        const observed = await readVaultCredential(params.stateDir, params.key).catch(() => current);
-        try { await transitionMarkerToQuarantined(params.stateDir, observed, params.key, lock, params.testHooks); } catch { /* The authenticated in-flight marker remains the fail-closed fallback. */ }
+        // Never rebind an uncertain publication to an observed/older secret.
+        // The publication write-ahead marker remains fail-closed, including after restart.
         throw new Error("credential_refresh_outcome_uncertain");
       }
     }

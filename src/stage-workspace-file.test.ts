@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fsPromises from "node:fs/promises";
 import { chmod, link, mkdtemp, mkdir, readFile, readlink, readdir, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { reconcileWorkspaceStaging, stageWorkspaceFile, validateWorkspaceRelativeFilePath, workspaceFileContentType, workspaceStagingProcessIdentity, WorkspaceStagingStore, WORKSPACE_STAGING_QUOTA_BYTES } from "./stage-workspace-file.js";
 
@@ -10,6 +10,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return { ...actual, lstat: vi.fn(actual.lstat) };
 });
+
+// Keep the real lock recovery and exhaustion branches, but avoid repeated filesystem scans.
+vi.mock("./staging-lock-limits.js", () => ({ QUOTA_LOCK_ATTEMPTS: 4 }));
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -67,6 +70,9 @@ describe("one-call workspace source staging", () => {
     await result.lease.cleanup();
     expect(await readdir(join(directory, "media", "inbound", "baumus-msgraph-workspace-staging", result.sourceMediaUri.split("/")[4]))).toEqual([]);
     expect(workspaceFileContentType("reports/onepager.PDF")).toBe("application/pdf");
+    expect(workspaceFileContentType("reports/letter.docx")).toBe("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    expect(workspaceFileContentType("reports/slides.pptx")).toBe("application/vnd.openxmlformats-officedocument.presentationml.presentation");
+    expect(workspaceFileContentType("reports/unknown.custom")).toBe("application/octet-stream");
   });
 
   it("stages through a trusted state root whose parent has a filesystem alias", async () => {
@@ -82,6 +88,49 @@ describe("one-call workspace source staging", () => {
     const staged = await stageWorkspaceFile(directory, "reports/onepager.pdf", "application/pdf", save, undefined, store, stateDir);
     expect(staged.sourceByteSize).toBe(9);
     await staged.lease.cleanup();
+  });
+
+  it.each(["file", "directory", "reservation", "permission"] as const)("handles a disappearing quota %s without retrying or weakening denial", async (kind) => {
+    const directory = await workspace();
+    const stateDir = join(directory, "state");
+    await mkdir(stateDir);
+    await writeFile(join(directory, "reports", "catalog.json"), '{"items":["synthetic"]}');
+    const store = new WorkspaceStagingStore();
+    await store.ownRun(stateDir);
+    const namespace = join(stateDir, "media", "inbound", "baumus-msgraph-workspace-staging");
+    const disappearing = kind === "directory" ? join(namespace, randomUUID()) : join(namespace, store.runId,
+      kind === "reservation" ? `.workspace-staging-reservation-${randomUUID()}` : `${randomUUID()}.json`);
+    if (kind === "directory") await mkdir(disappearing);
+    else await writeFile(disappearing, kind === "reservation" ? "23" : "previous synthetic transfer");
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    let removed = false;
+    vi.mocked(fsPromises.lstat).mockImplementation((async (path: Parameters<typeof actual.lstat>[0], options?: any) => {
+      if (String(path) === disappearing && !removed) {
+        removed = true;
+        if (kind === "permission") throw Object.assign(new Error("private path must never be logged"), { code: "EACCES" });
+        const stat = await actual.lstat(path, options);
+        await rm(disappearing, { recursive: kind === "directory" });
+        if (kind === "directory" || kind === "reservation") return stat;
+        throw Object.assign(new Error("synthetic concurrent cleanup"), { code: "ENOENT" });
+      }
+      return actual.lstat(path, options);
+    }) as typeof actual.lstat);
+    const { save, calls } = saver(stateDir, "synthetic-id.json");
+    try {
+      if (kind === "permission") {
+        await expect(stageWorkspaceFile(directory, "reports/catalog.json", "application/json", save, undefined, store, stateDir))
+          .rejects.toMatchObject({ message: "workspace_file_unavailable", phase: "quota_reserve", category: "EACCES" });
+        expect(calls).not.toHaveBeenCalled();
+        return;
+      }
+      const staged = await stageWorkspaceFile(directory, "reports/catalog.json", "application/json", save, undefined, store, stateDir);
+      expect(removed).toBe(true);
+      expect(calls).toHaveBeenCalledTimes(1);
+      expect(staged.sourceByteSize).toBe(23);
+      await staged.lease.cleanup();
+    } finally {
+      vi.mocked(fsPromises.lstat).mockImplementation(actual.lstat);
+    }
   });
 
   it("rejects absolute, traversal, and ambiguous paths before opening", () => {
@@ -147,6 +196,18 @@ describe("one-call workspace source staging", () => {
     expect(() => store.reserve(0)).toThrow("workspace_staging_quota_exceeded");
     releases.forEach((release) => release());
     expect(() => store.reserve(0)).not.toThrow();
+  });
+
+  it("admits a sandbox reservation beyond both legacy workspace quotas", async () => {
+    const state = await mkdtemp(join(tmpdir(), "graph-sandbox-quota-"));
+    const store = new WorkspaceStagingStore();
+    try {
+      await store.ownRun(state);
+      const bytes = 150 * 1024 * 1024;
+      await expect(store.reserveShared(bytes, state)).rejects.toThrow("workspace_staging_quota_exceeded");
+      const reservation = await store.reserveShared(bytes, state, true);
+      await reservation.release();
+    } finally { await rm(state, { recursive: true, force: true }); }
   });
 
   it("rejects oversized sparse files before saving", async () => {
@@ -565,11 +626,16 @@ describe("one-call workspace source staging", () => {
     await truncate(orphan, 64 * 1024 * 1024);
     await expect(first.reserveShared(1, stateDir)).rejects.toThrow("workspace_staging_quota_exceeded");
     await other.release();
-    const slots = [];
-    for (let slot = 0; slot < 63; slot++) slots.push(await second.reserveShared(0, stateDir));
+    // Seed existing reservations from the other run instead of acquiring and releasing
+    // dozens of locks just to reach the real shared slot limit.
+    await Promise.all(Array.from({ length: 62 }, () =>
+      writeFile(join(dirname(orphan), `.workspace-staging-reservation-${randomUUID()}`), "0")));
+    const lastSlot = await second.reserveShared(0, stateDir);
     await expect(second.reserveShared(0, stateDir)).rejects.toThrow("workspace_staging_quota_exceeded");
-    await Promise.all(slots.map((slot) => slot.release()));
-  }, 20_000);
+    await lastSlot.release();
+    const reusedSlot = await first.reserveShared(0, stateDir);
+    await reusedSlot.release();
+  });
 
   it("retries after a blocked orphan cleanup without deleting a foreign symlink", async () => {
     const directory = await workspace();

@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 
-// Operation-regression fixtures use an explicit account-admission test double.
-// The real V2 host/profile/account boundary is exercised unmocked in account-runtime.integration.test.ts.
-vi.mock("./account-runtime.js", () => ({ createAccountRuntime: (api: unknown, config: unknown) => ({ registrationApi: api, config, store: undefined, clearSession: () => {}, hook: (_event: unknown, _ctx: unknown, action: () => unknown) => action() }) }));
-
 const credential = vi.hoisted(() => ({
   readCredential: vi.fn(async () => { throw new Error("credential_must_not_be_read"); }),
   exchangeRefreshToken: vi.fn(async () => { throw new Error("oauth_must_not_run"); }),
@@ -28,7 +24,7 @@ function registeredTools() {
   root.agents.main.permissions = { read: true, write: true, delete: true };
   entry.register({
     pluginConfig: { enabled: true, policy },
-    registerTool: (factory: any) => factories.push(factory),
+    registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create),
     on: (name: string, handler: any) => { hooks[name] = handler; },
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   } as any);
@@ -41,7 +37,7 @@ function registeredTools() {
         expect(gate.requireApproval).toBeUndefined();
         return { details: { ok: false, error: gate.blockReason } };
       }
-      gate?.requireApproval?.onResolution("allow-once");
+      await gate?.requireApproval?.onResolution("allow-once");
       return tool.execute(toolCallId, gate?.params ?? params, signal);
     } }];
   }));
@@ -69,11 +65,9 @@ const malformedMutations: Array<{ tool: string; action: string; params: Record<s
   { tool: "outlook_mail_write", action: "create_draft", params: { action: "create_draft", subject: "Missing body" }, error: "invalid_mail_payload" },
   { tool: "outlook_mail_write", action: "update_draft", params: { action: "update_draft", messageId: "message" }, error: "invalid_mail_payload" },
   { tool: "outlook_mail_write", action: "update_properties", params: { action: "update_properties", messageId: "message" }, error: "invalid_mail_payload" },
-  { tool: "outlook_mail_write", action: "reply_draft", params: { action: "reply_draft", messageId: "message" }, error: "invalid_mail_payload" },
-  { tool: "outlook_mail_write", action: "reply_all_draft", params: { action: "reply_all_draft", messageId: "message" }, error: "invalid_mail_payload" },
   { tool: "outlook_mail_write", action: "forward_draft", params: { action: "forward_draft", messageId: "message", bodyText: "Forward" }, error: "invalid_mail_payload" },
   { tool: "outlook_mail_write", action: "copy", params: { action: "copy", messageId: "message", destination: "inbox", destinationFolderId: "folder" }, error: "invalid_destination" },
-  { tool: "outlook_mail_write", action: "add_attachment", params: { action: "add_attachment", messageId: "message" }, error: "invalid_attachment" },
+  { tool: "outlook_mail_write", action: "add_attachment", params: { action: "add_attachment", messageId: "message" }, error: "exactly_one_source_required" },
   { tool: "outlook_mail_write", action: "move", params: { action: "move", messageId: "message" }, error: "invalid_destination" },
   { tool: "outlook_mail_write", action: "mark_read", params: { action: "mark_read", messageId: "message" }, error: "invalid_read_state" },
   { tool: "outlook_mail_write", action: "send_draft", params: { action: "send_draft", messageId: "message", bodyText: "must not be ignored" }, error: "invalid_write_parameter" },

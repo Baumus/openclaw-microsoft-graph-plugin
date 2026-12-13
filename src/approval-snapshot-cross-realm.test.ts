@@ -1,6 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-
-vi.mock("./account-runtime.js", () => ({ createAccountRuntime: (api: unknown, config: unknown) => ({ registrationApi: api, config, store: undefined, clearSession: () => {}, hook: (_event: unknown, _ctx: unknown, action: () => unknown) => action() }) }));
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 
 /**
@@ -15,13 +13,29 @@ import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
  * it at build time.
  */
 describe("native approval snapshot store across module instances", () => {
-  const STORE_KEY = Symbol.for("@baumus/openclaw-microsoft-graph/native-approval-snapshots");
+  const STORE_KEY = Symbol.for("@baumus/openclaw-microsoft-graph/native-approval-snapshots/v5");
   const ENTRY = "./index.js";
 
   const importRealm = async (realm: number): Promise<unknown> => {
     const specifier = `${ENTRY}?realm=${realm}`;
     return import(specifier);
   };
+
+  it("does not reuse a pre-upgrade store that reads module-local account context", async () => {
+    const legacyKey = Symbol.for("@baumus/openclaw-microsoft-graph/native-approval-snapshots/v4");
+    const previous = (globalThis as Record<symbol, unknown>)[legacyKey];
+    const legacy = { consume: vi.fn(() => true) };
+    (globalThis as Record<symbol, unknown>)[legacyKey] = legacy;
+    try {
+      await importRealm(6);
+      expect((globalThis as Record<symbol, unknown>)[STORE_KEY]).toBeDefined();
+      expect((globalThis as Record<symbol, unknown>)[STORE_KEY]).not.toBe(legacy);
+      expect(legacy.consume).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete (globalThis as Record<symbol, unknown>)[legacyKey];
+      else (globalThis as Record<symbol, unknown>)[legacyKey] = previous;
+    }
+  }, 20_000); // Includes the first cold import of the full plugin entry.
 
   it("shares one store between separately imported module instances", async () => {
     const first = await importRealm(1);
@@ -43,26 +57,40 @@ describe("native approval snapshot store across module instances", () => {
     const hooks: Record<string, (event: unknown, context: unknown) => Promise<any>> = {};
     const factories: Array<(context: unknown) => any> = [];
     const config = { enabled: true, policy: graphPolicyFixture() };
+    let delayLookup = false;
+    let finishLookup: (() => void) | undefined;
     const api = {
+      runtime: { agent: { session: { getSessionEntryAsync: async () => {
+        if (delayLookup) {
+          delayLookup = false;
+          await new Promise<void>((resolve) => { finishLookup = resolve; });
+        }
+        return { sessionId: "cross-module-approval" };
+      } } } },
       pluginConfig: config,
       on: (name: string, handler: (event: unknown, context: unknown) => Promise<any>) => { hooks[name] = handler; },
-      registerTool: (factory: (context: unknown) => any) => factories.push(factory),
+      registerTool: (factory: (context: unknown) => any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create),
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     };
     hookModule.default.register({ ...api, registerTool: vi.fn() });
     toolModule.default.register({ ...api, on: vi.fn() });
-    const context = { agentId: "main", sessionId: "cross-module-approval" };
+    const context = { agentId: "main", sessionKey: "agent:main:main", sessionId: "cross-module-approval" };
     const tool = factories.map((factory) => factory(context)).find((candidate) => candidate.name === "outlook_mail_write");
     expect(tool).toBeDefined();
     const params = { action: "mark_read", messageId: "message-1", isRead: true };
     const callId = "cross-module-approval-call";
     const approval = await hooks.before_tool_call({ toolName: "outlook_mail_write", toolCallId: callId, params }, context);
     expect(approval.requireApproval).toMatchObject({ severity: "warning" });
-    approval.requireApproval.onResolution("allow-once");
+    delayLookup = true;
+    // Match the native host: start notification, then execution without awaiting it.
+    const resolution = approval.requireApproval.onResolution("allow-once");
+    const execution = tool.execute(callId, params);
+    finishLookup!();
+    await resolution;
 
     // A different module's tool consumes the hook's snapshot, then reaches the credential gate.
     // No Microsoft request is possible without the intentionally absent test vault key.
-    expect((await tool.execute(callId, params)).details).toMatchObject({ ok: false, error: "credential_vault_unavailable" });
+    expect((await execution).details).toMatchObject({ ok: false, error: "credential_vault_unavailable" });
     expect((await tool.execute(callId, params)).details).toMatchObject({ ok: false, error: "approval_context_invalid_or_changed" });
   });
 

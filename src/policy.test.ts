@@ -33,6 +33,9 @@ describe("Microsoft Graph policy", () => {
   it("rejects path traversal and non-deny policy", () => {
     expect(() => normalizeRelativePath("../private")).toThrow("invalid_relative_path");
     expect(() => normalizeRelativePath("/absolute")).toThrow("invalid_relative_path");
+    for (const criticalApprovalsByService of [{ mail: "false" }, { todo: null }, { unknown: false }]) {
+      expect(() => validatePolicy({ ...graphPolicyFixture(), rules: { default: "deny", criticalApprovalsByService } })).toThrow("invalid_policy");
+    }
     expect(() => validatePolicy({ ...graphPolicyFixture(), rules: { default: "allow" } })).toThrow("invalid_policy");
   });
 

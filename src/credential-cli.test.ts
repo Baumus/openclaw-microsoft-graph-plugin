@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CREDENTIAL_GATEWAY_METHODS, credentialVaultStatus, recoverCredential, registerCredentialCli, registerCredentialGatewayMethods, requiredPolicyScopes, resolveHostCliInvocation, restorePass } from "./credential-cli.js";
 import { createVaultCredential, inspectVaultCredential, refreshVaultCredential, vaultQuarantinePath } from "./credential-vault.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
+import { DeviceCodeSignIn } from "./device-code.js";
 
 const temporary: string[] = [];
 const credential = { clientId: "synthetic-client", refreshToken: "synthetic-refresh", tenant: "synthetic-tenant", scopes: ["Files.ReadWrite", "Calendars.ReadWrite", "Mail.ReadWrite", "Mail.Send", "Tasks.ReadWrite", "offline_access"] };
@@ -58,8 +59,43 @@ const metadata = { generation: 1, keyId: "k".repeat(22), digest: "d".repeat(43),
 const timestamp = "2026-09-25T00:00:00.000Z";
 
 describe("single credential operator surfaces", () => {
+  it("keeps UI reuse admin-scoped, rejects partial/extra parameters and sanitizes conflict reasons", async () => {
+    const handlers = new Map<string, { handler: (context: any) => void | Promise<void>; scope: string }>();
+    registerCredentialGatewayMethods({ registerGatewayMethod: (name, handler, options) => { handlers.set(name, { handler, scope: options.scope }); } }, { policy: graphPolicyFixture() }, () => "/synthetic/unused");
+    const entry = handlers.get(CREDENTIAL_GATEWAY_METHODS.deviceReauthorizeStart)!;
+    expect(entry.scope).toBe("operator.admin");
+    const invoke = async (params: unknown) => { const respond = vi.fn(); await entry.handler({ params, respond }); return respond.mock.calls[0]; };
+    const start = { sessionId: "11111111-1111-4111-8111-111111111111", userCode: "ABCD-EFGH", verificationUri: "https://microsoft.com/devicelogin", expiresAt: "2026-10-21T12:00:00.000Z", scopes: ["Mail.Read", "offline_access"] };
+    const renewal = vi.spyOn(DeviceCodeSignIn.prototype, "reauthorize").mockResolvedValue(start);
+    expect(await invoke({})).toEqual([true, { ok: true, value: start }]);
+    expect(renewal).toHaveBeenCalledWith();
+    for (const params of [null, [], { clientId: "partial" }, { tenant: "partial" }, { clientId: "x", tenant: "y", force: true }, { reuse: true }]) {
+      expect(await invoke(params)).toEqual([true, { ok: false, error: "invalid_rpc_parameters" }]);
+    }
+    expect(renewal).toHaveBeenCalledTimes(1);
+    for (const error of ["credential_vault_conflict_identity", "credential_vault_conflict_changed", "credential_vault_conflict_quarantined", "credential_vault_conflict_policy_changed", "credential_vault_conflict_exists", "credential_vault_locked", "credential_vault_unavailable"]) {
+      renewal.mockRejectedValueOnce(new Error(error));
+      expect(await invoke({})).toEqual([true, { ok: false, error }]);
+    }
+    renewal.mockRejectedValueOnce(new Error("raw synthetic private provider body"));
+    expect(await invoke({})).toEqual([true, { ok: false, error: "internal_error" }]);
+  });
   it("derives the all-scope migration requirement from the policy", () => {
-    expect(requiredPolicyScopes(graphPolicyFixture())).toEqual(["Calendars.Read", "Calendars.ReadWrite", "Files.Read", "Files.ReadWrite", "Mail.Read", "Mail.ReadWrite", "Mail.Send", "Tasks.Read", "Tasks.ReadWrite"]);
+    expect(requiredPolicyScopes(graphPolicyFixture())).toEqual(["Calendars.ReadWrite", "Files.ReadWrite", "Mail.ReadWrite", "Mail.Send", "Tasks.ReadWrite"]);
+    const policy = graphPolicyFixture();
+    policy.services.contacts = { agents: { main: { operations: ["read", "create", "update", "delete"], resources: ["me"] } } };
+    expect(requiredPolicyScopes(policy)).toContain("Contacts.ReadWrite");
+    expect(requiredPolicyScopes(policy)).not.toContain("Contacts.Read");
+  });
+
+  it("reports missing policy scopes without exposing credential material", async () => {
+    const state = await stateDir(); const active = key();
+    const policy = graphPolicyFixture();
+    policy.services.contacts = { agents: { main: { operations: ["read", "create"], resources: ["me"] } } };
+    await createVaultCredential(state, credential, active);
+    const status = await credentialVaultStatus({ policy, credentialVaultKey: active }, state);
+    expect(status.credential).toMatchObject({ result: "valid", missingScopes: ["Contacts.ReadWrite"] });
+    expect(JSON.stringify(status)).not.toContain(credential.refreshToken);
   });
 
   it("restores the one current credential to one explicit destination with an uncertainty receipt", async () => {
@@ -90,6 +126,7 @@ describe("single credential operator surfaces", () => {
       [CREDENTIAL_GATEWAY_METHODS.restore]: "operator.admin",
       [CREDENTIAL_GATEWAY_METHODS.recover]: "operator.admin",
       [CREDENTIAL_GATEWAY_METHODS.deviceStart]: "operator.admin",
+      [CREDENTIAL_GATEWAY_METHODS.deviceReauthorizeStart]: "operator.admin",
       [CREDENTIAL_GATEWAY_METHODS.deviceStatus]: "operator.admin",
       [CREDENTIAL_GATEWAY_METHODS.deviceCancel]: "operator.admin",
     });
@@ -103,6 +140,26 @@ describe("single credential operator surfaces", () => {
       [CREDENTIAL_GATEWAY_METHODS.recover, { expectedBinding: "short", apply: false }],
     ] as const) expect(await invoke(method, params)).toEqual([true, { ok: false, error: "invalid_rpc_parameters" }]);
 
+    const params = { sessionId: "11111111-1111-4111-8111-111111111111" };
+    const status = vi.spyOn(DeviceCodeSignIn.prototype, "status");
+    for (const error of [
+      "device_authorization_transport_failed", "device_authorization_invalid_response",
+      "device_authorization_token_rejected", "device_authorization_invalid_token_fields", "credential_vault_write_failed",
+    ]) {
+      status.mockReturnValueOnce({ state: "failed", error });
+      expect(await invoke(CREDENTIAL_GATEWAY_METHODS.deviceStatus, params)).toEqual([true, { ok: true, value: { state: "failed", error } }]);
+    }
+    const rejected = { state: "failed", error: "device_authorization_token_rejected", microsoftErrorCodes: [53003] } as const;
+    status.mockReturnValueOnce({ ...rejected, microsoftErrorCodes: [53003] });
+    expect(await invoke(CREDENTIAL_GATEWAY_METHODS.deviceStatus, params)).toEqual([true, { ok: true, value: rejected }]);
+    for (const codes of [[], [0], [-1], [1.5], [2147483648], ["53003"], Array(9).fill(53003)]) {
+      status.mockReturnValueOnce({ ...rejected, microsoftErrorCodes: codes as number[] });
+      expect(await invoke(CREDENTIAL_GATEWAY_METHODS.deviceStatus, params)).toEqual([true, { ok: false, error: "internal_error" }]);
+    }
+    status.mockReturnValueOnce({ state: "failed", error: "device_authorization_declined", microsoftErrorCodes: [53003] });
+    expect(await invoke(CREDENTIAL_GATEWAY_METHODS.deviceStatus, params)).toEqual([true, { ok: false, error: "internal_error" }]);
+    status.mockReturnValueOnce({ state: "failed", error: "synthetic-private-raw-response" });
+    expect(await invoke(CREDENTIAL_GATEWAY_METHODS.deviceStatus, params)).toEqual([true, { ok: false, error: "internal_error" }]);
   });
 
   it("routes the external-plugin CLI through the host gateway command with exact confirmations", async () => {
@@ -164,6 +221,12 @@ describe("single credential operator surfaces", () => {
       expect(write.mock.calls.some(([value]) => String(value).includes("https://login.microsoft.com/device") && String(value).includes("offline_access"))).toBe(true);
       expect(output.mock.calls.some(([value]) => String(value).includes('"result":"created"') && String(value).includes("offline_access"))).toBe(true);
       expect(spawnProcess).toHaveBeenCalledTimes(2);
+      replies.push(start, status);
+      const renewed = commands.children.get("reauthorize")!.actionHandler!({ clientId: "client", tenant: "tenant" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await renewed;
+      expect(output.mock.calls.some(([value]) => String(value).includes('"result":"reauthorized"'))).toBe(true);
+      expect((spawnProcess.mock.calls[2] as unknown[])[1]).toContain(CREDENTIAL_GATEWAY_METHODS.deviceReauthorizeStart);
     } finally {
       vi.useRealTimers();
       if (inputDescriptor) Object.defineProperty(process.stdin, "isTTY", inputDescriptor);

@@ -1,3 +1,5 @@
+import { ensureDirectoryWithinRoot } from "@openclaw/fs-safe/advanced";
+import { accountStateDir, selectAccount, type AccountConfig } from "./accounts.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
@@ -6,10 +8,11 @@ import { createInterface } from "node:readline/promises";
 import { readCredential, selectScope, type CredentialBackendConfig } from "./credential.js";
 import { acquireVaultLock, clearVaultQuarantine, decodeVaultKey, inspectVaultCredential, readVaultCredential, vaultRecordBinding, type VaultCredential, type VaultRecord } from "./credential-vault.js";
 import { validatePolicy, type GraphPolicy } from "./policy.js";
+import { microsoftErrorCodes } from "./device-error-codes.js";
 import { DeviceCodeSignIn } from "./device-code.js";
 import { isMicrosoftDeviceVerificationUri } from "./device-verification.js";
 
-type CliConfig = CredentialBackendConfig & { policy?: GraphPolicy };
+type CliConfig = CredentialBackendConfig & AccountConfig;
 type Receipt = { result: string; generation?: number; keyId?: string; digest?: string; binding?: string; timestamp: string };
 type Dependencies = { readPass?: typeof readCredential; writePass?: typeof writePassCredential };
 type CliApi = {
@@ -34,6 +37,7 @@ export const CREDENTIAL_GATEWAY_METHODS = {
   restore: "microsoft-graph.credentials.restore-pass",
   recover: "microsoft-graph.credentials.recover-refresh",
   deviceStart: "microsoft-graph.credentials.device-start",
+  deviceReauthorizeStart: "microsoft-graph.credentials.reauthorize-start",
   deviceStatus: "microsoft-graph.credentials.device-status",
   deviceCancel: "microsoft-graph.credentials.device-cancel",
 } as const;
@@ -49,13 +53,25 @@ const SAFE_OPERATION_ERRORS = new Set([
   "credential_scope_missing",
   "credential_unavailable",
   "credential_vault_conflict",
+  "credential_vault_conflict_changed",
+  "credential_vault_conflict_identity",
+  "credential_vault_conflict_quarantined",
+  "credential_vault_conflict_exists",
+  "credential_vault_conflict_policy_changed",
   "credential_vault_locked",
+  "credential_vault_permissions_insecure",
+  "credential_vault_permissions_unverified",
   "credential_vault_unavailable",
   "credential_vault_write_failed",
   "invalid_policy",
   "invalid_rpc_parameters",
   "invalid_secret_reference",
   "device_authorization_failed",
+  "device_authorization_transport_failed",
+  "device_authorization_invalid_response",
+  "device_authorization_start_rejected",
+  "device_authorization_token_rejected",
+  "device_authorization_invalid_token_fields",
   "device_authorization_declined",
   "device_authorization_expired",
   "device_authorization_in_progress",
@@ -96,17 +112,29 @@ export function requiredPolicyScopes(policy: GraphPolicy): string[] {
     if (root.permissions.read && grants.includes("read")) required.add("Files.Read");
     if ((root.permissions.write && grants.includes("write")) || (root.permissions.delete && grants.includes("delete"))) required.add("Files.ReadWrite");
   }
-  const mappings: Record<"calendar" | "mail" | "todo", Record<string, string>> = {
+  const mappings: Record<"calendar" | "mail" | "contacts" | "todo", Record<string, string>> = {
     calendar: { read: "Calendars.Read", create: "Calendars.ReadWrite", update: "Calendars.ReadWrite", respond: "Calendars.ReadWrite", attach: "Calendars.ReadWrite", delete: "Calendars.ReadWrite" },
     mail: { read: "Mail.Read", draft: "Mail.ReadWrite", update: "Mail.ReadWrite", move: "Mail.ReadWrite", mark: "Mail.ReadWrite", send: "Mail.Send", delete: "Mail.ReadWrite" },
+    contacts: { read: "Contacts.Read", create: "Contacts.ReadWrite", update: "Contacts.ReadWrite", delete: "Contacts.ReadWrite" },
     todo: { read: "Tasks.Read", create: "Tasks.ReadWrite", update: "Tasks.ReadWrite", delete: "Tasks.ReadWrite" },
   };
-  for (const service of ["calendar", "mail", "todo"] as const) for (const grant of Object.values(policy.services[service].agents)) for (const operation of grant.operations) required.add(mappings[service][operation]);
+  for (const service of ["calendar", "mail", "contacts", "todo"] as const) for (const grant of Object.values(policy.services[service]?.agents ?? {})) for (const operation of grant.operations) required.add(mappings[service][operation]);
+  for (const workload of ["Files", "Calendars", "Mail", "Contacts", "Tasks"]) {
+    if (required.has(`${workload}.ReadWrite`)) required.delete(`${workload}.Read`);
+  }
   return [...required].sort();
 }
 
 export async function credentialVaultStatus(config: CliConfig, stateDir: string) {
-  return { policyVersion: policyFor(config).version, credential: await inspectVaultCredential(stateDir, typeof config.credentialVaultKey === "string" ? config.credentialVaultKey : undefined) };
+  const policy = policyFor(config);
+  const credential = await inspectVaultCredential(stateDir, typeof config.credentialVaultKey === "string" ? config.credentialVaultKey : undefined);
+  if (credential.result !== "valid" && credential.result !== "quarantined") return { policyVersion: policy.version, credential };
+  const stored = await readVaultCredential(stateDir, keyFor(config));
+  if (vaultRecordBinding(stored).binding !== credential.binding) throw new Error("credential_vault_conflict");
+  const missingScopes = requiredPolicyScopes(policy).filter((scope) => { try { selectScope(stored.credential, [scope]); return false; } catch { return true; } });
+  let oneDriveRead = false;
+  try { selectScope(stored.credential, ["Files.Read"]); oneDriveRead = true; } catch { /* Optional setup scope. */ }
+  return { policyVersion: policy.version, credential: { ...credential, missingScopes, oneDriveRead } };
 }
 
 async function writePassCredential(secretRef: string, credential: VaultCredential): Promise<void> {
@@ -186,6 +214,38 @@ function gatewayHandler<T>(action: (params: unknown) => Promise<T>, validate: (v
 }
 
 export function registerCredentialGatewayMethods(api: GatewayApi, config: CliConfig, stateDir: () => string, operations: GatewayOperations = {}): void {
+  const handlers = new Map<string, Map<string, Parameters<GatewayApi["registerGatewayMethod"]>[1]>>();
+  for (const accountId of Object.keys(config.accounts ?? {})) {
+    const selected = selectAccount(config, accountId);
+    const perAccount = new Map<string, Parameters<GatewayApi["registerGatewayMethod"]>[1]>();
+    registerCredentialHandlers({ registerGatewayMethod(method, handler) { perAccount.set(method, handler); } },
+      selected, () => accountStateDir(stateDir(), accountId), operations, true);
+    handlers.set(accountId, perAccount);
+  }
+  registerCredentialHandlers({
+    registerGatewayMethod(method, handler, options) {
+      api.registerGatewayMethod(method, async (context) => {
+        if (!context.params || typeof context.params !== "object" || Array.isArray(context.params) || !Object.hasOwn(context.params, "accountId")) {
+          return handler(context);
+        }
+        const { accountId, ...params } = context.params as Record<string, unknown>;
+        const selected = typeof accountId === "string" ? handlers.get(accountId)?.get(method) : undefined;
+        if (!selected) return context.respond(true, { ok: false, error: "invalid_rpc_parameters" });
+        if (method === CREDENTIAL_GATEWAY_METHODS.deviceStart) {
+          const rootDir = stateDir();
+          const directory = await ensureDirectoryWithinRoot({
+            rootDir, requestedPath: accountStateDir(rootDir, accountId as string),
+            scopeLabel: "Microsoft Graph connection storage", mode: 0o700,
+          }).catch(() => ({ ok: false }));
+          if (!directory.ok) return context.respond(true, { ok: false, error: "credential_vault_unavailable" });
+        }
+        return selected({ ...context, params });
+      }, options);
+    },
+  }, config, stateDir, operations);
+}
+
+function registerCredentialHandlers(api: GatewayApi, config: CliConfig, stateDir: () => string, operations: GatewayOperations, allowFolderSetup = false): void {
   api.registerGatewayMethod(CREDENTIAL_GATEWAY_METHODS.status, gatewayHandler(async (input) => {
     exactParams(input, []);
     return (operations.status ?? credentialVaultStatus)(config, stateDir());
@@ -200,11 +260,28 @@ export function registerCredentialGatewayMethods(api: GatewayApi, config: CliCon
     if (typeof params.expectedBinding !== "string" || !BINDING.test(params.expectedBinding)) throw new Error("invalid_rpc_parameters");
     return (operations.recover ?? recoverCredential)(config, stateDir(), params.expectedBinding, applyParam(params.apply));
   }, (value) => receiptResult(value, ["quarantined", "recovered"], true)), { scope: "operator.admin" });
-  const device = new DeviceCodeSignIn(config, stateDir);
+  const device = new DeviceCodeSignIn(config, stateDir, undefined, undefined, allowFolderSetup);
   api.registerGatewayMethod(CREDENTIAL_GATEWAY_METHODS.deviceStart, gatewayHandler(async (input) => {
     const params = exactParams(input, ["clientId", "tenant"]);
     if (typeof params.clientId !== "string" || typeof params.tenant !== "string") throw new Error("invalid_rpc_parameters");
     return device.start(params.clientId, params.tenant);
+  }, deviceStartResult), { scope: "operator.admin" });
+  api.registerGatewayMethod(CREDENTIAL_GATEWAY_METHODS.deviceReauthorizeStart, gatewayHandler(async (input) => {
+    // Existing explicit-ID callers remain supported; UI renewal needs no IDs.
+    if (input && typeof input === "object" && !Array.isArray(input) && Object.keys(input).length === 0) return device.reauthorize();
+    if (input && typeof input === "object" && Object.hasOwn(input, "recover")) {
+      const params = exactParams(input, ["recover"]);
+      if (params.recover !== true) throw new Error("invalid_rpc_parameters");
+      return device.recover();
+    }
+    if (input && typeof input === "object" && Object.hasOwn(input, "oneDriveSetup")) {
+      const params = exactParams(input, ["oneDriveSetup"]);
+      if (params.oneDriveSetup !== true) throw new Error("invalid_rpc_parameters");
+      return device.authorizeOneDrive();
+    }
+    const params = exactParams(input, ["clientId", "tenant"]);
+    if (typeof params.clientId !== "string" || typeof params.tenant !== "string") throw new Error("invalid_rpc_parameters");
+    return device.reauthorize(params.clientId, params.tenant);
   }, deviceStartResult), { scope: "operator.admin" });
   api.registerGatewayMethod(CREDENTIAL_GATEWAY_METHODS.deviceStatus, gatewayHandler(async (input) => {
     const params = exactParams(input, ["sessionId"]);
@@ -233,10 +310,14 @@ function validateMetadata(value: Record<string, unknown>): void {
 function credentialStatusResult(value: unknown): unknown {
   const status = exactResult(value, ["policyVersion", "credential"]);
   if (status.policyVersion !== 2) throw new Error("internal_error");
-  const credential = exactResult(status.credential, ["result"], ["generation", "keyId", "digest", "binding"]);
+  const credential = exactResult(status.credential, ["result"], ["generation", "keyId", "digest", "binding", "missingScopes", "oneDriveRead"]);
+  if (credential.oneDriveRead !== undefined && typeof credential.oneDriveRead !== "boolean") throw new Error("internal_error");
   if (credential.result === "missing" || credential.result === "unavailable") {
     if (Object.keys(credential).length !== 1) throw new Error("internal_error");
-  } else if (credential.result === "valid" || credential.result === "quarantined") validateMetadata(credential);
+  } else if (credential.result === "valid" || credential.result === "quarantined") {
+    validateMetadata(credential);
+    if (!Array.isArray(credential.missingScopes) || credential.missingScopes.some((scope) => typeof scope !== "string" || !/^[A-Za-z][A-Za-z0-9._]*$/.test(scope))) throw new Error("internal_error");
+  }
   else throw new Error("internal_error");
   return value;
 }
@@ -259,9 +340,10 @@ function deviceStartResult(value: unknown): unknown {
   return value;
 }
 function deviceStatusResult(value: unknown): unknown {
-  const parsed = exactResult(value, ["state"], ["error", "scopes"]);
+  const parsed = exactResult(value, ["state"], ["error", "scopes", "microsoftErrorCodes"]);
   if (!["pending", "created", "failed"].includes(parsed.state as string)
     || (parsed.error !== undefined && (parsed.state !== "failed" || typeof parsed.error !== "string" || !SAFE_OPERATION_ERRORS.has(parsed.error)))
+    || (parsed.microsoftErrorCodes !== undefined && (parsed.error !== "device_authorization_token_rejected" || !microsoftErrorCodes(parsed.microsoftErrorCodes)))
     || (parsed.state === "created" && parsed.scopes === undefined)
     || (parsed.scopes !== undefined && (parsed.state !== "created" || !Array.isArray(parsed.scopes) || parsed.scopes.length === 0 || parsed.scopes.some((scope) => typeof scope !== "string" || !/^[A-Za-z][A-Za-z0-9._]*$/.test(scope))))) throw new Error("internal_error");
   return value;
@@ -336,19 +418,31 @@ export function registerCredentialCli(api: CliApi, dependencies: CliDependencies
   const spawnProcess = dependencies.spawn ?? spawn;
   api.registerCli(({ program }) => {
     const credentials = program.command("microsoft-graph").description("Microsoft Graph operator commands").command("credentials").description("Manage the encrypted Microsoft Graph credential");
-    credentials.command("sign-in").description("Sign in with Microsoft device code and create the encrypted vault").requiredOption("--client-id <app-id>").requiredOption("--tenant <tenant-id>").action(async (options: { clientId: string; tenant: string }) => {
+    credentials.command("sign-in").description("Sign in with Microsoft device code and create the encrypted vault").requiredOption("--client-id <app-id>").requiredOption("--tenant <tenant-id>").option("--account <account-id>").action(async (options: { clientId: string; tenant: string; account?: string }) => {
       if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Error("interactive_confirmation_required");
-      const started = await credentialGatewayRequest(CREDENTIAL_GATEWAY_METHODS.deviceStart, { clientId: options.clientId, tenant: options.tenant }, deviceStartResult, invocation, spawnProcess) as { sessionId: string; userCode: string; verificationUri: string; expiresAt: string; scopes: string[] };
+      const started = await credentialGatewayRequest(CREDENTIAL_GATEWAY_METHODS.deviceStart, { clientId: options.clientId, tenant: options.tenant, ...(options.account ? { accountId: options.account } : {}) }, deviceStartResult, invocation, spawnProcess) as { sessionId: string; userCode: string; verificationUri: string; expiresAt: string; scopes: string[] };
       process.stderr.write(`Requested scopes: ${started.scopes.join(" ")}\nOpen ${started.verificationUri} and enter code ${started.userCode}. Complete sign-in with the approved client.\n`);
       while (Date.now() < Date.parse(started.expiresAt) + 5000) {
         await new Promise<void>((resolve) => setTimeout(resolve, 5000));
-        const status = await credentialGatewayRequest(CREDENTIAL_GATEWAY_METHODS.deviceStatus, { sessionId: started.sessionId }, deviceStatusResult, invocation, spawnProcess) as { state: string; error?: string; scopes?: string[] };
+        const status = await credentialGatewayRequest(CREDENTIAL_GATEWAY_METHODS.deviceStatus, { sessionId: started.sessionId, ...(options.account ? { accountId: options.account } : {}) }, deviceStatusResult, invocation, spawnProcess) as { state: string; error?: string; scopes?: string[] };
         if (status.state === "created") { printSanitized({ result: "created", scopes: status.scopes }); return; }
         if (status.state === "failed") throw new Error(status.error ?? "device_authorization_failed");
       }
       throw new Error("device_authorization_expired");
     });
-    credentials.command("status").description("Show sanitized credential status").action(async () => printSanitized(await credentialGatewayRequest(CREDENTIAL_GATEWAY_METHODS.status, {}, credentialStatusResult, invocation, spawnProcess)));
+    credentials.command("reauthorize").description("Renew the existing Microsoft grant for all current policy scopes without deleting the vault").requiredOption("--client-id <app-id>").requiredOption("--tenant <tenant-id>").option("--account <account-id>").action(async (options: { clientId: string; tenant: string; account?: string }) => {
+      if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Error("interactive_confirmation_required");
+      const started = await credentialGatewayRequest(CREDENTIAL_GATEWAY_METHODS.deviceReauthorizeStart, { clientId: options.clientId, tenant: options.tenant, ...(options.account ? { accountId: options.account } : {}) }, deviceStartResult, invocation, spawnProcess) as { sessionId: string; userCode: string; verificationUri: string; expiresAt: string; scopes: string[] };
+      process.stderr.write(`Requested scopes: ${started.scopes.join(" ")}\nUse the SAME Microsoft account as the existing connection. Open ${started.verificationUri} and enter code ${started.userCode}.\n`);
+      while (Date.now() < Date.parse(started.expiresAt) + 5000) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 5000));
+        const status = await credentialGatewayRequest(CREDENTIAL_GATEWAY_METHODS.deviceStatus, { sessionId: started.sessionId, ...(options.account ? { accountId: options.account } : {}) }, deviceStatusResult, invocation, spawnProcess) as { state: string; error?: string; scopes?: string[] };
+        if (status.state === "created") { printSanitized({ result: "reauthorized", scopes: status.scopes }); return; }
+        if (status.state === "failed") throw new Error(status.error ?? "device_authorization_failed");
+      }
+      throw new Error("device_authorization_expired");
+    });
+    credentials.command("status").description("Show sanitized credential status").option("--account <account-id>").action(async (options: { account?: string }) => printSanitized(await credentialGatewayRequest(CREDENTIAL_GATEWAY_METHODS.status, options?.account ? { accountId: options.account } : {}, credentialStatusResult, invocation, spawnProcess)));
     credentials.command("restore-pass").requiredOption("--destination <pass-ref>").option("--dry-run").option("--apply").action(async (options: { destination: string; dryRun?: boolean; apply?: boolean }) => { const destination = cliPassRef(options.destination); const apply = mode(options); if (apply) await confirm("RESTORE MICROSOFT GRAPH CREDENTIAL"); printSanitized(await credentialGatewayRequest(CREDENTIAL_GATEWAY_METHODS.restore, { destination, apply }, (value) => receiptResult(value, ["ready", "complete", "unknown"], true), invocation, spawnProcess)); });
     credentials.command("recover-refresh").requiredOption("--expected-binding <binding>").option("--dry-run").option("--apply").action(async (options: { expectedBinding: string; dryRun?: boolean; apply?: boolean }) => { const expectedBinding = cliBinding(options.expectedBinding); const apply = mode(options); if (apply) await confirm("RECOVER MICROSOFT GRAPH REFRESH"); printSanitized(await credentialGatewayRequest(CREDENTIAL_GATEWAY_METHODS.recover, { expectedBinding, apply }, (value) => receiptResult(value, ["quarantined", "recovered"], true), invocation, spawnProcess)); });
   }, { commands: ["microsoft-graph"], descriptors: [{ name: "microsoft-graph", description: "Microsoft Graph operator commands", hasSubcommands: true, machineOutput: () => true }] });

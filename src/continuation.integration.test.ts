@@ -1,8 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-
-// Operation-regression fixtures use an explicit account-admission test double.
-// The real V2 host/profile/account boundary is exercised unmocked in account-runtime.integration.test.ts.
-vi.mock("./account-runtime.js", () => ({ createAccountRuntime: (api: unknown, config: unknown) => ({ registrationApi: api, config, store: undefined, clearSession: () => {}, hook: (_event: unknown, _ctx: unknown, action: () => unknown) => action() }) }));
 import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
 
 const mocks = vi.hoisted(() => ({
@@ -24,7 +20,7 @@ describe("opaque continuation tool integration", () => {
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     entry.register({
       pluginConfig: { enabled: true, policy: graphPolicyFixture() },
-      registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger,
+      registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger,
     } as any);
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = new URL(String(input));
@@ -37,7 +33,7 @@ describe("opaque continuation tool integration", () => {
         { tool: factories[1]({ agentId: "fixture-reader" }), params: { rootLabel: "synthetic_documents", relativePath: "SYNTHETIC_FOLDER", limit: 1 } },
         { tool: factories[9]({ agentId: "main" }), params: { action: "list_events", startDateTime: "2026-09-01T00:00:00Z", endDateTime: "2026-09-02T00:00:00Z", limit: 1 } },
         { tool: factories[11]({ agentId: "main" }), params: { action: "list_messages", folder: "inbox", limit: 1 } },
-        { tool: factories[13]({ agentId: "main" }), params: { action: "list_lists", limit: 1 } },
+        { tool: factories[15]({ agentId: "main" }), params: { action: "list_lists", limit: 1 } },
       ];
       for (const { tool, params } of cases) {
         const first = await tool.execute("first", params);
@@ -56,12 +52,78 @@ describe("opaque continuation tool integration", () => {
     }
   });
 
+  it.each([94, 100])("reports bounded recursive coverage for %i physical folders", async folderCount => {
+    const factories: Array<(context: any) => any> = [];
+    entry.register({
+      pluginConfig: { enabled: true, policy: graphPolicyFixture() },
+      registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : factory.create),
+      on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    } as any);
+    const parentReference = (id: string) => ({ id, driveId: "synthetic-drive" });
+    const child = (n: number) => ({ name: `Folder-${n}`, id: `child-${n}`, folder: {}, parentReference: parentReference("scope") });
+    const indexed = new Set<string>();
+    let fallbackSteps = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = new URL(String(input));
+      const path = url.pathname;
+      expect(url.origin).toBe("https://graph.microsoft.com");
+      expect(path).toContain("/drives/synthetic-drive/");
+      if (path.endsWith("/items/synthetic-root:/Records:")) return Response.json({
+        id: "scope", name: "Records", folder: {}, parentReference: parentReference("synthetic-root"),
+      });
+      if (path.endsWith("/items/scope/children")) {
+        fallbackSteps++;
+        const offset = Number(url.searchParams.get("$skiptoken") ?? 0);
+        const size = Math.min(25, folderCount - offset);
+        return Response.json({
+          value: Array.from({ length: size }, (_, i) => child(offset + i)),
+          ...(offset + size < folderCount ? { "@odata.nextLink": `${url.origin}${path}?$skiptoken=${offset + size}` } : {}),
+        });
+      }
+      const n = /\/items\/scope:\/Folder-(\d+):$/.exec(path)?.[1];
+      if (n !== undefined) return Response.json(child(Number(n)));
+      if (/\/items\/child-\d+\/children$/.test(path)) {
+        fallbackSteps++;
+        return Response.json({ value: [] });
+      }
+      const scope = /\/items\/(scope|child-\d+)\/search\(/.exec(path)?.[1];
+      if (scope) {
+        if (scope !== "scope") fallbackSteps++;
+        indexed.add(scope);
+        return Response.json({ value: [] });
+      }
+      throw new Error("unexpected fixture request");
+    });
+    try {
+      const tool = factories[0]({ agentId: "fixture-reader" });
+      const params = { rootLabel: "synthetic_documents", relativePath: "Records", query: "fixture marker", mode: "full_text", limit: 5 };
+      let details = (await tool.execute("first", params)).details;
+      expect(details).toMatchObject({ ok: true, phase: "partial", continuation_reason: "work_budget" });
+      const handles = new Set<string>();
+      for (let i = 0; details.continuation && i < 50; i++) {
+        expect(details.continuation).toMatch(/^mgc1_[A-Za-z0-9_-]{43}$/);
+        expect(handles.has(details.continuation)).toBe(false);
+        handles.add(details.continuation);
+        details = (await tool.execute("resume", { ...params, continuation: details.continuation })).details;
+      }
+      expect(details).not.toHaveProperty("continuation");
+      expect(fallbackSteps).toBe(192);
+      if (folderCount === 100) {
+        expect(details).toMatchObject({ ok: true, items: [], phase: "partial", code: "partial_results", nextAction: expect.stringContaining("terminal_reason"),
+          scan_complete: false, noResults: false, coverage: { status: "partial", terminal_reason: "fallback_step_limit" } });
+      } else {
+        expect(indexed.size).toBe(95);
+        expect(details).toMatchObject({ ok: true, scan_complete: true, noResults: true, coverage: { status: "complete" } });
+      }
+    } finally { fetchSpy.mockRestore(); }
+  });
+
   it("round-trips exact filename fallback state under the same pinned root and criteria", async () => {
     const factories: Array<(context: any) => any> = [];
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     entry.register({
       pluginConfig: { enabled: true, policy: graphPolicyFixture() },
-      registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger,
+      registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger,
     } as any);
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = new URL(String(input));
@@ -99,27 +161,28 @@ describe("opaque continuation tool integration", () => {
     }
   });
 
-  it("binds provider-search continuation to agent, action, root, and query without leaking its URL", async () => {
+  it.each([undefined, "full_text"])("binds indexed search continuation (%s) to agent, action, root, mode and query", async (mode) => {
     const factories: Array<(context: any) => any> = [];
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     entry.register({
       pluginConfig: { enabled: true, policy: graphPolicyFixture() },
-      registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger,
+      registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger,
     } as any);
-    const searchPath = "/v1.0/drives/synthetic-drive/items/synthetic-root/search(q='quarterly')";
+    const query = mode ? "marker.txt" : "quarterly";
+    const searchPath = `/v1.0/drives/synthetic-drive/items/synthetic-root/search(q='${query}')`;
     const next = `https://graph.microsoft.com${searchPath}?$skiptoken=A%2BB%252F&$top=1`;
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = new URL(String(input));
       if (url.pathname.includes("/search(")) return url.searchParams.has("$skiptoken")
-        ? new Response(JSON.stringify({ value: [{ id: "second", name: "quarterly second", file: { mimeType: "text/plain" } }] }), { status: 200 })
-        : new Response(JSON.stringify({ value: [{ id: "first", name: "quarterly first", file: { mimeType: "text/plain" } }], "@odata.nextLink": next }), { status: 200 });
+        ? new Response(JSON.stringify({ value: [{ id: "second", name: "Notes.pdf", file: { mimeType: "text/plain" } }] }), { status: 200 })
+        : new Response(JSON.stringify({ value: [{ id: "first", name: "Overview.pdf", file: { mimeType: "text/plain" } }], "@odata.nextLink": next }), { status: 200 });
       const itemId = decodeURIComponent(url.pathname.split("/").at(-1)!);
       return new Response(JSON.stringify(itemId === "synthetic-root"
         ? { id: itemId }
         : { id: itemId, parentReference: { id: "synthetic-root", driveId: "synthetic-drive" } }), { status: 200 });
     });
     try {
-      const params = { rootLabel: "synthetic_documents", query: "quarterly", limit: 1 };
+      const params = { rootLabel: "synthetic_documents", query, ...(mode ? { mode } : {}), limit: 1 };
       const tool = factories[0]({ agentId: "fixture-reader" });
       const first = await tool.execute("first", params);
       expect(first.details).toMatchObject({ ok: true, items: [expect.objectContaining({ id: "first" })], truncated: true });
@@ -128,11 +191,13 @@ describe("opaque continuation tool integration", () => {
 
       const credentialCalls = mocks.readCredential.mock.calls.length;
       const networkCalls = fetchSpy.mock.calls.length;
+      if (mode) expect(first.details).toMatchObject({ match_basis: "provider_index", scan_complete: false });
       const attacks = [
         [factories[0]({ agentId: "other-agent" }), { ...params, continuation: first.details.continuation }],
         [factories[1]({ agentId: "fixture-reader" }), { rootLabel: "synthetic_documents", relativePath: "", limit: 1, continuation: first.details.continuation }],
         [tool, { ...params, rootLabel: "other_root", continuation: first.details.continuation }],
         [tool, { ...params, query: "different", continuation: first.details.continuation }],
+        [tool, { ...params, mode: mode ? "provider" : "full_text", continuation: first.details.continuation }],
       ] as const;
       for (const [attackedTool, attackedParams] of attacks) expect((await attackedTool.execute("attack", attackedParams)).details).toMatchObject({ ok: false, error: "invalid_continuation" });
       expect(mocks.readCredential).toHaveBeenCalledTimes(credentialCalls);
@@ -150,7 +215,7 @@ describe("opaque continuation tool integration", () => {
 
   it("blocks a modified calendarView range before another credential or network access", async () => {
     const factories: Array<(context: any) => any> = [];
-    entry.register({ pluginConfig: { enabled: true, policy: graphPolicyFixture() }, registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
+    entry.register({ pluginConfig: { enabled: true, policy: graphPolicyFixture() }, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ value: [{ id: "one" }], "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=next" }), { status: 200 }));
     try {
       const tool = factories[9]({ agentId: "main" });
@@ -169,23 +234,25 @@ describe("opaque continuation tool integration", () => {
 
   it("rejects every schema-accepted field irrelevant to each read action before credentials or network", async () => {
     const factories: Array<(context: any) => any> = [];
-    entry.register({ pluginConfig: { enabled: true }, registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
+    entry.register({ pluginConfig: { enabled: true }, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
     const values: Record<string, unknown> = {
+      sandboxCopy: true,
       calendarId: "calendar-id", startDateTime: "2026-09-07T09:00:00Z", endDateTime: "2026-09-07T10:00:00Z", eventId: "event-id",
       schedules: ["person@example.invalid"], timeZone: "UTC", limit: 1, search: "needle", searchFields: ["subject"], eventType: "singleInstance",
       showAs: "busy", sensitivity: "normal", importance: "high", categories: ["Blue"], isAllDay: false, isCancelled: false, hasAttachments: false,
       isOnlineMeeting: false, organizer: "owner@example.invalid", attendee: "guest@example.invalid", includeBody: true, bodyContentType: "text",
-      availabilityViewInterval: 30, continuation: `mgc1_${"a".repeat(43)}`,
+      availabilityViewInterval: 30, changeType: "created", continuation: `mgc1_${"a".repeat(43)}`, checkpoint: `mgc1_${"b".repeat(43)}`,
       folder: "inbox", folderId: "folder-id", parentFolderId: "parent-id", recursive: true, includeHidden: true, messageId: "message-id", attachmentId: "attachment-id",
       searchKql: "subject:needle", receivedAfter: "2026-09-01T00:00:00Z", receivedBefore: "2026-09-02T00:00:00Z", sentAfter: "2026-09-01T00:00:00Z",
       sentBefore: "2026-09-02T00:00:00Z", createdAfter: "2026-09-01T00:00:00Z", modifiedAfter: "2026-09-01T00:00:00Z", isRead: false,
       isDraft: false, inferenceClassification: "focused", orderBy: "receivedDateTime", orderDirection: "asc", includeUniqueBody: true, includeHeaders: true,
-      listId: "list-id", taskId: "task-id", status: "notStarted", isReminderOn: false,
+      contactId: "contact-id", listId: "list-id", taskId: "task-id", status: "notStarted", isReminderOn: false,
     };
     const cases = [
       { service: "calendar" as const, factory: 9 },
       { service: "mail" as const, factory: 11 },
-      { service: "todo" as const, factory: 13 },
+      { service: "contacts" as const, factory: 13 },
+      { service: "todo" as const, factory: 15 },
     ];
     const credentialCalls = mocks.readCredential.mock.calls.length;
     const fetchSpy = vi.spyOn(globalThis, "fetch");
@@ -218,38 +285,133 @@ describe("opaque continuation tool integration", () => {
     ] as const;
     for (const [service, toolName] of shared) {
       const schema = metadata.tools.find((tool) => tool.name === toolName)!.parameters as any;
-      const schemaFields = Object.keys(schema.properties).sort();
+      const schemaFields = Object.keys(schema.properties).filter((field) => field !== "accountId").sort();
       const routedFields = [...new Set(Object.values(READ_ACTION_FIELDS[service]).flat())].sort();
       expect(routedFields, service).toEqual(schemaFields);
     }
 
     const oneDriveSchemas = {
-      onedrive_search: ["rootLabel", "agentsInstructionAck", "query", "mode", "exhaustive", "limit", "continuation"],
+      onedrive_search: ["rootLabel", "agentsInstructionAck", "relativePath", "directOnly", "fileName", "fileExtension", "modifiedAfter", "modifiedBefore", "query", "mode", "exhaustive", "limit", "continuation"],
       onedrive_list: ["rootLabel", "relativePath", "agentsInstructionAck", "limit", "continuation"],
       onedrive_read: ["rootLabel", "relativePath", "agentsInstructionAck", "mode"],
-      onedrive_download: ["rootLabel", "relativePath", "agentsInstructionAck"],
+      onedrive_download: ["rootLabel", "relativePath", "agentsInstructionAck", "sandboxCopy"],
     };
     for (const [toolName, fields] of Object.entries(oneDriveSchemas)) {
       const schema = metadata.tools.find((tool) => tool.name === toolName)!.parameters as any;
-      expect(Object.keys(schema.properties), toolName).toEqual(fields);
+      expect(Object.keys(schema.properties), toolName).toEqual([...fields, "accountId"]);
     }
     const searchTool = metadata.tools.find((tool) => tool.name === "onedrive_search")!;
     const searchSchema = searchTool.parameters as any;
-    expect(searchSchema.properties.mode.anyOf.map((entry: any) => entry.const)).toEqual(["provider", "filename_exact", "filename_stem", "filename_contains"]);
+    expect(searchSchema.properties.mode.anyOf.map((entry: any) => entry.const)).toEqual(["provider", "full_text", "filename_exact", "filename_stem", "filename_contains"]);
     expect(searchSchema.properties.exhaustive).toMatchObject({ type: "boolean", default: false, description: expect.stringContaining("Filename modes only") });
     expect(searchTool.description).toContain("scan completion");
   });
 
+  it("skips a fast empty filename batch, then resumes from the bounded cursor without a false miss", async () => {
+    const factories: Array<(context: any) => any> = [];
+    entry.register({
+      pluginConfig: { enabled: true, policy: graphPolicyFixture() },
+      registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : factory.create),
+      on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    } as any);
+    const offsets: number[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/items/synthetic-root:/Records:")) return Response.json({
+        id: "folder", name: "Records", folder: {}, parentReference: { driveId: "synthetic-drive", id: "synthetic-root" },
+      });
+      if (!url.pathname.endsWith("/items/folder/children")) throw new Error("unexpected fixture request");
+      const offset = Number(url.searchParams.get("$skiptoken") ?? 0);
+      offsets.push(offset);
+      return Response.json({
+        value: [{ id: `item-${offset}`, name: offset === 16 ? "Report.txt" : `Other-${offset}.txt`,
+          file: {}, parentReference: { driveId: "synthetic-drive", id: "folder" } }],
+        ...(offset < 16 ? { "@odata.nextLink": `${url.origin}${url.pathname}?$skiptoken=${offset + 1}` } : {}),
+      });
+    });
+    try {
+      const tool = factories[0]({ agentId: "fixture-reader" });
+      const params = { rootLabel: "synthetic_documents", relativePath: "Records", directOnly: true,
+        mode: "filename_exact", query: "Report.txt", limit: 1 };
+      const first = (await tool.execute("first", params)).details;
+      expect(offsets).toEqual(Array.from({ length: 16 }, (_, i) => i));
+      expect(first).toMatchObject({ ok: true, items: [], phase: "partial", scan_complete: false,
+        noResults: false, nextAction: expect.stringContaining("directOnly") });
+      expect(first.continuation).toMatch(/^mgc1_[A-Za-z0-9_-]{43}$/);
+      const last = (await tool.execute("resume", { ...params, continuation: first.continuation })).details;
+      expect(offsets).toEqual(Array.from({ length: 17 }, (_, i) => i));
+      expect(last).toMatchObject({ ok: true, items: [{ relative_path: "Records/Report.txt" }],
+        scan_complete: true, match_satisfied: true });
+      expect(last).not.toHaveProperty("continuation");
+    } finally { fetchSpy.mockRestore(); }
+  });
+
+  it("returns folder paths and rejects changing a scoped continuation before credentials", async () => {
+    const factories: Array<(context: any) => any> = [];
+    entry.register({
+      pluginConfig: { enabled: true, policy: graphPolicyFixture() },
+      registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : factory.create),
+      on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    } as any);
+    const folder = { id: "folder", name: "Records", folder: {}, parentReference: { driveId: "synthetic-drive", id: "synthetic-root" } };
+    const file = { id: "document", name: "Report.txt", file: {}, parentReference: { driveId: "synthetic-drive", id: "folder" } };
+    const other = { ...file, id: "other", name: "Other.txt" };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/items/synthetic-root:/Records:")) return Response.json(folder);
+      if (url.pathname.endsWith("/items/folder/children")) return Response.json({ value: [] });
+      if (url.pathname.endsWith("/items/folder:/Report.txt:")) return Response.json(file);
+      if (url.pathname.endsWith("/items/folder:/Other.txt:")) return Response.json(other);
+      if (url.pathname.includes("/items/folder/search(") && url.pathname.includes("targeted")) {
+        return Response.json(url.searchParams.has("$skiptoken") ? { value: [file],
+          "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=last" } :
+          { value: [other], "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=target" });
+      }
+      if (url.pathname.includes("/items/folder/search(")) return Response.json(url.searchParams.has("$skiptoken") ? { value: [] } :
+        { value: [file], "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=more" });
+      throw new Error("unexpected search target");
+    });
+    try {
+      const tool = factories[0]({ agentId: "fixture-reader" });
+      const params = { rootLabel: "synthetic_documents", relativePath: "Records", mode: "full_text", query: "fixture phrase", fileExtension: "txt", limit: 1 };
+      const first = (await tool.execute("first", params)).details;
+      expect(first).toMatchObject({ ok: true, items: [{ relative_path: "Records/Report.txt" }], coverage: { relative_path: "Records", status: "partial" }, match_basis: "provider_index" });
+      const count = fetchSpy.mock.calls.length;
+      const credentialCount = mocks.readCredential.mock.calls.length;
+      for (const change of [{ relativePath: "Other" }, { fileExtension: "pdf" }, { directOnly: true }]) {
+        expect((await tool.execute("wrong", { ...params, ...change, continuation: first.continuation })).details).toMatchObject({ ok: false, error: "invalid_continuation" });
+      }
+      expect(fetchSpy).toHaveBeenCalledTimes(count);
+      expect(mocks.readCredential).toHaveBeenCalledTimes(credentialCount);
+      expect((await tool.execute("next", { ...params, continuation: first.continuation })).details).toMatchObject({ ok: true, items: [], scan_complete: true, match_satisfied: true, noResults: false });
+      const targeted = { ...params, query: "targeted", fileName: "REPORT.TXT", directOnly: true };
+      const target = (await tool.execute("target", targeted)).details;
+      expect(target).toMatchObject({ ok: true, items: [{ id: "document" }], match_satisfied: true,
+        nextAction: expect.stringContaining("only if more results are needed") });
+      expect(target.continuation).toMatch(/^mgc1_/);
+      const targetRequests = fetchSpy.mock.calls.length;
+      const targetCredentials = mocks.readCredential.mock.calls.length;
+      for (const change of [{ fileName: "Other.txt" }, { fileName: undefined }]) {
+        expect((await tool.execute("wrong-target", { ...targeted, ...change, continuation: target.continuation })).details)
+          .toMatchObject({ ok: false, error: "invalid_continuation" });
+      }
+      expect(fetchSpy.mock.calls.length).toBe(targetRequests);
+      expect(mocks.readCredential.mock.calls.length).toBe(targetCredentials);
+    } finally { fetchSpy.mockRestore(); }
+  });
+
   it("rejects ignored criterion modifiers before credentials", async () => {
     const factories: Array<(context: any) => any> = [];
-    entry.register({ pluginConfig: { enabled: true }, registerTool: (factory: any) => factories.push(factory), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
+    entry.register({ pluginConfig: { enabled: true }, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
     const credentialCalls = mocks.readCredential.mock.calls.length;
     const cases = [
+      [factories[0]({ agentId: "fixture-reader" }), { rootLabel: "synthetic_documents", query: "fixture", mode: "full_text", fileName: "Report.txt" }, "invalid_search"],
+      [factories[0]({ agentId: "fixture-reader" }), { rootLabel: "synthetic_documents", query: "fixture", mode: "full_text", relativePath: "Records", fileName: "Other/Report.txt" }, "invalid_search"],
       [factories[0]({ agentId: "fixture-reader" }), { rootLabel: "synthetic_documents", query: "../README.md", mode: "filename_exact" }, "invalid_search"],
       [factories[0]({ agentId: "fixture-reader" }), { rootLabel: "synthetic_documents", query: "README", mode: "provider", exhaustive: true }, "invalid_search"],
       [factories[9]({ agentId: "main" }), { action: "search_events", startDateTime: "2026-09-07T09:00:00Z", endDateTime: "2026-09-07T10:00:00Z", searchFields: ["subject"], showAs: "busy" }, "invalid_search"],
       [factories[11]({ agentId: "main" }), { action: "list_messages", orderDirection: "asc" }, "invalid_order"],
-      [factories[13]({ agentId: "main" }), { action: "search_tasks", listId: "list-id", searchFields: ["title"], status: "notStarted" }, "invalid_search"],
+      [factories[15]({ agentId: "main" }), { action: "search_tasks", listId: "list-id", searchFields: ["title"], status: "notStarted" }, "invalid_search"],
     ] as const;
     for (const [tool, params, error] of cases) expect((await tool.execute("dependency", params)).details).toMatchObject({ ok: false, error });
     expect(mocks.readCredential).toHaveBeenCalledTimes(credentialCalls);

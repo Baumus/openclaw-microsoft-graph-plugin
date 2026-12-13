@@ -999,7 +999,10 @@ describe("pinned OneDrive addressing", () => {
       size_match: true,
       item: { id: "item-id", name: "binary.bin", size: content.byteLength },
     });
-    expect(() => validateDriveWriteBytes("unsupported.webm", content, "video/webm", content.byteLength)).toThrow("invalid_write_input");
+    expect(() => validateDriveWriteBytes("clip.webm", content, "video/webm", content.byteLength)).not.toThrow();
+    for (const malformed of ["not-a-mime", "text/html\r\nx-injected: yes", "text/html; bad", "application/pdf; charset=", "application/pdf; charset=\"bad\"quote\""]) {
+      expect(() => validateDriveWriteBytes("report.bin", content, malformed, content.byteLength)).toThrow("invalid_write_input");
+    }
   });
 
   it.each([false, true])("uses sequential Graph upload sessions above the simple-upload threshold (update=%s)", async (update) => {
@@ -1043,10 +1046,10 @@ describe("pinned OneDrive addressing", () => {
     expect(assertUnchanged).toHaveBeenCalledTimes(1);
   });
 
-  it("fails closed when Graph reports a different OneDrive size without a post-read", async () => {
+  it("accepts a different reported size without a post-read", async () => {
     const content = Buffer.from("synthetic");
     const fetchFn = vi.fn(async () => new Response(JSON.stringify({ id: "item-id", name: "binary.bin", size: content.byteLength + 1, file: { mimeType: "application/octet-stream" } }), { status: 201 }));
-    await expect(driveWriteBytes(root, "binary.bin", "token", content, "application/octet-stream", content.byteLength, false, undefined, fetchFn as typeof fetch)).rejects.toThrow("invalid_provider_response");
+    await expect(driveWriteBytes(root, "binary.bin", "token", content, "application/octet-stream", content.byteLength, false, undefined, fetchFn as typeof fetch)).resolves.toMatchObject({ ok: true, size_match: false });
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 

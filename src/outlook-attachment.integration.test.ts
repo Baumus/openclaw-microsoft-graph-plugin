@@ -4,10 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Operation-regression fixtures use an explicit account-admission test double.
-// The real V2 host/profile/account boundary is exercised unmocked in account-runtime.integration.test.ts.
-vi.mock("./account-runtime.js", () => ({ createAccountRuntime: (api: unknown, config: unknown) => ({ registrationApi: api, config, store: undefined, clearSession: () => {}, hook: (_event: unknown, _ctx: unknown, action: () => unknown) => action() }) }));
-
 let mediaRoot = "";
 
 vi.mock("openclaw/plugin-sdk/media-store", () => ({
@@ -43,7 +39,7 @@ function registeredTool(name: string, config: Record<string, unknown> = {}, agen
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   entry.register({
     pluginConfig: { enabled: true, policy: graphPolicyFixture(), ...config },
-    registerTool: (factory: any) => factories.push(factory),
+    registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create),
     on: vi.fn(),
     logger,
   } as any);
@@ -298,4 +294,23 @@ describe("Outlook attachment transport boundaries", () => {
     expect(sanitizeAttachmentMime(undefined)).toBe("application/octet-stream");
     expect(() => sanitizeAttachmentMime("text/plain\r\nx-test: injected")).toThrow("invalid_provider_response");
   });
+});
+
+it("lists attachment metadata without selecting derived-only contentId", async () => {
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.searchParams.get("$select")?.split(",").includes("contentId")) {
+      return Response.json({ error: { code: "BadRequest" } }, { status: 400 });
+    }
+    return Response.json({ value: [{ id: "attachment-1", name: "inline.png", contentId: "provider-cid", contentBytes: "PRIVATE" }] });
+  });
+  const { tool } = registeredTool("outlook_mail_read");
+  const response = await tool.execute("list", { action: "list_attachments", messageId: "synthetic", limit: 5 });
+  expect(response.details).toMatchObject({ ok: true });
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  const url = new URL(String(fetchSpy.mock.calls[0][0]));
+  expect(url.searchParams.get("$select")).toBe("id,name,contentType,size,isInline,lastModifiedDateTime");
+  expect(url.searchParams.get("$top")).toBe("5");
+  expect(JSON.stringify(response.details)).toContain("provider-cid");
+  expect(JSON.stringify(response.details)).not.toContain("PRIVATE");
 });

@@ -1,13 +1,29 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readFile, readdir, readlink, realpath } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, readlink, realpath, statfs } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { root as secureRoot, type OpenResult } from "@openclaw/fs-safe";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 import { sanitizeAttachmentName } from "./attachment-download.js";
-import { ONEDRIVE_WRITE_MAX_BYTES } from "./graph.js";
+import { ONEDRIVE_WRITE_MAX_BYTES, validTransferContentType } from "./graph.js";
+
+import { QUOTA_LOCK_ATTEMPTS } from "./staging-lock-limits.js";
+
+type WorkspaceStagingPhase = "source_open" | "owner_init" | "quota_reserve" | "media_save" | "receipt_validate" | "quota_publish";
+
+export class WorkspaceStagingError extends Error {
+  readonly category: string;
+  constructor(readonly phase: WorkspaceStagingPhase, error: unknown) {
+    super("workspace_file_unavailable");
+    const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+    this.category = typeof code === "string" && [
+      "ENOENT", "EEXIST", "EACCES", "ENOSPC", "not-found", "path-mismatch",
+      "symlink-not-allowed", "hardlink-not-allowed",
+    ].includes(code) ? code : "other";
+  }
+}
 
 const CHUNK_BYTES = 4 * 1024 * 1024;
 export const WORKSPACE_STAGING_QUOTA_BYTES = 128 * 1024 * 1024;
@@ -92,14 +108,24 @@ async function stagingAncestors(stateDir: string): Promise<boolean> {
 async function quotaUsage(directory: string): Promise<{ bytes: number; count: number }> {
   const usage = { bytes: 0, count: 0 };
   async function walk(path: string, depth: number): Promise<void> {
-    for (const entry of await readdir(path, { withFileTypes: true })) {
+    // Cleanup can remove an entry after readdir: absent bytes consume no quota.
+    // Reservations and publication remain serialized by the existing quota lock.
+    const entries = await readdir(path, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (depth > 0 && error.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const entry of entries) {
       if (depth === 0 && !RUN_ID.test(entry.name)) {
         if (entry.name === QUOTA_LOCK) continue;
         throw new Error("workspace_staging_quota_exceeded");
       }
       if (depth === 1 && entry.name === OWNER_FILE) continue;
       const file = join(path, entry.name);
-      const info = await lstat(file);
+      const info = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (!info) continue;
       if (info.isSymbolicLink() || (info.isFile() && info.nlink !== 1)) throw new Error("workspace_staging_quota_exceeded");
       if (info.isDirectory() && depth < 2) {
         if (depth === 1) usage.count++;
@@ -108,13 +134,18 @@ async function quotaUsage(directory: string): Promise<{ bytes: number; count: nu
       else if (info.isFile() && depth > 0) {
         if (depth === 1 && RESERVATION_FILE.test(entry.name)) {
           if (info.size > 64) throw new Error("workspace_staging_quota_exceeded");
-          const value: unknown = JSON.parse(await readFile(file, "utf8"));
-          if (!Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > WORKSPACE_STAGING_FILE_MAX_BYTES) throw new Error("workspace_staging_quota_exceeded");
+          const content = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT") return undefined;
+            throw error;
+          });
+          if (content === undefined) continue;
+          const value: unknown = JSON.parse(content);
+          if (!Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > ONEDRIVE_WRITE_MAX_BYTES) throw new Error("workspace_staging_quota_exceeded");
           usage.bytes += value as number;
         } else usage.bytes += info.size;
         usage.count++;
       } else throw new Error("workspace_staging_quota_exceeded");
-      if (usage.bytes > WORKSPACE_STAGING_QUOTA_BYTES || usage.count > MAX_WORKSPACE_STAGING_RESERVATIONS)
+      if (!Number.isSafeInteger(usage.bytes) || usage.count > MAX_WORKSPACE_STAGING_RESERVATIONS)
         throw new Error("workspace_staging_quota_exceeded");
     }
   }
@@ -218,14 +249,14 @@ async function withQuotaLock<T>(stateDir: string, action: (directory: string) =>
   if (!await stagingAncestors(stateDir)) throw new Error("workspace_staging_namespace_invalid");
   const directory = join(resolve(stateDir), "media", STAGING_SUBDIR);
   const lock = join(directory, QUOTA_LOCK);
-  for (let attempt = 0; attempt < 500; attempt++) {
+  for (let attempt = 0; attempt < QUOTA_LOCK_ATTEMPTS; attempt++) {
     try { await mkdir(lock); break; }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       await recoverQuotaLock(stateDir).catch((failure: NodeJS.ErrnoException) => {
         if (!(failure instanceof QuotaLockChanged) && failure.code !== "ENOENT" && failure.code !== "not-found") throw failure;
       });
-      if (attempt === 499) throw new Error("workspace_staging_quota_exceeded");
+      if (attempt === QUOTA_LOCK_ATTEMPTS - 1) throw new Error("workspace_staging_quota_exceeded");
       await new Promise((done) => setTimeout(done, 20));
     }
   }
@@ -249,6 +280,20 @@ function processAlive(pid: number): boolean {
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
+export async function stagingOwnerStatus(lease: { host?: unknown; pid?: unknown; pidNamespace?: unknown; bootId?: unknown; processStart?: unknown }) {
+  const sameProcessScope = lease.host === hostname() && !!lease.pidNamespace && lease.pidNamespace === await pidNamespace;
+  const currentBoot = await bootId;
+  const knownBoot = sameProcessScope && typeof lease.bootId === "string" && !!lease.bootId && !!currentBoot;
+  const sameBoot = knownBoot && lease.bootId === currentBoot;
+  const oldBoot = knownBoot && !sameBoot;
+  const knownOwner = sameBoot && validProcessStart(lease.processStart);
+  const currentStart = knownOwner ? await processStart(lease.pid as number) : undefined;
+  const ownerActive = (knownOwner && currentStart === lease.processStart)
+    || (sameProcessScope && !oldBoot && currentStart === undefined && processAlive(lease.pid as number));
+  const ownerGone = oldBoot || (knownOwner && (currentStart !== undefined || !processAlive(lease.pid as number)));
+  return { ownerActive, ownerGone };
+}
+
 export type WorkspaceStagingLease = { cleanup(): Promise<void> };
 
 export class WorkspaceStagingStore {
@@ -256,6 +301,8 @@ export class WorkspaceStagingStore {
   private reservedBytes = 0;
   private reservations = 0;
   private readonly pending = new Map<string, { lease: WorkspaceStagingLease; timer: NodeJS.Timeout; sessionId?: string; toolName: string; onExpire: () => void; executing: boolean }>();
+  private readonly starting = new Map<string, Promise<void>>();
+  async waitForStartup(): Promise<void> { await Promise.all(this.starting.values()); }
   private readonly reconciling = new Map<string, NodeJS.Timeout>();
   private readonly owners = new Map<string, Promise<void>>();
   private readonly failedCleanups = new Set<WorkspaceStagingLease>();
@@ -294,10 +341,14 @@ export class WorkspaceStagingStore {
     await owner;
   }
 
-  startReconciliation(stateDir: string, onFailure: (error: unknown) => void = () => undefined): void {
+  startReconciliation(stateDir: string, onFailure: (error: unknown) => void = () => undefined, recover?: (dir: string) => Promise<void>): void {
     const key = resolve(stateDir);
     if (this.reconciling.has(key)) return;
-    void reconcileWorkspaceStaging(key, this.runId).catch(onFailure);
+    const initial = Promise.all([
+      reconcileWorkspaceStaging(key, this.runId).catch(onFailure),
+      recover?.(key).catch(onFailure),
+    ]).then(() => { this.starting.delete(key); });
+    this.starting.set(key, initial);
     const timer = setInterval(() => {
       const activeDirectory = join(key, "media", STAGING_SUBDIR, this.runId);
       if (this.reservations) void open(activeDirectory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW).then(async (handle) => {
@@ -306,29 +357,30 @@ export class WorkspaceStagingStore {
       }).catch(() => undefined);
       void this.retryFailedCleanups().catch(onFailure);
       void reconcileWorkspaceStaging(key, this.runId).catch(onFailure);
+      void recover?.(key).catch(onFailure);
     }, RECONCILIATION_INTERVAL_MS);
     timer.unref();
     this.reconciling.set(key, timer);
   }
 
-  reserve(size: number): () => void {
-    if (!Number.isSafeInteger(size) || size < 0 || this.reservations >= MAX_WORKSPACE_STAGING_RESERVATIONS || size > WORKSPACE_STAGING_FILE_MAX_BYTES
-      || size > WORKSPACE_STAGING_QUOTA_BYTES - this.reservedBytes) throw new Error("workspace_staging_quota_exceeded");
+  reserve(size: number, sandbox = false): () => void {
+    if (!Number.isSafeInteger(size) || size < 0 || this.reservations >= MAX_WORKSPACE_STAGING_RESERVATIONS || (sandbox ? size > ONEDRIVE_WRITE_MAX_BYTES : (size > WORKSPACE_STAGING_FILE_MAX_BYTES || size > WORKSPACE_STAGING_QUOTA_BYTES - this.reservedBytes))) throw new Error("workspace_staging_quota_exceeded");
     this.reservedBytes += size;
     this.reservations++;
     let released = false;
     return () => { if (!released) { released = true; this.reservedBytes -= size; this.reservations--; } };
   }
 
-  async reserveShared(size: number, stateDir: string): Promise<{ publish(): Promise<void>; release(): Promise<void> }> {
-    const releaseLocal = this.reserve(size);
+  async reserveShared(size: number, stateDir: string, sandbox = false): Promise<{ publish(): Promise<void>; release(): Promise<void> }> {
+    const releaseLocal = this.reserve(size, sandbox);
     const name = `.workspace-staging-reservation-${randomUUID()}`;
     const runPath = join(resolve(stateDir), "media", STAGING_SUBDIR, this.runId);
     let created = false;
     try {
       await withQuotaLock(stateDir, async (directory) => {
         const usage = await quotaUsage(directory);
-        if (size > WORKSPACE_STAGING_QUOTA_BYTES - usage.bytes || usage.count >= MAX_WORKSPACE_STAGING_RESERVATIONS)
+        const available = sandbox ? await statfs(directory, { bigint: true }).then(fs => fs.bavail * fs.bsize) : BigInt(WORKSPACE_STAGING_QUOTA_BYTES);
+        if (BigInt(size) + BigInt(usage.bytes) > available || usage.count >= MAX_WORKSPACE_STAGING_RESERVATIONS)
           throw new Error("workspace_staging_quota_exceeded");
         const run = await secureRoot(runPath, { symlinks: "reject", hardlinks: "reject" });
         await run.create(name, String(size), { private: true, mutationSymlinks: "reject" });
@@ -423,16 +475,7 @@ export async function reconcileWorkspaceStaging(stateDir: string, activeRunId?: 
       try { lease = JSON.parse(await marker.handle.readFile({ encoding: "utf8" })); }
       finally { await marker.handle.close(); }
       if (lease?.runId !== entry.name || !Number.isSafeInteger(lease.pid) || (lease.pid as number) <= 0 || typeof lease.host !== "string") continue;
-      const sameProcessScope = lease.host === hostname() && !!lease.pidNamespace && lease.pidNamespace === await pidNamespace;
-      const currentBoot = await bootId;
-      const knownBoot = sameProcessScope && typeof lease.bootId === "string" && !!lease.bootId && !!currentBoot;
-      const sameBoot = knownBoot && lease.bootId === currentBoot;
-      const oldBoot = knownBoot && !sameBoot;
-      const knownOwner = sameBoot && validProcessStart(lease.processStart);
-      const currentStart = knownOwner ? await processStart(lease.pid as number) : undefined;
-      const ownerActive = (knownOwner && currentStart === lease.processStart)
-        || (sameProcessScope && !oldBoot && currentStart === undefined && processAlive(lease.pid as number));
-      const ownerGone = oldBoot || (knownOwner && (currentStart !== undefined || !processAlive(lease.pid as number)));
+      const { ownerActive, ownerGone } = await stagingOwnerStatus(lease);
       if (ownerActive || (!ownerGone && now - identity.mtimeMs < STALE_STAGING_AGE_MS)) continue;
       const current = await lstat(path);
       if (current.dev !== identity.dev || current.ino !== identity.ino
@@ -474,10 +517,13 @@ const STORE_KEY = Symbol.for("@baumus/openclaw-microsoft-graph/workspace-staging
 export const workspaceStagingStore: WorkspaceStagingStore = ((globalThis as Record<symbol, unknown>)[STORE_KEY] as WorkspaceStagingStore | undefined)
   ?? ((globalThis as Record<symbol, unknown>)[STORE_KEY] = new WorkspaceStagingStore()) as WorkspaceStagingStore;
 const EXTENSION_CONTENT_TYPES: Readonly<Record<string, string>> = {
-  pdf: "application/pdf", txt: "text/plain", md: "text/markdown", csv: "text/csv",
-  json: "application/json", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+  pdf: "application/pdf", txt: "text/plain", md: "text/markdown", csv: "text/csv", html: "text/html",
+  json: "application/json", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
+  doc: "application/msword", ppt: "application/vnd.ms-powerpoint",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  webm: "video/webm",
 };
 
 export function workspaceFileContentType(relativePath: string): string {
@@ -506,12 +552,8 @@ export async function stageWorkspaceFile(
 ) {
   const relativePath = validateWorkspaceRelativeFilePath(sourceRelativePath);
   if (typeof workspaceDir !== "string" || !workspaceDir) throw new Error("workspace_context_unavailable");
-  if (typeof contentType !== "string" || contentType.length < 3 || contentType.length > 160
-    || !/^[A-Za-z0-9!#$&^_.+\-]+\/[A-Za-z0-9!#$&^_.+\-]+$/.test(contentType)) throw new Error("invalid_content_type");
+  if (!validTransferContentType(contentType)) throw new Error("invalid_content_type");
   let opened: OpenResult | undefined;
-  let release: (() => Promise<void>) | undefined;
-  let publish: (() => Promise<void>) | undefined;
-  let lease: WorkspaceStagingLease | undefined;
   try {
     signal?.throwIfAborted();
     const workspace = await secureRoot(workspaceDir, { symlinks: "reject", hardlinks: "reject" });
@@ -519,21 +561,10 @@ export async function stageWorkspaceFile(
     const initial = opened.stat;
     if (!initial.isFile() || !Number.isSafeInteger(initial.size) || initial.size < 0) throw new Error("invalid_workspace_file");
     if (initial.size > ONEDRIVE_WRITE_MAX_BYTES) throw new Error("provider_file_too_large");
-    if (stateDir) {
-      await store.ownRun(stateDir);
-      const reservation = await store.reserveShared(initial.size, stateDir);
-      release = reservation.release;
-      publish = reservation.publish;
-    } else {
-      const releaseLocal = store.reserve(initial.size);
-      release = async () => { releaseLocal(); };
-    }
     const sameIdentity = (current: typeof initial) => current.isFile()
       && current.dev === initial.dev && current.ino === initial.ino
       && current.size === initial.size && current.mtimeMs === initial.mtimeMs
       && current.ctimeMs === initial.ctimeMs && current.nlink === initial.nlink;
-    const hash = createHash("sha256");
-    let count = 0;
     async function* chunks() {
       for (let offset = 0; offset < initial.size;) {
         signal?.throwIfAborted();
@@ -541,16 +572,66 @@ export async function stageWorkspaceFile(
         const buffer = Buffer.allocUnsafe(length);
         const { bytesRead } = await opened!.handle.read(buffer, 0, length, offset);
         if (bytesRead !== length) throw new Error("workspace_file_changed");
-        hash.update(buffer);
-        count += bytesRead;
         offset += bytesRead;
         yield buffer;
       }
       if (!sameIdentity(await opened!.handle.stat())) throw new Error("workspace_file_changed");
     }
-    const name = sanitizeAttachmentName(basename(relativePath));
+    return await stageUploadStream({ name: basename(relativePath), size: initial.size, chunks }, workspaceDir, contentType, save, signal, store, stateDir);
+  } catch (error) {
+    if (error instanceof WorkspaceStagingError || error instanceof DOMException || (error instanceof Error && ["provider_file_too_large", "workspace_staging_quota_exceeded", "workspace_file_changed"].includes(error.message))) throw error;
+    throw new WorkspaceStagingError("source_open", error);
+  } finally {
+    await opened?.handle.close().catch(() => undefined);
+  }
+}
+
+export async function stageUploadStream(
+  source: { name: string; size: number; chunks(): AsyncIterable<Uint8Array> },
+  workspaceDir: string,
+  contentType = "application/octet-stream",
+  save: typeof saveMediaStream = saveMediaStream,
+  signal?: AbortSignal,
+  store = workspaceStagingStore,
+  stateDir?: string,
+  sandbox = false,
+) {
+  if (!validTransferContentType(contentType)) throw new Error("invalid_content_type");
+  if (!Number.isSafeInteger(source.size) || source.size < 0 || source.size > ONEDRIVE_WRITE_MAX_BYTES) throw new Error("provider_file_too_large");
+  let phase: WorkspaceStagingPhase = "source_open";
+  let release: (() => Promise<void>) | undefined;
+  let publish: (() => Promise<void>) | undefined;
+  let lease: WorkspaceStagingLease | undefined;
+  try {
     signal?.throwIfAborted();
+    if (stateDir) {
+      phase = "owner_init";
+      await store.ownRun(stateDir);
+      phase = "quota_reserve";
+      const reservation = await store.reserveShared(source.size, stateDir, sandbox);
+      release = reservation.release;
+      publish = reservation.publish;
+    } else {
+      const releaseLocal = store.reserve(source.size);
+      release = async () => { releaseLocal(); };
+    }
+    const hash = createHash("sha256");
+    let count = 0;
+    async function* chunks() {
+      for await (const chunk of source.chunks()) {
+        signal?.throwIfAborted();
+        count += chunk.byteLength;
+        if (count > source.size) throw new Error("workspace_file_changed");
+        hash.update(chunk);
+        yield chunk;
+      }
+      if (count !== source.size) throw new Error("workspace_file_changed");
+    }
+    const name = sanitizeAttachmentName(source.name);
+    signal?.throwIfAborted();
+    phase = "media_save";
     const saved = await save(chunks(), contentType, `${STAGING_SUBDIR}/${store.runId}`, ONEDRIVE_WRITE_MAX_BYTES, name, name);
+    phase = "receipt_validate";
     const runPath = join(resolve(stateDir ?? workspaceDir), "media", STAGING_SUBDIR, store.runId);
     if (typeof saved.path !== "string" || dirname(saved.path) !== runPath || resolve(saved.path) !== saved.path
       || !await stagingAncestors(stateDir ?? workspaceDir)) throw new Error("workspace_file_unavailable");
@@ -585,8 +666,8 @@ export async function stageWorkspaceFile(
     if (typeof saved.id !== "string" || saved.id !== savedName) throw new Error("workspace_file_unavailable");
     if (!identity.isFile() || identity.nlink !== 1 || identity.size !== saved.size) throw new Error("workspace_file_unavailable");
     signal?.throwIfAborted();
-    if (saved.size !== initial.size || count !== initial.size) throw new Error("workspace_file_changed");
-    if (!sameIdentity(await opened.handle.stat())) throw new Error("workspace_file_changed");
+    if (saved.size !== source.size || count !== source.size) throw new Error("workspace_file_changed");
+    phase = "quota_publish";
     await publish?.();
     return { sourceMediaUri: `media://${STAGING_SUBDIR}/${store.runId}/${saved.id}`, sourceSha256: hash.digest("hex"), sourceByteSize: saved.size, lease };
   } catch (error) {
@@ -594,8 +675,6 @@ export async function stageWorkspaceFile(
     else if (release) await release().catch(() => store.retryCleanup({ cleanup: release! }));
     if (error instanceof DOMException && error.name === "AbortError") throw error;
     if (error instanceof Error && ["provider_file_too_large", "workspace_staging_quota_exceeded", "workspace_file_changed"].includes(error.message)) throw error;
-    throw new Error("workspace_file_unavailable");
-  } finally {
-    await opened?.handle.close().catch(() => undefined);
+    throw new WorkspaceStagingError(phase, error);
   }
 }

@@ -1,4 +1,3 @@
-import { accountScope, assertAccountEffect, currentAccountIdentity } from "./account-scope.js";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -135,11 +134,15 @@ export function selectScope(credential: Credential, allowed: string[]): string {
     "files.read": ["files.readwrite"],
     "calendars.read": ["calendars.readwrite"],
     "mail.read": ["mail.readwrite"],
+    "contacts.read": ["contacts.readwrite"],
     "tasks.read": ["tasks.readwrite"],
   };
-  const selected = allowed.find((scope) => present.has(scope.toLowerCase()) || (impliedBy[scope.toLowerCase()] ?? []).some((superset) => present.has(superset)));
-  if (!selected) throw new Error("credential_scope_missing");
-  return selected;
+  for (const scope of allowed) {
+    if (present.has(scope.toLowerCase())) return scope;
+    const superset = (impliedBy[scope.toLowerCase()] ?? []).find((candidate) => present.has(candidate));
+    if (superset) return credential.scopes.find((candidate) => candidate.toLowerCase() === superset)!;
+  }
+  throw new Error("credential_scope_missing");
 }
 
 async function boundedJson(response: Response, maximum = 64 * 1024): Promise<Record<string, unknown>> {
@@ -180,10 +183,6 @@ async function performTokenExchange(credential: Credential, requestedScopes: str
     scope: [...new Set(requestedScopes)].join(" "),
   });
   signal?.throwIfAborted();
-  // Local account/directory admission is not OAuth network time. The caller's
-  // whole-operation signal still bounds admission and is checked before dispatch.
-  if (accountScope.getStore()) await assertAccountEffect();
-  signal?.throwIfAborted();
   const controller = new AbortController();
   const timeoutReason = new DOMException("OAuth token exchange timed out", "TimeoutError");
   const timer = setTimeout(() => controller.abort(timeoutReason), requestTimeoutMs);
@@ -210,7 +209,16 @@ async function performTokenExchange(credential: Credential, requestedScopes: str
       throw error;
     }
     if (!response.ok) {
-      if (quarantineOnTransportFailure && response.status !== 400 && response.status !== 401) throw new Error("credential_refresh_outcome_uncertain");
+      if (quarantineOnTransportFailure) {
+        // A definitive rejection did not issue a token pair. Never echo provider bodies.
+        if ([429, 500, 502, 503, 504].includes(response.status)) throw new Error("credential_refresh_temporarily_unavailable");
+        if (response.status !== 400 && response.status !== 401) throw new Error("credential_refresh_outcome_uncertain");
+        let payload: Record<string, unknown>;
+        try { payload = await boundedJson(response); }
+        catch { throw new Error("authentication_failed"); }
+        if (["invalid_grant", "interaction_required", "login_required", "consent_required", "invalid_client", "unauthorized_client"].includes(String(payload.error))) throw new Error("credential_reauthorization_required");
+        if (["server_error", "temporarily_unavailable"].includes(String(payload.error))) throw new Error("credential_refresh_temporarily_unavailable");
+      }
       throw new Error("authentication_failed");
     }
     try {
@@ -240,18 +248,18 @@ async function performTokenExchange(credential: Credential, requestedScopes: str
 
 export async function exchangeRefreshTokenDetailed(credential: Credential, requestedScopes: string[], signal?: AbortSignal, fetchFn: typeof fetch = fetch, options: TokenExchangeOptions = {}): Promise<TokenExchangeResult> {
   if (!requestedScopes.length) throw new Error("credential_scope_missing");
-  for (const scope of requestedScopes) selectScope(credential, [scope]);
+  const exchangeScopes = [...new Set(requestedScopes.map((scope) => selectScope(credential, [scope])))];
   signal?.throwIfAborted();
   const requestTimeoutMs = options.requestTimeoutMs ?? 10_000;
   if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 30_000) throw new Error("invalid_request_timeout");
-  const cacheKey = accessTokenCacheKey(credential, requestedScopes, options.transactionalCacheIdentity);
+  const cacheKey = accessTokenCacheKey(credential, exchangeScopes, options.transactionalCacheIdentity);
   const cached = cachedAccessToken(cacheKey);
   if (cached) return { accessToken: cached.token, expiresAt: cached.expiresAt };
   if (options.transactionalCacheIdentity) {
     try {
-      return await performTokenExchange(credential, requestedScopes, signal, fetchFn, requestTimeoutMs, options.quarantineOnTransportFailure === true);
+      return await performTokenExchange(credential, exchangeScopes, signal, fetchFn, requestTimeoutMs, options.quarantineOnTransportFailure === true);
     } catch (error) {
-      if (error instanceof Error && ["authentication_failed", "credential_reauthorization_required", "credential_refresh_outcome_uncertain"].includes(error.message)) throw error;
+      if (error instanceof Error && ["authentication_failed", "credential_reauthorization_required", "credential_refresh_outcome_uncertain", "credential_refresh_temporarily_unavailable"].includes(error.message)) throw error;
       if (signal?.aborted) throw signal.reason;
       throw new Error("authentication_failed");
     }
@@ -261,7 +269,7 @@ export async function exchangeRefreshTokenDetailed(credential: Credential, reque
   const controller = new AbortController();
   const refresh = { controller, waiters: 0, settled: false } as AccessTokenRefresh;
   refresh.promise = (async () => {
-    const result = await performTokenExchange(credential, requestedScopes, controller.signal, fetchFn, requestTimeoutMs, false);
+    const result = await performTokenExchange(credential, exchangeScopes, controller.signal, fetchFn, requestTimeoutMs, false);
     if (result.expiresAt !== undefined) cacheAccessToken(cacheKey, result.accessToken, result.expiresAt);
     return result;
   })().finally(() => {
@@ -308,27 +316,28 @@ export async function tokenForAuthorizedOperation(params: {
   decodeVaultKey(key);
   let exchangedCredential: Credential | undefined;
   let exchangedScopes: string[] | undefined;
-  if (accountScope.getStore()) await assertAccountEffect();
   return refreshVaultCredential({
     stateDir: params.stateDir, key, signal: params.signal,
-    exchange: async (credential, binding) => {
-      if (accountScope.getStore()) await assertAccountEffect();
-      const scope = selectScope(credential, params.allowedScopes);
+    preflight: (credential) => {
       exchangedCredential = credential;
-      exchangedScopes = [scope];
-      return exchangeRefreshTokenDetailed(credential, [scope], params.signal, params.fetchFn ?? fetch, {
+      exchangedScopes = [selectScope(credential, params.allowedScopes)];
+      const requestTimeoutMs = params.requestTimeoutMs ?? 10_000;
+      if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 30_000) throw new Error("invalid_request_timeout");
+    },
+    exchange: async (credential, binding) => {
+      return exchangeRefreshTokenDetailed(credential, exchangedScopes!, params.signal, params.fetchFn ?? fetch, {
         requestTimeoutMs: params.requestTimeoutMs,
-        transactionalCacheIdentity: JSON.stringify([params.stateDir, currentAccountIdentity(), vaultCacheIdentity(binding)]),
+        transactionalCacheIdentity: vaultCacheIdentity(binding),
         quarantineOnTransportFailure: true,
       });
     },
     onDurableResult: (result, predecessor, durable) => {
       if (!exchangedCredential || !exchangedScopes || result.expiresAt === undefined) return;
-      const oldKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, JSON.stringify([params.stateDir, currentAccountIdentity(), vaultCacheIdentity(predecessor)]));
-      const durableKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, JSON.stringify([params.stateDir, currentAccountIdentity(), vaultCacheIdentity(durable)]));
+      const oldKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(predecessor));
+      const durableKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(durable));
       if (oldKey !== durableKey) accessTokenCache.delete(oldKey);
       cacheAccessToken(durableKey, result.accessToken, result.expiresAt);
     },
-    testHooks: { ...params.vaultTestHooks, beforePublication: async () => { if (accountScope.getStore()) await assertAccountEffect(); await params.vaultTestHooks?.beforePublication?.(); }, afterExchange: assertAccountEffect },
+    testHooks: params.vaultTestHooks,
   });
 }

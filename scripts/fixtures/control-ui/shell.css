@@ -1,0 +1,7 @@
+:root { color-scheme:light; --bg:#f7f6f3; --card:#fff; --text:#252a32; --muted:#595f69; --border:#d9dce1; --accent:#a4392a; }
+:root[data-theme=dark] { color-scheme:dark; --bg:#16181c; --card:#22252a; --text:#f2f3f5; --muted:#b9c0ca; --border:#444951; --accent:#ff9e8e; }
+body { margin:0; font:15px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--text); }
+.toolbar,.controls,.demo-tools { padding:8px 12px; }
+.toolbar { display:flex; flex-wrap:wrap; justify-content:space-between; }
+.controls { display:flex; gap:8px; flex-wrap:wrap; }
+#mount { padding:clamp(8px,2.4vw,32px); }

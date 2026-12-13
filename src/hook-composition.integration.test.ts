@@ -2,10 +2,6 @@ import { readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-
-// Operation-regression fixtures use an explicit account-admission test double.
-// The real V2 host/profile/account boundary is exercised unmocked in account-runtime.integration.test.ts.
-vi.mock("./account-runtime.js", () => ({ createAccountRuntime: (api: unknown, config: unknown) => ({ registrationApi: api, config, store: undefined, clearSession: () => {}, hook: (_event: unknown, _ctx: unknown, action: () => unknown) => action() }) }));
 import entry, { classifyApproval, mutationApprovalText } from "./index.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 
@@ -38,7 +34,7 @@ function candidatePlugin(pluginConfig: Record<string, unknown> = {}) {
   policy.services.calendar.agents.main.resources!.push("calendar-A");
   entry.register({
     pluginConfig: { enabled: true, policy, ...pluginConfig },
-    registerTool: (factory: ToolFactory) => factories.push(factory),
+    registerTool: (factory: ToolFactory) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create),
     on(name: string, handler: HookHandler, options?: { priority?: number }) {
       if (name === "before_tool_call") registration = { handler, priority: options?.priority };
     },
@@ -143,7 +139,7 @@ describe("OpenClaw host before_tool_call composition", () => {
       { toolName: "outlook_mail_write", toolCallId: "trust-seed", params: original },
       { agentId: "main", sessionId: "host-composition" },
     );
-    first.requireApproval.onResolution("allow-always");
+    await first.requireApproval.onResolution("allow-always");
 
     const result = await composedResult(
       { toolName: "outlook_mail_write", toolCallId: "trusted-rewrite", params: original },
@@ -194,7 +190,7 @@ describe("OpenClaw host before_tool_call composition", () => {
     });
     const result = await runner.runBeforeToolCall({ toolName, toolCallId, params }, context);
     expect(result.requireApproval).toMatchObject({ pluginId: "synthetic-prior-hook", severity: "warning" });
-    result.requireApproval.onResolution("allow-always");
+    await result.requireApproval.onResolution("allow-always");
     expect(earlierResolution).toHaveBeenCalledWith("allow-always");
 
     expect((await candidate.tool(toolName, context).execute(toolCallId, result.params)).details)
@@ -242,7 +238,7 @@ describe("OpenClaw host before_tool_call composition", () => {
       params,
       requireApproval: { pluginId: "microsoft-graph", severity: "critical", allowedDecisions: ["allow-once", "deny"] },
     });
-    result.requireApproval.onResolution("allow-once");
+    await result.requireApproval.onResolution("allow-once");
 
     expect((await candidate.tool(toolName, context).execute(toolCallId, result.params)).details)
       .toMatchObject({ ok: false, error: "credential_vault_unavailable" });

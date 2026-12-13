@@ -1,8 +1,8 @@
 {
   "id": "microsoft-graph",
   "name": "Connect Microsoft 365 to OpenClaw",
-  "description": "Bring Outlook mail and calendar, OneDrive files, and Microsoft To Do into OpenClaw with per-agent access you control.",
-  "version": "4.0.0",
+  "description": "Bring Outlook mail, calendar, contacts, OneDrive files, and Microsoft To Do into OpenClaw with per-agent access you control.",
+  "version": "3.48.1",
   "categories": [
     "productivity"
   ],
@@ -16,6 +16,49 @@
   "configSchema": {
     "type": "object",
     "properties": {
+      "documentRuntime": {
+        "type": "object",
+        "required": [
+          "trustedDedicatedHost",
+          "image",
+          "agents"
+        ],
+        "properties": {
+          "trustedDedicatedHost": {
+            "type": "boolean",
+            "const": true,
+            "description": "Require a dedicated operator-controlled UID and Podman setup, never multi-tenant host execution."
+          },
+          "launcher": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "packaged"
+              },
+              {
+                "type": "string",
+                "const": "hardened"
+              }
+            ],
+            "description": "Default hardened: administrator-installed wrapper. Packaged: trust the dedicated Gateway UID and installed plugin until native exec completes."
+          },
+          "image": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Exact operator-built local image ID, not a tag."
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        },
+        "additionalProperties": false
+      },
       "enabled": {
         "type": "boolean",
         "default": false
@@ -87,6 +130,30 @@
                   "mail": {
                     "type": "boolean"
                   },
+                  "contacts": {
+                    "type": "boolean"
+                  },
+                  "todo": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "criticalApprovalsByService": {
+                "type": "object",
+                "properties": {
+                  "onedrive": {
+                    "type": "boolean"
+                  },
+                  "calendar": {
+                    "type": "boolean"
+                  },
+                  "mail": {
+                    "type": "boolean"
+                  },
+                  "contacts": {
+                    "type": "boolean"
+                  },
                   "todo": {
                     "type": "boolean"
                   }
@@ -144,6 +211,44 @@
                         "include_descendants": {
                           "type": "boolean",
                           "const": true
+                        },
+                        "shortcut_bindings": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "alias_drive_id",
+                              "alias_item_id",
+                              "drive_id",
+                              "item_id"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024
+                              },
+                              "alias_drive_id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                              },
+                              "alias_item_id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                              },
+                              "drive_id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                              },
+                              "item_id": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 64
                         },
                         "agents_instructions": {
                           "type": "string",
@@ -272,11 +377,56 @@
                               "type": "string",
                               "enum": [
                                 "read",
+                                "delta_messages",
                                 "draft",
                                 "update",
                                 "move",
                                 "mark",
                                 "send",
+                                "delete"
+                              ]
+                            },
+                            "minItems": 1
+                          },
+                          "resources": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "minItems": 1
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "contacts": {
+                "type": "object",
+                "required": [
+                  "agents"
+                ],
+                "properties": {
+                  "agents": {
+                    "type": "object",
+                    "patternProperties": {
+                      "^.*$": {
+                        "type": "object",
+                        "required": [
+                          "operations"
+                        ],
+                        "properties": {
+                          "operations": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "read",
+                                "create",
+                                "update",
                                 "delete"
                               ]
                             },
@@ -348,10 +498,10 @@
         },
         "additionalProperties": false
       },
-      "accountPolicyCeilings": {
+      "accounts": {
         "type": "object",
         "patternProperties": {
-          "^.*$": {
+          "^[a-z][a-z0-9-]{0,62}$": {
             "type": "object",
             "required": [
               "version",
@@ -383,6 +533,30 @@
                         "type": "boolean"
                       },
                       "mail": {
+                        "type": "boolean"
+                      },
+                      "contacts": {
+                        "type": "boolean"
+                      },
+                      "todo": {
+                        "type": "boolean"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "criticalApprovalsByService": {
+                    "type": "object",
+                    "properties": {
+                      "onedrive": {
+                        "type": "boolean"
+                      },
+                      "calendar": {
+                        "type": "boolean"
+                      },
+                      "mail": {
+                        "type": "boolean"
+                      },
+                      "contacts": {
                         "type": "boolean"
                       },
                       "todo": {
@@ -442,6 +616,44 @@
                             "include_descendants": {
                               "type": "boolean",
                               "const": true
+                            },
+                            "shortcut_bindings": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "required": [
+                                  "path",
+                                  "alias_drive_id",
+                                  "alias_item_id",
+                                  "drive_id",
+                                  "item_id"
+                                ],
+                                "properties": {
+                                  "path": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 1024
+                                  },
+                                  "alias_drive_id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                                  },
+                                  "alias_item_id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                                  },
+                                  "drive_id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                                  },
+                                  "item_id": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9._~!$&'()*+,;=:@%-]{1,512}$"
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "maxItems": 64
                             },
                             "agents_instructions": {
                               "type": "string",
@@ -570,11 +782,56 @@
                                   "type": "string",
                                   "enum": [
                                     "read",
+                                    "delta_messages",
                                     "draft",
                                     "update",
                                     "move",
                                     "mark",
                                     "send",
+                                    "delete"
+                                  ]
+                                },
+                                "minItems": 1
+                              },
+                              "resources": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "minItems": 1
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "contacts": {
+                    "type": "object",
+                    "required": [
+                      "agents"
+                    ],
+                    "properties": {
+                      "agents": {
+                        "type": "object",
+                        "patternProperties": {
+                          "^.*$": {
+                            "type": "object",
+                            "required": [
+                              "operations"
+                            ],
+                            "properties": {
+                              "operations": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "read",
+                                    "create",
+                                    "update",
                                     "delete"
                                   ]
                                 },
@@ -646,27 +903,59 @@
             },
             "additionalProperties": false
           }
-        }
+        },
+        "additionalProperties": false
       },
-      "installationMode": {
-        "type": "string",
-        "enum": [
-          "auto",
-          "single-user",
-          "multi-user"
-        ],
-        "default": "auto",
-        "description": "Initialize once from the supported host directory and persist the result. Single-user is an operator deployment contract: switch to multi-user BEFORE admitting another person; no recurring roster queries."
+      "sessionAccounts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "sessionKey",
+            "accountId"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "sessionKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "accountId": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,62}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "maxItems": 512,
+        "description": "Optional exclusive routing for private sessions. When set, only listed agent/session pairs may use Graph tools. An empty list denies all."
       },
-      "accountWorkers": {
+      "retiredAccountIds": {
         "type": "object",
         "patternProperties": {
-          "^.*$": {
+          "^[a-z][a-z0-9-]{0,62}$": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "accountLabels": {
+        "type": "object",
+        "patternProperties": {
+          "^[a-z][a-z0-9-]{0,62}$": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 80
           }
-        }
+        },
+        "additionalProperties": false
       },
       "requestTimeoutMs": {
         "type": "integer",
@@ -720,7 +1009,7 @@
         "minimum": 30000,
         "maximum": 1800000,
         "default": 600000,
-        "description": "Whole-operation timeout for Outlook attachment metadata validation and binary download."
+        "description": "Whole-operation timeout for Outlook attachment downloads and original-message attachment transfers."
       },
       "oneDriveTransferTimeoutMs": {
         "type": "integer",
@@ -747,25 +1036,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/83730b4dcb6326be02b3a7391f8dee13254f03b36650707f00ec9b0a0befe5f2/index.js",
-    "styles": [
-      "dist/control-ui/83730b4dcb6326be02b3a7391f8dee13254f03b36650707f00ec9b0a0befe5f2/index.css"
-    ]
-  },
-  "uiCapabilities": [
-    "page",
-    "navigation",
-    "action"
-  ],
-  "uiHints": {
-    "enabled": {
-      "label": "Enable Microsoft Graph",
-      "help": "Enabled upgrades automatically preserve an existing valid connection at Gateway startup on a proven supported single-user host, without UI/login/button. New, multi-user or unprovable installations use Microsoft-Einrichtung / Mein Microsoft-Konto; enable custom plugin UI and verify personal identity for explicit setup. Run openclaw microsoft-graph accounts for guidance."
-    },
-    "installationMode": {
-      "label": "Installation type",
-      "help": "auto initializes once and retains the saved result across restarts and updates. Select single-user or multi-user to change it deliberately. Single-user keeps existing jobs and agent rights without per-job bindings; exclude other people until multi-user is applied. An ambiguous single-user change fails closed."
-    }
+    "entry": "dist/control-ui/362399aa6369e91c1629140e55682984977921436454d4f1622b8580cf703e92/index.js"
   },
   "contracts": {
     "tools": [
@@ -782,10 +1053,14 @@
       "outlook_calendar_write",
       "outlook_mail_read",
       "outlook_mail_write",
+      "outlook_contacts_read",
+      "outlook_contacts_write",
       "microsoft_todo_read",
       "microsoft_todo_write",
       "onedrive_agents_instructions",
-      "microsoft_graph_capabilities"
+      "microsoft_graph_capabilities",
+      "microsoft_graph_stage_sandbox_upload",
+      "microsoft_graph_document_process"
     ]
   },
   "toolMetadata": {
@@ -854,6 +1129,12 @@
       "replaySafe": false,
       "sideEffecting": true
     },
+    "outlook_contacts_read": {
+      "optional": true
+    },
+    "outlook_contacts_write": {
+      "optional": true
+    },
     "microsoft_todo_read": {
       "optional": true,
       "replaySafe": true,
@@ -873,6 +1154,12 @@
       "optional": true,
       "replaySafe": true,
       "sideEffecting": false
+    },
+    "microsoft_graph_stage_sandbox_upload": {
+      "optional": true
+    },
+    "microsoft_graph_document_process": {
+      "optional": true
     }
   }
 }

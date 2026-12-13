@@ -1,0 +1,37 @@
+# Official Debian trixie-slim, Linux amd64 manifest (not the multi-arch index).
+FROM docker.io/library/debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+
+# Slim lacks CA roots. Bootstrap only certificates via Podman's HTTPS ADD;
+# verify before extraction, then let signed APT install the actual package.
+ADD https://snapshot.debian.org/archive/debian/20261208T000000Z/pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1_all.deb /tmp/ca.deb
+RUN set -eu; \
+    test "$(dpkg --print-architecture)" = amd64; \
+    echo 'c10585ac22c7f617a73d394eea29ba71d0356f350ae973b19043d1b017f80f54  /tmp/ca.deb' | sha256sum -c -; \
+    dpkg-deb -x /tmp/ca.deb /tmp/roots; \
+    cat /tmp/roots/usr/share/ca-certificates/mozilla/*.crt > /tmp/roots.pem; \
+    chmod 644 /tmp/roots.pem; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*; \
+    printf '%s\n' \
+      'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/20261208T000000Z/ trixie main' \
+      'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261208T000000Z/ trixie-security main' \
+      > /etc/apt/sources.list; \
+    printf '%s\n' 'Acquire::https::CaInfo "/tmp/roots.pem";' 'Acquire::Retries "3";' > /etc/apt/apt.conf.d/99snapshot; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update --error-on=any; \
+    printf 'bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870  %s\n' /var/lib/apt/lists/*_dists_trixie_InRelease | sha256sum -c -; \
+    printf 'dbb1a48e053e3a0cbea933650951a01e1fc9e2854167cffcdb196afd161a7d88  %s\n' /var/lib/apt/lists/*_dists_trixie-security_InRelease | sha256sum -c -; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates fontconfig fonts-liberation \
+      libreoffice-calc libreoffice-draw libreoffice-impress libreoffice-writer \
+      poppler-utils qpdf tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
+      python3 python3-dateutil python3-docx python3-lxml python3-openpyxl \
+      python3-pikepdf python3-pil python3-pypdf python3-reportlab python3-typing-extensions; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/* /etc/apt/sources.list /etc/apt/apt.conf.d/99snapshot /tmp/ca.deb /tmp/roots /tmp/roots.pem
+
+USER 1000:1000
+RUN HOME=/tmp python3 -I -c 'import sys, dateutil, docx, lxml.etree, openpyxl, pikepdf, PIL, pypdf, reportlab, typing_extensions; assert sys.version_info[:2] == (3, 13)' \
+    && qpdf --version && pdfinfo -v && pdftotext -v && pdftoppm -v \
+    && tesseract --list-langs | grep -Fx deu && tesseract --list-langs | grep -Fx eng \
+    && HOME=/tmp fc-match -f '%{family}\n' 'Liberation Sans' | grep -Fx 'Liberation Sans' \
+    && HOME=/tmp libreoffice --version

@@ -1,4 +1,3 @@
-import { accountScope, assertAccountEffect } from "./account-scope.js";
 import { createHash } from "node:crypto";
 import type { AllowedRoot } from "./policy.js";
 
@@ -120,7 +119,7 @@ export function canonicalGraphContinuation(value: unknown, expectedPathname: str
   // Graph can express a mail folder key as mailFolders('id') instead of
   // mailFolders/id. Accept only that equivalent form, still bound to the
   // exact expected collection after all traversal and origin checks.
-  const canonicalMailFolderKey = (path: string) => path.replace(/\/mailFolders\('([^'/]+)'\)(?=\/|$)/g, "/mailFolders/$1");
+  const canonicalMailFolderKey = (path: string) => path.replace(/\/mail[Ff]olders\('([^'/]+)'\)(?=\/|$)/g, "/mailFolders/$1");
   if (canonicalMailFolderKey(decodedRaw) !== decodedExpected || canonicalMailFolderKey(decodedUrl) !== decodedExpected) invalidContinuation(message);
   return `${expectedPathname}${url.search}`;
 }
@@ -152,13 +151,13 @@ export function decodeBase64Strict(value: unknown, message = "invalid_write_inpu
 }
 
 export function validateDriveWriteInput(relativePath: string, contentBase64: string, contentType: string, maxBytes?: number): void {
-  if (!relativePath || !contentTypeAllowed(contentType)) throw new Error("invalid_write_input");
+  if (!relativePath || !validTransferContentType(contentType)) throw new Error("invalid_write_input");
   const decodedBytes = base64DecodedByteLengthStrict(contentBase64);
   if (maxBytes !== undefined && decodedBytes > maxBytes) throw new Error("file_too_large");
 }
 
 export function validateDriveWriteBytes(relativePath: string, content: Uint8Array, contentType: string, maxBytes?: number): void {
-  if (!relativePath || !(content instanceof Uint8Array) || !contentTypeAllowed(contentType)) throw new Error("invalid_write_input");
+  if (!relativePath || !(content instanceof Uint8Array) || !validTransferContentType(contentType)) throw new Error("invalid_write_input");
   if (maxBytes !== undefined && content.byteLength > maxBytes) throw new Error("file_too_large");
 }
 
@@ -201,6 +200,7 @@ export function base64JsonResponseLimit(rawBytes: number): number {
 }
 
 export type GraphOptions = {
+  redirect?: "error";
   method?: "GET" | "POST" | "PATCH" | "DELETE";
   body?: unknown;
   headers?: Record<string, string>;
@@ -258,7 +258,18 @@ async function readDigest(response: Response, maximum: number): Promise<{ bytes:
   return { bytes: total, sha256: hash.digest("hex") };
 }
 
-function providerStatusError(status: number): Error {
+const responseAttempts = new WeakMap<Response, number>();
+const graphHttpErrorStatuses = new WeakMap<Error, number>();
+
+/** Read only a status recorded by the Graph JSON transport, never error text or ad hoc properties. */
+export function graphHttpErrorStatus(error: unknown): number | undefined {
+  return error instanceof Error ? graphHttpErrorStatuses.get(error) : undefined;
+}
+function providerStatusError(status: number, response?: Response): Error {
+  return Object.assign(legacyProviderStatusError(status), { providerStatus: status, attempts: response ? responseAttempts.get(response) ?? 1 : 1, ...(response ? { retryAfterMs: retryAfterDelay(response, Date.now) } : {}) });
+}
+
+function legacyProviderStatusError(status: number): Error {
   if (status === 401 || status === 403) return Object.assign(new Error("provider_access_denied"), { providerStatus: status });
   if (status === 404) return new Error("item_not_found");
   if (status === 409 || status === 412) return new Error("item_conflict");
@@ -300,7 +311,8 @@ async function abortableDelay(delayMs: number, signal?: AbortSignal): Promise<vo
 function retryAfterDelay(response: Response, now: () => number): number | undefined {
   const raw = response.headers.get("retry-after")?.trim();
   if (!raw) return undefined;
-  if (/^\d+$/.test(raw)) return Number(raw) * 1_000;
+  if (/^\d{1,8}$/.test(raw)) return Number(raw) * 1_000;
+  if (!/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(raw)) return undefined;
   const date = Date.parse(raw);
   return Number.isFinite(date) ? Math.max(0, date - now()) : undefined;
 }
@@ -324,8 +336,6 @@ async function fetchGraphValue<T>(
   const policy = graphFetchPolicy(operationSignal, options);
   let retries = 0;
   while (true) {
-    throwPreferredAbort(operationSignal);
-    if (accountScope.getStore()) await assertAccountEffect();
     throwPreferredAbort(operationSignal);
     const requestTimeout = AbortSignal.timeout(policy.requestTimeoutMs);
     const requestSignal = operationSignal ? AbortSignal.any([operationSignal, requestTimeout]) : requestTimeout;
@@ -354,11 +364,13 @@ async function fetchGraphValue<T>(
       }
     }
     try {
+      responseAttempts.set(response, retries + 1);
       return await consume(response);
     } catch (error) {
       throwPreferredAbort(operationSignal);
       if (!retryable || retries >= policy.readRetries || !transientTransportError(error, requestTimeout)) {
         if (requestTimeout.aborted) throw requestTimeout.reason;
+        if (error instanceof Error) Object.assign(error, { attempts: retries + 1 });
         throw error;
       }
       try { await response.body?.cancel(); } catch { /* discard timed-out response bytes */ }
@@ -381,8 +393,6 @@ async function fetchGraphResponse(
   const policy = graphFetchPolicy(operationSignal, options);
   let retries = 0;
   while (true) {
-    throwPreferredAbort(operationSignal);
-    if (accountScope.getStore()) await assertAccountEffect();
     throwPreferredAbort(operationSignal);
     const headerTimeout = new AbortController();
     const requestSignal = operationSignal
@@ -418,6 +428,7 @@ async function fetchGraphResponse(
         continue;
       }
     }
+    responseAttempts.set(response, retries + 1);
     return response;
   }
 }
@@ -428,8 +439,19 @@ export async function graphRequest(token: string, path: string, options: GraphOp
   const headers: Record<string, string> = { accept: "application/json", authorization: "Bearer " + token, ...options.headers };
   const body = options.body === undefined ? undefined : JSON.stringify(options.body);
   if (body !== undefined) headers["content-type"] = "application/json";
-  return fetchGraphValue(url, { method: options.method ?? "GET", headers, body }, options.signal, fetchFn, options, async (response) => {
-    if (!response.ok) throw providerStatusError(response.status);
+  return fetchGraphValue(url, { method: options.method ?? "GET", headers, body, ...(options.redirect ? { redirect: options.redirect } : {}) }, options.signal, fetchFn, options, async (response) => {
+    if (!response.ok) {
+      const error = Object.assign(providerStatusError(response.status, response), { retryAfterMs: retryAfterDelay(response, Date.now) });
+      try {
+        const bytes = await readBytes(response, 16 * 1024);
+        const code = JSON.parse(new TextDecoder().decode(bytes))?.error?.code;
+        if (new Set(["InvalidAuthenticationToken", "ErrorAccessDenied", "Authorization_RequestDenied", "TooManyRequests", "ServiceUnavailable", "ErrorInternalServerError", "ResourceNotFound", "ErrorItemNotFound", "BadRequest", "Request_BadRequest", "ErrorInvalidRequest", "ErrorInvalidIdMalformed", "ErrorInvalidUrlQueryFilter", "ErrorInvalidProperty", "ErrorInvalidPropertyRequest", "ErrorInvalidPropertySet", "ErrorUnsupportedQuery", "Request_UnsupportedQuery"]).has(code)) Object.assign(error, { providerCode: code });
+      } catch { /* malformed/untrusted body cannot replace the original error */ }
+      if (Number.isInteger(response.status) && response.status >= 100 && response.status <= 599) {
+        graphHttpErrorStatuses.set(error, response.status);
+      }
+      throw error;
+    }
     if (options.response === "none" || response.status === 204) return null;
     const bytes = await readBytes(response, options.maxBytes ?? MAX_JSON_BYTES);
     if (options.response === "bytes") return bytes;
@@ -448,7 +470,7 @@ export async function graphStreamRequest(token: string, path: string, options: P
     }, options.signal, fetchFn);
   if (!response.ok) {
     try { await response.body?.cancel(); } catch { /* discard provider error bytes */ }
-    throw providerStatusError(response.status);
+    throw providerStatusError(response.status, response);
   }
   return response;
 }
@@ -459,7 +481,7 @@ async function graphDigestRequest(token: string, path: string, maxBytes: number,
       method: "GET",
       headers: { accept: "application/octet-stream", authorization: "Bearer " + token },
     }, signal, fetchFn, {}, async (response) => {
-      if (!response.ok) throw providerStatusError(response.status);
+      if (!response.ok) throw providerStatusError(response.status, response);
       return readDigest(response, maxBytes);
     });
 }
@@ -504,7 +526,6 @@ async function boundedUploadJson(response: Response): Promise<unknown> {
 
 async function cancelAttachmentUploadSession(uploadUrl: string, kind: AttachmentUploadSessionKind, token: string, fetchFn: typeof fetch): Promise<void> {
   const headers = kind === "todo" ? { authorization: "Bearer " + token } : undefined;
-  if (accountScope.getStore()) await assertAccountEffect();
   try { await fetchFn(uploadUrl, { method: "DELETE", headers, redirect: "error", signal: AbortSignal.timeout(5000) }); }
   catch { /* best-effort cleanup only; preserve the original upload error */ }
 }
@@ -519,11 +540,14 @@ export async function uploadAttachmentSession(
   signal?: AbortSignal,
   fetchFn: typeof fetch = fetch,
   requestTimeoutMs = 30000,
+  onStage?: (stage: "upload_session_create" | "upload_session_validation" | "upload_chunk" | "upload_final_response") => void,
 ) {
   const content = decodeBase64Strict(contentBase64, "invalid_attachment");
   if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1000 || requestTimeoutMs > 30000) throw new Error("invalid_request_timeout");
   const stepSignal = () => signal ? AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]) : AbortSignal.timeout(requestTimeoutMs);
+  onStage?.("upload_session_create");
   const session = await graphRequest(token, createSessionPath, { method: "POST", body: createSessionBody, signal: stepSignal() }, fetchFn);
+  onStage?.("upload_session_validation");
   const baseUploadUrl = canonicalAttachmentUploadUrl(session?.uploadUrl, kind);
   if (uploadSessionNextOffset(session) !== 0) throw new Error("invalid_provider_response");
   const target = new URL(baseUploadUrl);
@@ -532,6 +556,7 @@ export async function uploadAttachmentSession(
   let chunks = 0;
   try {
     for (let start = 0; start < content.byteLength; start += ATTACHMENT_UPLOAD_CHUNK_BYTES) {
+      onStage?.("upload_chunk");
       signal?.throwIfAborted();
       const endExclusive = Math.min(content.byteLength, start + ATTACHMENT_UPLOAD_CHUNK_BYTES);
       const end = endExclusive - 1;
@@ -544,7 +569,6 @@ export async function uploadAttachmentSession(
       let response: Response;
       const chunkSignal = stepSignal();
       try {
-        if (accountScope.getStore()) await assertAccountEffect();
         response = await fetchFn(uploadUrl, { method: "PUT", headers, body: content.subarray(start, endExclusive) as unknown as BodyInit, redirect: "error", signal: chunkSignal });
       } catch (error) {
         if (chunkSignal.aborted) throw chunkSignal.reason;
@@ -552,11 +576,12 @@ export async function uploadAttachmentSession(
       }
       if (!response.ok) {
         try { await response.body?.cancel(); } catch { /* discard provider error content */ }
-        throw providerStatusError(response.status);
+        throw providerStatusError(response.status, response);
       }
       chunks += 1;
       const final = endExclusive === content.byteLength;
       if (final) {
+        onStage?.("upload_final_response");
         if (response.status !== 201) throw new Error("invalid_provider_response");
         await readBytes(response, MAX_JSON_BYTES);
       } else {
@@ -645,7 +670,6 @@ async function graphContinuationRequest(token: string, continuation: unknown, pa
   fetchFn = ((input: string | URL | Request, init?: RequestInit) => fetchGraphResponse(String(input), init ?? {}, signal, directFetch)) as typeof fetch;
   let response: Response;
   try {
-    if (accountScope.getStore()) await assertAccountEffect();
     response = await fetchFn(url, { method: "GET", headers: { accept: "application/json", authorization: "Bearer " + token }, signal });
   } catch (error) {
     throwPreferredAbort(signal);
@@ -653,7 +677,7 @@ async function graphContinuationRequest(token: string, continuation: unknown, pa
     if (signal?.aborted) throw signal.reason;
     throw new Error("provider_unavailable");
   }
-  if (!response.ok) throw providerStatusError(response.status);
+  if (!response.ok) throw providerStatusError(response.status, response);
   let bytes: Uint8Array;
   try { bytes = await readBytes(response, MAX_JSON_BYTES); }
   catch (error) { throwPreferredAbort(signal); throw error; }
@@ -683,6 +707,7 @@ export type DriveSearchBudgets = {
   providerPages?: number;
   ancestryDepth?: number;
   ancestryRequests?: number;
+  excludeRemoteItems?: boolean;
 };
 
 type DriveAncestryNode = { parentId: string | null; driveMatches: boolean };
@@ -795,11 +820,14 @@ async function driveSearchPage(
   proof: DriveAncestryProof,
   signal: AbortSignal | undefined,
   fetchFn: typeof fetch,
+  excludeRemoteItems = false,
 ) {
+  if (excludeRemoteItems && !Array.isArray(payload?.value)) throw new Error("invalid_provider_response");
   const values = Array.isArray(payload?.value) ? payload.value : [];
   if (values.length > limit) throw new Error("invalid_provider_response");
   const contained: any[] = [];
-  for (const item of values) if (await searchItemInsideRoot(root, item, token, proof, signal, fetchFn)) contained.push(item);
+  for (const item of values) if ((!excludeRemoteItems || (item?.remoteItem == null &&
+    (item?.parentReference?.driveId === undefined || item.parentReference.driveId === root.drive_id))) && await searchItemInsideRoot(root, item, token, proof, signal, fetchFn)) contained.push(item);
   const items = contained.map((item: any) => safeDriveItem(root, item));
   const rawNext = payload?.["@odata.nextLink"];
   const providerNextLink = rawNext === undefined ? undefined : providerContinuationUrl(rawNext, prefix, "invalid_provider_response");
@@ -839,7 +867,8 @@ export type DriveSearchContinuationState =
   | { kind: "provider"; nextLink: string; returnedIds: string[] }
   | { kind: "exact_fallback"; current: { folderId: string; nextLink?: string } | null; queue: string[]; seenFolderIds: string[]; seenItemIds: string[]; pendingItems?: ReturnType<typeof safeDriveItem>[]; scanIncomplete?: true };
 
-export type DriveSearchMode = "provider" | "filename_exact" | "filename_stem" | "filename_contains";
+type FilenameSearchMode = "filename_exact" | "filename_stem" | "filename_contains";
+export type DriveSearchMode = "provider" | "full_text" | FilenameSearchMode;
 
 export type NormalizedDriveSearch = {
   query: string;
@@ -865,13 +894,13 @@ export function normalizeDriveSearch(query: unknown, mode?: unknown, exhaustive?
   if (typeof query !== "string") throw new Error("invalid_search");
   const normalizedQuery = query.trim().normalize("NFC");
   if (!normalizedQuery) throw new Error("invalid_search");
-  if (mode !== undefined && !new Set<unknown>(["provider", "filename_exact", "filename_stem", "filename_contains"]).has(mode)) throw new Error("invalid_search");
+  if (mode !== undefined && !new Set<unknown>(["provider", "full_text", "filename_exact", "filename_stem", "filename_contains"]).has(mode)) throw new Error("invalid_search");
   if (exhaustive !== undefined && typeof exhaustive !== "boolean") throw new Error("invalid_search");
   const normalizedMode = mode === undefined
     ? exactFilenameQuery(normalizedQuery) ? "filename_exact" : "provider"
     : mode as DriveSearchMode;
   const normalizedExhaustive = exhaustive === true;
-  if (normalizedMode !== "provider") explicitFilenameQuery(normalizedQuery);
+  if (normalizedMode !== "provider" && normalizedMode !== "full_text") explicitFilenameQuery(normalizedQuery);
   else if (normalizedExhaustive) throw new Error("invalid_search");
   return { query: normalizedQuery, mode: normalizedMode, exhaustive: normalizedExhaustive };
 }
@@ -881,7 +910,7 @@ function filenameStem(value: string): string {
   return dot > 0 ? value.slice(0, dot) : value;
 }
 
-function filenameMatches(name: string, query: string, mode: Exclude<DriveSearchMode, "provider">): boolean {
+function filenameMatches(name: string, query: string, mode: FilenameSearchMode): boolean {
   const normalizedName = name.normalize("NFC").toLocaleLowerCase("en-US");
   const normalizedQuery = query.toLocaleLowerCase("en-US");
   if (mode === "filename_exact") return normalizedName === normalizedQuery;
@@ -933,7 +962,7 @@ function skippableExactDescendantError(error: unknown): boolean {
 
 async function exactFilenameFallback(
   root: AllowedRoot,
-  search: NormalizedDriveSearch & { mode: Exclude<DriveSearchMode, "provider"> },
+  search: NormalizedDriveSearch & { mode: FilenameSearchMode },
   token: string,
   limit: number,
   inputState: DriveSearchContinuationState | undefined,
@@ -1049,10 +1078,11 @@ export async function driveSearchScoped(
   const search = normalizeDriveSearch(query, mode, exhaustive);
   const maxStateIds = Math.max(10, Math.min(budgets.stateIds ?? DRIVE_EXACT_FALLBACK_STATE_IDS, 10000));
   const state = inputState === undefined ? undefined : validateSearchState(inputState, maxStateIds);
-  if (state && ((search.mode === "provider" && state.kind !== "provider") || (search.mode !== "provider" && state.kind !== "exact_fallback"))) throw new Error("invalid_continuation");
-  if (search.mode !== "provider") {
+  const indexed = search.mode === "provider" || search.mode === "full_text";
+  if (state && state.kind !== (indexed ? "provider" : "exact_fallback")) throw new Error("invalid_continuation");
+  if (!indexed) {
     if (state?.kind === "provider") throw new Error("invalid_continuation");
-    return exactFilenameFallback(root, search as NormalizedDriveSearch & { mode: Exclude<DriveSearchMode, "provider"> }, token, limit, state, signal, fetchFn, budgets);
+    return exactFilenameFallback(root, search as NormalizedDriveSearch & { mode: FilenameSearchMode }, token, limit, state, signal, fetchFn, budgets);
   }
 
   const pathname = driveSearchPath(root, search.query);
@@ -1064,8 +1094,8 @@ export async function driveSearchScoped(
   do {
     const payload = nextLink
       ? await graphContinuationRequest(token, nextLink, pathname, signal, fetchFn)
-      : await graphRequest(token, `${pathname}?$top=${limit}&$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
-    page = await driveSearchPage(root, payload, limit, pathname, token, proof, signal, fetchFn);
+      : await graphRequest(token, `${pathname}?$top=${limit}&$select=${encodeURIComponent(budgets.excludeRemoteItems ? DRIVE_SELECT + ",remoteItem" : DRIVE_SELECT)}`, { signal }, fetchFn);
+    page = await driveSearchPage(root, payload, limit, pathname, token, proof, signal, fetchFn, budgets.excludeRemoteItems);
     providerPages += 1;
     nextLink = page.providerNextLink;
   } while (!page.items.length && nextLink && providerPages < maxProviderPages);
@@ -1079,6 +1109,7 @@ export async function driveSearchScoped(
   const continuationState = providerNextLink ? { kind: "provider" as const, nextLink: providerNextLink, returnedIds } : undefined;
   return {
     ...result,
+    ...(search.mode === "full_text" ? { match_basis: "provider_index" as const } : {}),
     scan_complete: providerNextLink === undefined,
     match_satisfied: returnedIds.length > 0,
     ...(continuationState ? { continuationState } : {}),
@@ -1087,19 +1118,33 @@ export async function driveSearchScoped(
 
 export function contentTypeAllowed(value: string): boolean { const mime = value.split(";", 1)[0].trim().toLowerCase(); return TEXT_MIME.test(mime) || BINARY_MIME.has(mime); }
 
-export async function driveRead(root: AllowedRoot, relativePath: string, token: string, mode: "text" | "base64" | "digest", maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
+/** OneDrive byte transfers accept arbitrary file types, but never malformed HTTP media types. */
+export function validTransferContentType(value: unknown): value is string {
+  if (typeof value !== "string" || value.length < 3 || value.length > 160 || /[\u0000-\u001f\u007f]/.test(value)) return false;
+  const [mediaType, ...parameters] = value.split(";").map((part) => part.trim());
+  const token = /^[A-Za-z0-9!#$&^_.+\-]+$/;
+  if (!mediaType || mediaType.split("/").length !== 2 || !mediaType.split("/").every((part) => token.test(part))) return false;
+  return parameters.every((parameter) => {
+    const equals = parameter.indexOf("=");
+    if (equals < 1 || !token.test(parameter.slice(0, equals))) return false;
+    const field = parameter.slice(equals + 1);
+    return token.test(field) || /^"[^"\r\n]*"$/.test(field);
+  });
+}
+
+export async function driveRead(root: AllowedRoot, relativePath: string, token: string, mode: "text" | "base64" | "digest", maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, target?: { metadata: any; pathname: string }) {
   if (!relativePath) throw new Error("invalid_relative_path");
-  const metadata = await graphRequest(token, `${drivePath(root, relativePath)}?$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
+  const metadata = target?.metadata ?? await graphRequest(token, `${drivePath(root, relativePath)}?$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
   if (metadata.folder) throw new Error("file_required");
   const mime = String(metadata.file?.mimeType ?? "application/octet-stream").toLowerCase();
   if (!contentTypeAllowed(mime)) throw new Error("unsupported_file_type");
   if (Number(metadata.size) > maxBytes) throw new Error("file_too_large");
   if (mode === "digest") {
-    const digest = await graphDigestRequest(token, drivePath(root, relativePath, "/content"), maxBytes, signal, fetchFn);
-    return { ok: true, operation: "read", item: safeDriveItem(root, metadata), bytes: digest.bytes, mode, sha256: digest.sha256 };
+    const digest = await graphDigestRequest(token, (target ? target.pathname + "/content" : drivePath(root, relativePath, "/content")), maxBytes, signal, fetchFn);
+    return { ok: true, operation: "read", item: (target ? { ...safeDriveItem(root, metadata), parent: null, relative_path: relativePath } : safeDriveItem(root, metadata)), bytes: digest.bytes, mode, sha256: digest.sha256 };
   }
-  const bytes = await graphRequest(token, drivePath(root, relativePath, "/content"), { signal, response: "bytes", maxBytes }, fetchFn);
-  const base = { ok: true, operation: "read", item: safeDriveItem(root, metadata), bytes: bytes.byteLength, mode };
+  const bytes = await graphRequest(token, (target ? target.pathname + "/content" : drivePath(root, relativePath, "/content")), { signal, response: "bytes", maxBytes }, fetchFn);
+  const base = { ok: true, operation: "read", item: (target ? { ...safeDriveItem(root, metadata), parent: null, relative_path: relativePath } : safeDriveItem(root, metadata)), bytes: bytes.byteLength, mode };
   if (mode === "base64") return { ...base, content_base64: Buffer.from(bytes).toString("base64") };
   if (!TEXT_MIME.test(mime)) throw new Error("binary_requires_base64_or_digest");
   try { return { ...base, content_text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) }; }
@@ -1107,10 +1152,10 @@ export async function driveRead(root: AllowedRoot, relativePath: string, token: 
 }
 
 /** Read one AGENTS.md candidate with exactly one non-retried Graph GET. */
-export async function driveReadInstructionsCandidate(root: AllowedRoot, relativePath: string, token: string, maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch): Promise<Uint8Array | null> {
+export async function driveReadInstructionsCandidate(root: AllowedRoot, relativePath: string, token: string, maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, pathname?: string): Promise<Uint8Array | null> {
   if (!relativePath || !relativePath.endsWith("AGENTS.md") || !Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("invalid_instruction_candidate");
   try {
-    return await graphRequest(token, drivePath(root, relativePath, "/content"), { signal, response: "bytes", maxBytes, readRetries: 0 }, fetchFn);
+    return await graphRequest(token, pathname ? pathname + "/content" : drivePath(root, relativePath, "/content"), { signal, response: "bytes", maxBytes, readRetries: 0 }, fetchFn);
   } catch (error) {
     if (error instanceof Error && error.message === "item_not_found") return null;
     throw error;
@@ -1128,7 +1173,6 @@ export async function driveWriteBytes(root: AllowedRoot, relativePath: string, t
     headers["if-match"] = current.eTag;
   }
   let response: Response;
-  if (accountScope.getStore()) await assertAccountEffect();
   try { response = await fetchFn(`${GRAPH}${drivePath(root, relativePath, "/content")}`, { method: "PUT", headers, body: content as unknown as BodyInit, signal }); }
   catch { throw new Error("provider_unavailable"); }
   if (!response.ok) {
@@ -1143,14 +1187,14 @@ export async function driveWriteBytes(root: AllowedRoot, relativePath: string, t
   const projected = safeDriveItem(root, item);
   const graphReportedSize = projected.size;
   const sizeMatch = graphReportedSize === sourceByteSize;
-  if (!sizeMatch) throw new Error("invalid_provider_response");
+  if (!projected.id) throw new Error("invalid_provider_response");
   return {
     ok: true,
     operation: update ? "update" : "upload",
     source_byte_size: sourceByteSize,
     source_sha256: sourceSha256,
     graph_reported_size: graphReportedSize,
-    size_match: true,
+    size_match: sizeMatch,
     item: projected,
   };
 }
@@ -1178,14 +1222,14 @@ export function canonicalDriveUploadUrl(value: unknown): string {
 
 function driveWriteReceipt(root: AllowedRoot, update: boolean, source: DriveUploadSource, item: unknown, uploadMode: "simple" | "session", chunks: number) {
   const projected = safeDriveItem(root, item);
-  if (projected.size !== source.size) throw new Error("invalid_provider_response");
+  if (!projected.id) throw new Error("invalid_provider_response");
   return {
     ok: true,
     operation: update ? "update" : "upload",
     source_byte_size: source.size,
     source_sha256: source.sha256,
     graph_reported_size: projected.size,
-    size_match: true,
+    size_match: projected.size === source.size,
     upload_mode: uploadMode,
     chunks,
     item: projected,
@@ -1199,15 +1243,17 @@ async function parseDriveItemResponse(response: Response): Promise<unknown> {
 }
 
 /** Stream a protected source through simple upload or a sequential OneDrive upload session. */
-export async function driveWriteSource(root: AllowedRoot, relativePath: string, token: string, source: DriveUploadSource, contentType: string, update: boolean, signal?: AbortSignal, fetchFn: typeof fetch = fetch, requestTimeoutMs = 30_000, simpleUploadMaxBytes = ONEDRIVE_SIMPLE_UPLOAD_MAX_BYTES, uploadChunkBytes = ONEDRIVE_UPLOAD_CHUNK_BYTES) {
-  if (!relativePath || !contentTypeAllowed(contentType) || !Number.isSafeInteger(source.size) || source.size < 0 || !/^[a-f0-9]{64}$/.test(source.sha256)) throw new Error("invalid_write_input");
+export async function driveWriteSource(root: AllowedRoot, relativePath: string, token: string, source: DriveUploadSource, contentType: string, update: boolean, signal?: AbortSignal, fetchFn: typeof fetch = fetch, requestTimeoutMs = 30_000, simpleUploadMaxBytes = ONEDRIVE_SIMPLE_UPLOAD_MAX_BYTES, uploadChunkBytes = ONEDRIVE_UPLOAD_CHUNK_BYTES, resolvedPath?: string, resolvedEtag?: string) {
+  if (!relativePath || !validTransferContentType(contentType) || !Number.isSafeInteger(source.size) || source.size < 0 || !/^[a-f0-9]{64}$/.test(source.sha256)) throw new Error("invalid_write_input");
   if (source.size > ONEDRIVE_WRITE_MAX_BYTES) throw new Error("provider_file_too_large");
   if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1000 || requestTimeoutMs > 30_000) throw new Error("invalid_request_timeout");
   if (!Number.isSafeInteger(simpleUploadMaxBytes) || simpleUploadMaxBytes < 1 || simpleUploadMaxBytes > ONEDRIVE_SIMPLE_UPLOAD_MAX_BYTES) throw new Error("invalid_byte_limit");
   if (!Number.isSafeInteger(uploadChunkBytes) || uploadChunkBytes < 320 * 1024 || uploadChunkBytes >= 60 * 1024 * 1024 || uploadChunkBytes % (320 * 1024) !== 0) throw new Error("invalid_byte_limit");
+  const pathname = resolvedPath ?? drivePath(root, relativePath);
   let currentEtag: string | undefined;
-  if (update) {
-    const current = await graphRequest(token, `${drivePath(root, relativePath)}?$select=eTag,file,folder`, { signal }, fetchFn);
+  if (update && resolvedEtag) currentEtag = resolvedEtag;
+  else if (update) {
+    const current = await graphRequest(token, `${pathname}?$select=eTag,file,folder`, { signal }, fetchFn);
     if (current.folder || typeof current.eTag !== "string") throw new Error("file_required");
     currentEtag = current.eTag;
   }
@@ -1245,20 +1291,19 @@ export async function driveWriteSource(root: AllowedRoot, relativePath: string, 
     let response: Response;
     try {
       const body = source.size === 0 ? Buffer.alloc(0) : bodyChunks() as unknown as BodyInit;
-      if (accountScope.getStore()) await assertAccountEffect();
-      response = await fetchFn(`${GRAPH}${drivePath(root, relativePath, "/content")}`, { method: "PUT", headers, body, signal, ...(source.size > 0 ? { duplex: "half" } : {}) } as RequestInit);
+      response = await fetchFn(`${GRAPH}${pathname + "/content"}`, { method: "PUT", headers, body, signal, ...(source.size > 0 ? { duplex: "half" } : {}) } as RequestInit);
     } catch {
       if (sourceFailure.error) throw sourceFailure.error;
       if (signal?.aborted) throw signal.reason;
       throw new Error("provider_unavailable");
     }
     if (!streamCompleted) throw new Error("invalid_provider_response");
-    if (!response.ok) throw providerStatusError(response.status);
+    if (!response.ok) throw providerStatusError(response.status, response);
     return driveWriteReceipt(root, update, source, await parseDriveItemResponse(response), "simple", source.size === 0 ? 0 : Math.ceil(source.size / uploadChunkBytes));
   }
 
   const name = relativePath.split("/").at(-1)!;
-  const session = await graphRequest(token, drivePath(root, relativePath, "/createUploadSession"), {
+  const session = await graphRequest(token, pathname + "/createUploadSession", {
     method: "POST",
     body: { item: { "@microsoft.graph.conflictBehavior": update ? "replace" : "fail", name } },
     ...(currentEtag ? { headers: { "if-match": currentEtag } } : {}),
@@ -1281,7 +1326,6 @@ export async function driveWriteSource(root: AllowedRoot, relativePath: string, 
       const requestSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]) : AbortSignal.timeout(requestTimeoutMs);
       let response: Response;
       try {
-        if (accountScope.getStore()) await assertAccountEffect();
         response = await fetchFn(uploadUrl, {
           method: "PUT",
           headers: {
@@ -1297,7 +1341,7 @@ export async function driveWriteSource(root: AllowedRoot, relativePath: string, 
         if (requestSignal.aborted) throw requestSignal.reason;
         throw new Error("provider_unavailable");
       }
-      if (!response.ok) throw providerStatusError(response.status);
+      if (!response.ok) throw providerStatusError(response.status, response);
       chunks += 1;
       if (endExclusive === source.size) {
         if (response.status !== 200 && response.status !== 201) throw new Error("invalid_provider_response");
@@ -1308,7 +1352,6 @@ export async function driveWriteSource(root: AllowedRoot, relativePath: string, 
     }
     throw new Error("invalid_provider_response");
   } catch (error) {
-    if (accountScope.getStore()) await assertAccountEffect();
     try { await fetchFn(uploadUrl, { method: "DELETE", redirect: "error", signal: AbortSignal.timeout(5000) }); } catch { /* best-effort cleanup */ }
     throw error;
   }
@@ -1319,13 +1362,13 @@ export async function driveWrite(root: AllowedRoot, relativePath: string, token:
   return driveWriteBytes(root, relativePath, token, decodeBase64Strict(contentBase64), contentType, maxBytes, update, signal, fetchFn);
 }
 
-export async function driveDelete(root: AllowedRoot, relativePath: string, token: string, signal?: AbortSignal) {
+export async function driveDelete(root: AllowedRoot, relativePath: string, token: string, signal?: AbortSignal, target?: { pathname: string; eTag: string }, fetchFn: typeof fetch = fetch) {
   if (!relativePath) throw new Error("invalid_relative_path");
-  await graphRequest(token, drivePath(root, relativePath), { method: "DELETE", response: "none", signal });
+  await graphRequest(token, target?.pathname ?? drivePath(root, relativePath), { method: "DELETE", response: "none", signal, ...(target ? { headers: { "if-match": target.eTag } } : {}) }, fetchFn);
   return { ok: true, operation: "delete", deleted: true, root_label: root.label };
 }
 
-export async function driveMetadataUpdate(root: AllowedRoot, relativePath: string, token: string, changes: { name?: string; destinationRelativePath?: string; description?: string | null; fileSystemInfo?: { createdDateTime?: string; lastModifiedDateTime?: string } }, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
+export async function driveMetadataUpdate(root: AllowedRoot, relativePath: string, token: string, changes: { name?: string; destinationRelativePath?: string; description?: string | null; fileSystemInfo?: { createdDateTime?: string; lastModifiedDateTime?: string } }, signal?: AbortSignal, fetchFn: typeof fetch = fetch, target?: { pathname: string; eTag: string; destinationId?: string }) {
   validateDriveMetadataInput(relativePath, changes);
   const body: Record<string, unknown> = {};
   if (changes.name !== undefined) {
@@ -1333,20 +1376,21 @@ export async function driveMetadataUpdate(root: AllowedRoot, relativePath: strin
   }
   if (changes.description !== undefined) body.description = changes.description;
   if (changes.fileSystemInfo !== undefined) body.fileSystemInfo = changes.fileSystemInfo;
-  if (changes.destinationRelativePath !== undefined) {
+  if (target?.destinationId) body.parentReference = { id: target.destinationId };
+  else if (changes.destinationRelativePath !== undefined) {
     const destination = await graphRequest(token, `${drivePath(root, changes.destinationRelativePath)}?$select=id,folder`, { signal }, fetchFn);
     if (typeof destination?.id !== "string" || destination.folder === undefined) throw new Error("invalid_destination");
     body.parentReference = { id: destination.id };
   }
-  const current = await graphRequest(token, `${drivePath(root, relativePath)}?$select=eTag`, { signal }, fetchFn);
+  const current = target ?? await graphRequest(token, `${drivePath(root, relativePath)}?$select=eTag`, { signal }, fetchFn);
   if (typeof current?.eTag !== "string") throw new Error("invalid_provider_response");
-  const item = await graphRequest(token, drivePath(root, relativePath), { method: "PATCH", body, headers: { "if-match": current.eTag }, signal }, fetchFn);
+  const item = await graphRequest(token, target?.pathname ?? drivePath(root, relativePath), { method: "PATCH", body, headers: { "if-match": current.eTag }, signal }, fetchFn);
   return { ok: true, operation: "metadata_update", item: safeDriveItem(root, item) };
 }
 
-export async function driveCreateFolder(root: AllowedRoot, parentRelativePath: string, name: string, conflictBehavior: "fail" | "rename", token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
+export async function driveCreateFolder(root: AllowedRoot, parentRelativePath: string, name: string, conflictBehavior: "fail" | "rename", token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, parent?: string) {
   validateDriveFolderInput(name);
-  const item = await graphRequest(token, drivePath(root, parentRelativePath, "/children"), {
+  const item = await graphRequest(token, parent ? parent + "/children" : drivePath(root, parentRelativePath, "/children"), {
     method: "POST",
     body: { name, folder: {}, "@microsoft.graph.conflictBehavior": conflictBehavior },
     signal,
