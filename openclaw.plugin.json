@@ -1063,7 +1063,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/91a01ee93c0e069a7470b29e506ee1cdde524dc82563296843061c0a22d13abe/index.js"
+    "entry": "dist/control-ui/c765f7a74d7423efd16ea8a4e1f0fd97d64890b6b2334309ac82b81d4667efed/index.js"
   },
   "contracts": {
     "tools": [
