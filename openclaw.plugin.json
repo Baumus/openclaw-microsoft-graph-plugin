@@ -16,6 +16,10 @@
   "configSchema": {
     "type": "object",
     "properties": {
+      "outlookAssignmentOwnerSetup": {
+        "type": "boolean",
+        "description": "Off by default. Allow explicitly admitted Telegram owners to approve individual Outlook assignments in their private DM under existing access controls. Incompatible with outlookAssignmentServiceGrants, even an empty list."
+      },
       "outlookAssignmentServiceGrants": {
         "type": "array",
         "items": {
@@ -1063,7 +1067,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/ddc6151201c49bffe452d3ef4ea51ec516c85dcf861a7c2142ad0160cdf69fc3/index.js"
+    "entry": "dist/control-ui/e71cf57baeb84bb92a402afcc6d987a013b141acb1c2935bc32d4dc7d0f2504a/index.js"
   },
   "contracts": {
     "tools": [

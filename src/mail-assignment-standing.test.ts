@@ -89,16 +89,51 @@ it("requires a current explicit operator grant, exact owner, unambiguous DM, age
   expect(() => assignmentServicePolicy(cfg, scope, () => "main", () => "fixture/other")).toThrow("service_denied");
 });
 
+it("requires explicit delegation without any service grant list and binds the approved scope", () => {
+  const cfg = config();
+  const plugin = cfg.plugins.entries["microsoft-graph"];
+  const evaluate = (settings: Record<string, unknown>, input: Parameters<StandingPolicy>[0] = scope) =>
+    assignmentServicePolicy({ ...cfg, plugins: { entries: { "microsoft-graph": {
+      ...plugin, config: { enabled: true, ...settings },
+    } } } }, input, () => "main", () => grant.model);
+  const delegated = { outlookAssignmentOwnerSetup: true };
+  for (const settings of [{}, { outlookAssignmentOwnerSetup: false }, { outlookAssignmentOwnerSetup: "true" },
+    ...[[], [grant], [{ ...grant, folderId: "other" }], null].map(outlookAssignmentServiceGrants =>
+      ({ ...delegated, outlookAssignmentServiceGrants }))])
+    expect(() => evaluate(settings)).toThrow("service_denied");
+  const legacy = evaluate(plugin.config);
+  expect(legacy).toEqual({ model: grant.model, policy: expect.any(String) });
+  expect(evaluate({ ...plugin.config, outlookAssignmentOwnerSetup: false })).toEqual(legacy);
+  const approved = evaluate(delegated);
+  expect(approved).toMatchObject({ model: grant.model, ownerSetup: true });
+  expect(approved.policy).not.toBe(legacy.policy);
+  for (const change of [{ folderId: "other" }, { connectionKey: "named:work" },
+    { recipient: { ...recipient, profileId: "person" } }])
+    expect(evaluate(delegated, { ...scope, ...change }).policy).not.toBe(approved.policy);
+  for (const change of [{ folderId: "" }, { folderId: ".." }, { connectionKey: "" }, { connectionKey: "work" },
+    { recipient: { ...recipient, chatId: "999" } }, { recipient: { ...recipient, profileId: "gateway-owner" } }])
+    expect(() => evaluate(delegated, { ...scope, ...change })).toThrow("service_denied");
+  cfg.channels.telegram.accounts.work.allowFrom = [];
+  expect(() => evaluate(delegated)).toThrow("service_denied");
+});
+
 it.each([
-  { profileId: undefined, contradiction: undefined },
-  { profileId: "person", contradiction: undefined },
-  { profileId: "person", contradiction: "unlinked" as const },
-  { profileId: "person", contradiction: "inbound" as const },
-])("one approval ($profileId) survives restart past day seven until withdrawal or contradiction ($contradiction)", async ({ profileId, contradiction }) => {
+  { profileId: undefined, contradiction: undefined, ownerSetup: true },
+  { profileId: "person", contradiction: undefined, ownerSetup: true },
+  { profileId: "person", contradiction: "inbound" as const, ownerSetup: true },
+  { profileId: undefined, contradiction: undefined, ownerSetup: false },
+  { profileId: "person", contradiction: undefined, ownerSetup: false },
+  { profileId: "person", contradiction: "unlinked" as const, ownerSetup: false },
+  { profileId: "person", contradiction: "inbound" as const, ownerSetup: false },
+])("one approval ($profileId, owner setup $ownerSetup) survives restart past day seven until withdrawal or contradiction ($contradiction)", async ({ profileId, contradiction, ownerSetup }) => {
   const dir = mkdtempSync(join(tmpdir(), "assignment-standing-"));
   const file = join(dir, "db");
   const cfg = config(profileId);
-  const approvedGrant = cfg.plugins.entries["microsoft-graph"].config.outlookAssignmentServiceGrants[0];
+  const plugin: { config: Record<string, unknown> } = cfg.plugins.entries["microsoft-graph"];
+  const exact = plugin.config;
+  const delegated = { enabled: true, outlookAssignmentOwnerSetup: true };
+  const restore = () => { plugin.config = ownerSetup ? delegated : exact; };
+  restore();
   const policy: StandingPolicy = input => assignmentServicePolicy(cfg, input, r =>
     resolveAgentRoute({ cfg, channel: r.channel, accountId: r.accountId, peer: { kind: "direct", id: r.senderId } }).agentId,
     agentId => {
@@ -177,8 +212,9 @@ it.each([
     let id: string;
     {
       using db = new DatabaseSync(file);
+      const stage = vi.fn(async () => "matching" as const);
       const tools = createAssignmentTools({ db, host, delivery, policy: loadPolicy, complete, standingPolicy: policy,
-        assertCurrent, cron: { inspect: async () => "matching", stage: vi.fn(), start: vi.fn(), stop: vi.fn(), id: "cron" } });
+        assertCurrent, cron: { inspect: async () => "not_configured", stage, start: vi.fn(), stop: vi.fn(), id: "cron" } });
       const context = inbound("outlook_assignment_review", "review");
       const ui = management(db);
       const draft = { connectionKey: "default", folderId: "folder", delivery: "prompt" as const, agentId: "main",
@@ -189,9 +225,20 @@ it.each([
       if (!profileId) expect(take).toThrow();
       const proposal = profileId ? take() : draft;
       if ("assignmentId" in proposal) throw Error("unexpected revision");
-      const { reviewId } = await tools.review(proposal, { ...target, callId: "review" }, context, assertCurrent, signal);
-      tools.before({ reviewId }, call).requireApproval.onResolution("allow-once");
+      const { reviewId, setup } = await tools.review(proposal, { ...target, callId: "review" }, context, assertCurrent, signal);
+      await expect(tools.activate({ reviewId }, call, inbound("outlook_assignment_activate", call.callId), assertCurrent, signal))
+        .rejects.toThrow("approval_required");
+      expect(complete).not.toHaveBeenCalled();
+      expect(sendText).not.toHaveBeenCalled();
+      expect(stage).not.toHaveBeenCalled();
+      const approval = tools.before({ reviewId }, call).requireApproval;
+      expect(setup).toContain(ownerSetup ? "setup and ongoing work" : "existing permissions");
+      expect(approval.description).toContain(setup);
+      approval.onResolution("allow-once");
       id = (await tools.activate({ reviewId }, call, inbound("outlook_assignment_activate", call.callId), assertCurrent, signal)).assignmentId;
+      expect(stage).toHaveBeenCalledOnce();
+      expect(complete).not.toHaveBeenCalled();
+      expect(sendText).not.toHaveBeenCalled();
     }
     await service.start();
     expect(await wake()).toMatchObject({ ran: 1 });
@@ -225,12 +272,16 @@ it.each([
     graph = false;
     await denied();
     graph = true;
-    const grants = cfg.plugins.entries["microsoft-graph"].config.outlookAssignmentServiceGrants;
-    grants.pop();
+    // Neither withdrawing authority nor replacing it with the other valid mode
+    // may silently transfer the approved assignment.
+    plugin.config = { enabled: true };
     await denied();
-    grants.push({ ...approvedGrant, profileId: "different" });
+    plugin.config = ownerSetup ? exact : delegated;
     await denied();
-    grants[0] = approvedGrant;
+    plugin.config = ownerSetup ? { ...delegated, outlookAssignmentServiceGrants: [] } :
+      { enabled: true, outlookAssignmentServiceGrants: [{ ...grant, profileId: "different" }] };
+    await denied();
+    restore();
     if (contradiction) {
       if (contradiction === "inbound") {
         inbound("outlook_assignment_status", "same", profileId, db);
@@ -261,16 +312,17 @@ it.each([
     await denied();
     cfg.commands.ownerAllowFrom = config().commands.ownerAllowFrom;
     expect(complete).toHaveBeenCalledTimes(2);
-    // Loss of the service grant while inference is in flight suppresses delivery.
-    complete.mockImplementationOnce(async () => { grants.pop(); return { text: "{}" }; });
+    // Withdrawal during inference suppresses delivery.
+    complete.mockImplementationOnce(async () => { plugin.config = { enabled: true }; return { text: "{}" }; });
     message = "fourth";
     await denied();
     expect(complete).toHaveBeenCalledTimes(3);
     expect(sendText).toHaveBeenCalledTimes(2);
-    grants.push(approvedGrant);
+    restore();
     fetch.mockClear();
     tokenForExactBinding.mockClear();
     const saved = db.prepare("SELECT binding FROM assignment_admission").get()!.binding as string;
+    expect(JSON.parse(saved).standing.ownerSetup).toBe(ownerSetup ? true : undefined);
     db.exec("UPDATE assignment_admission SET binding=json_remove(binding, '$.standing')");
     await denied();
     db.prepare("UPDATE assignment_admission SET binding=?").run(saved);

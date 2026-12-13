@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { safeId } from "./graph.js";
+import { outlookAssignmentAccountId } from "./mail-assignment-graph-policy.js";
 import type { PreviewDraft } from "./mail-assignment-draft.js";
 import type { Recipient } from "./mail-assignment-delivery.js";
 import type { runMailAssignmentCycle } from "./mail-assignment-wake.js";
@@ -34,14 +36,16 @@ function allowed(list: Telegram["allowFrom"], id: string) {
   return Array.isArray(list) && list.some(entry => [id, "telegram:" + id].includes(String(entry)));
 }
 
-/** A separate operator grant for service work, never a recovered tool/session
+type ServicePolicy = { model: string; policy: string; ownerSetup?: true };
+
+/** Operator-authorized service work, never a recovered tool/session
  * caller. Only explicitly configured Telegram owners are supportable. The SDK
  * exposes neither profile-link nor personal role/grant revalidation to services.
  * Never infer those permissions from a stored ID, pairing or an advisory probe. */
 export function assignmentServicePolicy(
   cfg: ServiceConfig, scope: Scope, routeAgent: (recipient: Recipient) => string,
   defaultModel: (agentId: string) => string, accountSelectors = false,
-) {
+): ServicePolicy {
   const r = scope.recipient;
   const agentId = scope.analysisAgentId;
   if (!r || r.channel !== "telegram" || r.chatId !== r.senderId ||
@@ -79,17 +83,30 @@ export function assignmentServicePolicy(
       !plugin.subagent.allowedModels.includes(model) || plugin.subagent.allowedModels.includes("*")) deny();
   const catalog = cfg.agents?.defaults?.models;
   if (catalog && Object.keys(catalog).length && !Object.hasOwn(catalog, model)) deny();
+  // A policy is only a veto, not consent. Keep exact-grant fingerprints stable.
+  const restrictions = [cfg.tools, agent.tools, agent.sandbox, cfg.agents?.defaults?.sandbox,
+    cfg.agents?.defaults?.models, agent.model, cfg.agents?.defaults?.model, plugin.subagent];
+  if (plugin.config.outlookAssignmentOwnerSetup === true) {
+    // Even an empty grant list is an explicit operator restriction.
+    if (Object.hasOwn(plugin.config, "outlookAssignmentServiceGrants") ||
+        !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(agentId) || model.length > 200 ||
+        scope.folderId === "." || scope.folderId === "..") deny();
+    try {
+      outlookAssignmentAccountId(scope.connectionKey);
+      safeId(scope.folderId);
+    } catch { deny(); }
+    return { model, ownerSetup: true, policy: hash(["owner-setup", restrictions,
+      r.accountId, r.senderId, r.profileId, agentId, model, scope.connectionKey, scope.folderId]) };
+  }
   const grants = plugin.config.outlookAssignmentServiceGrants as AssignmentServiceGrant[] | undefined;
   if (!Array.isArray(grants) || grants.filter(g =>
     g.profileId === r.profileId && g.telegramAccountId === r.accountId && g.telegramSenderId === r.senderId && g.agentId === agentId &&
     g.connectionKey === scope.connectionKey && g.folderId === scope.folderId && g.model === model).length !== 1) deny();
-  // Policy changes are a veto only. This fingerprint never supplies authority.
-  return { model, policy: hash([cfg.tools, agent.tools, agent.sandbox, cfg.agents?.defaults?.sandbox,
-    cfg.agents?.defaults?.models, agent.model, cfg.agents?.defaults?.model, plugin.subagent]) };
+  return { model, policy: hash(restrictions) };
 }
 
 export type StandingPolicy = (scope: Scope) => ReturnType<typeof assignmentServicePolicy>;
-export type StandingConsent = { version: 1; duration: "until-revoked"; model: string; policy: string; digest: string };
+export type StandingConsent = ServicePolicy & { version: 1; duration: "until-revoked"; digest: string };
 
 export function standingConsent(binding: Binding, draft: PreviewDraft, current: StandingPolicy): StandingConsent {
   const { standing: _, ...identity } = binding;
