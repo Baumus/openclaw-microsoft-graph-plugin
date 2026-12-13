@@ -40,11 +40,15 @@ const scope = { recipient, analysisAgentId: "main", connectionKey: "default", fo
 
 it("matches the installed SDK owner selector and default Telegram account with explicit sender access", async () => {
   const base = config("person");
-  const cfg = { ...base, channels: { telegram: { allowFrom: ["123"] } } };
+  // The headless SDK has no guaranteed loaded Telegram channel registry.
+  // Exercise explicit owner admission without relying on prefix discovery.
+  // Channel- and account-qualified selectors are checked separately below.
+  const cfg = { ...base, commands: { ownerAllowFrom: ["123"] }, channels: { telegram: { allowFrom: ["123", "456"] } } };
   cfg.plugins.entries["microsoft-graph"].config.outlookAssignmentServiceGrants[0].telegramAccountId = "default";
-  const auth = await resolveCommandAuthorizationAsync({ cfg, commandAuthorized: true,
-    ctx: { Provider: "telegram", AccountId: "default", From: "telegram:123", SenderId: "123", ChatType: "direct" } });
-  expect(auth.senderIsOwner).toBe(true);
+  const authorize = (sender: string) => resolveCommandAuthorizationAsync({ cfg, commandAuthorized: true,
+    ctx: { Provider: "telegram", AccountId: "default", From: "telegram:" + sender, SenderId: sender, ChatType: "direct" } });
+  expect((await authorize("123")).senderIsOwner).toBe(true);
+  expect((await authorize("456")).senderIsOwner).toBe(false);
   const input = { ...scope, recipient: { ...recipient, accountId: "default", profileId: "person" } };
   expect(assignmentServicePolicy(cfg, input, () => "main", () => grant.model)).toMatchObject({ model: grant.model });
   for (const profileId of [undefined, "different", ""]) {
