@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.48.0
+
+- Match OneDrive folder checkboxes to Calendar and show agent names in individual Documents chips. Search still accepts IDs.
+- Group local tests, updates, technical overrides and deactivation. Remember the same-account preference separately from explicit operator confirmation.
+
 ## 3.47.0
 
 - Check Documents prerequisites automatically. Set up securely, then choose agents.

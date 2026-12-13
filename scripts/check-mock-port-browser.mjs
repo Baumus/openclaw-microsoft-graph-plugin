@@ -126,13 +126,20 @@ try{
  await page.setViewportSize({width:1280,height:900});
  await scenario.selectOption('connected');
  const nav=name=>mount.getByText(name,{exact:true}).first().click();
- for(const name of ['Konten','Agent-Zugriff','Freigaberegeln','OneDrive-Ordner']){await nav(name);assert.match(await mount.innerText(),{'Konten':/Anzeigename/,'Agent-Zugriff':/Agent wechseln/,'Freigaberegeln':/Einzelbestätigung/,'OneDrive-Ordner':/Ordnerpfad/}[name]);}
+ for(const name of ['Konten','Agent-Zugriff','Freigaberegeln','OneDrive-Ordner']){await nav(name);assert.match(await mount.innerText(),{'Konten':/Anzeigename/,'Agent-Zugriff':/Agent wechseln/,'Freigaberegeln':/Kritisch · Löschen: vorher einzeln fragen/,'OneDrive-Ordner':/Ordnerpfad/}[name]);}
  for(const theme of ['light','dark']){
   if(await page.locator('html').getAttribute('data-theme')!==theme)await page.locator('#theme').click();
   for(const width of [1280,650,390,320]){
    await page.setViewportSize({width,height:900});
    for(const name of ['Übersicht','Konten','Agent-Zugriff','OneDrive-Ordner','Freigaberegeln']){
     await nav(name);
+    if(name==='Agent-Zugriff'){
+     const accent=await mount.locator('.mg-calendar-list input:checked').first().evaluate(el=>getComputedStyle(el).accentColor);
+     assert.equal(accent,theme==='light'?'rgb(164, 57, 42)':'rgb(255, 158, 142)');
+     const rights=await mount.locator('.mg-agent-folder-permissions input').evaluateAll(nodes=>nodes.map(el=>getComputedStyle(el).accentColor));
+     assert.deepEqual(rights,[accent,accent,accent]);
+     console.log('Calendar / OneDrive accent',theme,width,accent);
+    }
     const defects=await mount.evaluate(root=>{
      const buttons=[...root.querySelectorAll('button,select')].filter(e=>e.getClientRects().length);
      const bad=[];

@@ -68,6 +68,13 @@
 .mg-documents .mg-doc-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; margin: 0; }
 .mg-doc-tile { display: grid; gap: 4px; align-content: start; padding: 14px; border-radius: 10px; background: var(--mg-bg); }
 .mg-doc-tile dd { font-weight: 650; margin: 0; }
+.mg-doc-roster { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; margin: 0; }
+.mg-doc-roster li { max-width: 100%; overflow-wrap: anywhere; border-radius: 10px; }
+.mg-doc-group { padding-block: 18px; border-top: 1px solid var(--mg-border); }
+.mg-doc-group:first-of-type:not(details) { margin-top: 14px; }
+.mg-doc-group .mg-button { justify-self: start; }
+.mg-doc-group[open] > :not(summary) { display: block; margin-top: 12px; }
+.mg-doc-danger { padding: 16px; border: 1px solid color-mix(in srgb, var(--mg-accent) 45%, var(--mg-border)); border-radius: 12px; }
 .mg-doc-list { display: grid; border: 1px solid var(--mg-border); border-radius: 12px; }
 .mg-documents .mg-check { align-items: flex-start; }
 .mg-documents .mg-check input { flex: none; margin-top: 3px; }
@@ -263,7 +270,6 @@
 .mg-agent-folder-identity .mg-root-path { margin-top: 2px; font-family: inherit; line-height: 1.45; font-size: .78rem; }
 .mg-agent-folder-permissions { display: flex; flex-wrap: wrap; gap: 0 16px; }
 .mg-agent-folder-permissions .mg-check { min-height: 36px; margin: 0; font-size: .875rem; gap: 7px; }
-.mg-agent-folder-permissions .mg-check input { accent-color: var(--mg-text); }
 .mg-agent-folder-permissions .mg-check:has(input:disabled) { color: var(--mg-muted); cursor: not-allowed; }
 .mg-folder-status { display: flex; align-items: center; gap: 4px; }
 .mg-folder-status .mg-hint { min-width: 0; overflow-wrap: anywhere; }
