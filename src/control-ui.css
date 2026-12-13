@@ -105,6 +105,22 @@
 .mg-hint { color: var(--mg-muted); font-size: .83rem; line-height: 1.45; }
 .mg-check { display: inline-flex; align-items: center; gap: 9px; min-height: 35px; margin: 2px 0; color: var(--mg-text); cursor: pointer; }
 .mg-check input { width: 17px; height: 17px; margin: 0; accent-color: var(--mg-accent); }
+.mg-approval-rules > .mg-hint { margin: 0 0 6px; overflow-wrap: anywhere; }
+.mg-approval-rules > .mg-check {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  align-content: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding-block: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.mg-approval-rules > .mg-check + .mg-check { border-top: 1px solid var(--mg-border); }
+.mg-approval-rules .mg-check input { margin-block-start: max(0px, (1lh - 17px) / 2); font: inherit; cursor: inherit; }
 .mg-check-grid { display: flex; flex-wrap: wrap; column-gap: 26px; row-gap: 3px; margin: 12px 0 8px; }
 .mg-calendar-summary { margin: 7px 0 12px; font-weight: 650; color: var(--mg-text); }
 .mg-calendar-list { display: grid; gap: 2px; margin: 8px 0 12px; }

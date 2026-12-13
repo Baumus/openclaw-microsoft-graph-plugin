@@ -2344,8 +2344,8 @@ class ConfigurationPage {
   private renderApprovals(body: HTMLElement) {
     append(body, el("p", "", "Diese Regeln gelten für das ausgewählte Konto. Agentenrechte bleiben erforderlich."));
     for (const service of ["onedrive", "calendar", "mail", "contacts", "todo"] as const) {
-      const card = el("fieldset", "mg-section"); append(card, el("legend", "", serviceNames[service]));
-      append(card, el("p", "", "Unkritisch · Lesen und Suchen: keine Rückfrage."));
+      const card = el("fieldset", "mg-section mg-approval-rules"); append(card, el("legend", "", serviceNames[service]));
+      append(card, el("p", "mg-hint", "Unkritisch · Lesen und Suchen: keine Rückfrage."));
       const configured = this.policy.rules.warningApprovalsByService ?? {};
       const baseline = this.snapshot?.config?.plugins?.entries?.[id]?.config?.warningApprovalsRequired !== false;
       this.checkbox(card, "Warn-Aktionen · Erstellen oder Ändern: vorher fragen", configured[service] ?? baseline, checked => {
