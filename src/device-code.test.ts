@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeviceCodeSignIn } from "./device-code.js";
 import { createVaultCredential, inspectVaultCredential, readVaultCredential, refreshVaultCredential, vaultCredentialPath, vaultQuarantinePath } from "./credential-vault.js";
-import { requiredPolicyScopes } from "./credential-cli.js";
+import { credentialVaultStatus, requiredPolicyScopes } from "./credential-cli.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 
 const dirs: string[] = [];
@@ -30,6 +30,20 @@ async function terminal(signIn: DeviceCodeSignIn, sessionId: string) {
 }
 
 describe("gateway-side device-code sign-in", () => {
+  it.each([
+    [{ source: "store", provider: "default", id: "synthetic-private-id" }, "credential_vault_key_unresolved"],
+    [undefined, "credential_vault_key_missing"],
+    ["synthetic-invalid", "credential_vault_key_invalid"],
+  ] as const)("diagnoses first sign-in locally: %s", async (credentialVaultKey, error) => {
+    const { state, config } = await setup();
+    const input = { ...config, credentialVaultKey };
+    expect((await credentialVaultStatus(input, state)).credential.result).toBe("missing");
+    const fetchFn = vi.fn<typeof fetch>();
+    const device = new DeviceCodeSignIn(input, () => state, fetchFn);
+    await expect(device.start(clientId, tenant)).rejects.toThrow(error);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it("allows named OneDrive setup before grants without changing the policy", async () => {
     const { state, config } = await setup();
     config.policy.services.onedrive.allowed_roots = [];
