@@ -10,7 +10,7 @@ const ready = { state: "ready", image, supported: true, hardenedAvailable: true,
 const saved = { trustedDedicatedHost: true, image, agents: ["alpha"] };
 const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
 const cleanup: Array<() => void> = [];
-beforeEach(() => { vi.stubGlobal("confirm", vi.fn(() => false)); });
+beforeEach(() => { vi.stubGlobal("confirm", vi.fn(() => true)); });
 afterEach(() => {
   cleanup.splice(0).forEach(stop => stop());
   vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers();
@@ -19,7 +19,7 @@ afterEach(() => {
 async function mount(options: {
   saved?: typeof saved; admin?: boolean; applied?: boolean; status?: Partial<typeof ready> & { reason?: string; storage?: { usedBytes: number | null; reclaimedBytes: number | null; lastSuccessAt: number | null } }; deny?: string[];
   tools?: { alsoAllow?: string[]; allow?: string[]; deny?: string[] }; ignoreTools?: boolean;
-  locale?: string; extraAgents?: string[]; reject?: "plugins" | "agents";
+  duplicate?: boolean; locale?: string; extraAgents?: string[]; reject?: "plugins" | "agents";
   afterRuntime?: () => void; loseReply?: boolean;
 } = {}) {
   let page!: Page;
@@ -41,7 +41,7 @@ async function mount(options: {
   const status = { ...ready, ...options.status };
   const host = {
     locale: options.locale ?? "en", connection: { connected: true, canAdmin: options.admin ?? true },
-    agents: { rows: [...Object.keys(entries), "unconfigured"].map(id => ({ id, name: id === "alpha" ? "Ada" : undefined })) },
+    agents: { rows: [...Object.keys(entries), "unconfigured"].map(id => ({ id, name: (id === "alpha" || options.duplicate) ? "Ada" : undefined })) },
     subscribe: () => () => undefined,
     ui: { registerPage: (value: Page) => { page = value; return () => undefined; }, registerNavigation: () => () => undefined },
     request: async (method: string, params: Record<string, unknown>) => {
@@ -91,7 +91,6 @@ async function mount(options: {
   const prepare = start;
   const choose = async () => {
     await prepare();
-    check(0);
     button("Next").click();
   };
   await settle();
@@ -100,6 +99,19 @@ async function mount(options: {
 }
 
 describe("global document setup", () => {
+  it("distinguishes duplicates without showing IDs and never treats the preference as consent", async () => {
+    const ui = await mount({ saved, duplicate: true });
+    ui.button("Change agents").click();
+    expect([...ui.container.querySelectorAll(".mg-doc-list span")].map(node => node.textContent)).toEqual(["Ada · 1", "Ada · 2"]);
+    const search = ui.container.querySelector<HTMLInputElement>("input[type=search]")!;
+    search.value = "beta"; search.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(ui.container.querySelector(".mg-doc-list span")?.textContent).toBe("Ada · 2");
+    ui.check(0);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    ui.save().click(); await settle();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("dedicated user account"));
+    expect(ui.patches).toEqual([]);
+  });
   it("keeps the welcome, individual steps and saved controls distinct", async () => {
     const ui = await mount();
     expect(ui.calls).toEqual([]);
@@ -109,8 +121,8 @@ describe("global document setup", () => {
     expect(ui.container.textContent).toContain("Step 1 of 2");
     expect(ui.button("Try again")).toBeUndefined();
     expect(ui.container.querySelector(".mg-doc-list")).toBeNull();
-    expect(ui.button("Next").disabled).toBe(true);
-    ui.check(0); ui.button("Next").click();
+    expect(ui.button("Next").disabled).toBe(false);
+    ui.button("Next").click();
     expect(ui.container.querySelector(".mg-doc-editor")).toBeNull();
     expect(ui.save().disabled).toBe(true);
     ui.check(0); ui.save().click(); await settle();
@@ -119,7 +131,7 @@ describe("global document setup", () => {
     ui.button("Change agents").click();
     expect(ui.save()).toBeUndefined();
     ui.check(1);
-    expect(ui.save().disabled).toBe(true);
+    expect(ui.save().disabled).toBe(false);
     ui.button("Cancel").click();
     expect(ui.container.querySelector(".mg-doc-list")).toBeNull();
     ui.button("Change agents").click();
@@ -136,7 +148,7 @@ describe("global document setup", () => {
     const ui = await mount({ locale: "de", saved, status: { image: "b".repeat(64),
       storage: { usedBytes: 1536, reclaimedBytes: 0, lastSuccessAt: Date.UTC(2026, 6, 1, 12) } } });
     expect(ui.container.querySelector("details.mg-doc-editor")?.hasAttribute("open")).toBe(false);
-    expect(ui.container.textContent).toContain("Ada (alpha)");
+    expect(ui.container.textContent).toContain("Ada");
     expect(ui.container.textContent).toContain("keine passende Prüfung");
     expect(ui.container.textContent).toContain("nicht getestet");
     const values = [...ui.container.querySelectorAll(".mg-documents dd")].map(node => node.textContent);
@@ -144,7 +156,7 @@ describe("global document setup", () => {
     expect(ui.container.textContent).toContain("24 Stunden");
     expect(ui.container.textContent).toContain("Dokumentbearbeitung aktiv");
     expect(ui.container.textContent).toContain("Bisher freigegebener Speicher");
-    expect(ui.container.textContent).toContain("Nur ich kontrolliere das eigene Benutzerkonto von OpenClaw.");
+    expect(ui.container.textContent).toContain("Die Sandbox darf unter demselben Benutzerkonto wie OpenClaw installiert werden.");
     expect(ui.container.textContent).toContain("könnten deine Dokumente lesen");
     expect(ui.container.textContent).toContain("frag den Betreiber");
   });
@@ -159,15 +171,16 @@ describe("global document setup", () => {
     ui.check(1);
     const input = ui.container.querySelector<HTMLInputElement>('.mg-documents input[type="search"]')!;
     input.value = "ada"; input.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(ui.container.querySelector(".mg-doc-list span")?.textContent).toBe("Ada (alpha)");
+    expect(ui.container.querySelector(".mg-doc-list span")?.textContent).toBe("Ada");
     ui.check(0);
     const summary = ui.container.querySelector(".mg-documents .mg-doc-tile")!;
     expect(summary.textContent).toContain("beta");
-    expect(summary.textContent).toContain("No longer enabledAda (alpha)");
+    expect(summary.textContent).toContain("No longer enabledAda");
     expect(ui.patches).toEqual([]);
   });
   it("tests only the image after trust and explicit confirmation", async () => {
     const ui = await mount({ saved });
+    ui.check(0);
     expect(ui.button("Test local image").disabled).toBe(true);
     ui.check(0);
     vi.spyOn(window, "confirm").mockReturnValue(true);
@@ -187,15 +200,15 @@ describe("global document setup", () => {
     ui.status.state = "idle";
     ui.button("Try again").click(); await settle();
     expect(ui.button("Try again")).toBeUndefined();
-    expect(ui.button("Install or update workspace").disabled).toBe(true);
+    expect(ui.button("Install or update workspace").disabled).toBe(false);
   });
   it("allows explicit recovery after a failed image job on a supported host", async () => {
     const ui = await mount({ status: { state: "error", reason: "office_build" } });
     await ui.start();
     expect(ui.container.textContent).toContain("Check disk space");
-    expect(ui.button("Install or update workspace").disabled).toBe(true);
-    ui.check(0);
     expect(ui.button("Install or update workspace").disabled).toBe(false);
+    ui.check(0);
+    expect(ui.button("Install or update workspace").disabled).toBe(true);
     expect(ui.calls).toEqual([{ action: "status" }]);
   });
   it("does not expose setup to non-admins", async () => {
@@ -210,6 +223,7 @@ describe("global document setup", () => {
     expect(ui.container.textContent).not.toContain("unconfigured");
     await ui.prepare();
     const build = () => ui.button("Install or update workspace");
+    ui.check(0);
     expect(build().disabled).toBe(true);
     ui.check(0);
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
@@ -229,7 +243,7 @@ describe("global document setup", () => {
     const ui = await mount({ status: { state: "idle" } });
     await ui.prepare();
     expect(ui.save()).toBeUndefined();
-    ui.check(0); ui.enter("A".repeat(64));
+    ui.enter("A".repeat(64));
     expect(ui.button("Verify local image").disabled).toBe(true);
     ui.enter(image);
     expect(ui.button("Next")).toBeUndefined();
@@ -255,7 +269,6 @@ describe("global document setup", () => {
   it("does not advance on mismatched verification or a missing selected launcher", async () => {
     const ui = await mount({ status: { state: "idle", hardenedAvailable: false } });
     await ui.prepare();
-    ui.check(0);
     vi.spyOn(window, "confirm").mockReturnValue(true);
     ui.enter("b".repeat(64));
     ui.status.state = "ready";
@@ -276,7 +289,7 @@ describe("global document setup", () => {
     const ui = await mount({ saved, tools: { allow: ["read", tool] } });
     expect(ui.container.querySelector("select")?.value).toBe("hardened");
     ui.button("Change agents").click();
-    ui.check(0); ui.check(1); ui.check(2);
+    ui.check(0); ui.check(1);
     ui.save().click(); await settle();
     expect(ui.patches[0].replacePaths).toContain("plugins.entries.microsoft-graph.config.documentRuntime.agents");
     expect(JSON.parse(ui.patches[0].raw)).toMatchObject({
@@ -331,13 +344,12 @@ describe("global document setup", () => {
     const options = { saved, tools: { allow: ["read", tool] }, reject: "agents" as "agents" | undefined };
     const ui = await mount(options);
     ui.button("Change agents").click();
-    ui.check(0); ui.check(1); ui.check(2); ui.save().click(); await settle();
+    ui.check(0); ui.check(1); ui.save().click(); await settle();
     expect(ui.patches).toHaveLength(2);
     expect(ui.container.textContent).toContain("Could not verify");
     expect(ui.snapshot.config.agents.entries.beta.tools.alsoAllow).toEqual(["other"]);
     options.reject = undefined;
     ui.button("Change agents").click();
-    ui.check(2);
     ui.save().click(); await settle();
     expect(ui.patches).toHaveLength(3);
     expect(ui.patches[2].baseHash).toBe("after-1");

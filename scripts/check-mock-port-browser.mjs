@@ -133,6 +133,13 @@ try{
    await page.setViewportSize({width,height:900});
    for(const name of ['Übersicht','Konten','Agent-Zugriff','OneDrive-Ordner','Freigaberegeln']){
     await nav(name);
+    if(name==='Agent-Zugriff'){
+     const accent=await mount.locator('.mg-calendar-list input:checked').first().evaluate(el=>getComputedStyle(el).accentColor);
+     assert.equal(accent,theme==='light'?'rgb(164, 57, 42)':'rgb(255, 158, 142)');
+     const rights=await mount.locator('.mg-agent-folder-permissions input').evaluateAll(nodes=>nodes.map(el=>getComputedStyle(el).accentColor));
+     assert.deepEqual(rights,[accent,accent,accent]);
+     console.log('Calendar / OneDrive accent',theme,width,accent);
+    }
     const defects=await mount.evaluate(root=>{
      const buttons=[...root.querySelectorAll('button,select')].filter(e=>e.getClientRects().length);
      const bad=[];

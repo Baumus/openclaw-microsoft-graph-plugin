@@ -311,8 +311,8 @@ describe("automatic saved-policy tool healing", () => {
     h.enableHealing(); h.hardReload(); await h.settle();
     expect(h.calls.filter(c=>c.method==="config.patch")).toHaveLength(1);
     expect(h.agentEntries.main!.tools.alsoAllow).toEqual(["microsoft_graph_capabilities"]);
-    expect(h.container.textContent).toContain("Main (main): durch Deny-Regeln gesperrt: outlook_mail_read");
-    expect(h.container.textContent).toContain("Ausgewählter Agent: main");
+    expect(h.container.textContent).toContain("Main: durch Deny-Regeln gesperrt: outlook_mail_read");
+    expect(h.container.textContent).toContain("Ausgewählter Agent: Main");
     expect(h.container.textContent).toContain("Kein Speichervorgang läuft");
     expect(h.agentEntries.studio!.tools.alsoAllow).toContain("onedrive_read");
   });
