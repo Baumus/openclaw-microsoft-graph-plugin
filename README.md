@@ -62,7 +62,7 @@ Only fresh, unresolved Microsoft incidents with exact service/feature matches ar
 
 Create the vault-key SecretRef and a default-deny policy for named agents. Begin with one read-only grant. OneDrive access requires immutable drive and item IDs, not just a folder name. Configure and enable the plugin, then follow the setup checklist in **Plugins → Connect Microsoft 365 to OpenClaw**. It shows the next actionable prerequisite before sign-in. Connect the approved Microsoft account only after the policy is saved and applied. Review the Microsoft permissions shown during sign-in.
 
-The [detailed configuration guide](#configuration-reference) has the exact key command, policy example, host configuration, and sign-in steps. This plugin uses delegated access for one signed-in user; it does not support application permissions, client secrets, or unattended service-principal access.
+The [detailed configuration guide](#configuration-reference) has the exact key command, policy example, host configuration, and sign-in steps. This plugin uses delegated access for one signed-in user per connection; it does not support application permissions, client secrets, or unattended service-principal access.
 
 ### 3. Verify your first request
 
@@ -572,8 +572,48 @@ effect; it does not erase the encrypted credential or revoke Microsoft consent.
 Agents call `microsoft_graph_capabilities` to discover their granted connection
 IDs and the corresponding resources. Pass the same `accountId` on every tool
 call for that connection, including pagination, OneDrive instruction
-acknowledgements, and follow-up writes. Omission is not an automatic account
-selection: it always targets the legacy connection.
+acknowledgements, and follow-up writes. By default, omission targets the legacy connection. The optional private
+session routing below changes that default for tools, not for admin RPCs or CLI.
+
+### Whose account does “my To Do list” mean?
+
+Two people can connect two Microsoft accounts in parallel. There is **no
+automatic lookup by OpenClaw profile or chat sender**. To select a personal
+account consistently, give each person a separate private session in OpenClaw
+and bind it to a named connection. Use only sessions whose access you control:
+everyone who can use or steer the session can act on its bound account within
+the agent's grants. This is not a privacy boundary between people sharing a
+session, a workspace or an administrator.
+
+1. Under Accounts, sign in separately to two named connections (here `alex`
+   and `sam`). Grant each relevant agent only the operations it needs. For
+   default-list creation, grant To Do read and create on `me`.
+2. In `plugins.entries.microsoft-graph.config`, add the following field next
+   to `accounts`. Substitute the exact agent IDs and host session keys from
+   OpenClaw's session list, not display names or transient session UUIDs.
+
+```json
+{
+  "sessionAccounts": [
+    { "agentId": "main", "sessionKey": "agent:main:alex-private", "accountId": "alex" },
+    { "agentId": "main", "sessionKey": "agent:main:sam-private", "accountId": "sam" }
+  ]
+}
+```
+
+3. After applying the configuration, check `microsoft_graph_capabilities({})`
+   in each session. Expect just its own top-level `accountId` and grants.
+   “Add milk to my To Do list” can now use `listSelector: "default"` without
+   specifying an account. Check the connection on the approval before allowing.
+
+**This list is exclusive for all Graph tools.** Missing context, unlisted or
+duplicate matches, unavailable connections and conflicting explicit account IDs
+are denied. Include scheduled and delegated sessions if needed; they do not
+inherit a parent's binding. An empty array blocks all sessions. Removing the
+field restores ordinary account selection, not a deny-all mode. Bindings follow
+the session key across resets. Remove the route and apply the change before
+sharing or reassigning a session. Use a fresh private session for a new person;
+changing a binding does not remove existing chat history or files.
 
 
 ### Cross-list Microsoft To Do overview

@@ -906,6 +906,36 @@
         },
         "additionalProperties": false
       },
+      "sessionAccounts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "agentId",
+            "sessionKey",
+            "accountId"
+          ],
+          "properties": {
+            "agentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "sessionKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "accountId": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,62}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "maxItems": 512,
+        "description": "Optional exclusive routing for private sessions. When set, only listed agent/session pairs may use Graph tools. An empty list denies all."
+      },
       "retiredAccountIds": {
         "type": "object",
         "patternProperties": {

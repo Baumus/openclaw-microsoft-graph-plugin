@@ -100,7 +100,11 @@ describe("vault authorization ordering", () => {
 });
 
 describe("named connections", () => {
-  function runtime() {
+  const routes = [
+    { agentId: "main", sessionKey: "agent:main:first", accountId: "work" },
+    { agentId: "main", sessionKey: "agent:main:second", accountId: "personal" },
+  ];
+  function runtime(sessionAccounts?: typeof routes, sessionKey?: string) {
     const factories: Array<(context: any) => any> = [];
     const hooks: Record<string, (...args: any[]) => Promise<any>> = {};
     const first = graphPolicyFixture();
@@ -112,21 +116,78 @@ describe("named connections", () => {
     denied.services.onedrive.allowed_roots = [];
     entry.register({
       pluginConfig: {
-        enabled: true, credentialVaultKey: key(), policy: first,
+        enabled: true, credentialVaultKey: key(), policy: first, sessionAccounts,
         accounts: { work: first, personal: first, private: denied },
       },
-      runtime: { state: { resolveStateDir: () => "/synthetic-graph-state" } },
+      runtime: {
+        state: { resolveStateDir: () => "/synthetic-graph-state" },
+        agent: { session: { getSessionEntryAsync: async () => ({ sessionId: "account-session" }) } },
+      },
       registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create),
       on: (name: string, handler: any) => { hooks[name] = handler; },
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     } as any);
-    const context = { agentId: "main", sessionId: "account-session" };
+    const context = { agentId: "main", sessionId: "account-session", sessionKey };
     const tools = Object.fromEntries(factories.map((factory) => {
       const tool = factory(context);
       return [tool.name, tool];
     }));
     return { tools, hooks, context };
   }
+
+  it("selects just the bound account for discovery and concurrent implicit reads", async () => {
+    mocks.tokenForAuthorizedOperation.mockResolvedValue("synthetic-token");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ value: [] }));
+    try {
+      const sessions = routes.map(route => runtime(routes, route.sessionKey));
+      await Promise.all(sessions.map(async ({ tools }, i) => {
+        const discovery = await tools.microsoft_graph_capabilities.execute("discover", {});
+        expect(discovery.details.accountId).toBe(routes[i].accountId);
+        expect(discovery.details).not.toHaveProperty("accounts");
+        expect((await tools.microsoft_todo_read.execute("read", { action: "list_lists" })).details.ok).toBe(true);
+      }));
+      expect(mocks.tokenForAuthorizedOperation.mock.calls.map(([p]) => p.stateDir).sort()).toEqual([
+        "/synthetic-graph-state/plugin-data/microsoft-graph/accounts/personal",
+        "/synthetic-graph-state/plugin-data/microsoft-graph/accounts/work",
+      ]);
+    } finally { fetchSpy.mockRestore(); }
+  });
+
+  it("refuses ambiguous, missing, unauthorized and conflicting targets before default-list resolution and execution", async () => {
+    const route = routes[0];
+    for (const [bindings, sessionKey, accountId] of [
+      [routes, undefined, "work"], [routes, "other", "work"], [[], route.sessionKey, undefined],
+      [[route, route], route.sessionKey, undefined], [routes, route.sessionKey, "personal"],
+      [[{ ...route, agentId: "other" }], route.sessionKey, undefined],
+      [[{ ...route, accountId: "unknown" }], route.sessionKey, undefined],
+      [[{ ...route, accountId: "private" }], route.sessionKey, undefined],
+    ] as Array<[typeof routes, string | undefined, string | undefined]>) {
+      const { tools, hooks, context } = runtime(bindings, sessionKey);
+      const params = { action: "create_task", listSelector: "default", title: "Test", accountId };
+      const gate = await hooks.before_tool_call({ toolName: "microsoft_todo_write", toolCallId: "deny", params }, context);
+      expect(gate).toMatchObject({ block: true, blockReason: "access_denied" });
+      expect((await tools.microsoft_graph_capabilities.execute("deny", { accountId })).details).toMatchObject({ ok: false, error: "access_denied" });
+    }
+    expect(mocks.tokenForAuthorizedOperation).not.toHaveBeenCalled();
+  });
+
+  it("binds default list discovery, native approval and task creation to the same implicit connection", async () => {
+    const { tools, hooks, context } = runtime(routes, routes[0].sessionKey);
+    const params = { action: "create_task", listSelector: "default", title: "Test" };
+    mocks.tokenForAuthorizedOperation.mockResolvedValue("synthetic-token");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (String(url).includes("/lists?")) return Response.json({ value: [{ id: "mine", displayName: "Tasks", wellknownListName: "defaultList", isOwner: true, isShared: false }] });
+      return Response.json(init?.method === "POST" ? { id: "new" } : { isOwner: true, isShared: false });
+    });
+    try {
+      const gate = await hooks.before_tool_call({ toolName: "microsoft_todo_write", toolCallId: "bound", params }, context);
+      expect(gate.requireApproval.description).toContain("Connection: work");
+      await gate.requireApproval.onResolution("allow-once");
+      expect((await tools.microsoft_todo_write.execute("bound", params)).details.ok).toBe(true);
+      expect(fetchSpy.mock.calls.some(([url, init]) => init?.method === "POST" && String(url).endsWith("/lists/mine/tasks"))).toBe(true);
+      expect(new Set(mocks.tokenForAuthorizedOperation.mock.calls.map(([p]) => p.stateDir))).toEqual(new Set(["/synthetic-graph-state/plugin-data/microsoft-graph/accounts/work"]));
+    } finally { fetchSpy.mockRestore(); }
+  });
 
   it("discovers only granted connections and isolates concurrent credentials including legacy", async () => {
     const { tools } = runtime();
