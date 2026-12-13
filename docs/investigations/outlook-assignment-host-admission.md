@@ -10,10 +10,10 @@ activation. No assignment listener is enabled by default.
    Under `plugins.entries["microsoft-graph"].config`, set the optional
    integer `outlookAssignmentMcpPort` (1024–65535). Use the same free port
    below. The Gateway must perform full startup registration with state
-   resolution, service API v3, `sessionWork` v1 (live invocation, recoverable
-   admission and scheduled work), tool-free `runtime.subagent.complete`,
-   native tool approvals, live channel config and a Telegram outbound text
-   adapter. UI management and repair also need personal Gateway request
+   resolution, service API v3, `sessionWork` v1 with `withCurrent` for live
+   calls, tool-free `runtime.subagent.complete`, native tool approvals,
+   current config, agent routing, default model resolution and a Telegram
+   outbound text adapter. UI management and repair also need personal Gateway request
    authority. Tool discovery alone does not establish these capabilities.
 2. Under the Gateway's resolved state directory, provision
    `plugin-data/microsoft-graph/assignments/` **before startup**. Use a
@@ -58,6 +58,77 @@ activation. No assignment listener is enabled by default.
    Delta alone is insufficient. Check the optional tools in the agent's
    effective allowlist; do not assume a mail toggle enables assignment tools.
 
+## Standing service grant
+
+The operator authorizes **service work**, independently of the owner's
+live tool call. Neither a grant alone nor an owner's general access starts
+monitoring. Merge the relevant fields into the Gateway config; preserve
+existing entries and restrictions. This example assumes a configured bot,
+agent route, provider and Graph connection. Replace the illustrative IDs,
+folder (from `list_folders`) and model with their exact values.
+
+```json
+{
+  "commands": { "ownerAllowFrom": ["telegram:123"] },
+  "channels": { "telegram": { "accounts": {
+    "work": { "dmPolicy": "allowlist", "allowFrom": ["123"] }
+  } } },
+  "agents": { "list": [{ "id": "main", "model": "fixture/test" }] },
+  "plugins": { "entries": { "microsoft-graph": {
+    "enabled": true,
+    "subagent": {
+      "allowModelOverride": true,
+      "allowedModels": ["fixture/test"]
+    },
+    "config": {
+      "enabled": true,
+      "outlookAssignmentMcpPort": 18443,
+      "outlookAssignmentServiceGrants": [{
+        "telegramAccountId": "work",
+        "telegramSenderId": "123",
+        "agentId": "main",
+        "connectionKey": "default",
+        "folderId": "AAMkExampleFolderId",
+        "model": "fixture/test"
+      }]
+    }
+  } } }
+}
+```
+
+- Up to 128 grants; **exactly one** must match. Duplicate matches block
+  work. Use a numeric sender **string**, the exact configured bot account,
+  and `default` or `named:<id>` for the connection. Require an explicit
+  `commands.ownerAllowFrom` entry for the owner (here `telegram:123`).
+  For an account-scoped owner, the plugin accepts
+  `account:telegram:work:123` on Core 2026.12.10 and later. Do not broaden
+  owner access for compatibility. Any applicable `commands.allowFrom`
+  restriction must permit that sender.
+- The example is for a DM without a linked profile. If Core supplies a
+  profile, include its exact `"profileId": "person-example"` in the grant
+  alongside `telegramSenderId`. Use a personal ID (1–128 characters),
+  not `gateway-owner`. Omission is not a wildcard. The Control UI
+  handoff needs that same profile in the owner DM. A profile ID is an
+  additional match, not a source of background authority. Do not rely on
+  Core propagating a profile unlink to the service: revoke the assignment
+  and remove its grant when withdrawing access.
+- Telegram and the selected account must be enabled. Only `default` may
+  use channel settings without an account entry, and only if there are no
+  configured accounts. Use `allowlist` or `pairing` with an **explicit**
+  sender ID or `telegram:<id>` in the effective `allowFrom` list and any
+  nonempty channel-wide list. Pairing alone or a wildcard is insufficient.
+  A disabled channel DM policy blocks use. Applicable channel and account
+  `direct` rules must permit the sender and not disable the DM, require a
+  topic, or define `tools` or `toolsBySender`.
+- The DM must resolve to the one matching entry in `agents.list`. The
+  resolved default `provider/model` must match the grant and appear in any
+  nonempty `agents.defaults.models` catalog. Set `subagent.allowModelOverride`
+  to `true` and explicitly list the exact model in `subagent.allowedModels`
+  on the **plugin entry**, alongside `config`. A wildcard in this list
+  blocks use. Both sample and scheduled analysis pin the reviewed model.
+  The plugin must also pass global plugin allow/deny rules. Do not weaken
+  existing access controls to enable assignments.
+
 ## Review and activation
 
 Core must identify the sender as owner in an unthreaded Telegram DM, supply
@@ -94,43 +165,65 @@ the same folder and checks selection before inference; no notification.
 and sends fixed synthetic text only. Neither operation creates an assignment.
 A missing receipt is not success; do not retry an uncertain notification.
 `outlook_assignment_activate` takes only the reviewId. Its one-shot native
-approval binds the saved review and call. Activation rechecks the route,
-adapter, policy, mailbox fingerprint and folder path. Core must return a
-recoverable admission for the exact agent, session key, session ID and
-lifecycle revision. The trigger must verify before the plugin commits the
-assignment. Activation reports `initializing` until the first complete
-baseline. Existing contents are not
-processed. Direct deliveries, rules and moves detected later qualify even
-for old messages; read state is irrelevant. Brief moves can be missed.
+approval binds the saved review and call. Check the displayed model,
+duration, selection, instructions and private destination. Activation
+checks the current invocation, matching service policy, route, Graph
+permissions, mailbox fingerprint, folder path, adapter and scheduler. Only
+then does the plugin persist the approved settings and standing consent
+**until revoked**, subject to current permissions. No per-message or periodic
+approval is required.
+
+Activation reports `initializing` until the first complete baseline. Existing
+contents are not processed. Direct deliveries, rules and moves detected later
+qualify even for old messages; read state is irrelevant. Brief moves can be
+missed.
+
 Use `outlook_assignment_status`, `outlook_assignment_pause` and
-`outlook_assignment_revoke` with the returned assignmentId in the same session.
-Status with {} lists IDs for that session generation. Pausing discards pending
+`outlook_assignment_revoke` with the returned assignmentId in the original DM.
+Status with `{}` lists owned IDs. For standing assignments, status, pause
+and revoke can survive a session ID change if Core verifies the same
+owner DM, agent and session key. Pausing discards pending
 results, suppresses queued processing and resets the checkpoint. To resume,
 use `outlook_assignment_revise` with assignmentId and only the desired
 instruction, output, filter or delivery changes (or none). The user must
 approve the entire replacement via `outlook_assignment_activate`. It checks
-the pause epoch, original Core admission, source, route, current policy and
-Cron; it does not replace the grant or reset replay history. Paused mail is
-skipped by a fresh baseline. Use a separate assignment for another source,
+the pause epoch, original owner, source, route, current policy and
+Cron; it replaces the consent without resetting replay history. Paused mail
+is skipped by a fresh baseline. Use a separate assignment for another source,
 agent or destination. Personal Control UI lists only profile-bound operational
 status and supports pause, revised/unchanged DM handoff and confirmed disable.
 It cannot activate, read mail or publish a private result on its own.
 
-## Recipient consent and shared Cron
+## Current permissions and revocation
 
-The plugin stores the confirmed Telegram chat, sender, bot account and
-profile (when present) with the exact host target. A missing fresh profile
-observation does not expire this particular confirmation. A changed route,
-observed unlink, revoked assignment, unavailable host admission, disabled
-channel/account, disallowed DM, missing adapter or lost Graph grant cannot
-be substituted with another route. The installed channel config is not a
-profile-link reader. Verify what unlink evidence the target host propagates
-through sessionWork before rollout. The original host grant is still required:
-the plugin does not renew or bypass its TTL. Source inspection of 2026.12.10
-shows a seven-day lifetime (604800000 ms), not refreshed by scheduled reads.
-After expiry, revoke the interrupted assignment and confirm a new one in a
-live owner DM. Resume cannot renew it. Review the gap manually; a new
-assignment establishes its own baseline and independent replay history.
+The saved conversation identifies the management context. Background
+work does **not** borrow the old session, renew a Core grant or impersonate
+the owner. The service checks the saved binding and approved draft against
+current policy during Graph reads, before tool-free inference and before
+publication. It requires the exact operator grant, configured Telegram owner,
+allowlisted DM and agent route, approved model, enabled connector, current
+Graph permissions and pinned mailbox. Changes to the recorded tool,
+sandbox, model or plugin subagent settings can block work even if the
+grant still matches. Neither a Cron tick nor a policy fingerprint grants
+access. Delivery needs the original bot/chat and a working adapter; there
+is no fallback destination.
+
+Remove all matching service grants to block that scope under current config.
+Detected access loss can discard pending results. Restoring access can let
+an unrevoked assignment run again. For a permanent stop, explicitly revoke
+the ID; a restart, session reset or missing grant is not revocation. A stop
+cannot recall a message already sent or guarantee cancellation in transit.
+
+**Legacy records:** The earlier Core session admission on 2026.12.10
+expired after seven days. That limit does not apply to standing consent.
+Records without standing consent cannot run in the current service, resume
+as standing assignments or authorize Cron repair. They are not upgraded
+by adding a grant. Legacy DM controls require the original session ID and
+lifecycle revision. Revoke through available original controls, then review
+and approve a new assignment if wanted. Inspect gaps manually: the new
+baseline skips existing messages and has independent replay history.
+
+## Shared Cron
 
 First approved activation provisions one shared enabled Core script job
 (five-minute target, no delivery) with independent exact readback.
@@ -141,18 +234,22 @@ jobs are inspected at startup, status and work boundaries, never patched.
 For an independently verified missing job only, a personal operator.admin
 may explicitly call `microsoft-graph.assignments.repairCron` with
 `{agentId, intervalMs:300000, previousId, confirm:"replace-missing-only"}`
-using the original job identity. A current unpaused assignment and matching
-saved receipt are required. Disabled, edited, ambiguous and pending jobs
+using the original job identity. A matching saved job receipt and an
+unpaused standing assignment with matching interval, valid consent and
+current service and Graph policies are required. Disabled, edited,
+ambiguous and pending jobs
 remain interrupted. Do not retry an uncertain create or remove its reservation.
 No automatic drift overwrite: the service handle lacks conditional updates.
 
 ## Data lifecycle
 
 The local database holds the approved settings (including filters and
-instructions), host and recipient binding, due times, Delta checkpoint,
-processing history and pending results. Treat this as private data.
-Each successful non-baseline check processes at most one queued candidate
-per assignment, so a backlog can delay results. The plugin fetches sender,
+instructions), consent, conversation and recipient binding, due times,
+Delta checkpoint, processing history and pending results. Treat this as
+private data. A tick considers at most eight due assignments. A Delta
+round must complete within 100 pages. Each successful non-baseline check
+processes at most one queued candidate per assignment, so a backlog can
+delay results. The plugin fetches sender,
 subject and plain-text body together before checking the exact sender and
 subject substring (both case-insensitive). Subjects over 512 characters or
 bodies over 24,000 are not analyzed. Only selected, in-limit subjects and
@@ -186,17 +283,19 @@ No plugin memory/index write is part of the processing path.
   inspect the affected interval separately under current authorization.
 - For `interrupted` or stale checks, inspect scheduler availability, exact
   job identity and settings, listener startup, client trust/pins, then
-  session admission, Graph grants and original channel policy. A successful
-  Cron run is not proof of a successful poll or delivery. Restore only the
-  intended prerequisites, then verify the next check. Never copy a grant,
-  retarget delivery or replay a send to resolve uncertainty.
+  standing consent, exact operator grant, Graph grants, model and original
+  channel policy. A successful Cron run is not proof of a successful
+  poll or delivery. Restore only the intended prerequisites, then verify
+  the next check. Never copy a grant, retarget delivery or replay a send
+  to resolve uncertainty.
 - To roll back, revoke affected assignments while controls are available.
   If retiring the entire feature, first account for all users of the shared
-  trigger. Have the operator stop that verified job, remove the port opt-in
-  and dedicated MCP entry and reload through normal change control. Removing
-  the port alone neither revokes saved assignments nor erases data; offline
-  cleanup waits until the service runs again. Do not delete the job receipt
-  or restore an older database as a substitute for revocation.
+  trigger. Have the operator stop that verified job, remove service grants,
+  the port opt-in and dedicated MCP entry and reload through normal change
+  control. Removing the port alone neither revokes saved assignments nor
+  erases data; offline cleanup waits until the service runs again.
+  Do not delete the job receipt or restore an older database as a
+  substitute for revocation.
 
 ## Isolated restart verification
 
@@ -208,10 +307,12 @@ distribution, run `node scripts/check-outlook-assignment-restart.mjs`
 disposable state, certificates and a fixture plugin, not the production
 connector environment.
 
-The first four phases start distinct Gateway processes and manually runs the
-same enabled five-minute Core script job once per process. It checks one
-job after repeated provisioning, one parameterless mTLS MCP tick per run
-and no Core delivery. Two assignments establish baselines, then advance
+The fixture advances the plugin clock across the former seven-day boundary;
+no wall-clock wait is needed. The first four phases start distinct Gateway
+processes and manually run the same enabled five-minute Core script job
+once per process. The script checks for one job after repeated provisioning,
+one parameterless mTLS MCP tick per run and no Core delivery. Two
+assignments establish baselines, then advance
 saved cursors and produce simulated receipts for distinct chats. Replaying
 the same IDs causes no duplicate processing or send. After retiring one
 assignment on shutdown only the other runs. Ledger checks require hashed
@@ -221,20 +322,17 @@ one replacement after removal with an explicit synthetic repair grant.
 It checks the replacement by ID and keeps an unrelated disabled job intact.
 
 This exercises real Core Cron and MCP with repository modules, **not** the
-complete plugin entry or wall-clock scheduling. Host admissions, Graph,
-model and Telegram are fixtures. It does not establish native approval or
-profile propagation, admission lifetime, unlink visibility, transport
+complete plugin entry or wall-clock scheduling. Owner approval, Graph,
+model and Telegram are simulated. It does not establish native approval
+routing, profile propagation, unlink visibility, transport
 receipts, cancellation before a physical send, or provider quality.
 
 ---
 
 ## Historical evidence only — OpenClaw 2026.12.5–6
 
-The following observations describe earlier probes, not current setup
-instructions. The candidate above now registers an opt-in listener and
-implements Telegram-only review and delivery. Earlier restrictions on
-prototypes do not describe the current tool surface. The isolated restart
-harness does not settle the real host grant lifetime.
+The following probes predate the standing service implementation. They
+are not current setup instructions or requirements for session renewal.
 
 ### Observed in OpenClaw 2026.12.5 (b7d7094)
 

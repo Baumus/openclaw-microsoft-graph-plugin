@@ -377,9 +377,12 @@ Apply requires `RESTORE MICROSOFT GRAPH CREDENTIAL`. A `complete` receipt means 
 An assignment asks one agent to analyze later additions to one Outlook
 folder and report privately to the owner's **original Telegram DM**. It
 does not send Outlook mail, open links or process attachments. Normal mail
-access alone does not start monitoring. Use isolated synthetic fixtures for
-qualification; live approval routing, host grant lifetime and Telegram
-delivery are not established by the restart test.
+access alone does not start monitoring. Two independent permissions are
+required: the **operator** permits a specific service scope, and the
+**owner** approves one reviewed assignment in a live DM. That approval
+lasts **until revoked**, subject to current permissions. It is not a
+seven-day session grant. Live approval routing and Telegram delivery
+remain unqualified.
 
 **Operator setup.** Enable the plugin and connector. The selected connection
 needs delegated `Mail.Read` and the agent needs both `read` on `me` and
@@ -392,6 +395,18 @@ unused loopback port (1024–65535; omitted means off). The port **does not**
 provision certificates, the private assignment database or Core's MCP
 client. See the [operator guide in the source checkout](docs/investigations/outlook-assignment-host-admission.md)
 for those prerequisites, Core capabilities, isolated verification and repair.
+
+Before review, the operator must also configure
+`outlookAssignmentServiceGrants` in the same plugin config. Each entry
+matches the Telegram bot account and numeric owner, agent, connection,
+folder and resolved `provider/model` exactly. Include the exact `profileId`
+when the DM has a linked profile. On the plugin entry, alongside `config`,
+set `subagent.allowModelOverride: true` and list the model in
+`subagent.allowedModels` for both samples and scheduled analysis.
+See the [grant example](docs/investigations/outlook-assignment-host-admission.md#standing-service-grant)
+for supported owner policies.
+The DM must be explicitly allowlisted and routed to that agent. Pairing,
+a wildcard or a browser login alone is not enough.
 
 1. In **Control UI → Agent access → Outlook assignment draft**, choose
    the connection, agent and exact folder ID from `list_folders`. For
@@ -407,7 +422,8 @@ for those prerequisites, Core capabilities, isolated verification and repair.
    `digest`) and optional `sender` and `subjectContains`. Both filters
    must match if supplied; neither means all detected additions. Sender
    is not authentication. Check the mailbox fingerprint, full path, agent,
-   instructions, selection, timing and Telegram bot/chat before approving.
+   instructions, selection, model, timing, duration and Telegram bot/chat
+   before approving.
 3. Optional and separately approved: `outlook_assignment_sample` takes
    `reviewId` and one selected `list_messages` ID as `messageId` for a
    model preview without notification. `outlook_assignment_notify` takes
@@ -426,24 +442,28 @@ for those prerequisites, Core capabilities, isolated verification and repair.
 
 **Privacy and controls.** The plugin reads each candidate's sender, subject
 and plain-text body **before** applying the filters. Only selected, in-limit
-subjects and bodies go to the configured tool-free model. Results may contain evidence, suggested replies and source
-IDs. Local pending results expire after 24 hours or are removed earlier on
+subjects and bodies go to the configured tool-free model. Results may
+contain evidence, suggested replies and source IDs. Local pending results
+expire after 24 hours or are removed earlier on
 confirmed delivery, pause, detected access loss or revocation. Model and
-Telegram retention are separate. Restart alone does not cancel the original
-recipient confirmation. Known mismatches, revocation or host denial block delivery.
-The Core work grant is separate: on OpenClaw 2026.12.10 it expires after
-seven days, even with regular checks. After expiry, revoke the interrupted
-assignment and explicitly activate a new one. Check the gap in Outlook;
-the new baseline will not process existing mail.
+Telegram retention are separate. The service rechecks the approved settings,
+operator grant, owner and DM route, agent/model policy and Graph access
+during background work. Removing the grant blocks matching work while
+absent; it does not permanently revoke the assignment. A restart or
+session reset is not revocation either. Do not rely on a profile unlink
+to stop service work; revoke the assignment explicitly.
 
 Use `outlook_assignment_status` with `{}` to list assignments in the original
-session or `{assignmentId}` to check the last poll, gaps and delivery counts.
+owner DM or `{assignmentId}` to check the last poll, gaps and delivery counts.
 Processed does not mean delivered; do not retry an uncertain send.
 `outlook_assignment_pause` drops queued work and pending results.
 Use `outlook_assignment_revise` with the ID and changes (or none), then
 approve the new review via `outlook_assignment_activate` to resume. A fresh
 baseline skips paused mail. `outlook_assignment_revoke` permanently disables
 that ID. Use a new assignment for a different source, agent or destination.
+Legacy session-bound assignments cannot run under the standing service
+or be upgraded by adding a grant. Revoke them from the original session,
+review and activate anew, and check any gap manually.
 
 ## Track message changes in one Outlook folder (manual)
 
