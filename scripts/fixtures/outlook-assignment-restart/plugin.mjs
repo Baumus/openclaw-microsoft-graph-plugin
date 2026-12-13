@@ -4,7 +4,9 @@ import { X509Certificate } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { activateOutlookAssignment, retireOutlookAssignment } from "../../../src/mail-assignment-activation.ts";
+import { retireOutlookAssignment } from "../../../src/mail-assignment-activation.ts";
+import { createAssignmentTools } from "../../../src/mail-assignment-tools.ts";
+import { assignmentServicePolicy } from "../../../src/mail-assignment-standing.ts";
 import { originalPrivateRecipient } from "../../../src/mail-assignment-delivery.ts";
 import { createOutlookAdmissionRegistry } from "../../../src/mail-assignment-admission.ts";
 import { createOutlookCronInspectionService } from "../../../src/mail-assignment-cron-service.ts";
@@ -23,19 +25,84 @@ function route(folder) {
   assert.ok(["one", "two"].includes(folder));
   const id = folder === "one" ? "101" : "202";
   const target = { agentId: "main", sessionKey: "agent:main:fixture:" + folder, sessionId: "synthetic-" + folder };
-  const recipient = originalPrivateRecipient({
+  const context = {
     senderIsOwner: true, requesterSenderId: id, nativeChannelId: id, messageChannel: "telegram",
     deliveryContext: { channel: "telegram", accountId: "fixture", to: id },
-  });
-  return { target, recipient };
+  };
+  return { target, context, recipient: originalPrivateRecipient(context) };
 }
 
-async function complete({ agentId, message, signal }) {
+// Policy input only: never enable a channel or model in the Gateway profile.
+const model = "fixture/test";
+const grants = ["one", "two"].map(folderId => ({
+  telegramAccountId: "fixture", telegramSenderId: route(folderId).recipient.senderId,
+  agentId: "main", model, connectionKey: "default", folderId,
+}));
+const cfg = {
+  commands: { ownerAllowFrom: grants.map(g => "telegram:" + g.telegramSenderId) },
+  agents: { list: [{ id: "main", model }] },
+  channels: { telegram: { accounts: { fixture: {
+    dmPolicy: "allowlist", allowFrom: grants.map(g => g.telegramSenderId),
+  } } } },
+  plugins: { entries: { "microsoft-graph": {
+    enabled: true, subagent: { allowModelOverride: true, allowedModels: [model] },
+    config: { enabled: true, outlookAssignmentServiceGrants: grants },
+  } } },
+};
+
+// Only interactive tools see this synthetic live invocation; ticks have no session host.
+async function approve(db, cron, standingPolicy, folderId) {
+  const { target, context } = route(folderId);
+  const call = { ...target, callId: "approve-" + folderId };
+  const signal = new AbortController().signal;
+  const assertCurrent = () => signal.throwIfAborted();
+  const host = {
+    async withCurrent(input, run) {
+      assert.equal(input.agentId, target.agentId);
+      assert.equal(input.sessionKey, target.sessionKey);
+      assert.ok(["outlook_assignment_activate", "outlook_assignment_sample"].includes(input.toolName));
+      return run({ target, signal, assertCurrent });
+    },
+  };
+  const tools = createAssignmentTools({
+    db, cron, standingPolicy, host, assertCurrent, complete, delivery: recordingDelivery(cron),
+    async policy(binding) {
+      assert.equal(binding.folderId, folderId);
+      return { assertCurrent, tokenForExactBinding: async () => "synthetic-" + folderId };
+    },
+  });
+  const { reviewId } = await tools.review({ connectionKey: "default", folderId, delivery: "prompt",
+    assignment: "Review " + folderId, expectedOutput: "fixture" }, call, context, assertCurrent, signal);
+  if (folderId === "one") {
+    // Separate one-off preview, not a scheduled read or an approval to activate.
+    const name = "outlook_assignment_sample";
+    const sample = { reviewId, messageId: "one0" };
+    const preview = { ...call, callId: "preview" };
+    const approval = tools.before(sample, preview, name).requireApproval;
+    assert.ok(approval.description.includes("Model: " + model + "."));
+    approval.onResolution("allow-once");
+    assert.equal((await tools.test(name, sample, preview, context, assertCurrent, signal)).kind, "preview");
+  }
+  const { requireApproval } = tools.before({ reviewId }, call);
+  assert.ok(requireApproval.description.includes("Model: " + model + "."));
+  assert.match(requireApproval.description, /Monitor until revoked/);
+  requireApproval.onResolution("allow-once");
+  const activate = () => tools.activate({ reviewId }, call, context, assertCurrent, signal);
+  const { assignmentId } = await activate();
+  await assert.rejects(activate, /assignment_activation_approval_required/);
+  const { binding } = createOutlookAdmissionRegistry(db).borrow(assignmentId);
+  assert.equal(binding.standing.duration, "until-revoked");
+  assert.equal(binding.standing.model, model);
+  return { assignmentId, id: binding.id, digest: binding.standing.digest };
+}
+
+async function complete({ agentId, message, signal, model: pinned }) {
+  assert.equal(pinned, model);
   signal.throwIfAborted();
   const { assignment, mail } = JSON.parse(message);
-  const [, folder, number] = /^Synthetic notice (one|two)([12])$/.exec(mail.subject);
+  const [, folder, number] = /^Synthetic notice (one|two)([012])$/.exec(mail.subject);
   const id = folder + number;
-  record({ complete: id });
+  record(number === "0" ? { preview: id, model: pinned } : { complete: id, model: pinned });
   assert.equal(agentId, "main");
   assert.equal(assignment.instructions, "Review " + folder);
   assert.equal(mail.bodyText, "For review only. Please check batch " + id + " this week.");
@@ -43,7 +110,7 @@ async function complete({ agentId, message, signal }) {
     evidence: "check batch " + id, deadline: null, suggestedReply: null, uncertainty: null }) };
 }
 
-function recordingDelivery(cron) {
+function recordingDelivery(cron, assignments) {
   const observed = new Set();
   return {
     inspectCron: () => cron.inspect(),
@@ -62,7 +129,7 @@ function recordingDelivery(cron) {
           const id = folder + (phase === 4 ? "2" : "1");
           record({ send: id, chat: recipient.chatId });
           assert.equal(text, [
-            "Outlook assignment " + folder,
+            "Outlook assignment " + assignments[folder].assignmentId,
             "Outlook default · immutable ID " + id,
             "Action outstanding at analysis", "Inspect " + id, "No verified deadline",
             "Evidence:\u200b check batch " + id,
@@ -80,6 +147,14 @@ export default {
   name: "Assignment proof",
   register(api) {
     const cron = createOutlookCronInspectionService(() => state, status => assert.equal(status, "matching"));
+    const standingPolicy = scope => assignmentServicePolicy(cfg, scope,
+      r => api.runtime.channel.routing.resolveAgentRoute({ cfg, channel: "telegram", accountId: r.accountId,
+        peer: { kind: "direct", id: r.senderId } }).agentId,
+      agentId => {
+        const ref = api.runtime.modelConfig.resolveDefaultModelForAgent({ cfg, agentId });
+        return ref.provider + "/" + ref.model;
+      });
+    let assignments;
     const mcp = createPersistentOutlookAssignmentMcpService(async signal => {
       const db = new DatabaseSync(join(state, "assignments.sqlite"));
       const assertCurrent = () => signal.throwIfAborted();
@@ -87,25 +162,20 @@ export default {
         db, port: Number(process.env.PROOF_MCP_PORT),
         tls: { cert: file("server.crt"), key: file("server.key"), ca: file("ca.crt") },
         pins: () => [new X509Certificate(file("client.crt")).fingerprint256],
-        sessionWork: {
-          async run(id, work) {
-            const [, folder] = /^host-(one|two)$/.exec(id);
-            const { target } = route(folder);
-            record({ borrow: folder });
-            return { status: "completed", value: await work({ signal, target, assertCurrent }) };
-          },
-        },
+        standingPolicy,
         async loadPolicy(binding) {
-          const folder = binding.assignmentId;
+          const folder = binding.folderId;
           const { target, recipient } = route(folder);
-          assert.equal(binding.id, "host-" + folder);
-          assert.equal(binding.folderId, folder);
+          assert.equal(binding.assignmentId, assignments[folder].assignmentId);
+          assert.equal(binding.id, assignments[folder].id);
+          assert.equal(binding.standing.digest, assignments[folder].digest);
+          record({ resolve: folder });
           assert.equal(binding.connectionKey, "default");
           assert.deepEqual(binding.target, target);
           assert.deepEqual(binding.recipient, recipient);
           return { assertCurrent, tokenForExactBinding: async () => "synthetic-" + folder };
         },
-        complete, delivery: recordingDelivery(cron),
+        complete, delivery: recordingDelivery(cron, assignments),
         dispose() { db.close(); },
       };
     }, (port, tls, call, pins, signal) =>
@@ -130,28 +200,22 @@ export default {
           const db = new DatabaseSync(join(state, "assignments.sqlite"));
           try {
             if (phase === 1) {
+              assignments = {};
               for (const folderId of ["one", "two"]) {
-                const { target, recipient } = route(folderId);
-                const host = { async admit() { return { recoverable: true, target }; } };
-                const binding = { id: "host-" + folderId, assignmentId: folderId, target, recipient,
-                  folderId, connectionKey: "default", analysisAgentId: "main" };
-                const draft = { connectionKey: "default", folderId, folderPath: folderId,
-                  agentId: "main", sender: "", subjectContains: "", assignment: "Review " + folderId,
-                  expectedOutput: "fixture", recipient: target.sessionId, delivery: "prompt" };
-                // Accelerate only the assignment due clock, not the actual Core schedule.
-                assert.equal(await activateOutlookAssignment(db, [host, binding, "outlook_assignment_activate", () => {}],
-                  { dueMs: 0, intervalMs: 1 }, draft, async () => {
-                    const status = await cron.stage({ activate: true, agentId: "main", intervalMs, assertCurrent() {} });
-                    assert.equal(status, "matching");
-                    const jobs = await list();
-                    assert.equal(jobs.length, 1);
-                    stages.push(jobs[0].id);
-                  }), true);
+                assignments[folderId] = await approve(db, cron, standingPolicy, folderId);
+                // Re-stage the shared trigger to check idempotence even if activation reused it.
+                assert.equal(await cron.stage({ activate: true, agentId: "main", intervalMs, assertCurrent() {} }), "matching");
+                const jobs = await list();
+                assert.equal(jobs.length, 1);
+                stages.push(jobs[0].id);
               }
+              writeFileSync(join(home, "approved"), JSON.stringify(assignments), { flag: "wx" });
+            } else {
+              assignments = JSON.parse(file("approved"));
             }
             const registry = createOutlookAdmissionRegistry(db);
-            assert.equal(Boolean(registry.borrow("one")), phase < 4);
-            assert.ok(registry.borrow("two"));
+            assert.equal(Boolean(registry.borrow(assignments.one.assignmentId)), phase < 4);
+            assert.ok(registry.borrow(assignments.two.assignmentId));
           } finally { db.close(); }
           assert.equal(await cron.inspect(), "matching");
           const jobs = await list();
@@ -210,7 +274,7 @@ export default {
         if (phase === 3) {
           const db = new DatabaseSync(join(state, "assignments.sqlite"));
           try {
-            assert.equal(retireOutlookAssignment(db, "one", "host-one", () => {}), true);
+            assert.equal(retireOutlookAssignment(db, assignments.one.assignmentId, assignments.one.id, () => {}), true);
             writeFileSync(join(home, "retired"), "one");
           } finally { db.close(); }
         }

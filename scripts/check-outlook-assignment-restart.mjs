@@ -68,6 +68,10 @@ async function freePort() {
   return port;
 }
 
+const epoch = 1_800_000_000_000;
+const day = 86_400_000;
+// Cross seven days, but inspect the retired delivery before its 24-hour purge.
+const elapsed = { 1: 0, 2: 6 * day, 3: 7.5 * day, 4: 8 * day, 5: 9 * day };
 let gateway;
 // Inspect without reopening a ledger (which would itself sweep old results).
 function verifyLedger(phase) {
@@ -80,7 +84,16 @@ function verifyLedger(phase) {
       FROM assignment_candidate LEFT JOIN assignment_processing USING (assignment_id, message_id)
       LEFT JOIN assignment_delivery USING (assignment_id, message_id) ORDER BY assignment_id`).all();
     const expected = phase === 1 ? [] : phase === 4 ? ["one", "two", "two"] : ["one", "two"];
-    assert.deepEqual(confirmed.map(row => row.assignment_id), expected);
+    const assignments = JSON.parse(read("approved"));
+    assert.notEqual(assignments.one.assignmentId, assignments.two.assignmentId);
+    const ids = folders => folders.map(folder => assignments[folder].assignmentId).sort();
+    assert.deepEqual(confirmed.map(row => row.assignment_id), ids(expected));
+    const due = db.prepare("SELECT id, due_ms, interval_ms FROM assignment_due ORDER BY id").all();
+    assert.deepEqual(due.map(row => row.id), ids(phase === 4 ? ["two"] : ["one", "two"]));
+    for (const row of due) {
+      assert.equal(row.interval_ms, 300_000);
+      assert.equal(row.due_ms, epoch + elapsed[phase] + row.interval_ms);
+    }
     for (const row of confirmed) {
       assert.equal(row.outcome, "processed");
       assert.equal(row.delivered, 1);
@@ -92,11 +105,12 @@ function verifyLedger(phase) {
 
 function verifyEffects(phase, folders) {
   const effects = rows("effects").filter(row => row.phase === phase);
-  const expected = folders.map(borrow => ({ phase, borrow }));
+  const expected = folders.map(resolve => ({ phase, resolve }));
+  if (phase === 1) expected.push({ phase, sampleRead: "one0" }, { phase, preview: "one0", model: "fixture/test" });
   if (phase === 2 || phase === 4) {
     for (const folder of folders) {
       const id = folder + (phase === 2 ? "1" : "2");
-      expected.push({ phase, read: id }, { phase, complete: id },
+      expected.push({ phase, read: id }, { phase, complete: id, model: "fixture/test" },
         { phase, send: id, chat: folder === "one" ? "101" : "202" });
     }
   }
@@ -120,6 +134,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, async () => {
 
 async function start(port, phase) {
   env.PROOF_PHASE = String(phase);
+  env.PROOF_NOW = String(epoch + elapsed[phase]);
   gateway = spawn(process.execPath, [cli, "gateway", "run", "--bind", "loopback", "--port", String(port)],
     { cwd: root, env, stdio: "ignore" });
   const deadline = Date.now() + 60_000;
@@ -146,7 +161,7 @@ try {
   put("plugin/openclaw.plugin.json", { id: "assignment-proof", activation: { onStartup: true },
     configSchema: { type: "object", properties: {}, additionalProperties: false } });
   await build({
-    entryPoints: [join(fixtures, "plugin.mjs")], inject: [join(fixtures, "graph.mjs")],
+    entryPoints: [join(fixtures, "plugin.mjs")], inject: [join(fixtures, "graph.mjs"), join(fixtures, "clock.mjs")],
     bundle: true, platform: "node", format: "esm", outfile: path("plugin/index.js"),
   });
   const port = await freePort();
@@ -214,7 +229,7 @@ try {
     if (phase === 3) assert.equal(read("retired"), "one");
     assert.equal(rows("ticks").length, phase);
     assert.equal(rows("reads").length, phase === 4 ? 7 : 2 * phase);
-    console.log(JSON.stringify({ phase, ...receipt, jobs: jobs.length, reads, effects, ledger, ticks: ticks.length,
+    console.log(JSON.stringify({ phase, pluginDays: elapsed[phase] / day, ...receipt, jobs: jobs.length, reads, effects, ledger, ticks: ticks.length,
       process: run.processInstanceId, run: run.runId, status: run.run.completionStatus,
       delivery: run.run.deliveryStatus, retiredOnStop: phase === 3 ? "one" : undefined }));
   }
