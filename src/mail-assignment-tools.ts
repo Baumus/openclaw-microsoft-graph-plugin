@@ -12,7 +12,7 @@ import {
   prepareVerifiedOutlookActivationReview, OUTLOOK_ASSIGNMENT_ACTIVATE_TOOL,
 } from "./mail-assignment-activation.js";
 import {
-  createOutlookActivationApprovals, createOutlookActivationReviewStore, requireOutlookActivationApproval,
+  assignmentTerms, createOutlookActivationApprovals, createOutlookActivationReviewStore, requireOutlookActivationApproval,
 } from "./mail-assignment-activation-approval.js";
 import type { createOutlookCronInspectionService } from "./mail-assignment-cron-service.js";
 
@@ -60,9 +60,9 @@ export function retireConflictingProfiles(db: DatabaseSync, current: Recipient, 
 export function createAssignmentTools(runtime: Runtime) {
   const approvals = createOutlookActivationApprovals();
   const reviews = createOutlookActivationReviewStore<Review>();
-  function read(params: unknown, invocation: Invocation) {
+  function read(reviewId: string, invocation: Invocation) {
     runtime.assertCurrent();
-    const review = reviews.read(parseOutlookActivationToolInput(params), invocation);
+    const review = reviews.read(reviewId, invocation);
     if (!review) throw Error("assignment_review_unavailable");
     return review;
   }
@@ -126,28 +126,28 @@ export function createAssignmentTools(runtime: Runtime) {
       const service = runtime.standingPolicy(binding);
       reviews.save(reviewId, invocation, { ...snapshot, service, epoch: prior?.epoch });
       const { canonical: _, ...display } = snapshot.display;
-      return { reviewId, ...display, monitoring: false,
-        ...(prior ? { resumeId: prior.assignmentId, change: "Apply these settings and resume from a fresh baseline only on approval." } : {}),
-        scope: "Existing mail is skipped. Direct delivery, rules and older messages moved in count; read changes do not. Sender is not authentication. Brief moves can be missed.",
-        model: service.model, duration: "Until revoked, subject to current permissions. Use outlook_assignment_pause or outlook_assignment_revoke with the assignment ID in this DM.",
-        limits: "Tool-free analysis only. No Outlook changes, links or attachments. Five-minute target, not real time.",
-        privacy: "Selected subject and body go to the configured model. Private results expire after delivery or 24h; channel and model retention are separate." };
+      return { reviewId, ...display, monitoring: false, model: service.model,
+        ...(prior ? { resumeId: prior.assignmentId } : {}),
+        ...assignmentTerms({ ...snapshot.display, ownerSetup: service.ownerSetup, resumeId: prior?.assignmentId }) };
     },
     before(params: unknown, invocation: Invocation, test?: Test) {
       if (test) {
         const { reviewId, messageId } = testInput(test, params);
-        const review = read({ reviewId }, invocation);
+        const review = read(reviewId, invocation);
         return requireOutlookActivationApproval(approvals, invocation, {
           ...review.display, model: review.service.model, canonical: JSON.stringify([test, review, messageId]),
         }, { messageId });
       }
-      const review = read(params, invocation);
-      return requireOutlookActivationApproval(approvals, invocation, { ...review.display,
-        model: review.service.model, resumeId: review.epoch === undefined ? undefined : review.binding.assignmentId, canonical: JSON.stringify(review) });
+      const reviewId = parseOutlookActivationToolInput(params);
+      const review = read(reviewId, invocation);
+      return requireOutlookActivationApproval(approvals, invocation, { ...review.display, reviewId,
+        ownerSetup: review.service.ownerSetup, model: review.service.model,
+        resumeId: review.epoch === undefined ? undefined : review.binding.assignmentId,
+        canonical: JSON.stringify([reviewId, review]) });
     },
     async test(name: Test, params: unknown, invocation: Invocation, context: Context, guard: () => void, signal: AbortSignal) {
       const { reviewId, messageId } = testInput(name, params);
-      const review = read({ reviewId }, invocation);
+      const review = read(reviewId, invocation);
       if (!approvals.consume(invocation, JSON.stringify([name, review, messageId]))) throw Error("assignment_test_approval_required");
       return runtime.host.withCurrent({ agentId: invocation.agentId, sessionKey: invocation.sessionKey, toolName: name }, async live => {
         const combined = AbortSignal.any([signal, live.signal]);
@@ -175,9 +175,12 @@ export function createAssignmentTools(runtime: Runtime) {
       });
     },
     async activate(params: unknown, invocation: Invocation, context: Context, guard: () => void, signal: AbortSignal) {
-      const review = read(params, invocation);
+      const reviewId = parseOutlookActivationToolInput(params);
+      const review = read(reviewId, invocation);
       const { binding, cadence, draft } = review;
-      if (!approvals.consume(invocation, JSON.stringify(review))) throw Error("assignment_activation_approval_required");
+      if (!approvals.consume(invocation, JSON.stringify([reviewId, review]))) throw Error("assignment_activation_approval_required");
+      // Retire the handle before any await, even if a later live check fails.
+      if (!reviews.consume(reviewId, invocation)) throw Error("assignment_review_unavailable");
       const assert = () => { route(review, context, guard, signal); };
       assert();
       await runtime.delivery.load(binding.recipient!);

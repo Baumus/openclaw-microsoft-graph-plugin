@@ -53,11 +53,28 @@ it("derives display and digest from the same draft and refuses an unconfirmed de
     recipient: "private-id", delivery: "digest" as const };
   const verified = { connectionLabel: "Work", folderLabel: "Inbox", destinationId: "private-id", destinationLabel: "Private chat" };
   const review = bindOutlookActivationReview(draft, verified, 300_000);
-  expect(review.selection).toBe("subject contains Invoice; check every 300 seconds");
+  expect(review.selection).toBe('subject contains "Invoice"');
   expect(review.destination).toBe("Private chat (digest)");
   expect(bindOutlookActivationReview({ ...draft, folderId: "other" }, verified, 300_000).canonical).not.toBe(review.canonical);
   expect(bindOutlookActivationReview(draft, verified, 600_000).canonical).not.toBe(review.canonical);
   expect(() => bindOutlookActivationReview(draft, { ...verified, destinationId: "other" }, 300_000)).toThrow("assignment_approval_binding_invalid");
+});
+
+it.each([
+  ["Find deadlines", "setup and ongoing work", "every five minutes", "before filtering", "after analysis", "subject contains", "24 hours"],
+  ["Finde Fristen", "Einrichtung und laufende Arbeit", "Alle fünf Minuten", "vor dem Filtern", "nach der Analyse", "Betreff enthält", "24 Stunden"],
+])("shows the setup, filter and data boundary for %s", (assignment, ...terms) => {
+  const review = bindOutlookActivationReview({ connectionKey: "named:work", folderId: "folder", folderPath: "Inbox",
+    agentId: "analysis", sender: "alice@example.test", subjectContains: "Invoice", assignment,
+    expectedOutput: "Next step", recipient: "private-id", delivery: "prompt" },
+    { connectionLabel: "Work", folderLabel: "Inbox", destinationId: "private-id", destinationLabel: "Telegram DM 123 via work" }, 300_000);
+  const { requireApproval } = requireOutlookActivationApproval(createOutlookActivationApprovals(), call,
+    { ...review, model: "fixture/test", ownerSetup: true });
+  for (const term of [...terms, assignment, "Work", "Inbox", "alice@example.test", "Invoice", "analysis", "fixture/test",
+    "Telegram DM 123 via work", "outlook_assignment_pause", "outlook_assignment_revoke"]) {
+    expect(requireApproval.description).toContain(term);
+  }
+  expect(requireApproval.allowedDecisions).toEqual(["allow-once", "deny"]);
 });
 
 it("keeps the review immutable and isolated to the original live session", () => {
@@ -70,7 +87,13 @@ it("keeps the review immutable and isolated to the original live session", () =>
   store.read("review", call)!.folder = "also changed";
   expect(store.read("review", call)).toEqual({ folder: "exact" });
   expect(() => store.save("review", call, review)).toThrow("assignment_review_unavailable");
+  expect(store.consume("review", { ...call, sessionId: "other" })).toBe(false);
+  store.save("once", call, review);
+  expect(store.consume("once", call)).toBe(true);
+  expect(store.consume("once", call)).toBe(false);
+  expect(store.read("once", call)).toBeUndefined();
   now = 300_000;
+  expect(store.consume("review", call)).toBe(false);
   expect(store.read("review", call)).toBeUndefined();
   store.save("new", call, review);
   store.clearSession(call.sessionId);

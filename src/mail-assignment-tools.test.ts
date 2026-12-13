@@ -39,19 +39,32 @@ it("requires a native decision and identical private chat, persists the route, a
   try {
     {
       using db = new DatabaseSync(file);
+      let ownerSetup: true | undefined;
       const tools = createAssignmentTools({
         db, complete, assertCurrent: guard,
         policy: async () => ({ assertCurrent: guard, tokenForExactBinding: async () => "fixture" }),
-        standingPolicy: () => ({ model: "fixture/test", policy: "test" }),
+        standingPolicy: () => ({ model: "fixture/test", policy: "test", ownerSetup }),
         host: { async withCurrent(_, run) { return run({ target, signal, assertCurrent: guard }); } },
         cron: { inspect: async () => stage.mock.calls.length ? "matching" : "not_configured", stage, start: vi.fn(), stop: vi.fn(), id: "cron" },
         delivery: { inspectCron: vi.fn(), observe: () => undefined, load: async () => ({ sendText }) },
       });
-      const preview = await tools.review({ connectionKey: "named:work", folderId: "folder",
-        delivery: "digest", assignment: "Find deadlines", expectedOutput: "Next step" }, invocation, ctx, guard, signal);
+      const input = { connectionKey: "named:work", folderId: "folder",
+        delivery: "digest" as const, assignment: "Find deadlines", expectedOutput: "Next step" };
+      const preview = await tools.review(input, invocation, ctx, guard, signal);
       expect(preview.monitoring).toBe(false);
       const params = { reviewId: preview.reviewId };
       await expect(tools.activate(params, invocation, ctx, guard, signal)).rejects.toThrow("approval_required");
+      const beforeDenial = fetch.mock.calls.length;
+      const denied = tools.before(params, invocation).requireApproval;
+      expect(denied.description).toContain(preview.setup);
+      expect(denied.description).toContain("existing permissions");
+      denied.onResolution("deny");
+      await expect(tools.activate(params, invocation, ctx, guard, signal)).rejects.toThrow("approval_required");
+      expect(fetch).toHaveBeenCalledTimes(beforeDenial);
+      expect(stage).not.toHaveBeenCalled();
+      expect(sendText).not.toHaveBeenCalled();
+      expect(complete).not.toHaveBeenCalled();
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()).toEqual([]);
       const sample = { ...params, messageId: "sample" };
       const sampleCall = { ...invocation, callId: "sample" };
       const sampleApproval = tools.before(sample, sampleCall, "outlook_assignment_sample").requireApproval;
@@ -75,17 +88,34 @@ it("requires a native decision and identical private chat, persists the route, a
       await expect(tools.test("outlook_assignment_notify", params, notify, ctx, guard, signal)).rejects.toThrow("approval_required");
       const approval = tools.before(params, invocation).requireApproval;
       expect(approval.description).toContain("Telegram DM 123 via work");
-      expect(approval.description).toContain("until revoked");
+      expect(approval.description).toContain("Until revoked");
+      expect(approval.description).toContain("hourly digest");
+      expect(approval.description).toContain("named:work · Microsoft mailbox");
+      expect(approval.description).toContain("Folder: Inbox");
       expect(approval.description).toContain("outlook_assignment_revoke");
       expect(preview.duration).toContain("Until revoked");
       approval.onResolution("allow-once");
       await expect(tools.activate(params, invocation, { ...ctx, requesterProfile: { id: "other" } }, guard, signal))
         .rejects.toThrow("destination_changed");
       expect(stage).not.toHaveBeenCalled();
+      expect(() => tools.before(params, invocation)).toThrow("review_unavailable");
       invocation.callId = "two";
-      tools.before(params, invocation).requireApproval.onResolution("allow-once");
-      const result = await tools.activate(params, invocation,
-        inbound("outlook_assignment_activate", invocation.callId), guard, signal);
+      ownerSetup = true;
+      const freshPreview = await tools.review(input, invocation, ctx, guard, signal);
+      expect(freshPreview.setup).toContain("setup and ongoing work");
+      const fresh = { reviewId: freshPreview.reviewId };
+      const concurrent = { ...invocation, callId: "concurrent" };
+      const ownerApproval = tools.before(fresh, invocation).requireApproval;
+      expect(ownerApproval.description).toContain(freshPreview.setup);
+      expect(ownerApproval.description).toContain("every detected addition");
+      expect(() => tools.before(fresh, concurrent)).toThrow("approval_unavailable");
+      ownerApproval.onResolution("allow-once");
+      expect(() => tools.before(fresh, concurrent)).toThrow("approval_unavailable");
+      const first = tools.activate(fresh, invocation, inbound("outlook_assignment_activate", invocation.callId), guard, signal);
+      await expect(tools.activate(fresh, concurrent, ctx, guard, signal)).rejects.toThrow("review_unavailable");
+      const result = await first;
+      expect(() => tools.before(fresh, concurrent)).toThrow("review_unavailable");
+      await expect(tools.activate(fresh, invocation, ctx, guard, signal)).rejects.toThrow("review_unavailable");
       expect(result.monitoring).toBe("initializing");
       expect(stage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ activate: true, intervalMs: 300_000 }));
       id = result.assignmentId;
@@ -98,6 +128,7 @@ it("requires a native decision and identical private chat, persists the route, a
       const edit = await tools.revise(correction, invocation, ctx, guard, signal);
       expect(drafts.read(id, admission)?.delivery).toBe("digest");
       const apply = { reviewId: edit.reviewId };
+      const stale = { reviewId: (await tools.revise(correction, invocation, ctx, guard, signal)).reviewId };
       invocation.callId = "edit";
       const confirm = tools.before(apply, invocation).requireApproval;
       expect(confirm.description).toContain(id);
@@ -107,8 +138,9 @@ it("requires a native decision and identical private chat, persists the route, a
       expect(registry.borrow(id)?.binding.standing?.duration).toBe("until-revoked");
       expect(pauseOutlookAssignment(db, id, admission, guard)).toBe(true);
       invocation.callId = "stale";
-      tools.before(apply, invocation).requireApproval.onResolution("allow-once");
-      await expect(tools.activate(apply, invocation, ctx, guard, signal)).rejects.toThrow("edit_stale");
+      expect(() => tools.before(apply, invocation)).toThrow("review_unavailable");
+      tools.before(stale, invocation).requireApproval.onResolution("allow-once");
+      await expect(tools.activate(stale, invocation, ctx, guard, signal)).rejects.toThrow("edit_stale");
       const resume = await tools.revise({ assignmentId: id }, invocation, ctx, guard, signal);
       invocation.callId = "resume";
       const unchanged = { reviewId: resume.reviewId };
