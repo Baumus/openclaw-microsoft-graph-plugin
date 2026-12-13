@@ -133,6 +133,31 @@ try{
    await page.setViewportSize({width,height:900});
    for(const name of ['Übersicht','Konten','Agent-Zugriff','OneDrive-Ordner','Freigaberegeln']){
     await nav(name);
+    if(name==='Freigaberegeln'){
+     const cards=mount.locator('.mg-approval-rules');
+     assert.equal(await cards.count(),5);
+     const groups=await cards.evaluateAll(nodes=>nodes.map(card=>{
+      const content=card.querySelector('.mg-hint').getBoundingClientRect();
+      return [...card.querySelectorAll('label.mg-check')].map(label=>{
+       const input=label.querySelector('input[type=checkbox]'),span=label.querySelector('span');
+       const row=label.getBoundingClientRect(),box=input.getBoundingClientRect(),copy=span.getBoundingClientRect();
+       return {top:row.top,bottom:row.bottom,height:row.height,gap:copy.left-box.right,
+        aligned:Math.abs(box.left-content.left)<1&&Math.abs(row.right-content.right)<1,
+        fits:span.scrollWidth<=span.clientWidth+1&&copy.bottom<=row.bottom&&copy.right<=row.right+1,
+        wrapped:copy.height>parseFloat(getComputedStyle(span).lineHeight)+1,accent:getComputedStyle(input).accentColor};
+      });
+     }));
+     for(const rows of groups){
+      assert.equal(rows.length,2);
+      assert(rows[1].top>=rows[0].bottom,'approval labels overlap');
+      for(const row of rows){
+       assert(row.height>=44&&row.gap>=10&&row.gap<=12&&row.aligned&&row.fits,JSON.stringify(row));
+       assert.equal(row.accent,theme==='light'?'rgb(164, 57, 42)':'rgb(255, 158, 142)');
+      }
+     }
+     if(width===320)assert(groups.flat().some(row=>row.wrapped),'expected mobile approval text to wrap');
+     if([1280,320].includes(width))await cards.nth(1).screenshot({path:new URL('approval-calendar-'+theme+'-'+width+'.png',report).pathname});
+    }
     if(name==='Agent-Zugriff'){
      const accent=await mount.locator('.mg-calendar-list input:checked').first().evaluate(el=>getComputedStyle(el).accentColor);
      assert.equal(accent,theme==='light'?'rgb(164, 57, 42)':'rgb(255, 158, 142)');

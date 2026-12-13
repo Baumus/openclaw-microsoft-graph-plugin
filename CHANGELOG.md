@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.48.1
+
+- Separate warning and critical approval checkboxes into full-width rows for each service. Long labels wrap beside the checkbox on narrow screens.
+
 ## 3.48.0
 
 - Match OneDrive folder checkboxes to Calendar and show agent names in individual Documents chips. Search still accepts IDs.
