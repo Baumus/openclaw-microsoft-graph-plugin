@@ -126,7 +126,7 @@ try{
  await page.setViewportSize({width:1280,height:900});
  await scenario.selectOption('connected');
  const nav=name=>mount.getByText(name,{exact:true}).first().click();
- for(const name of ['Konten','Agent-Zugriff','Freigaberegeln','OneDrive-Ordner']){await nav(name);assert.match(await mount.innerText(),{'Konten':/Anzeigename/,'Agent-Zugriff':/Agent wechseln/,'Freigaberegeln':/Einzelbestätigung/,'OneDrive-Ordner':/Ordnerpfad/}[name]);}
+ for(const name of ['Konten','Agent-Zugriff','Freigaberegeln','OneDrive-Ordner']){await nav(name);assert.match(await mount.innerText(),{'Konten':/Anzeigename/,'Agent-Zugriff':/Agent wechseln/,'Freigaberegeln':/Kritisch · Löschen: vorher einzeln fragen/,'OneDrive-Ordner':/Ordnerpfad/}[name]);}
  for(const theme of ['light','dark']){
   if(await page.locator('html').getAttribute('data-theme')!==theme)await page.locator('#theme').click();
   for(const width of [1280,650,390,320]){

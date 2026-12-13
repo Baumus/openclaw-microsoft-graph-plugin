@@ -54,7 +54,7 @@ type DocumentDraft = {
   status?: DocumentSetup; checking?: boolean; timer?: ReturnType<typeof setTimeout>;
   requested?: "install" | "verify"; error?: string; notice?: string;
 };
-const sameAccountKey = "documents.same-account.v1";
+const sameAccountKey = (basePath: string) => "microsoft-graph.documents.same-account.v1:" + (basePath || "/");
 function agentLabels(rows: ControlUiHost["agents"]["rows"], additional: string[] = []) {
   const names = new Map(rows.map(row => [row.id, row.name?.trim() || row.id]));
   for (const id of additional) if (!names.has(id)) names.set(id, id);
@@ -615,7 +615,7 @@ class ConfigurationPage {
     if (!this.authorized || !this.snapshot || this.disposed || this.signal.aborted) return;
     const saved = savedDocuments(this.snapshot);
     let sameAccount = true;
-    try { sameAccount = this.host.recoveryStorage?.getItem(sameAccountKey) !== "false"; }
+    try { sameAccount = localStorage.getItem(sameAccountKey(this.host.basePath)) !== "false"; }
     catch { /* Optional host storage. A preference never authorizes an action. */ }
     this.documents = {
       stage: 0, baseHash: this.snapshot.hash, sameAccount, image: saved?.image ?? "",
@@ -902,7 +902,7 @@ class ConfigurationPage {
       const panel = el("div", "mg-doc-block");
       const preference = this.checkbox(panel, "documents.trust", draft.sameAccount, value => {
         draft.sameAccount = value;
-        try { this.host.recoveryStorage?.setItem(sameAccountKey, String(value)); }
+        try { localStorage.setItem(sameAccountKey(this.host.basePath), String(value)); }
         catch { /* Keep the choice in this view if host storage is unavailable. */ }
         this.render();
       });

@@ -56,7 +56,7 @@ describe("OneDrive per-agent access removal", () => {
     const h = mount(); await h.settle(); h.click(h.container.querySelector("main")?.textContent?.includes("OneDrive-Ordner") ? "OneDrive-Ordner" : "OneDrive folders"); await h.settle();
     const confirm = vi.fn(() => true); vi.stubGlobal("confirm", confirm);
     remove(h).click();
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Reader (reader) auf /Synthetic/Documents"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Reader auf /Synthetic/Documents"));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Andere Agenten bleiben unverändert"));
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("übergeordnete Ordner bleiben wirksam"));
     const expected = structuredClone(h.baseline); delete expected.services.onedrive.allowed_roots[0]!.agents.reader;

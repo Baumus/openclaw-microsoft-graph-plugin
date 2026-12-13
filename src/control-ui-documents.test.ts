@@ -10,7 +10,7 @@ const ready = { state: "ready", image, supported: true, hardenedAvailable: true,
 const saved = { trustedDedicatedHost: true, image, agents: ["alpha"] };
 const settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
 const cleanup: Array<() => void> = [];
-beforeEach(() => { vi.stubGlobal("confirm", vi.fn(() => true)); });
+beforeEach(() => { localStorage.clear(); vi.stubGlobal("confirm", vi.fn(() => true)); });
 afterEach(() => {
   cleanup.splice(0).forEach(stop => stop());
   vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers();

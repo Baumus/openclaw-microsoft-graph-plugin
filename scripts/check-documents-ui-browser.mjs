@@ -39,11 +39,7 @@ try {
       window.state = config.documentRuntime ? "ready" : "missing";
       let definition;
       window.actions = [];
-      const host = { locale, recoveryStorage: {
-          version: 1, assertCurrent() {},
-          getItem: key => sessionStorage.getItem("gateway/operator/plugin/" + key),
-          setItem: (key, value) => sessionStorage.setItem("gateway/operator/plugin/" + key, value),
-        }, connection: { connected: true, canAdmin: true },
+      const host = { locale, basePath: "/fixture", connection: { connected: true, canAdmin: true },
         agents: { rows: [{ id: "alpha", name: "Ada" }, { id: "beta" }] }, subscribe: () => () => {},
         ui: { registerPage: value => { definition = value; return () => {}; }, registerNavigation: () => () => {} },
         request: async (method, params) => {
@@ -168,6 +164,7 @@ try {
     await capture("reopened");
     assert.deepEqual(await page.evaluate(() => window.actions.slice(7)), ["status"]);
     for (const checked of [false, true]) {
+      await page.evaluate(() => { const config = sessionStorage.getItem("mock-config"); sessionStorage.clear(); sessionStorage.setItem("mock-config", config); });
       await page.reload();
       await mount();
       await root.locator("dd").first().waitFor();

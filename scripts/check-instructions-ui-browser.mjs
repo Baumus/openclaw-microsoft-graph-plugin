@@ -156,7 +156,7 @@ try {
     await agentMenu.waitFor({ state: "hidden" });
     await menus.first().click(); await agentMenu.waitFor();
     page.once("dialog", async dialog => {
-      assert.ok(dialog.message().includes("Reader (reader) auf /Synthetic/foo"));
+      assert.ok(dialog.message().includes("Reader auf /Synthetic/foo"));
       assert.ok(dialog.message().includes("übergeordnete Ordner bleiben wirksam"));
       await dialog.dismiss();
     });
