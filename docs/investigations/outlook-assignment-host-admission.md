@@ -60,9 +60,26 @@ activation. No assignment listener is enabled by default.
 
 ## Standing service grant
 
-The operator authorizes **service work**, independently of the owner's
-live tool call. Neither a grant alone nor an owner's general access starts
-monitoring. Merge the relevant fields into the Gateway config; preserve
+The operator authorizes service work once at deployment. The owner
+authorizes each assignment separately. Neither starts monitoring alone.
+Choose one mode under `plugins.entries["microsoft-graph"].config`:
+
+- **Owner setup** (off by default): set `"outlookAssignmentOwnerSetup": true`
+  **instead of** the entire `outlookAssignmentServiceGrants` property in the
+  example below. Do not combine them, even with an empty list. This delegates
+  selection to **all eligible owners** for connections and folders their
+  routed agents are already permitted to monitor. Use only if this is
+  intended. No per-folder operator edit is needed. The plugin binds one
+  exact scope to the approved assignment, not a reusable grant, and does
+  not edit the Gateway configuration.
+- **Exact grants** (example below): keep owner setup off if the operator
+  must explicitly approve each combination of owner, bot, agent, mailbox
+  connection, folder and model. An owner cannot widen that scope.
+
+Switching modes does not migrate existing consent. Revoke old assignments
+and review replacements in the intended mode.
+
+Merge the relevant fields into the Gateway config; preserve
 existing entries and restrictions. This example assumes a configured bot,
 agent route, provider and Graph connection. Replace the illustrative IDs,
 folder (from `list_folders`) and model with their exact values.
@@ -96,22 +113,23 @@ folder (from `list_folders`) and model with their exact values.
 }
 ```
 
-- Up to 128 grants; **exactly one** must match. Duplicate matches block
+- For exact grants only: up to 128 grants; **exactly one** must match. Duplicate matches block
   work. Use a numeric sender **string**, the exact configured bot account,
-  and `default` or `named:<id>` for the connection. Require an explicit
+  and `default` or `named:<id>` for the connection.
+- In **both modes**, require an explicit
   `commands.ownerAllowFrom` entry for the owner (here `telegram:123`).
   For an account-scoped owner, the plugin accepts
   `account:telegram:work:123` on Core 2026.12.10 and later. Do not broaden
   owner access for compatibility. Any applicable `commands.allowFrom`
   restriction must permit that sender.
 - The example is for a DM without a linked profile. If Core supplies a
-  profile, include its exact `"profileId": "person-example"` in the grant
+  profile and you use exact grants, include its exact `"profileId": "person-example"` in the grant
   alongside `telegramSenderId`. Use a personal ID (1–128 characters),
   not `gateway-owner`. Omission is not a wildcard. The Control UI
   handoff needs that same profile in the owner DM. A profile ID is an
   additional match, not a source of background authority. Do not rely on
   Core propagating a profile unlink to the service: revoke the assignment
-  and remove its grant when withdrawing access.
+  and withdraw its service permission when removing access.
 - Telegram and the selected account must be enabled. Only `default` may
   use channel settings without an account entry, and only if there are no
   configured accounts. Use `allowlist` or `pairing` with an **explicit**
@@ -121,7 +139,7 @@ folder (from `list_folders`) and model with their exact values.
   `direct` rules must permit the sender and not disable the DM, require a
   topic, or define `tools` or `toolsBySender`.
 - The DM must resolve to the one matching entry in `agents.entries`. The
-  resolved default `provider/model` must match the grant and appear in any
+  resolved default `provider/model` must match any required grant and appear in any
   nonempty `agents.defaults.models` catalog. Set `subagent.allowModelOverride`
   to `true` and explicitly list the exact model in `subagent.allowedModels`
   on the **plugin entry**, alongside `config`. A wildcard in this list
@@ -130,6 +148,13 @@ folder (from `list_folders`) and model with their exact values.
   existing access controls to enable assignments.
 
 ## Review and activation
+
+For a request to start monitoring in the private chat, resolve the exact
+source using folder metadata, clarify ambiguous choices and prepare the
+review. Call activation with that review to show a **single** decision
+covering setup and future work. Do not ask for a second chat confirmation
+or run samples or test notifications by default. If asked only to prepare
+a draft, stop at review. Denial does not activate the assignment.
 
 Core must identify the sender as owner in an unthreaded Telegram DM, supply
 an explicit bot account, and match the positive numeric sender ID to both
@@ -157,7 +182,7 @@ agent's private owner DM. It contains the folder ID, connection, filters,
 task and delivery mode, not a destination or approval. Pasting shares these
 settings with the channel and chat model. This works without a browser
 profile in Telegram (the expected case on Core 2026.12.10); omit profileId
-from that grant and manage the assignment in the original DM.
+from any exact grant and manage the assignment in the original DM.
 
 On hosts that stamp the same personal profile in both contexts, use
 **Prepare private review** instead to avoid pasting the settings. A personal
@@ -209,15 +234,17 @@ The saved conversation identifies the management context. Background
 work does **not** borrow the old session, renew a Core grant or impersonate
 the owner. The service checks the saved binding and approved draft against
 current policy during Graph reads, before tool-free inference and before
-publication. It requires the exact operator grant, configured Telegram owner,
+publication. It requires the approved service mode (owner setup or a matching exact
+grant), configured Telegram owner,
 allowlisted DM and agent route, approved model, enabled connector, current
 Graph permissions and pinned mailbox. Changes to the recorded tool,
 sandbox, model or plugin subagent settings can block work even if the
-grant still matches. Neither a Cron tick nor a policy fingerprint grants
+service mode still matches. Neither a Cron tick nor a policy fingerprint grants
 access. Delivery needs the original bot/chat and a working adapter; there
 is no fallback destination.
 
-Remove all matching service grants to block that scope under current config.
+Disable `outlookAssignmentOwnerSetup` to block owner-setup work, or
+remove matching exact grants to block their scope in operator-managed mode.
 Detected access loss can discard pending results. Restoring access can let
 an unrevoked assignment run again. For a permanent stop, explicitly revoke
 the ID; a restart, session reset or missing grant is not revocation. A stop
@@ -292,14 +319,14 @@ No plugin memory/index write is part of the processing path.
   inspect the affected interval separately under current authorization.
 - For `interrupted` or stale checks, inspect scheduler availability, exact
   job identity and settings, listener startup, client trust/pins, then
-  standing consent, exact operator grant, Graph grants, model and original
+  standing consent, service mode, Graph grants, model and original
   channel policy. A successful Cron run is not proof of a successful
   poll or delivery. Restore only the intended prerequisites, then verify
   the next check. Never copy a grant, retarget delivery or replay a send
   to resolve uncertainty.
 - To roll back, revoke affected assignments while controls are available.
   If retiring the entire feature, first account for all users of the shared
-  trigger. Have the operator stop that verified job, remove service grants,
+  trigger. Have the operator stop that verified job, remove owner setup or service grants,
   the port opt-in and dedicated MCP entry and reload through normal change
   control. Removing the port alone neither revokes saved assignments nor
   erases data; offline cleanup waits until the service runs again.
@@ -314,7 +341,8 @@ dependencies, Node with `node:sqlite`, OpenSSL and an installed OpenClaw
 distribution, run `node scripts/check-outlook-assignment-restart.mjs`
 (optionally pass the OpenClaw package directory). The script creates
 disposable state, certificates and a fixture plugin, not the production
-connector environment.
+connector environment. Repeat with `--owner-setup` after the package
+directory to exercise the combined approval without per-folder grants.
 
 The fixture advances the plugin clock across the former seven-day boundary;
 no wall-clock wait is needed. The first four phases start distinct Gateway

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add experimental Outlook folder assignments with private Telegram review, separately approved sample and notification tests, and a shared Core Cron trigger over mutual TLS. An exact operator service grant and one live owner approval enable monitoring until revoked, subject to current permissions. Pause, revise with fresh approval, or revoke in the original DM. Legacy session grants do not convert; live delivery remains unqualified.
+- Add experimental Outlook folder assignments with private Telegram review, separately approved sample and notification tests, and a shared Core Cron trigger over mutual TLS. Operators can opt into owner setup instead of maintaining per-folder service grants. One private approval covers setup and monitoring until revoked, subject to current permissions. Pause, revise with fresh approval, or revoke in the original DM. Legacy session grants do not convert; live delivery remains unqualified.
 
 ## 3.48.1
 

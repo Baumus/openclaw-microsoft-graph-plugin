@@ -22,7 +22,7 @@ export function renderMailAssignmentDraft(parent: HTMLElement, draft: MailAssign
   }
   line("summary", "Outlook assignment draft");
   line("p", "Draft only. Verify the mailbox, full folder path and private destination in your Telegram DM before one-time approval. No monitoring starts here.");
-  line("p", "Standing activation requires an operator grant for the exact Telegram owner, agent, model, connection and folder. Handoff requires the host to identify the same personal profile in the owner DM and the grant. If the host cannot do this, review directly in the owner DM with a matching grant.");
+  line("p", "You can also describe the task directly in your private Telegram chat. One approval covers setup and monitoring until revoked. The operator must first enable owner setup or permit the exact assignment scope. Draft ID handoff needs the same verified profile in both places.");
   const result = document.createElement("div");
   result.className = "mg-status";
   result.setAttribute("aria-live", "polite");

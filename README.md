@@ -377,12 +377,18 @@ Apply requires `RESTORE MICROSOFT GRAPH CREDENTIAL`. A `complete` receipt means 
 An assignment asks one agent to analyze later additions to one Outlook
 folder and report privately to the owner's **original Telegram DM**. It
 does not send Outlook mail, open links or process attachments. Normal mail
-access alone does not start monitoring. Two independent permissions are
-required: the **operator** permits a specific service scope, and the
-**owner** approves one reviewed assignment in a live DM. That approval
-lasts **until revoked**, subject to current permissions. It is not a
-seven-day session grant. Live approval routing and Telegram delivery
-remain unqualified.
+access alone does not start monitoring. Once an operator enables owner
+setup, you can start directly in your private Telegram chat. For example:
+
+> Watch my Outlook folder “Invoices”. For new messages, tell me the payment
+> deadline and quote the relevant sentence. Notify me here as soon as possible.
+
+The agent resolves the folder and prepares the settings. If the mailbox or
+folder is ambiguous, clarify it first. Check the summary, then choose
+**Allow once** to set up **that assignment and run it until revoked**.
+Declining does not start monitoring. You do not need a browser, a trial
+message, a separate per-folder config edit or weekly reapproval.
+Live approval routing and Telegram delivery remain unqualified.
 
 **Operator setup.** Enable the plugin and connector. The selected connection
 needs delegated `Mail.Read` and the agent needs both `read` on `me` and
@@ -396,17 +402,25 @@ provision certificates, the private assignment database or Core's MCP
 client. See the [operator guide in the source checkout](docs/investigations/outlook-assignment-host-admission.md)
 for those prerequisites, Core capabilities, isolated verification and repair.
 
-Before review, the operator must also configure
-`outlookAssignmentServiceGrants` in the same plugin config. Each entry
-matches the Telegram bot account and numeric owner, agent, connection,
-folder and resolved `provider/model` exactly. Include the exact `profileId`
-only when Core supplies it in the DM. On the plugin entry, alongside `config`,
-set `subagent.allowModelOverride: true` and list the model in
-`subagent.allowedModels` for both samples and scheduled analysis.
-See the [grant example](docs/investigations/outlook-assignment-host-admission.md#standing-service-grant)
-for supported owner policies.
+Choose **one** service policy in the same plugin config:
+
+- **Owner setup**: set `outlookAssignmentOwnerSetup: true` and omit
+  `outlookAssignmentServiceGrants`. This lets eligible Telegram owners
+  approve assignments for folders already permitted to their agent. No
+  additional mailbox or model access is granted.
+- **Operator-managed scope**: leave owner setup off and configure
+  `outlookAssignmentServiceGrants` per exact owner, bot, agent, connection,
+  folder and model. Keep this mode if the operator must restrict individual
+  combinations. Include `profileId` only when Core supplies it in the DM.
+
+Both modes require `subagent.allowModelOverride: true` and an explicit
+`subagent.allowedModels` list containing the resolved `provider/model`
+on the plugin entry, alongside `config`. See the
+[operator example](docs/investigations/outlook-assignment-host-admission.md#standing-service-grant).
 The DM must be explicitly allowlisted and routed to that agent. Pairing,
 a wildcard or a browser login alone is not enough.
+
+**Optional UI and tool details**
 
 1. In **Control UI → Agent access → Outlook assignment draft**, choose
    the connection, agent and exact folder ID from `list_folders`. For
@@ -416,7 +430,7 @@ a wildcard or a browser login alone is not enough.
    request only in the selected agent's private owner DM. This shares the
    settings with Telegram and the chat model, not an activation or recipient.
    On Core 2026.12.10, expect no browser profile in Telegram: omit `profileId`
-   in that grant and manage the assignment in the original DM.
+   in any explicit grant and manage the assignment in the original DM.
 
    Alternatively, **Prepare private review** requires a personal `operator.admin`
    and a host that identifies the same personal profile in the DM.
@@ -454,9 +468,9 @@ contain evidence, suggested replies and source IDs. Local pending results
 expire after 24 hours or are removed earlier on
 confirmed delivery, pause, detected access loss or revocation. Model and
 Telegram retention are separate. The service rechecks the approved settings,
-operator grant, owner and DM route, agent/model policy and Graph access
-during background work. Removing the grant blocks matching work while
-absent; it does not permanently revoke the assignment. A restart or
+service policy, owner and DM route, agent/model policy and Graph access
+during background work. Disabling owner setup or removing a matching grant blocks work
+while that permission is absent; it does not permanently revoke the assignment. A restart or
 session reset is not revocation either. Do not rely on a profile unlink
 to stop service work; revoke the assignment explicitly.
 
