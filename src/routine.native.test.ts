@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { admitDownload, endDocuments, processDocument, type Pin } from "./documents.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
+import * as schema from "./routine-schema.js";
 
 const media = vi.hoisted(() => new Map<string, Buffer>());
 vi.mock("openclaw/plugin-sdk/media-store", async (original) => ({
@@ -115,7 +116,8 @@ sheet = wb.active
 sheet.title = "Sales"
 sheet.append(["ID", "Status"])
 sheet.append(["0017", "Open"])
-sheet.add_table(Table(displayName="Orders", ref="A1:B2"))
+sheet.append(["0018", "Pending"])
+sheet.add_table(Table(displayName="Orders", ref="A1:B3"))
 wb.save(book)
 letter = Document()
 paragraph = letter.add_paragraph()
@@ -151,6 +153,47 @@ print(json.dumps({k:base64.b64encode(v.getvalue()).decode() for k,v in files.ite
       action: "set_values", sheet: "Sales", range: "B2",
       expected: [[text("Open")]], values: [[text("Paid")]],
     }, true)).toMatchObject({ count: 1, differences: [{ before: text("Open"), after: text("Paid") }] });
+  }, 180_000);
+
+  it("verifies a 2x2 Excel edit in row-major order", async () => {
+    expect(await routine(["orders.xlsx"], {
+      action: "set_values", sheet: "Sales", range: "A2:B3",
+      expected: [[text("0017"), text("Open")], [text("0018"), text("Pending")]],
+      values: [[text("0027"), text("Paid")], [text("0028"), text("Closed")]],
+    }, true)).toMatchObject({ count: 4, differences: [
+      { before: text("0017"), after: text("0027") },
+      { before: text("Open"), after: text("Paid") },
+      { before: text("0018"), after: text("0028") },
+      { before: text("Pending"), after: text("Closed") },
+    ] });
+  }, 180_000);
+
+  it("verifies a keyed Excel edit in requested rather than physical column order", async () => {
+    expect(await routine(["orders.xlsx"], {
+      action: "set_values", table: "Orders", key: { column: "ID", value: text("0018") },
+      columns: ["Status", "ID"], expected: [[text("Pending"), text("0018")]],
+      values: [[text("Closed"), text("0028")]],
+    }, true)).toMatchObject({ count: 2, addresses: ["B3", "A3"], differences: [
+      { before: text("Pending"), after: text("Closed") },
+      { before: text("0018"), after: text("0028") },
+    ] });
+  }, 180_000);
+
+  it("rejects a reopened candidate with an extra cell edit in the fresh verifier", async () => {
+    const intent = { action: "set_values", sheet: "Sales", range: "B2", values: [[text("Paid")]] };
+    // Only the writer deviates: the candidate passes package validation and hash admission.
+    const altered = await schema.routineProgram({
+      ...intent, range: "A2:B2", values: [[text("9999"), text("Paid")]],
+    }, false);
+    const program = vi.spyOn(schema, "routineProgram").mockResolvedValueOnce(altered);
+    try {
+      await expect(routine(["orders.xlsx"], intent, true)).rejects.toThrow("invalid_document_worker_reply");
+      expect(program).toHaveBeenNthCalledWith(1, intent, false);
+      expect(program).toHaveBeenNthCalledWith(2, intent, true);
+      expect(media.size).toBe(2);
+    } finally {
+      program.mockRestore();
+    }
   }, 180_000);
 
   it("appends a keyed Excel table row", async () => {
