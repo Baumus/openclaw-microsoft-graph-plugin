@@ -55,7 +55,7 @@ afterEach(async () => {
   if (dir) await fs.rm(dir, {recursive:true, force:true});
 });
 
-async function host(value = 2, writable = true, abortDuringCheck = false) {
+async function host(value = 2, writable = true, abortDuringCheck = false, alias = "source.xlsx") {
   dir = await fs.mkdtemp(join(tmpdir(), "routine-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
   const policy = graphPolicyFixture();
@@ -68,23 +68,30 @@ async function host(value = 2, writable = true, abortDuringCheck = false) {
   const state = {revision:"revision", sourceId:"source", readback: "normal", mismatch:false, status:201};
   const controller = new AbortController();
   let checking = false;
+  let contentRead = false;
   const graph = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const path = String(url);
     if (checking) controller.abort();
     const copy = path.includes("copy.xlsx") || path.endsWith("/items/copy/content");
     if (init?.method === "PUT") {
       writes.push(Buffer.from(init.body as Uint8Array));
+      if (state.readback === "malformed") return new Response("{", {status:201});
       if (state.status === 0) throw new Error("lost response");
       if (state.status !== 201) return new Response(null, {status:state.status});
     }
     const readingCopy = copy && init?.method !== "PUT";
     if (readingCopy && state.readback === "denied") return new Response(null, {status:403});
     const data = copy && !state.mismatch ? writes[0] : source;
-    if (path.endsWith("/content")) return new Response(new Uint8Array(data));
+    if (path.endsWith("/content")) {
+      if (readingCopy) contentRead = true;
+      return new Response(new Uint8Array(data));
+    }
+    const replaced = readingCopy && contentRead && state.readback === "replaced";
+    const advanced = readingCopy && contentRead && state.readback === "advanced";
     return Response.json({
-      id: copy ? "copy" : state.sourceId, name: copy ? "copy.xlsx" : "source.xlsx",
+      id: copy ? (replaced ? "other" : "copy") : state.sourceId, name: copy ? "copy.xlsx" : "source.xlsx",
       size: data.length + (readingCopy && state.readback === "normalized" ? 1 : 0),
-      file: {}, eTag: copy ? (readingCopy && state.readback === "later" ? "B" : "revision") : state.revision, parentReference: {driveId: root.drive_id},
+      file: {}, eTag: copy ? (advanced || readingCopy && state.readback === "later" ? "B" : "revision") : state.revision, parentReference: {driveId: root.drive_id},
     }, {status: init?.method === "PUT" ? 201 : 200});
   });
 
@@ -136,7 +143,7 @@ async function host(value = 2, writable = true, abortDuringCheck = false) {
   const file = await offline(download, {rootLabel:root.label, relativePath:"source.xlsx", bindVersion:true});
   expect(file.documentId).toMatch(/^[a-f0-9]{64}$/);
   const prepared = await offline(documentTool, {
-    action:"prepare", inputs:[{name:"source.xlsx",documentId:file.documentId}], routine:{intent,copy},
+    action:"prepare", inputs:[{name:alias,documentId:file.documentId}], routine:{intent,copy},
   });
   async function collect({jobId,command}: any, verify: boolean) {
     expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
@@ -259,6 +266,9 @@ linuxTest.each([true,false])("does not dispatch after denial (write grant %s)", 
 });
 
 linuxTest.each([
+  ["malformed", "unavailable"],
+  ["advanced", "later_revision"],
+  ["replaced", "unavailable"],
   ["later", "later_revision"],
   ["denied", "unavailable"],
   ["normalized", "verified"],
@@ -271,7 +281,7 @@ linuxTest.each([
     writeStatus:"accepted", mutationApplied:true, verification, safeToRetry:false,
   });
   const reads = graph.mock.calls.filter(([url]) => String(url).endsWith("/items/copy/content"));
-  expect(reads).toHaveLength(mode === "normalized" ? 1 : 0);
+  expect(reads).toHaveLength(["normalized", "advanced", "replaced"].includes(mode) ? 1 : 0);
   expect(writes).toHaveLength(1);
 });
 
@@ -286,5 +296,11 @@ linuxTest.each(["deny", "cancelled", "timeout"])("retires the copy after %s", as
 
 linuxTest("delivers zero worker bytes if cancelled during source recheck", async () => {
   const {writes} = await host(2, true, true);
+  expect(writes).toHaveLength(0);
+});
+
+linuxTest("keeps a valid input alias distinct from the verification candidate", async () => {
+  const { result, writes } = await host(2, true, false, "verification.xlsx");
+  expect(result).toMatchObject({nextAction:"onedrive_upload", validation:"verified_locally"});
   expect(writes).toHaveLength(0);
 });

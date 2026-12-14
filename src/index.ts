@@ -1,5 +1,5 @@
 import { dispatch } from "./routine-dispatch.js";
-import { version, unchanged, verifyBytes, createCopy } from "./routine-drive.js";
+import { version, unchanged, verifyBytes, verifyCopy, createCopy } from "./routine-drive.js";
 import { type Pin, discardCopy, claimCopy, copyForApproval, documentTool, documentSchema, documentHelp, documentConfig, admitDownload, processDocument, endDocuments } from "./documents.js";
 import { oneDriveRequestTrace } from "./onedrive-request-trace.js";
 import { shortcutCacheFile, shortcutTargetKnown, rememberShortcutTarget } from "./onedrive-shortcut-target-cache.js";
@@ -2233,10 +2233,7 @@ const plugin = defineToolPlugin({
               toolContext.assertInvocationCurrent!();
               await enforceOneDriveInstructionExecution(config,toolContext,"onedrive_download",target,signal);
               return withDrive(config,toolContext.agentId,rootLabel,"read",signal,async(root,token,bounded)=>{
-                const current=await version(root,path,token,bounded);
-                if(!accepted || current.id!==accepted.id) return "unavailable" as const;
-                if(current.etag!==accepted.etag) return "later_revision" as const;
-                return await verifyBytes(root,current,token,bounded,copy.sourceSha256)?"verified" as const:"discrepancy" as const;
+                return verifyCopy(root, path, token, bounded, accepted, copy.sourceSha256);
               });
             });
           return {ok:report.writeStatus==="accepted",rootLabel,relativePath:path,validation:"verified_locally",...report};

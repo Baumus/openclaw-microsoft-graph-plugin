@@ -511,8 +511,12 @@ export async function processDocument(
         }
         if(!artifacts.length) return {ok:true,result:collected};
         const artifact=artifacts[0];
+        const suffix = artifact.name.split(".").at(-1);
+        const aliases = new Set(task.inputs.map(input => input.name));
+        let name = "verification." + suffix;
+        for (let n = 1; aliases.has(name); n++) name = "verification-" + n + "." + suffix;
         return await processDocument(config,context,account,{action:"prepare",
-          inputs:[...task.inputs,{name:"verification."+artifact.name.split(".").at(-1),documentId:artifact.documentId}],
+          inputs:[...task.inputs,{name,documentId:artifact.documentId}],
           outputs:[],code:await routineProgram(task.request.intent,true)},read,signal,recheck,
           {...task,verify:{result:collected,artifact}});
       }

@@ -18,10 +18,30 @@ export function unchanged(a:Pin,b:Pin){
     a.relativePath!==b.relativePath || a.rootLabel!==b.rootLabel) throw new Error("document_version_conflict");
 }
 
-export async function verifyBytes(root:AllowedRoot, pin:Pin, token:string, signal:AbortSignal, sha256:string){
+async function compareBytes(root:AllowedRoot, pin:Pin, token:string, signal:AbortSignal, sha256:string){
   const read=await graphDigestRequest(token,`/drives/${safeId(pin.drive)}/items/${safeId(pin.id)}/content`,16*1024*1024,signal);
-  unchanged(pin,await version(root,pin.relativePath,token,signal));
-  return read.sha256===sha256;
+  const after = await version(root, pin.relativePath, token, signal);
+  return { after, matches: read.sha256 === sha256 };
+}
+
+export async function verifyBytes(root: AllowedRoot, pin: Pin, token: string, signal: AbortSignal, sha256: string) {
+  const { after, matches } = await compareBytes(root, pin, token, signal, sha256);
+  unchanged(pin, after);
+  return matches;
+}
+
+export async function verifyCopy(
+  root: AllowedRoot, path: string, token: string, signal: AbortSignal,
+  accepted: { id: string; etag: string } | undefined, sha256: string,
+) {
+  if (!accepted) return "unavailable" as const;
+  const before = await version(root, path, token, signal);
+  if (before.id !== accepted.id) return "unavailable" as const;
+  if (before.etag !== accepted.etag) return "later_revision" as const;
+  const { after, matches } = await compareBytes(root, before, token, signal, sha256);
+  if (after.id !== accepted.id) return "unavailable" as const;
+  if (after.etag !== accepted.etag) return "later_revision" as const;
+  return matches ? "verified" as const : "discrepancy" as const;
 }
 
 // No replacement or session fallback. A 201 is acceptance, not proof of stored content.
