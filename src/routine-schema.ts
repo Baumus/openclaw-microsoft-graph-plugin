@@ -1,4 +1,5 @@
 import { Type as T, type TProperties } from "typebox";
+import { gzipSync } from "node:zlib";
 import { readFile } from "node:fs/promises";
 import { compileToolParameterCheck } from "./tool-parameter-validation.js";
 
@@ -80,12 +81,89 @@ export function checkRoutine(request:any,count:number){
   return {extension,write};
 }
 
+// Translate only known check() failures. Never send exception text or
+// workbook-provided labels and advice back to the caller.
+const refusals = {
+  target_missing: {
+    reasons: ["sheet not found", "table not found", "unknown column", "unknown key column", "missing columns"],
+    guidance: "Confirm the exact sheet, table and column names. For append, supply every column.",
+  },
+  target_ambiguous: {
+    reasons: ["ambiguous table", "need unique column names", "header mismatch"],
+    guidance: "Ask for one table with unique matching headers. Do not guess the target.",
+  },
+  key_missing: {
+    reasons: ["no exact match"],
+    guidance: "Confirm the exact key column, value and scalar type. Do not append a replacement row.",
+  },
+  key_ambiguous: {
+    reasons: ["ambiguous key", "formula key cannot establish uniqueness", "duplicate key; need unique discriminator"],
+    guidance: "Ask for a non-formula key unique across all rows, including hidden rows. Do not choose the first match.",
+  },
+  key_conflict: {
+    reasons: ["existing duplicate key", "key conflict"],
+    guidance: "Reconcile duplicate keys in existing and incoming rows before requesting another append.",
+  },
+  prior_mismatch: {
+    reasons: ["prior value mismatch"],
+    guidance: "Read the current target and confirm the intended change. Do not drop the expected values.",
+  },
+  protected_target: {
+    reasons: ["protected workbook", "protected sheet"],
+    guidance: "Ask the workbook owner to handle the edit. Do not bypass protection.",
+  },
+  unsupported_target: {
+    reasons: ["merged target", "array/shared formula range", "formula overwrite", "calculated column",
+      "overlapping table", "occupied append range", "table header or totals", "requires simple header without totals",
+      "sheet filter or sorted table", "nonstandard filter range", "date-formatted number", "cell metadata"],
+    guidance: "Confirm a simple editable range or table without formulas, merges or conflicting layout. Otherwise edit in Excel.",
+  },
+  unsupported_fidelity: {
+    reasons: ["active or unsupported workbook content", "external relationship", "drawing not qualified",
+      "unsupported part (drawing, pivot, signature, macro, connection or other)", "unsupported XML extension",
+      "unsupported XML declarations", "processing instruction", "escaped Excel text ambiguous"],
+    guidance: "This routine cannot guarantee workbook fidelity. Use Excel or request a supported workbook; do not strip features automatically.",
+  },
+};
+const reasonCodes = Object.fromEntries(Object.entries(refusals)
+  .flatMap(([code, entry]) => entry.reasons.map(reason => [reason, code])));
+
+export function excelRefusal(result: unknown) {
+  if (!result || typeof result !== "object" || !Object.hasOwn(result, "excelRefusal")) return;
+  const code = Reflect.get(result, "excelRefusal");
+  requireValid(Object.keys(result).length === 1 && typeof code === "string" && Object.hasOwn(refusals, code));
+  return {
+    ok: false, error: "excel_" + code, writeAttempted: false, safeToRetry: false,
+    guidance: "No remote write. " + refusals[code as keyof typeof refusals].guidance,
+  };
+}
+
+function excelProgram(script: string) {
+  // Compress only the fixed module to preserve room for the original intent.
+  const module = gzipSync(script).toString("base64");
+  return `import gzip,shutil
+try:
+    exec(gzip.decompress(base64.b64decode('${module}')))
+except ValueError as exc:
+    frame=exc.__traceback__
+    while frame.tb_next:
+        frame=frame.tb_next
+    if "check" not in globals() or frame.tb_frame.f_code is not check.__code__:
+        raise
+    code=${JSON.stringify(reasonCodes)}.get(str(exc))
+    if not code:
+        raise
+    result={"excelRefusal":code}
+    if outputs:
+        shutil.copyfile(inputs[0],outputs[0])`;
+}
+
 export async function routineProgram(intent:any,verify:boolean){
   const filename=intent.action.endsWith("_pdf")?"pdf":intent.action==="replace_text"?"word":"excel";
   const script=await readFile(new URL("../documents/"+filename+".py",import.meta.url),"utf8");
   // Keep the worker's module prologue intact (including possible future imports).
   const payload=Buffer.from(JSON.stringify(intent)).toString("base64");
-  const code=`import json,base64\nintent=json.loads(base64.b64decode('${payload}'))\nverify=${verify?"True":"False"}\nexec(${JSON.stringify(script)})`;
+  const code=`import json,base64\nintent=json.loads(base64.b64decode('${payload}'))\nverify=${verify?"True":"False"}\n${filename==="excel" ? excelProgram(script) : "exec("+JSON.stringify(script)+")"}`;
   requireValid(Buffer.byteLength(code)<=32768);
   return code;
 }

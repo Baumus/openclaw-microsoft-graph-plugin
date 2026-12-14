@@ -8,7 +8,7 @@ import { withTransfer } from "./transfer-cleanup.js";
 import { workspaceFileContentType } from "./stage-workspace-file.js";
 import { compileToolParameterCheck } from "./tool-parameter-validation.js";
 import { randomUUID } from "node:crypto";
-import { routineSchema, routineProgram, checkRoutine } from "./routine-schema.js";
+import { routineSchema, routineProgram, checkRoutine, excelRefusal } from "./routine-schema.js";
 import { AccountSelector } from "./accounts.js";
 
 export const documentTool = "microsoft_graph_document_process";
@@ -321,6 +321,10 @@ export function copyForApproval(p:Record<string,unknown>, agent:string|undefined
     p.sourceMediaUri===undefined && p.sourceWorkspacePath===undefined && p.sourceSha256===undefined && p.sourceByteSize===undefined);
   return {...p, sourceMediaUri:copy.sourceMediaUri, sourceSha256:copy.sourceSha256, sourceByteSize:copy.sourceByteSize};
 }
+// Only invalidate a continuation already validated by this approval preflight.
+export function discardCopy(id: string) {
+  copies.delete(id);
+}
 export function claimCopy(config:Options, context:Context, account:string|undefined, p:Record<string,unknown>) {
   const key=String(p.routineId);
   const copy=copies.get(key);
@@ -375,15 +379,20 @@ export async function processDocument(
     requireValid(!socket.writableEnded && !job.collecting);
     job.collecting = true;
     try {
-      if(job.routine) {
-        requireValid(recheck);
-        for(const pin of job.routine.pins) await recheck(pin);
-      }
       const cancel = () => socket.destroy();
       signal?.addEventListener("abort", cancel, { once: true });
       const chunks: Buffer[] = [];
       let n = 0;
       try {
+        if (job.routine) {
+          requireValid(recheck);
+          for (const pin of job.routine.pins) {
+            signal?.throwIfAborted();
+            await recheck(pin);
+          }
+        }
+        signal?.throwIfAborted();
+        requireValid(jobs.has(p.jobId) && job.expires > Date.now());
         context.assertInvocationCurrent!();
         socket.write(job.bytes);
         for await (const chunk of socket) {
@@ -416,6 +425,17 @@ export async function processDocument(
         return b;
       });
       const task = job.routine;
+      if (task && ["read_range", "set_values", "append_rows"].includes(task.request.intent.action)) {
+        const refusal = excelRefusal(result);
+        if (refusal) {
+          requireValid(jobs.has(p.jobId) && job.expires > Date.now());
+          context.assertInvocationCurrent!();
+          // A declared output is mandatory even on refusal. Only accept the
+          // original bytes and discard them before registering any artifact.
+          if (buffers.length) requireValid(digest(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
+          return refusal;
+        }
+      }
       if (task && buffers.length) {
         requireValid(typeof result?.changed === "boolean");
         if (!result.changed) {

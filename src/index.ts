@@ -1,6 +1,6 @@
 import { dispatch } from "./routine-dispatch.js";
 import { version, unchanged, verifyBytes, createCopy } from "./routine-drive.js";
-import { type Pin, claimCopy, copyForApproval, documentTool, documentSchema, documentHelp, documentConfig, admitDownload, processDocument, endDocuments } from "./documents.js";
+import { type Pin, discardCopy, claimCopy, copyForApproval, documentTool, documentSchema, documentHelp, documentConfig, admitDownload, processDocument, endDocuments } from "./documents.js";
 import { oneDriveRequestTrace } from "./onedrive-request-trace.js";
 import { shortcutCacheFile, shortcutTargetKnown, rememberShortcutTarget } from "./onedrive-shortcut-target-cache.js";
 import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation } from "./onedrive-shortcuts.js";
@@ -4186,6 +4186,7 @@ async function beforeAccountToolCall(
   catch (error) { return { block: true, blockReason: errorCode(error) }; }
 
   const copyParams=event.toolName==="onedrive_upload" && params.routineId!==undefined?params:undefined;
+  const pendingCopyId = copyParams?.routineId;
   if(copyParams){
     try { params=copyForApproval(copyParams,ctx.agentId,ctx.sessionId,accountId); }
     catch {return {block:true,blockReason:"invalid_document_request"};}
@@ -4457,7 +4458,10 @@ async function beforeAccountToolCall(
               throw new Error("approval_context_invalid_or_changed");
             }
             if (decision === "allow-always") warningApprovalTrustStore.grant(scope);
-          } else { await discardReusedBinding(); }
+          } else {
+            if (typeof pendingCopyId === "string") discardCopy(pendingCopyId);
+            await discardReusedBinding();
+          }
         });
       },
     },

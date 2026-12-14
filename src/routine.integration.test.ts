@@ -55,7 +55,7 @@ afterEach(async () => {
   if (dir) await fs.rm(dir, {recursive:true, force:true});
 });
 
-async function host(value = 2, writable = true) {
+async function host(value = 2, writable = true, abortDuringCheck = false) {
   dir = await fs.mkdtemp(join(tmpdir(), "routine-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
   const policy = graphPolicyFixture();
@@ -66,8 +66,11 @@ async function host(value = 2, writable = true) {
   const source = execFileSync("python3", ["-I", "-c", workbook]);
   const writes: Buffer[] = [];
   const state = {revision:"revision", sourceId:"source", readback: "normal", mismatch:false, status:201};
+  const controller = new AbortController();
+  let checking = false;
   const graph = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const path = String(url);
+    if (checking) controller.abort();
     const copy = path.includes("copy.xlsx") || path.endsWith("/items/copy/content");
     if (init?.method === "PUT") {
       writes.push(Buffer.from(init.body as Uint8Array));
@@ -117,7 +120,7 @@ async function host(value = 2, writable = true) {
   async function call(toolName: string, params: any) {
     const toolCallId = randomUUID();
     const outcome = await hooks.before_tool_call({toolName, toolCallId, params}, ctx);
-    const execute = async () => (await tools[toolName].execute(toolCallId, outcome?.params ?? params)).details;
+    const execute = async () => (await tools[toolName].execute(toolCallId, outcome?.params ?? params, controller.signal)).details;
     return {outcome, execute};
   }
   async function offline(tool: string, params: any) {
@@ -149,6 +152,21 @@ async function host(value = 2, writable = true) {
     socket.write(Buffer.from(jobId, "hex"));
     await authenticated;
     spy.mockRestore();
+    if (abortDuringCheck) {
+      checking = true;
+      let received = 0;
+      const closed = new Promise<void>(resolve => socket.once("close", () => resolve()));
+      socket.on("data", chunk => { received += Buffer.byteLength(chunk); });
+      const {execute} = await call(documentTool, {action:"collect",jobId});
+      await expect(execute()).resolves.toMatchObject({ok:false});
+      await closed;
+      expect(controller.signal.aborted).toBe(true);
+      expect(received).toBe(0);
+      checking = false;
+      const retry = await call(documentTool, {action:"collect",jobId});
+      expect(await retry.execute()).toMatchObject({ok:false});
+      return {noOp:true};
+    }
     const reply = async () => {
       let raw = "";
       for await (const chunk of socket) {
@@ -255,4 +273,18 @@ linuxTest.each([
   const reads = graph.mock.calls.filter(([url]) => String(url).endsWith("/items/copy/content"));
   expect(reads).toHaveLength(mode === "normalized" ? 1 : 0);
   expect(writes).toHaveLength(1);
+});
+
+linuxTest.each(["deny", "cancelled", "timeout"])("retires the copy after %s", async decision => {
+  const {approve, writes} = await host();
+  const {outcome} = await approve();
+  await outcome.requireApproval.onResolution(decision);
+  expect((await approve()).outcome.block).toBe(true);
+  expect(writes).toHaveLength(0);
+});
+
+
+linuxTest("delivers zero worker bytes if cancelled during source recheck", async () => {
+  const {writes} = await host(2, true, true);
+  expect(writes).toHaveLength(0);
 });
