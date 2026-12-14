@@ -12,6 +12,10 @@ version or digest blocks admission. Then call `microsoft_graph_document_process`
 ```
 
 See [Excel](routine-excel.md), [Word](routine-word.md), [PDF](routine-pdf.md).
+The Excel guide describes the standalone worker. The connector adds a sanitized
+adapter: known routine refusals return fixed guidance, while unknown failures
+remain generic. Never disclose raw tracebacks. See the [preservation comparison](excel-roundtrip.md)
+and [paired pilot](excel-pilot.md) for qualification evidence and limits.
 Never mix routine with code or outputs. No destination means preview only. To explicitly create
 a new file add `"copy":{"rootLabel":"Reports","relativePath":"new.xlsx"}` beside intent.
 Use a direct child of an authorized root. Do not silently convert a replacement request into a copy.
