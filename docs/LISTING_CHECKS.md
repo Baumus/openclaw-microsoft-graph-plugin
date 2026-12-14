@@ -20,6 +20,14 @@ Use one copy per surface (plugin search, human-facing search). Each cell needs U
 | OneDrive | pending | pending | |
 | Microsoft To Do | pending | pending | |
 | SharePoint | pending | pending | |
+| `m365` | pending | pending | |
+
+### A9 — lowercase `m365` discovery
+
+| Surface / exact query | Before | After indexing |
+| --- | --- | --- |
+| Native `openclaw plugins search clawhub m365` | 2026-12-14: 1 result, inspected 1–1: `carapace-m365` only; `@baumus/openclaw-microsoft-graph` absent. Version not recorded. | pending |
+| OpenClaw plugin picker: `m365` | pending | pending |
 
 ## Optional newcomer observations
 

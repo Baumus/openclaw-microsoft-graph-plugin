@@ -13,7 +13,7 @@ Do not use a client secret or application permissions.
    the [calendar-only policy](OUTLOOK_AGENDA.md), not a broad service grant.
    Keep the key separate from encrypted backups. Do not overwrite an existing
    policy or vault.
-3. Enable the plugin. Open **Plugins → Connect Microsoft 365 to OpenClaw** in
+3. Enable the plugin. Open **Plugins → Connect Microsoft 365 (M365) to OpenClaw** in
    an administrator Control UI session. Select the connection, review grants
    and tool access, save and wait for the Gateway to apply the policy.
 4. Choose **Connect to Microsoft**, enter your approved client and tenant,

@@ -137,7 +137,12 @@ sort, pagination, visible result count (distinguish totals from page counts)
 and one-based position of `@baumus/openclaw-microsoft-graph` or absence in the
 inspected range. Keep errors distinct from absence.
 
-Queries: Microsoft Graph; Outlook; OneDrive; Microsoft To Do; SharePoint.
+Queries: Microsoft Graph; Outlook; OneDrive; Microsoft To Do; SharePoint; `m365`.
+
+**A9 — lowercase discovery.** Run `openclaw plugins search clawhub m365`
+and type exactly `m365` in the OpenClaw plugin picker. Record each surface
+separately in the repository worksheet `docs/LISTING_CHECKS.md`. After indexing,
+verify that both return the Baumus plugin without requiring its full name.
 
 | UTC date | Before/after | Version | Surface and URL | Query | Result name | Position or absent | Count/range | Capture and discrepancies |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

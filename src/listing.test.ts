@@ -4,13 +4,14 @@ import entry from "./index.js";
 
 const read = (file: string) => readFileSync(new URL("../" + file, import.meta.url), "utf8");
 const pkg = JSON.parse(read("package.json"));
+const manifest = JSON.parse(read("openclaw.plugin.json"));
 const readme = read("README.md");
 const [intro, instructions] = readme.split("openclaw plugins install " + pkg.openclaw.install.clawhubSpec);
 
 it("keeps registry and runtime descriptions aligned and prerequisites above install", () => {
   expect(instructions).toBeTruthy();
   expect(entry.description).toBe(pkg.description);
-  expect(JSON.parse(read("openclaw.plugin.json")).description).toBe(pkg.description);
+  expect(manifest.description).toBe(pkg.description);
   for (const name of ["Outlook", "OneDrive", "Microsoft To Do", "Microsoft Graph"]) {
     expect(pkg.description).toContain(name);
   }
@@ -18,6 +19,15 @@ it("keeps registry and runtime descriptions aligned and prerequisites above inst
     "configuration", "Entra public-client", "device code", "administrator consent"]) {
     expect(intro).toContain(requirement);
   }
+});
+
+it("exposes m365 in picker and registry metadata without changing the plugin ID", () => {
+  expect(manifest.id).toBe("microsoft-graph");
+  expect(entry.id).toBe(manifest.id);
+  expect(entry.name).toBe(manifest.name);
+  expect(manifest.name.toLowerCase()).toContain("m365");
+  expect(pkg.description).toContain("Microsoft 365 (M365)");
+  expect(pkg.keywords).toContain("m365");
 });
 
 it("links directly to setup, account selection, prompts, limits and a least-privilege read", () => {
