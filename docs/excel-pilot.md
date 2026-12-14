@@ -99,7 +99,7 @@ Run `npm test -- src/routine.integration.test.ts` with the prerequisites in
 | T07 | launcher integrity, privacy marker, legacy grants, wrong account, changed target, substituted bytes, expiry, session end | full legacy execution |
 | T08 | wrong cell, formula, style, missing sheet, drawing refusal | dropped drawing in otherwise valid output |
 | T09 | changed source ID/version/path, single create incl. 409/412, stale source at approval | replacement through commit |
-| T10 | applied/unapplied loss, concurrent dispatch and registered copy continuations, module restart | process restart with append |
+| T10 | registered two-row XLSX append with concurrent approvals, both lost-response outcomes, fresh dispatcher process using original claim, abrupt exit probes | whole Gateway restart with append |
 | T11 | normalized size, accepted verified/unavailable/later/discrepant mock XLSX readback | provider re-encoding equivalence |
 | T12 | invalid action, bounds, temporary fixture cleanup | production timeout, cleanup and no fallback |
 

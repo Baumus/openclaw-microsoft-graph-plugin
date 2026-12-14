@@ -56,8 +56,9 @@ afterEach(async () => {
 });
 
 async function host({
-  value = 2, writable = true, preview = false, oversizedRead = false, abortDuringCheck = false, format = "xlsx", alias = "source." + format,
+  append = false, value = 2, writable = true, preview = false, oversizedRead = false, abortDuringCheck = false, format = "xlsx", alias = "source." + format,
 }: {
+  append?: boolean;
   value?: number;
   writable?: boolean;
   preview?: boolean;
@@ -77,6 +78,13 @@ async function host({
   const copyName = "copy." + format;
   function fixture(label: string) {
     if (format === "xlsx") {
+      if (append) return execFileSync("python3", ["-IB", "-c", `
+import pathlib, runpy, sys
+helpers = runpy.run_path("scripts/test_excel.py")
+path = pathlib.Path(sys.argv[1]) / "orders.xlsx"
+helpers["save"](path, helpers["fixture"]())
+sys.stdout.buffer.write(path.read_bytes())
+`, dir]);
       const fixtureCode = oversizedRead ? workbook.replace(
         '<c r="A1"><v>1</v></c>',
         '<c r="A1" t="inlineStr"><is><t>' + "Z".repeat(20000) + '</t></is></c>',
@@ -98,7 +106,7 @@ sys.stdout.buffer.write(path.read_bytes())
   const source = fixture("Alpha");
   const second = format === "pdf" ? fixture("Bravo") : undefined;
   const writes: Buffer[] = [];
-  const state = {denySecond:false, revision:"revision", sourceId:"source", readback: "normal", mismatch:false, status:201};
+  const state = {applyBeforeLoss:false, persisted:[] as Buffer[], denySecond:false, revision:"revision", sourceId:"source", readback: "normal", mismatch:false, status:201};
   const controller = new AbortController();
   let checking = false;
   let contentRead = false;
@@ -110,6 +118,9 @@ sys.stdout.buffer.write(path.read_bytes())
     if (other && state.denySecond) return new Response(null, {status:403});
     if (init?.method === "PUT") {
       writes.push(Buffer.from(init.body as Uint8Array));
+      if (state.status === 201 || (state.status === 0 && state.applyBeforeLoss)) {
+        state.persisted.push(Buffer.from(init.body as Uint8Array));
+      }
       if (state.readback === "malformed") return new Response("{", {status:201});
       if (state.status === 0) throw new Error("lost response");
       if (state.status !== 201) return new Response(null, {status:state.status});
@@ -174,7 +185,13 @@ sys.stdout.buffer.write(path.read_bytes())
     expect(result).toMatchObject({ok:true});
     return result;
   }
-  const intent = oversizedRead ? {action:"read_range", sheet:"Orders", range:"A1"}
+  const intent = append ? {
+    action:"append_rows", table:"Orders", columns:["ID","Status"], uniqueKey:"ID",
+    rows:[
+      [{type:"text",value:"0019"}, {type:"text",value:"New"}],
+      [{type:"text",value:"0020"}, {type:"text",value:"Done"}],
+    ],
+  } : oversizedRead ? {action:"read_range", sheet:"Orders", range:"A1"}
     : format === "docx"
     ? {action:"replace_text", scope:"body", find:"{{x}}", replacement:"A & B", expectedCount:1}
     : format === "pdf"
@@ -482,4 +499,44 @@ linuxTest("two simultaneous approved continuations dispatch at most one copy", a
   expect(results.filter(result => result.ok)).toHaveLength(1);
   expect(writes).toHaveLength(1);
   expect((await approve()).outcome.block).toBe(true);
+});
+
+linuxTest.each([false, true])("lost append response: persisted=%s, no replay", async applied => {
+  const {approve, writes, state} = await host({append:true});
+  state.status = 0;
+  state.applyBeforeLoss = applied;
+  const calls = await Promise.all([approve(), approve()]);
+  await Promise.all(calls.map(({outcome}) => outcome.requireApproval.onResolution("allow-once")));
+  const reports = await Promise.all(calls.map(({execute}) => execute()));
+  expect(reports.every(report => !report.ok)).toBe(true);
+  expect(reports).toContainEqual(expect.objectContaining({
+    writeStatus:"uncertain", mutationApplied:"unknown", verification:"unavailable",
+    retrySafety:"do_not_repeat", safeToRetry:false,
+  }));
+  expect((await approve()).outcome.block).toBe(true);
+  expect(writes).toHaveLength(1);
+  expect(state.persisted).toHaveLength(applied ? 1 : 0);
+  // Restart the dispatcher with the actual claim created by the registered upload.
+  const claims = (await fs.readdir(dir, {recursive:true})).filter(name => name.endsWith(".dispatch"));
+  expect(claims).toHaveLength(1);
+  const retry = execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { dirname, basename } from "node:path";
+    import { dispatch } from "./src/routine-dispatch.ts";
+    const path = process.argv[1];
+    const receipt = await dispatch(dirname(path), basename(path, ".dispatch"),
+      () => process.exit(71), async () => "unavailable");
+    console.log(JSON.stringify(receipt));
+  `, join(dir, claims[0])], {timeout:5000});
+  expect(JSON.parse(retry.toString())).toMatchObject({
+    writeStatus:"uncertain", mutationApplied:"unknown", safeToRetry:false,
+  });
+  if (applied) {
+    const row = execFileSync("python3", ["-I", "-c", `
+import io, sys, zipfile, json, xml.etree.ElementTree as ET
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
+    sheet = ET.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+    print(json.dumps([[c.get("r"), c.findtext(".//{*}t")] for c in sheet.findall(".//{*}c") if c.get("r") in ("A5","B5","A6","B6")]))
+`], {input:state.persisted[0]});
+    expect(JSON.parse(row.toString())).toEqual([["A5","0019"],["B5","New"],["A6","0020"],["B6","Done"]]);
+  }
 });
