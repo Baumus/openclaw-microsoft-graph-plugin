@@ -1,5 +1,5 @@
 import { debuglog } from "node:util";
-import { canonicalProviderContinuation, driveSearchPath, driveSearchScoped, graphHttpErrorStatus, graphRequest, safeDriveItem, safeId, type NormalizedDriveSearch } from "./graph.js";
+import { canonicalProviderContinuation, driveSearchPath, driveSearchScoped, graphHttpErrorStatus, graphRequest, ITEM_METADATA_SELECT, validateMetadataIdentity, safeDriveItem, safeId, type NormalizedDriveSearch } from "./graph.js";
 import { normalizeRelativePath, type AllowedRoot, type ShortcutBinding } from "./policy.js";
 
 const SELECT = "id,name,size,file,folder,webUrl,createdDateTime,lastModifiedDateTime,parentReference,remoteItem";
@@ -44,7 +44,7 @@ function describe(root: AllowedRoot, item: any, relative_path: string) {
   return { ...projected, parent: null, relative_path };
 }
 
-export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: string, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, edge?: Cursor["edge"], folderMemo?: Map<string, any>, preview?: (pin: ShortcutBinding, metadata: any) => void, requireWriteBinding = false, includeEtag = false) {
+export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: string, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, edge?: Cursor["edge"], folderMemo?: Map<string, any>, preview?: (pin: ShortcutBinding, metadata: any) => void, requireWriteBinding = false, includeEtag: boolean | "metadata" = false) {
   const parts = path ? path.split("/") : [];
   if (parts.length > MAX_DEPTH || !parts.every(segment)) throw new Error("invalid_relative_path");
   let ref: ItemRef = { drive: root.drive_id, id: root.item_id };
@@ -62,7 +62,13 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
   const load = async (stage: "alias_metadata" | "remote_target_metadata", pathname: string) => {
     signal?.throwIfAborted();
     if (stage === "alias_metadata" && folderMemo?.has(pathname)) return folderMemo.get(pathname);
-    const value = await shortcutRequest(stage, token, `${pathname}?$select=${SELECT}${pinned || includeEtag ? ",eTag" : ""}`, signal, fetchFn);
+    const select = includeEtag === "metadata" ? ITEM_METADATA_SELECT : SELECT + (pinned || includeEtag ? ",eTag" : "");
+    const value = await shortcutRequest(stage, token, `${pathname}?$select=${select}`, signal, fetchFn);
+    if (includeEtag === "metadata") {
+      if (value?.remoteItem == null) validateMetadataIdentity(value);
+      else if (value.package != null || typeof value.name !== "string" || !value.name.trim()) throw new Error("invalid_provider_response");
+      if (stage === "remote_target_metadata" && value.parentReference?.driveId !== ref.drive) throw new Error("invalid_provider_response");
+    }
     if (stage === "alias_metadata" && value?.folder && value.remoteItem == null && (folderMemo?.size ?? 0) < 256)
       folderMemo?.set(pathname, value);
     return value;
