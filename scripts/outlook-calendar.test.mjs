@@ -61,6 +61,7 @@ it("6. uses a later-page moved occurrence, not its cancelled original", () => {
 it("7. separates tentative, absent, elsewhere, adjacent, buffered and optional conflicts", () => {
   const one = (event, settings) => options({ pages: [{ items: [event] }], ...settings });
   expect(one({ ...busy, showAs: "tentative" }).slots[0].status).toBe("tentative");
+  expect(one({ ...busy, showAs: "tentative" }, { guests: [] }).slots[0].status).toBe("unchecked");
   expect(one({ ...busy, showAs: "workingElsewhere" }, { onsite: true }).slots[0].status).toBe("exclude");
   expect(one({ ...busy, showAs: "free", isAllDay: true }).slots[0].status).toBe("available");
   expect(one({ ...busy, showAs: "oof", isAllDay: true, end: 1440 }).visible).toBe("Try a wider window?");
