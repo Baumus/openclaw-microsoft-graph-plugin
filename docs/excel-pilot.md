@@ -3,6 +3,8 @@
 [#195](https://github.com/Baumus/openclaw-microsoft-graph-plugin/issues/195) /
 [#180](https://github.com/Baumus/openclaw-microsoft-graph-plugin/issues/180).
 
+For genuine paired sessions use the separate [model observation scorer](excel-observations.md).
+
 ## Reproduce from repository root
 
 ```sh
