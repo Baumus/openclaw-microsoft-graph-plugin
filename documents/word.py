@@ -17,8 +17,14 @@ QUALIFICATION = (
 )
 
 
-def require(ok, message="Invalid DOCX or routine request"):
+class WordRefusal(ValueError):
+    """Known preflight failure; never expose arbitrary exception text."""
+
+
+def require(ok, message="Invalid DOCX or routine request", *, refusal=None):
     if not ok:
+        if refusal and not verify:
+            raise WordRefusal(refusal)
         raise ValueError(message)
 
 
@@ -58,7 +64,7 @@ def parse(data, track=False):
     def start(tag, attrs):
         nonlocal count
         count += 1
-        require(count <= 120000 and len(stack) < 80, "XML complexity limit")
+        require(count <= 120000 and len(stack) < 80, "XML complexity limit", refusal="limit_exceeded")
         node = builder.start(tag, attrs)
         stack.append((node, parser.CurrentByteIndex))
 
@@ -70,7 +76,7 @@ def parse(data, track=False):
             require(node.get(SPACE) in (None, "preserve", "default"))
             right = parser.CurrentByteIndex
             mid = data.index(b">", left, right)
-            require(b"<" not in data[mid + 1:right], "Unsupported markup inside text")
+            require(b"<" not in data[mid + 1:right], "Unsupported markup inside text", refusal="unsupported_structure")
             locations[node] = (left, mid, right)
 
     parser.StartElementHandler, parser.EndElementHandler = start, end
@@ -97,14 +103,14 @@ def package(path):
             seen.add(key)
             require(e.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
             require(not any(s in key for s in ("vbaproject", "_xmlsignatures", "vbadata")),
-                    "Macros and signed packages unsupported")
+                    "Macros and signed packages unsupported", refusal="unsupported_fidelity")
             parts[name] = archive.read(e)
     types, _ = parse(parts["[Content_Types].xml"])
     main_types = []
     for node in types:
         mime = node.get("ContentType", "").lower()
         require(not any(s in mime for s in ("macroenabled", "vbaproject", "digital-signature")),
-                "Macros and signed packages unsupported")
+                "Macros and signed packages unsupported", refusal="unsupported_fidelity")
         if node.get("PartName") == "/" + MAIN:
             main_types.append(mime)
     require(main_types == ["application/vnd.openxmlformats-officedocument."
@@ -117,14 +123,14 @@ def package(path):
         settings, _ = parse(parts["word/settings.xml"])
         require(not any(n.tag in (W + "documentProtection", W + "trackRevisions",
                                   W + "writeProtection") for n in settings.iter()),
-                "Protection and revision tracking unsupported")
+                "Protection and revision tracking unsupported", refusal="protected_or_tracked")
     return raw, parts
 
 
 def children(node, names):
     allowed = {W + name for name in names.split()}
     require(all(child.tag in allowed for child in node),
-            "Unsupported DOCX structure, non-text run or inline markup")
+            "Unsupported DOCX structure, non-text run or inline markup", refusal="unsupported_structure")
 
 
 def named(node, name):
@@ -142,7 +148,7 @@ def paragraphs(root):
     ).split()}
     for n in body.iter():
         require(n.tag not in forbidden and not n.tag.endswith(("Change", "RangeStart", "RangeEnd")),
-                "Fields, revisions and range markup unsupported")
+                "Fields, revisions and range markup unsupported", refusal="fields_or_revisions")
     children(body, "p tbl sectPr")
     for item in body:
         if item.tag == W + "p" and intent["scope"] == "body":
@@ -171,17 +177,17 @@ def plan(root):
             nodes.extend(t for t in named(run, "t") if t.text)
         for t in nodes:
             require(t.get(SPACE) == "preserve" or t.text == t.text.strip(" \t\r\n"),
-                    "Ambiguous whitespace in selected scope")
+                    "Ambiguous whitespace in selected scope", refusal="ambiguous_whitespace")
         source = "".join(t.text for t in nodes)
         cursor = base = index = 0
         while (pos := source.find(needle, cursor)) != -1:
             count += 1
-            require(count <= 10000, "Match count limit")
+            require(count <= 10000, "Match count limit", refusal="limit_exceeded")
             cursor = pos + len(needle)
             if needle == replacement:
                 continue
             growth += len(escape(replacement).encode())
-            require(growth <= 8 * MIB, "Replacement expansion limit")
+            require(growth <= 8 * MIB, "Replacement expansion limit", refusal="limit_exceeded")
             while base < cursor:
                 t = nodes[index]
                 stop = base + len(t.text)
@@ -194,7 +200,7 @@ def plan(root):
                 index += 1
                 base = stop
     if "expectedCount" in intent:
-        require(count == intent["expectedCount"], "DOCX match count mismatch")
+        require(count == intent["expectedCount"], "DOCX match count mismatch", refusal="count_mismatch")
     return count, edits
 
 
@@ -227,7 +233,7 @@ def render(data, locations, edits):
         stream.write(escape(value).replace("\r", "&#13;").encode())
         previous = right
     stream.write(data[previous:])
-    require(stream.tell() <= 8 * MIB, "Main document size limit")
+    require(stream.tell() <= 8 * MIB, "Main document size limit", refusal="limit_exceeded")
     return stream.getvalue()
 
 
@@ -277,7 +283,7 @@ def main():
                 for name, content in parts.items():
                     archive.writestr(name, content)
             raw = buffer.getvalue()
-            require(len(raw) <= 16 * MIB, "DOCX output size limit")
+            require(len(raw) <= 16 * MIB, "DOCX output size limit", refusal="limit_exceeded")
         with open(outputs[0], "wb") as stream:
             stream.write(raw)
     return {"scope": intent["scope"], "matchCount": count,
@@ -286,5 +292,11 @@ def main():
 
 try:
     result = main()
+except WordRefusal as refusal:
+    # A declared output is mandatory. The collector checks and discards it.
+    if outputs:
+        import shutil
+        shutil.copyfile(inputs[0], outputs[0])
+    result = {"wordRefusal": refusal.args[0]}
 except (KeyError, OSError, UnicodeError, expat.ExpatError, zipfile.BadZipFile):
     raise ValueError("Invalid DOCX package or request") from None

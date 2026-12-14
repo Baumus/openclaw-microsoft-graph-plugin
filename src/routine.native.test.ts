@@ -81,6 +81,12 @@ async function routine(names: string[], intent: object, write = false) {
 
   const prepared = await invoke({ action: "prepare", inputs, routine: { intent } });
   let response = await launch(prepared);
+  if (response.ok === false) {
+    expect(response.jobId).toBeUndefined();
+    expect(response.nextAction).toBeUndefined();
+    expect(media.size).toBe(names.length);
+    return response;
+  }
   if (write) {
     expect(response.jobId).not.toBe(prepared.jobId);
     response = await launch(response);
@@ -202,6 +208,12 @@ print(json.dumps({k:base64.b64encode(v.getvalue()).decode() for k,v in files.ite
       uniqueKey: "ID", rows: [[text("0019"), text("New")]],
     }, true)).toMatchObject({ count: 1, differences: [{ after: text("0019") }, { after: text("New") }] });
   }, 180_000);
+
+  it("discards refused DOCX output without a continuation or artifact", async () => {
+    expect(await routine(["letter.docx"], {
+      action: "replace_text", scope: "body", find: "{{x}}", replacement: "A & B", expectedCount: 2,
+    }, true)).toMatchObject({ ok: false, error: "word_count_mismatch", writeAttempted: false });
+  }, 120_000);
 
   it("replaces a split-run DOCX placeholder", async () => {
     expect(await routine(["letter.docx"], {

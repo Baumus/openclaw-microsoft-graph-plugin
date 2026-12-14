@@ -50,6 +50,27 @@ the original and candidate in that order. No default/global scope.
   and checks all intervening XML bytes and every unrelated part payload.
   ZIP metadata/compression may vary. Text and structure are not visual proof.
 
+## Refusals
+
+A known preflight refusal returns `{ok:false, error, writeAttempted:false,
+safeToRetry:false, guidance}`, never a successful no-op, preview or upload
+handle. Guidance is fixed locally; no text, filenames, counts or exceptions
+are interpolated. Codes:
+
+- `word_count_mismatch`: repeat a count-only read in the same scope and confirm the intended count.
+- `word_fields_or_revisions`: review fields, revisions or range markup in Word.
+- `word_unsupported_fidelity`: handle macros or signatures in Word.
+- `word_protected_or_tracked`: ask the owner to edit in Word.
+- `word_unsupported_structure`: use simple paragraphs or top-level table cells.
+- `word_ambiguous_whitespace`: check the formatting in Word.
+- `word_limit_exceeded`: narrow the edit or use Word.
+
+The worker sends only `{wordRefusal: code}` (without the `word_` prefix).
+For a declared output it must still supply the original bytes, subject to
+normal runner validation. The collector checks the source digest and
+discards those bytes before artifact registration. Invalid packages, failed
+validation, unknown exceptions and verification failures remain hard errors.
+
 ## Producer checks
 
 Run `python3 -B scripts/test_word.py` from the repository root. Synthetic

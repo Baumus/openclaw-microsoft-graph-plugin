@@ -138,6 +138,26 @@ export function excelRefusal(result: unknown) {
   };
 }
 
+const wordGuidance = {
+  unsupported_fidelity: "Macros or signatures cannot be safely preserved by this routine. Edit in Word.",
+  count_mismatch: "Run a count-only read in the same scope and confirm the intended count before editing.",
+  fields_or_revisions: "Fields, revisions or range markup may span paragraphs. Review the document in Word.",
+  protected_or_tracked: "Protection or revision tracking is present. Ask the owner to edit in Word.",
+  unsupported_structure: "Use simple text runs in body paragraphs or top-level table cells. Edit complex markup in Word.",
+  ambiguous_whitespace: "Whitespace in the selected scope is ambiguous. Check the formatting in Word.",
+  limit_exceeded: "Document complexity, match count or replacement size exceeds routine limits. Narrow the edit.",
+};
+
+export function wordRefusal(result: unknown) {
+  if (!result || typeof result !== "object" || !Object.hasOwn(result, "wordRefusal")) return;
+  const code = Reflect.get(result, "wordRefusal");
+  requireValid(Object.keys(result).length === 1 && typeof code === "string" && Object.hasOwn(wordGuidance, code));
+  return {
+    ok: false, error: "word_" + code, writeAttempted: false, safeToRetry: false,
+    guidance: "No remote write. " + wordGuidance[code as keyof typeof wordGuidance],
+  };
+}
+
 function excelProgram(script: string) {
   // Compress only the fixed module to preserve room for the original intent.
   const module = gzipSync(script).toString("base64");

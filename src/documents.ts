@@ -8,7 +8,7 @@ import { withTransfer } from "./transfer-cleanup.js";
 import { workspaceFileContentType } from "./stage-workspace-file.js";
 import { compileToolParameterCheck } from "./tool-parameter-validation.js";
 import { randomUUID } from "node:crypto";
-import { routineSchema, routineProgram, checkRoutine, excelRefusal } from "./routine-schema.js";
+import { routineSchema, routineProgram, checkRoutine, excelRefusal, wordRefusal } from "./routine-schema.js";
 import { AccountSelector } from "./accounts.js";
 
 export const documentTool = "microsoft_graph_document_process";
@@ -446,9 +446,11 @@ export async function processDocument(
         return b;
       });
       const task = job.routine;
-      if (task && ["read_range", "set_values", "append_rows"].includes(task.request.intent.action)) {
-        const refusal = excelRefusal(result);
+      if (task && ["read_range", "set_values", "append_rows", "replace_text"].includes(task.request.intent.action)) {
+        const word = task.request.intent.action === "replace_text";
+        const refusal = word ? wordRefusal(result) : excelRefusal(result);
         if (refusal) {
+          requireValid(!word || !task.verify);
           requireValid(jobs.has(p.jobId) && job.expires > Date.now());
           context.assertInvocationCurrent!();
           // A declared output is mandatory even on refusal. Only accept the
