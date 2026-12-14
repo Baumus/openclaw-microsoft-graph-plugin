@@ -119,3 +119,30 @@ Expected and observed: 1 PUT each. Orders A1 1 → 2 verified; normalized size a
 R `rejects mixed actions, read destinations, bad shapes and invalid sources`; X `test_disambiguate`, `test_bounds`; I `expires a stalled %s worker without fallback`, `expires during a pending source check without waiting for late metadata`.
 
 Expected and observed: invalid requests rejected; A1:H512 partial with continuation, A1:H513 refused. Edit and verification deadlines removed the socket, left no dispatch record or fallback command, 0 PUTs. **Gap:** real container termination and exact 16 MiB file, 24 MiB direction and 16,384-byte result boundaries through the installed runtime.
+
+## Supplemental native checks at efbf282
+
+On non-root Linux, use the matching locally built worker image ID (64 hex
+characters, not a mutable tag). The observed local image ID was
+`4ebaa1fb2fbf0343b175d5862009e6e6391a5c9938f01fe6f18e74bd49789542`.
+
+```sh
+export GRAPH_DOCUMENT_IMAGE="${GRAPH_DOCUMENT_IMAGE:?set matching local image ID}"
+node_modules/.bin/vitest run --maxWorkers=1 src/routine.native.test.ts src/documents.test.ts src/document-setup.test.ts
+node --test scripts/test-document-runtime.mjs
+```
+
+- Vitest: 37 passed (24 document, 4 setup, 9 native routine cases).
+  This includes the packaged probe and native private artifact round trip
+  (T07), typed range read, prior-value, rectangular and reordered keyed
+  edits, keyed append, and fresh verifier rejection of an extra cell edit
+  (T08). DOCX replacement, PDF extraction and reverse-order merge passed.
+- Runtime: 48 passed, none skipped. Includes malformed jobs, input and
+  output limits, resource restrictions, cancellation before and during
+  execution and a healthy subsequent job (T12).
+
+These counts overlap the earlier suites; do not sum them as unique tests.
+The checkout runner and local Podman image cover native execution separately
+from the registered mock transport. They do not prove installed Gateway
+approval behavior, the entire registered legacy path in one native session,
+a timeout-induced container kill, provider guarantees or model performance.
