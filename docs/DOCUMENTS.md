@@ -33,6 +33,16 @@ program including parameters. Narrow requests rather than splitting a mutation.
 | New file | [driveItem](https://learn.microsoft.com/graph/api/resources/driveitem?view=graph-rest-1.0) documents conflictBehavior=fail in URL; also send If-None-Match: * | One PUT only; no redirect, overwrite or retry |
 | Readback | Reauthorize exact path, stream by ID, compare SHA-256 with independently verified bytes and bracket with version checks | No verified claim for unavailable or nonidentical bytes |
 
+R12 qualification: the [v1.0 OpenAPI content route](https://github.com/microsoftgraph/msgraph-metadata/blob/a55727ff617f5e834137b249c424af3af5d5595b/openapi/v1.0/openapi.yaml#L110320-L110404)
+does not declare If-Match for PUT (unlike DELETE). Omission does not prove that the service
+ignores the header. The [session commit examples](https://learn.microsoft.com/en-us/graph/api/driveitem-createuploadsession?view=graph-rest-1.0#example-3-completing-a-file-defercommit-is-false)
+do not establish a recheck of the original version on final range or deferred POST.
+The [recovery PUT](https://learn.microsoft.com/en-us/graph/api/driveitem-createuploadsession?view=graph-rest-1.0#example-7-handle-upload-errors)
+uses a parent and path with sourceUrl, not the original stable item ID. Do not extrapolate
+its conditional behavior to ordinary byte replacement. Require a provider contract tying
+the same drive, item and original version to commit before enabling replacement; neither
+a mock returning 412 nor a last-minute metadata read establishes that guarantee.
+
 Example: verified_locally + accepted + verified means identical readback. Accepted + unavailable
 means not confirmed; inspect the saved file. A later_revision is not evidence that the accepted
 version was wrong. A discrepancy means bytes differ at the same revision; investigate semantic
