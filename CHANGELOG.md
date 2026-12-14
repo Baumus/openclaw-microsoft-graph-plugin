@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.50.0
+
+- Guide Outlook replies, forwards, and scheduling in chat with the bundled workflow skill and setup examples.
+
+## 3.49.0
+
+- Inspect a known OneDrive file or folder with `onedrive_read` mode `metadata`, using existing read access without opening the item.
+
 ## 3.48.1
 
 - Separate warning and critical approval checkboxes into full-width rows for each service. Long labels wrap beside the checkbox on narrow screens.
