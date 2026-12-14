@@ -242,6 +242,8 @@ describe("opaque continuation tool integration", () => {
     const values: Record<string, unknown> = {
       sandboxCopy: true,
       calendarId: "calendar-id", startDateTime: "2026-09-07T09:00:00Z", endDateTime: "2026-09-07T10:00:00Z", eventId: "event-id",
+      additionalCalendarIds: ["another-calendar"], bufferMinutes: 10, onsite: true, durationMinutes: 30,
+      preferredStarts: ["2026-09-07T09:00:00Z"], optionalSchedules: ["optional@example.invalid"],
       schedules: ["person@example.invalid"], timeZone: "UTC", limit: 1, search: "needle", searchFields: ["subject"], eventType: "singleInstance",
       showAs: "busy", sensitivity: "normal", importance: "high", categories: ["Blue"], isAllDay: false, isCancelled: false, hasAttachments: false,
       isOnlineMeeting: false, organizer: "owner@example.invalid", attendee: "guest@example.invalid", includeBody: true, bodyContentType: "text",

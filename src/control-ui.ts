@@ -19,7 +19,7 @@ type UpdateStatus = { updateAvailable: boolean; latestVersion?: string };
 type CalendarCatalog = { defaultCalendarId: string; calendars: Array<{ id: string; name: string }> };
 type DeviceStatus = { state: "pending" | "created" | "failed"; error?: string; microsoftErrorCodes?: unknown; scopes?: string[] };
 type CredentialReply<T> = { ok: true; value: T } | { ok: false; error: string };
-type ConfigSnapshot = { hash: string; config: { tools?: { deny?: string[] }; agents?: { entries?: Record<string, { tools?: { allow?: string[]; alsoAllow?: string[]; deny?: string[] } }> }; plugins?: { entries?: Record<string, { enabled?: boolean; config?: Record<string, unknown> }> } }; parsed?: { plugins?: { $include?: unknown; entries?: Record<string, { enabled?: boolean; config?: Record<string, unknown> }> } }; configRevisionHash?: string; appliedConfigHash?: string };
+type ConfigSnapshot = { hash: string; config: { tools?: { deny?: string[] }; agents?: { entries?: Record<string, { skills?: string[]; tools?: { allow?: string[]; alsoAllow?: string[]; deny?: string[] } }> }; plugins?: { entries?: Record<string, { enabled?: boolean; config?: Record<string, unknown> }> } }; parsed?: { plugins?: { $include?: unknown; entries?: Record<string, { enabled?: boolean; config?: Record<string, unknown> }> } }; configRevisionHash?: string; appliedConfigHash?: string };
 type SavePhase = "idle" | "validating" | "saving" | "applying" | "pending" | "unknown" | "failed" | "conflict" | "applied";
 type SaveOperation = { accountActivation?: boolean; intent?: ActivationIntent; target: Policy; baseline: Policy; toolExposure?: ReturnType<typeof planChangedToolExposure>["expected"]; targetHash?: string; phase: SavePhase; issued: boolean; settled: boolean; epoch: number; reloadAttempted?: boolean; reloadPending?: boolean; applicationFailed?: boolean; rejectedBeforeWrite?: boolean; persistenceConfirmed?: boolean; stage?: "tools" | "policy"; splitWrite?: boolean; policyPrepared?: boolean; toolApplicationConfirmed?: boolean };
 // Private drafts live only in authenticated host memory, never browser storage.
@@ -1223,7 +1223,8 @@ class ConfigurationPage {
       || this.applicationStatus !== "applied" || !this.activeProofAvailable || this.activePolicyHash !== this.savedPolicyHash
       || this.operation && this.operation.phase !== "applied") return;
     const plan = planPolicyToolReconciliation(this.initial, this.snapshot.config.agents?.entries, this.snapshot.config.tools?.deny, this.accountOptions.some(account => account !== undefined));
-    if (!Object.keys(plan.patch).length) return;
+    const explicitSkills = Object.values(this.snapshot.config.agents?.entries ?? {}).some(entry => entry.skills?.length);
+    if (!Object.keys(plan.patch).length && !explicitSkills) return;
     // Bind a single attempt to the complete observed config revision. A lost
     // reply is observed, never retried, and another tab must win the same CAS.
     const attempt = this.snapshot.hash;
@@ -1240,6 +1241,7 @@ class ConfigurationPage {
       phase: "saving", issued: false, settled: false, epoch: this.statusEpoch, splitWrite: true, policyPrepared: true, stage: "tools" };
     this.operation = operation; operationsByHost.set(this.host, operation);
     const replacements = Object.entries(claimed.expected).filter(([agent, entry]) => Array.isArray(this.snapshot!.config.agents?.entries?.[agent]?.tools?.[entry.key])).map(([agent, entry]) => `agents.entries.${agent}.tools.${entry.key}`);
+    for (const [agent, patch] of Object.entries(claimed.patch)) if (patch.skills) replacements.push(`agents.entries.${agent}.skills`);
     this.dispatchWrite(operation, claimed.baseHash, { agents: { entries: claimed.patch } }, replacements);
   }
   private renderSaveStatus(main: HTMLElement) {

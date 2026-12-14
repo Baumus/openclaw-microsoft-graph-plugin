@@ -4,6 +4,12 @@
 
 - Add fixed, offline Excel reads, edits and table append, Word literal replacement, and PDF page extraction and merge. Use version-bound downloads, separate native verification, preview by default and explicit new-copy approval. In-place replacement remains blocked. No automatic activation or extra permission.
 
+## 3.51.0
+
+- Find and rank Outlook meeting slots directly from authorized calendar views and guest schedules. Guard bookings with a fresh check and exact event readback.
+- Check reviewed Outlook message versions before replying, forwarding, revising or sending. Tool guidance and receipts work without the bundled skill.
+- Reconcile the Outlook skill alongside matching grants in supported Control UI configurations, preserving operator-owned skill settings.
+
 ## 3.50.0
 
 - Guide Outlook replies, forwards, and scheduling in chat with the bundled workflow skill and setup examples.

@@ -27,6 +27,8 @@ Use applicable local preferences (greeting, tone, protected hours, routines); ex
 
 ## Mail
 
+Pass the reviewed message’s changeKey as expectedChangeKey on replies, forwards, revisions, prepends and sends. Stop on conflict.
+
 Use the first applicable row **within each step**. Stop on a question, refusal, uncertainty or text-only result. Re-evaluate after clarification. Actions are on `outlook_mail_write` unless noted. Work privately; never put private details in public channels, logs or extra approval text.
 
 | Step | Condition | Next |
@@ -58,6 +60,8 @@ Use the first applicable row **within each step**. Stop on a question, refusal, 
 - Read back after saving. Privately show actual account, To/Cc/Bcc (including empty), subject, new text, attachments and differences. Resolve discrepancies. Immediately before send repeat verification against the reviewed version, including attachment list and changeKey. Stop if anything changed or cannot be verified. Require explicit send authority **and native allow-once** for the exact call. A 202 means accepted, not delivered. On partial creation inspect the same draft before considering any repair. On timeout reconcile both folders by identity and time; report uncertainty, never automatically resend or repeat writes. Distinguish denied/not executed from saved, accepted and unknown.
 
 ## Find a time
+
+Prefer outlook_calendar_read find_slots with explicit offset times, timeZone, durationMinutes, target calendarId, additionalCalendarIds, bufferMinutes, onsite, schedules (required) and optionalSchedules where supported. For approved single bookings use create with the available option's exact UTC times, expectedOptionalConflicts copied from optionalConflicts (including zero), same calendars, attendees, roles and constraints. This rechecks before writing and reads back the new ID. Never bypass a failed check. Use the individual reads below for unsupported windows or coverage gaps.
 
 Resolve window, duration, time zone, relevant calendars, required vs optional guests and hard limits (including buffers and physical presence). Disclose harmless assumptions. Check local wall times against date-specific zone rules: ask for another time in a DST gap or which offset in a fold.
 

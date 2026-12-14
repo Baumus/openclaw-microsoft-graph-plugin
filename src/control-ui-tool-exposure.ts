@@ -5,7 +5,7 @@ type Root = {
   agents: Record<string, { permissions: Partial<Record<Permission, boolean>> }>;
 };
 type AgentTools = { allow?: string[]; alsoAllow?: string[]; deny?: string[] };
-type AgentEntry = { tools?: AgentTools };
+type AgentEntry = { tools?: AgentTools; skills?: string[] };
 
 const discoveryTool = "microsoft_graph_capabilities";
 const instructionsTool = "onedrive_agents_instructions";
@@ -44,7 +44,7 @@ export function planOneDriveToolExposure(roots: Root[], entries: Record<string, 
 }
 
 export function planToolExposure(required: Record<string, string[]>, entries: Record<string, AgentEntry> | undefined, globalDeny: string[] = []) {
-  const patch: Record<string, { tools: Partial<AgentTools> }> = {};
+  const patch: Record<string, { tools: Partial<AgentTools>; skills?: string[] }> = {};
   const expected: Record<string, { key: "allow" | "alsoAllow"; value: string[] }> = {};
   for (const [agentId, names] of Object.entries(required)) {
     if (agentId.includes(".")) throw new Error(`unsupported_agent_id:${agentId}`);
