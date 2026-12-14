@@ -233,3 +233,24 @@ production verify both allowed and denied approvals, same-run execution,
 independent Memory/Skill Workshop availability, a disposable synthetic
 OneDrive and Outlook download with the candidate loaded, and optional manual
 chat handoff. No external send or original update is part of these tests.
+
+### Reproducing structured qualification
+
+Run `npm test -- src/routine.integration.test.ts` on unprivileged Linux for synthetic
+registered-tool approval, exact-copy dispatch, identity changes, 409/412, response loss
+and readback classification. This suite substitutes a test launcher and a mock provider.
+A size metadata difference with identical bytes can verify; a different encoding of the
+same document is not automatically equivalent.
+
+For actual isolation, use a previously verified local worker ID from [BASE.md](../documents/BASE.md)
+with the checkout's run.py and qpdf, not an older mutable image tag:
+`GRAPH_DOCUMENT_IMAGE=<64-hex-id> npm test -- src/routine.native.test.ts`.
+This second suite uses the repository runner, synthetic inputs and in-memory media, not
+an installed Gateway launcher or Microsoft. It covers range read, conditional edit, append,
+split-run Word replacement, PDF extraction and reverse merge, including fresh verification
+of all changed outputs. Missing worker prerequisites are not a reason to run unisolated.
+
+[Deferred upload commit](https://learn.microsoft.com/en-us/graph/api/driveitem-createuploadsession?view=graph-rest-1.0#example-7-handle-upload-errors)
+documents a conditional recovery PUT with sourceUrl, not the required stable-ID content
+replacement guarantee. A Business/SharePoint completion POST lacks a documented
+original-version condition. Do not infer either guarantee from creation-time checks.

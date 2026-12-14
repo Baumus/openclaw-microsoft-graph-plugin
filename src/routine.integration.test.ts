@@ -65,7 +65,7 @@ async function host(value = 2, writable = true) {
   root.agents.main.permissions.write = writable;
   const source = execFileSync("python3", ["-I", "-c", workbook]);
   const writes: Buffer[] = [];
-  const state = {revision:"revision", mismatch:false, status:201};
+  const state = {revision:"revision", sourceId:"source", readback: "normal", mismatch:false, status:201};
   const graph = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const path = String(url);
     const copy = path.includes("copy.xlsx") || path.endsWith("/items/copy/content");
@@ -74,11 +74,14 @@ async function host(value = 2, writable = true) {
       if (state.status === 0) throw new Error("lost response");
       if (state.status !== 201) return new Response(null, {status:state.status});
     }
+    const readingCopy = copy && init?.method !== "PUT";
+    if (readingCopy && state.readback === "denied") return new Response(null, {status:403});
     const data = copy && !state.mismatch ? writes[0] : source;
     if (path.endsWith("/content")) return new Response(new Uint8Array(data));
     return Response.json({
-      id: copy ? "copy" : "source", name: copy ? "copy.xlsx" : "source.xlsx",
-      size: data.length, file: {}, eTag: copy ? "revision" : state.revision, parentReference: {driveId: root.drive_id},
+      id: copy ? "copy" : state.sourceId, name: copy ? "copy.xlsx" : "source.xlsx",
+      size: data.length + (readingCopy && state.readback === "normalized" ? 1 : 0),
+      file: {}, eTag: copy ? (readingCopy && state.readback === "later" ? "B" : "revision") : state.revision, parentReference: {driveId: root.drive_id},
     }, {status: init?.method === "PUT" ? 201 : 200});
   });
 
@@ -167,7 +170,7 @@ async function host(value = 2, writable = true) {
 
 const linuxTest = it.runIf(process.platform === "linux" && !!process.getuid?.());
 
-linuxTest.each([409, 0])("never repeats a conflict or ambiguous dispatch (%i)", async status => {
+linuxTest.each([409, 412, 0])("never repeats a conflict or ambiguous dispatch (%i)", async status => {
   const {approve,writes,state} = await host();
   const {outcome, execute} = await approve();
   await outcome.requireApproval.onResolution("allow-once");
@@ -205,10 +208,10 @@ linuxTest("returns no continuation for identical values", async () => {
   expect(writes).toHaveLength(0);
 });
 
-linuxTest("stops if the pinned source changed during approval", async () => {
+linuxTest.each(["sourceId", "revision"] as const)("stops if source %s changes during approval", async field => {
   const {approve,writes,state} = await host();
   const {outcome, execute} = await approve();
-  state.revision = "later";
+  state[field] = "later";
   await outcome.requireApproval.onResolution("allow-once");
   expect(await execute()).toMatchObject({
     ok:false, error:"document_version_conflict", writeStatus:"failed", mutationApplied:false,
@@ -235,4 +238,21 @@ linuxTest.each([true,false])("does not dispatch after denial (write grant %s)", 
   else expect(outcome).toMatchObject({block:true, blockReason:"access_denied"});
   expect(await execute()).toMatchObject({ok:false});
   expect(writes).toHaveLength(0);
+});
+
+linuxTest.each([
+  ["later", "later_revision"],
+  ["denied", "unavailable"],
+  ["normalized", "verified"],
+])("separates provider acceptance from %s readback", async (mode, verification) => {
+  const {approve, writes, state, graph} = await host();
+  const {outcome, execute} = await approve();
+  await outcome.requireApproval.onResolution("allow-once");
+  state.readback = mode;
+  expect(await execute()).toMatchObject({
+    writeStatus:"accepted", mutationApplied:true, verification, safeToRetry:false,
+  });
+  const reads = graph.mock.calls.filter(([url]) => String(url).endsWith("/items/copy/content"));
+  expect(reads).toHaveLength(mode === "normalized" ? 1 : 0);
+  expect(writes).toHaveLength(1);
 });
