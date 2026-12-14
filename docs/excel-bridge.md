@@ -73,3 +73,13 @@ session and I/O deadlines, resource isolation, durable archives and cleanup.
 No crash recovery. Supervisor must enforce real tool routes, approvals,
 hook coverage, exact-target evidence and reviewer separation. The bridge
 cannot attest those properties or distinguish fabricated callbacks.
+
+## Local TypeScript supervisor
+
+`scripts/excel-pilot-supervisor.ts` runs the bridge with caller-supplied
+driver and review callbacks. Each has a separate monotonic deadline.
+Driver exchanges have at most five seconds or the remaining driver budget,
+whichever is shorter. Synchronous work cannot be preempted in-process:
+late results are rejected, not counted. Use isolated workers for untrusted
+work. The synthetic callbacks in `src/excel-pilot-supervisor.test.ts`
+exercise the protocol, not model performance or reviewer independence.
