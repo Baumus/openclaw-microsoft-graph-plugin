@@ -241,14 +241,20 @@ sys.stdout.buffer.write(path.read_bytes())
 
 const linuxTest = it.runIf(process.platform === "linux" && !!process.getuid?.());
 
-linuxTest.each([409, 412, 0])("never repeats a conflict or ambiguous dispatch (%i)", async status => {
+linuxTest.each([
+  [409, "conflict"], [412, "conflict"],
+  [401, "failed"], [403, "failed"],
+  [408, "uncertain"], [504, "uncertain"], [0, "uncertain"],
+] as const)("never repeats a %i dispatch (%s)", async (status, writeStatus) => {
   const {approve,writes,state} = await host();
   const {outcome, execute} = await approve();
   await outcome.requireApproval.onResolution("allow-once");
   state.status = status;
   expect(await execute()).toMatchObject({
-    ok:false, writeStatus: status ? "conflict" : "uncertain",
-    mutationApplied: status ? false : "unknown", retrySafety:"do_not_repeat", safeToRetry:false,
+    ok:false, writeStatus,
+    mutationApplied: writeStatus === "uncertain" ? "unknown" : false,
+    verification: writeStatus === "uncertain" ? "unavailable" : "not_attempted",
+    retrySafety:"do_not_repeat", safeToRetry:false,
   });
   expect((await approve()).outcome.block).toBe(true);
   expect(writes).toHaveLength(1);

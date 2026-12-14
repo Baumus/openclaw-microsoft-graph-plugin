@@ -61,5 +61,8 @@ export async function createCopy(root:AllowedRoot,path:string,token:string,signa
   }
   await response.body?.cancel().catch(()=>{});
   if(response.status===409 || response.status===412) return "conflict" as const;
+  // A single, non-redirected PUT: authentication/authorization refusal
+  // excludes application. Never generalize this to timeouts or server errors.
+  if (response.status === 401 || response.status === 403) return "failed" as const;
   throw new Error("uncertain_document_write");
 }

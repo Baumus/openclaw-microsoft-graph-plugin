@@ -37,6 +37,10 @@ Example: verified_locally + accepted + verified means identical readback. Accept
 means not confirmed; inspect the saved file. A later_revision is not evidence that the accepted
 version was wrong. A discrepancy means bytes differ at the same revision; investigate semantic
 equivalence before concluding that normalization caused loss. Conflict means review the existing destination.
+For a single create-only PUT, HTTP 401/403 means failed (access refused), 409/412
+means conflict. Neither triggers readback or automatic retry. Timeouts, lost replies
+and unexpected server responses remain uncertain, not proof of non-application.
+
 Uncertain + unknown + do_not_repeat means check the exact target with authorized readback;
 even identical content cannot prove authorship. Never replay a timeout, lost response or crash.
 Keep non-content .dispatch markers in private per-account durable state across rollback. To roll
