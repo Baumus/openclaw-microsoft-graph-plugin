@@ -451,12 +451,12 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
       ? "Microsoft throttled this search. If further results are needed, wait before continuing with the same criteria and cursor; do not restart."
       : record.continuation
         ? record.match_satisfied === true
-          ? "Use the returned matches. Continue with the same criteria and cursor only if more results are needed."
+          ? "Matches are not proof of uniqueness. Continue with the same criteria and cursor only if more results are needed. Before selecting a document, narrow the folder or ask for the exact path if ambiguous."
           : "Continue with the same criteria and cursor; this is not a confirmed miss. Alternatively narrow the folder without the cursor or use directOnly:true for immediate children."
         : incomplete
-          ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent."
+          ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent. A match is not proof of uniqueness; narrow the folder or ask for the exact path."
           : record.match_satisfied === true
-            ? "Search completed with matches under the supplied criteria."
+            ? "Search completed with matches under the supplied criteria. Consider all pages; if multiple documents fit, ask for the exact path before download. Never select the first by default."
             : "No match under the supplied criteria in the checked search scope; this does not prove the file is absent. Try filename_exact in the expected folder or onedrive_list."
     : undefined;
   const writeStatus = !mutation ? undefined

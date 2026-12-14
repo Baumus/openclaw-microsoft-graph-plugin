@@ -90,7 +90,7 @@ Run `npm test -- src/routine.integration.test.ts` with the prerequisites in
 
 | Matrix | Exercised separately | Still needed |
 |---|---|---|
-| T01 | missing table/column, duplicate keys, reversed layout | multi-file clarification, incomplete discovery |
+| T01 | missing table/column, duplicate keys, reversed layout, paginated duplicate filenames and partial-search guidance (continuation.integration.test.ts) | model choice of discriminator |
 | T02 | typed values, epochs, stale/missing caches, bounded partial read, oversized cell via registered tool | installed host presentation |
 | T03 | reordered keyed change, repeated no-op, no upload continuation | installed host |
 | T04 | typed rectangle, shape, stale prior, formula refusal | preview-to-apply binding |
