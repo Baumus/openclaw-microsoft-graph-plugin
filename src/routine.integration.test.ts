@@ -50,13 +50,14 @@ const ctx = {
 };
 afterEach(async () => {
   endDocuments(ctx.sessionId);
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   if (dir) await fs.rm(dir, {recursive:true, force:true});
 });
 
 async function host({
-  append = false, value = 2, writable = true, preview = false, oversizedRead = false, abortDuringCheck = false, format = "xlsx", alias = "source." + format,
+  append = false, value = 2, writable = true, preview = false, oversizedRead = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
 }: {
   append?: boolean;
   value?: number;
@@ -64,6 +65,7 @@ async function host({
   preview?: boolean;
   oversizedRead?: boolean;
   abortDuringCheck?: boolean;
+  stall?: "edit" | "verify";
   format?: "xlsx" | "docx" | "pdf";
   alias?: string;
 } = {}) {
@@ -205,10 +207,12 @@ sys.stdout.buffer.write(path.read_bytes())
     const next = await offline(download, {rootLabel:root.label, relativePath:"second.pdf", bindVersion:true});
     inputs.push({name:"second.pdf", documentId:next.documentId});
   }
+  // Keep the registered hooks and Unix socket real; advance only the job deadline.
+  if (stall) vi.useFakeTimers({toFake:["Date", "setTimeout", "clearTimeout"]});
   const prepared = await offline(documentTool, {
     action:"prepare", inputs, routine:preview || oversizedRead ? {intent} : {intent,copy},
   });
-  async function collect({jobId,command}: any, verify: boolean) {
+  async function collect({jobId,command,expires}: any, verify: boolean) {
     expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
     // The server stops listening as soon as the launch ticket is authenticated.
     const close = Server.prototype.close;
@@ -237,6 +241,8 @@ sys.stdout.buffer.write(path.read_bytes())
       expect(await retry.execute()).toMatchObject({ok:false});
       return {noOp:true};
     }
+    const stalled = stall === (verify ? "verify" : "edit");
+    let requestsAtDelivery: number | undefined;
     const reply = async () => {
       let raw = "";
       for await (const chunk of socket) {
@@ -244,15 +250,34 @@ sys.stdout.buffer.write(path.read_bytes())
         if (!raw.endsWith("\n")) continue;
         const { job } = JSON.parse(raw);
         expect(job.code).toBe(await routineProgram(intent, verify));
+        if (stalled) {
+          // The authenticated worker has received the entire job but never replies.
+          const closed = new Promise<void>(resolve => socket.once("close", () => resolve()));
+          requestsAtDelivery = graph.mock.calls.length;
+          expect(expires).toBeGreaterThan(Date.now());
+          await vi.advanceTimersByTimeAsync(expires - Date.now());
+          await closed;
+          return;
+        }
         socket.end(execFileSync("python3", ["-I", "-c", worker], {cwd:dir, input:JSON.stringify(job)}));
         return;
       }
     };
+    if (stalled) {
+      const params = {action:"collect",jobId};
+      const {execute} = await call(documentTool, params);
+      const [failure] = await Promise.all([execute(), reply()]);
+      const retry = await call(documentTool, params);
+      expect(await retry.execute()).toMatchObject({ok:false});
+      expect(requestsAtDelivery).toBeDefined();
+      expect(graph.mock.calls.length).toBe(requestsAtDelivery);
+      return failure;
+    }
     const [result] = await Promise.all([offline(documentTool, {action:"collect",jobId}), reply()]);
     return result;
   }
   const first = await collect(prepared, false);
-  const result = first.noOp || oversizedRead ? first : await collect(first, true);
+  const result = stall === "edit" || first.noOp || oversizedRead ? first : await collect(first, true);
   return {result, graph, writes, state, approve: (params = result.params) => call(upload, params)};
 }
 
@@ -367,6 +392,19 @@ linuxTest.each(["deny", "cancelled", "timeout"])("retires the copy after %s", as
   expect(writes).toHaveLength(0);
 });
 
+
+linuxTest.each(["edit", "verify"] as const)("expires a stalled %s worker without fallback", async stall => {
+  const {result, writes} = await host({stall});
+  expect(result).toMatchObject({ok:false});
+  for (const key of ["command", "jobId", "params", "artifacts", "media", "validation"]) {
+    expect(result).not.toHaveProperty(key);
+  }
+  expect(result.nextAction).not.toMatch(/onedrive_upload|exec|python|fallback/i);
+  expect(Server.prototype.listen).toHaveBeenCalledTimes(stall === "edit" ? 1 : 2);
+  expect(await fs.readdir(dir)).not.toContain("worker.sock");
+  expect((await fs.readdir(dir)).filter(name => name.endsWith(".dispatch"))).toHaveLength(0);
+  expect(writes).toHaveLength(0);
+});
 
 linuxTest("delivers zero worker bytes if cancelled during source recheck", async () => {
   const {writes} = await host({abortDuringCheck:true});

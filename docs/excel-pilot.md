@@ -101,7 +101,7 @@ Run `npm test -- src/routine.integration.test.ts` with the prerequisites in
 | T09 | changed source ID/version/path, single create incl. 409/412, stale source at approval | replacement through commit |
 | T10 | registered two-row XLSX append with concurrent approvals, both lost-response outcomes, fresh dispatcher process using original claim, abrupt exit probes | whole Gateway restart with append |
 | T11 | normalized size, accepted verified/unavailable/later/discrepant mock XLSX readback | provider re-encoding equivalence |
-| T12 | invalid action, bounds, temporary fixture cleanup | production timeout, cleanup and no fallback |
+| T12 | invalid action, bounds, registered edit and verifier deadline, socket cleanup, no fallback or writes | container deadline |
 
 Full repository npm test, typecheck, build, plugin:build:check, plugin:validate,
 package:check, image/runtime and browser checks not run by this pilot. Run applicable
