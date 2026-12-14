@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -93,3 +94,45 @@ it("fails closed without leaking paths or invalid identifiers", async () => {
   expect(send).not.toHaveBeenCalled();
   expect(await readdir(directory)).toEqual([]);
 });
+
+// Exit inside the real dispatcher, without running finally blocks. The mock
+// provider's append-only journal outlives both processes.
+const processProbe = `
+  import { appendFileSync, existsSync } from "node:fs";
+  import { join } from "node:path";
+  import { dispatch } from "./src/routine-dispatch.ts";
+  const [dir, id, phase] = process.argv.slice(1);
+  const rows = join(dir, "rows");
+  const receipt = await dispatch(dir, id, async () => {
+    appendFileSync(join(dir, "attempts"), "1");
+    if (phase === "reserved") process.exit(71);
+    appendFileSync(rows, "1");
+    if (phase === "applied") process.exit(72);
+    return "accepted";
+  }, async () => {
+    if (phase === "persisted") process.exit(73);
+    return existsSync(rows) ? "verified" : "discrepancy";
+  });
+  console.log(JSON.stringify(receipt));
+`;
+
+it.each([
+  ["reserved", 71], ["applied", 72], ["persisted", 73],
+] as const)("does not replay after abrupt process exit: %s", async (phase, code) => {
+  const run = (step: string) => spawnSync(process.execPath, [
+    "--input-type=module", "-e", processProbe, directory, id, step,
+  ], { encoding: "utf8", timeout: 5000 });
+  const first = run(phase);
+  expect(first.status, first.stderr).toBe(code);
+  const restarted = run("restart");
+  expect(restarted.status, restarted.stderr).toBe(0);
+  expect(JSON.parse(restarted.stdout)).toMatchObject({
+    writeStatus: phase === "persisted" ? "accepted" : "uncertain",
+    mutationApplied: phase === "persisted" ? true : "unknown",
+    verification: phase === "reserved" ? "discrepancy" : "verified",
+    safeToRetry: false,
+  });
+  expect(await readFile(join(directory, "attempts"), "utf8")).toBe("1");
+  if (phase === "reserved") expect(await readdir(directory)).not.toContain("rows");
+  else expect(await readFile(join(directory, "rows"), "utf8")).toBe("1");
+}, 15000);
