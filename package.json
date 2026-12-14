@@ -1,7 +1,7 @@
 {
   "name": "@baumus/openclaw-microsoft-graph",
   "version": "3.48.1",
-  "description": "Bring Outlook mail, calendar, contacts, OneDrive files, and Microsoft To Do into OpenClaw with per-agent access you control.",
+  "description": "Use Outlook, OneDrive and Microsoft To Do across Microsoft 365 accounts. Choose what each OpenClaw agent can do with Microsoft Graph.",
   "type": "module",
   "main": "./dist/index.js",
   "exports": {
@@ -11,7 +11,9 @@
     "assets/ICON_PROVENANCE.md",
     "assets/icon.png",
     "dist/index.js",
+    "docs/ACCOUNT_ACCESS.md",
     "docs/ARCHITECTURE.md",
+    "docs/SETUP.md",
     "docs/DOCUMENTS.md",
     "documents/Containerfile",
     "documents/Containerfile.base",

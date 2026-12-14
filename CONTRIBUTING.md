@@ -18,6 +18,8 @@ npm ci
 
 Do not use real Microsoft credentials, accounts, mailbox data, drive data, or private policy files in tests. Use synthetic fixtures and mocked `fetch`, OAuth, credential, filesystem, and media-store boundaries.
 
+For discovery or permission copy, also use the [listing verification worksheet](#listing-verification).
+
 ## Required checks
 
 ```bash
@@ -78,3 +80,86 @@ Run `npx vitest run src/agent-usability.test.ts` after interface changes. The no
 these deterministic checks catch missing guidance, not whether prose is actually
 understandable. Add a focused behavioral regression when a real usage error occurs;
 no model-based evaluation service is needed.
+
+## Listing verification
+
+Use this worksheet in the release record. Never publish as part of these checks.
+Record UTC date, observer, package version, tag, full source SHA, artifact
+digest, surface URL, viewport, sanitized captures, discrepancies and status
+(pass, fail or pending). An unobserved surface is pending, not passed.
+
+### Before release
+
+- Start from the exact proposed tag in a clean worktree. Record
+  `git rev-parse HEAD` and confirm the tag resolves to it. Run the
+  [contributor checks](../CONTRIBUTING.md) and CI matrix for that revision.
+  Inspect `npm pack --json` and the extracted archive: compare README, package
+  and manifest descriptions, identity, version, host/API and Node ranges,
+  install command, linked documentation and assets byte-for-byte with the tag.
+  Check built metadata against source. Record SHA-256 and any differences.
+- Map each claim to the tagged code and passing fixtures. Use only synthetic
+  accounts, mocked providers and no real sends. Check:
+  - Calendar: one permitted default calendar, tomorrow in the requested zone;
+    another agent must not read it. Check account selection, session bindings,
+    no inherited grants and denial before provider access.
+  - Mail: native reply draft, then original MIME attachment, existing draft
+    only, read + draft + update without send. Confirm exact bytes, missing
+    grants denied, no send request, and warning and critical opt-outs separate.
+  - OneDrive: exact filename under an allowed pinned shortcut, verified alias
+    path, rejected foreign/revoked target, incomplete coverage not absence.
+    Check To Do partial results and default personal contacts limits.
+  - Match grant names and delegated scopes to the policy and
+    [matrix](OAUTH_ACCESS_MATRIX.md). Check each navigation target’s actual
+    heading, instructions or example, not just its HTTP status.
+- Use text alone unless a synthetic image passes human inspection for
+  metadata removal, no IDs, private data, auth screens or browser chrome,
+  alt text, caption and supported rendering. Omit it on any doubt.
+
+### After separately authorized publication
+
+Compare the [listing](https://clawhub.ai/packages/@baumus/openclaw-microsoft-graph),
+[public package](https://clawhub.ai/api/v1/packages/%40baumus%2Fopenclaw-microsoft-graph)
+and its `/versions/<version>` response against the release record. Confirm
+latest, exact version, source SHA, publisher and actual summary. Capture visible
+summary truncation in search and on the listing. At desktop and 320 CSS px,
+check for clipped core text with images off, tab through links and activate
+each by keyboard. Setup, delegated matrix and read-only agenda must each be
+one click away. Verify named accounts, approval rules and limitations too.
+If relative paths or fragments fail, use absolute GitHub URLs pinned to the
+shipping tag and recheck destinations in a corrected release. Never silently
+replace or relabel an existing version.
+
+### Search log
+
+Before publication and again after indexing, run each exact query separately
+in plugin search and human-facing search. Record URLs or commands, filters,
+sort, pagination, visible result count (distinguish totals from page counts)
+and one-based position of `@baumus/openclaw-microsoft-graph` or absence in the
+inspected range. Keep errors distinct from absence.
+
+Queries: Microsoft Graph; Outlook; OneDrive; Microsoft To Do; SharePoint.
+
+| UTC date | Before/after | Version | Surface and URL | Query | Result name | Position or absent | Count/range | Capture and discrepancies |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+Compare like surfaces. Investigate losses after indexing before changing copy;
+no top rank is required and general SharePoint discovery is not a goal.
+
+### Optional newcomer study (not a release gate)
+
+Randomly assign 12 newcomers to the old or proposed listing, three users and
+three administrators in each group. Show only their assigned variant under
+the same conditions. No install or sign-in. Allow 60 seconds unaided to explain:
+
+1. Can you set this up on your host and tenant? Identify prerequisites or blockers.
+2. Which services and limits apply?
+3. What determines access? Distinguish consent, grants and configurable prompts.
+4. Would preparing the draft send it?
+5. How would you request and verify one narrowly granted read?
+
+Record anonymous role, variant, elapsed time, five binary scores and critical
+misconceptions (e.g. automatic access, guaranteed prompts, folder-only Microsoft
+consent or draft equals send). Correctly declining installation counts as
+success. Target at least 5/6 new readers correct on all five in time and zero
+critical misconceptions. If tied, keep the shorter corrected version. Report
+observations, not statistical proof.
