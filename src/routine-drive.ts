@@ -44,17 +44,44 @@ export async function verifyCopy(
   return matches ? "verified" as const : "discrepancy" as const;
 }
 
-// No replacement or session fallback. A 201 is acceptance, not proof of stored content.
+// One version only: no wildcard, list or whitespace-normalized header.
+const singleVersion = /^(?:"[^"\x00-\x1f\x7f]+"|[A-Za-z0-9._-]+)$/;
+
+// The last awaited operation before PUT is the path lookup. Never refresh the condition.
+export async function replaceOriginal(root:AllowedRoot,pin:Pin,token:string,signal:AbortSignal,
+  bytes:Buffer, current:()=>void, accepted:(id:string,etag:string)=>void) {
+  try {
+    unchanged(pin, await version(root,pin.relativePath,token,signal));
+    if (!singleVersion.test(pin.etag)) return "failed" as const;
+    signal.throwIfAborted();
+    current();
+  } catch (error) {
+    return error instanceof Error && error.message==="document_version_conflict" ? "conflict" as const : "failed" as const;
+  }
+  const response=await fetch(GRAPH+`/drives/${safeId(pin.drive)}/items/${safeId(pin.id)}/content`,{
+    method:"PUT",redirect:"error",signal,body:new Uint8Array(bytes),
+    headers:{authorization:"Bearer "+token,"if-match":pin.etag,"content-type":"application/octet-stream"},
+  });
+  return writeOutcome(response,200,(id,etag)=>{
+    if (id===pin.id && etag!==pin.etag) accepted(id,etag);
+  });
+}
+
+// No replacement or session fallback for create-only requests.
 export async function createCopy(root:AllowedRoot,path:string,token:string,signal:AbortSignal,bytes:Buffer,accepted?:(id:string,etag:string)=>void){
   if(path.includes("/") || followsOneDriveShortcuts(root)) throw new Error("unsupported_document_destination");
   const response=await fetch(GRAPH+drivePath(root,path,"/content")+"?@microsoft.graph.conflictBehavior=fail",{
     method:"PUT",redirect:"error",signal,body:new Uint8Array(bytes),
     headers:{authorization:"Bearer "+token,"if-none-match":"*","content-type":"application/octet-stream"},
   });
-  if(response.status===201){
+  return writeOutcome(response,201,accepted);
+}
+
+async function writeOutcome(response:Response, success:number, accepted?:(id:string,etag:string)=>void){
+  if(response.status===success){
     try {
       const item=await parseDriveItemResponse(response) as {id?:string;eTag?:string};
-      if(typeof item?.id==="string" && item.id && typeof item.eTag==="string" && item.eTag)
+      if(typeof item?.id==="string" && item.id && typeof item.eTag==="string" && singleVersion.test(item.eTag))
         accepted?.(item.id,item.eTag);
     } catch { /* Acceptance stands even if its identity cannot be verified. */ }
     return "accepted" as const;

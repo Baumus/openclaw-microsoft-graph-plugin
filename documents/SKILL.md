@@ -2,7 +2,7 @@
 name: graph-documents
 description: Analyze, combine or edit authorized Graph downloads with isolated Python, returning private files without sending or uploading.
 ---
-For routine Excel, Word or PDF requests see docs/DOCUMENTS.md. Use bindVersion:true on exact OneDrive downloads, prepare with routine.intent and inputs only, and collect after each separately authorized native command. Default to preview. Only use returned onedrive_upload params for an explicitly requested new copy. No replacement, automatic retries, or fallback to expert code.
+For routine Excel, Word or PDF requests see docs/DOCUMENTS.md. Use bindVersion:true on exact OneDrive downloads, prepare with routine.intent and inputs only, and collect after each separately authorized native command. Default to preview. Only use returned onedrive_upload params for an explicitly requested new copy. Only for explicitly requested in-place XLSX set_values or append_rows, use routine.replaceOriginal:true instead of copy and pass returned onedrive_update params for one-time approval. Report acceptance and verification separately. No automatic retries or fallback to expert code.
 
 If only a filename is known, use onedrive_search with filename_exact and exhaustive:true in the narrowest authorized scope. Keep matches across pages; match_satisfied is not uniqueness. Follow bounded continuations with identical criteria. If coverage is incomplete or multiple paths still fit, ask only for the distinguishing folder or exact path before downloading. Never choose the first result or active sheet.
 

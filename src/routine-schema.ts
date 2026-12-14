@@ -5,6 +5,7 @@ import { compileToolParameterCheck } from "./tool-parameter-validation.js";
 
 const guidance: Record<string,string> = {
   intent: "Choose exactly one fixed document operation.",
+  replaceOriginal: "Only for explicitly requested in-place XLSX edits. Requires one-time update approval; never combine with copy.",
   copy: "Explicit create-only destination. Omit for read or preview.",
   rootLabel: "Exact authorized destination root from capabilities.",
   relativePath: "New filename directly under that root.",
@@ -56,6 +57,7 @@ export const routineSchema=object({
     object({action:T.Literal("extract_pdf"),ranges:T.Optional(T.Array(object({start:page,end:page}),pages))}),
     object({action:T.Literal("merge_pdf"),parts:T.Array(T.Union([object({source}),object({source,start:page,end:page})]),pages)}),
   ]),
+  replaceOriginal:T.Optional(T.Literal(true)),
   copy:T.Optional(object({rootLabel:name,relativePath:T.String({minLength:1,maxLength:1024,pattern:"^[^/\\\\]+$"})})),
 });
 Object.assign(routineSchema,{description:"One fixed offline operation on version-bound inputs, instead of code."});
@@ -68,6 +70,7 @@ export function checkRoutine(request:any,count:number){
   const {intent:i,copy}=request;
   const extension=i.action.endsWith("_pdf")?"pdf":i.action==="replace_text"?"docx":"xlsx";
   const write=i.action!=="read_range" && i.action!=="extract_pdf" && !(i.action==="replace_text" && i.expectedCount===undefined);
+  requireValid(!request.replaceOriginal || (!copy && write && extension==="xlsx"));
   requireValid(!copy || (write && copy.relativePath.endsWith("."+extension)));
   requireValid(i.action==="merge_pdf"?count>=1 && count<=11 && new Set(i.parts.map((p:any)=>p.source)).size===count && i.parts.every((p:any)=>p.source<=count):count===1);
   for(const p of i.parts??i.ranges??[]) requireValid(!p.start || p.start<=p.end);

@@ -57,8 +57,9 @@ afterEach(async () => {
 });
 
 async function host({
-  append = false, value = 2, writable = true, preview = false, oversizedRead = false, mixedPdf = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
+  original = false, append = false, value = 2, writable = true, preview = false, oversizedRead = false, mixedPdf = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
 }: {
+  original?: boolean;
   append?: boolean;
   value?: number;
   writable?: boolean;
@@ -73,6 +74,7 @@ async function host({
   dir = await fs.mkdtemp(join(tmpdir(), "routine-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
   const policy = graphPolicyFixture();
+  if (original && append) Object.assign(policy.rules,{warningApprovalsByService:{onedrive:false}});
   const root = policy.services.onedrive.allowed_roots[0];
   delete root.agents_instructions;
   root.agents.main.permissions.read = true;
@@ -111,7 +113,7 @@ sys.stdout.buffer.write(path.read_bytes())
   const source = fixture("Alpha");
   const second = format === "pdf" && !mixedPdf ? fixture("Bravo") : undefined;
   const writes: Buffer[] = [];
-  const state = {applyBeforeLoss:false, persisted:[] as Buffer[], denySecond:false, revision:"revision", sourceId:"source", readback: "normal", mismatch:false, status:201};
+  const state = {applyBeforeLoss:false, persisted:[] as Buffer[], denySecond:false, revision:"revision", sourceId:"source", readback: "normal", mismatch:false, status:original ? 200 : 201};
   const controller = new AbortController();
   let checking = false;
   let entered!: () => void, release!: () => void;
@@ -126,10 +128,11 @@ sys.stdout.buffer.write(path.read_bytes())
     } else if (checking) controller.abort();
     const copy = path.includes(copyName) || path.endsWith("/items/copy/content");
     const other = path.includes("second.pdf") || path.endsWith("/items/second/content");
+    if (original && state.readback==="revoked") return new Response(null,{status:403});
     if (other && state.denySecond) return new Response(null, {status:403});
     if (init?.method === "PUT") {
       writes.push(Buffer.from(init.body as Uint8Array));
-      if (state.status === 201 || (state.status === 0 && state.applyBeforeLoss)) {
+      if (state.status === 200 || state.status === 201 || (state.status === 0 && state.applyBeforeLoss)) {
         // Return a valid but incorrect workbook with identical size and eTag.
         state.persisted.push(state.mismatch ? execFileSync("python3", ["-IB", "-c", `
 import io, sys, zipfile
@@ -144,9 +147,22 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as src, zipfile.ZipFil
 sys.stdout.buffer.write(out.getvalue())
 `], {input:writes[0]}) : Buffer.from(init.body as Uint8Array));
       }
-      if (state.readback === "malformed") return new Response("{", {status:201});
+      if (state.readback === "malformed") return new Response("{", {status:state.status});
       if (state.status === 0) throw new Error("lost response");
-      if (state.status !== 201) return new Response(null, {status:state.status});
+      if (state.status !== 200 && state.status !== 201) return new Response(null, {status:state.status});
+    }
+    if (original && state.persisted.length) {
+      const eTag=state.readback==="wildcard" ? "*" : state.readback==="unchanged" ? state.revision : "B";
+      if (init?.method==="PUT") return Response.json({
+        id:state.readback==="wrongId" ? "other" : state.sourceId,eTag,size:state.persisted[0].length,
+      });
+      if (state.readback==="missing" && path.endsWith("/content")) return new Response(null,{status:404});
+      if (path.endsWith("/content")) {
+        contentRead=true;
+        return new Response(new Uint8Array(state.persisted[0]));
+      }
+      return Response.json({id:state.sourceId,name:sourceName,file:{},parentReference:{driveId:root.drive_id},
+        size:state.persisted[0].length+1,eTag:contentRead && state.readback==="advanced" ? "C" : eTag});
     }
     const readingCopy = copy && init?.method !== "PUT";
     if (readingCopy && state.readback === "denied") return new Response(null, {status:403});
@@ -188,10 +204,10 @@ sys.stdout.buffer.write(out.getvalue())
     on: (name: string, hook: any) => { hooks[name] = hook; },
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   } as any);
-  const upload = "onedrive_upload";
+  const upload = original ? "onedrive_update" : "onedrive_upload";
   const download = "onedrive_download";
   const tools: Record<string, any> = {};
-  for (const name of [upload, download, documentTool]) {
+  for (const name of ["onedrive_update","onedrive_upload",download,documentTool]) {
     expect(factories[name]).toMatchObject({contextVersion: 2});
     tools[name] = factories[name].create(ctx);
   }
@@ -233,7 +249,7 @@ sys.stdout.buffer.write(out.getvalue())
   // Keep the registered hooks and Unix socket real; advance only the job deadline.
   if (stall) vi.useFakeTimers({toFake:["Date", "setTimeout", "clearTimeout"]});
   const prepared = await offline(documentTool, {
-    action:"prepare", inputs, routine:preview || oversizedRead || mixedPdf ? {intent} : {intent,copy},
+    action:"prepare", inputs, routine:preview || oversizedRead || mixedPdf ? {intent} : original ? {intent,replaceOriginal:true} : {intent,copy},
   });
   async function collect({jobId,command,expires}: any, verify: boolean) {
     expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
@@ -311,10 +327,76 @@ sys.stdout.buffer.write(out.getvalue())
   }
   const first = await collect(prepared, false);
   const result = stall === "edit" || first.noOp || oversizedRead || mixedPdf ? first : await collect(first, true);
-  return {result, graph, writes, state, approve: (params = result.params) => call(upload, params)};
+  return {result, graph, writes, state, approve: (params = result.params, tool = upload) => call(tool, params)};
 }
 
 const linuxTest = it.runIf(process.platform === "linux" && !!process.getuid?.());
+
+linuxTest("requires one-time original append approval even without standard warnings",async()=>{
+  const {approve,writes}=await host({original:true,append:true});
+  const {outcome,execute}=await approve();
+  expect(outcome.requireApproval?.allowedDecisions,outcome.blockReason).toEqual(["allow-once","deny"]);
+  await outcome.requireApproval.onResolution("allow-once");
+  expect(await execute()).toMatchObject({writeStatus:"accepted",verification:"verified",plannedChange:{action:"append_rows"}});
+  expect(writes).toHaveLength(1);
+});
+
+linuxTest.each(["malformed","wrongId","unchanged","wildcard"])("accepts HTTP 200 without verifying or replaying invalid original receipt: %s",async mode=>{
+  const {graph,writes,state,approve}=await host({original:true});
+  const {outcome,execute}=await approve();
+  await outcome.requireApproval.onResolution("allow-once");
+  state.readback=mode;
+  expect(await execute()).toMatchObject({
+    writeStatus:"accepted",mutationApplied:true,verification:"unavailable",phase:"partial",
+    retrySafety:"do_not_repeat",safeToRetry:false,
+  });
+  // No readback against a version not identified by the acceptance response.
+  expect(graph.mock.calls.at(-1)?.[1]?.method).toBe("PUT");
+  expect(await execute()).toMatchObject({ok:false});
+  expect((await approve()).outcome.block).toBe(true);
+  expect(writes).toHaveLength(1);
+});
+
+linuxTest.each(["normal","advanced","missing","mismatch","412","lost"])("replaces only the approved original: %s",async mode=>{
+  const {result,graph,writes,state,approve}=await host({original:true});
+  expect(result.nextAction).toBe("onedrive_update");
+  expect((await approve(result.params,"onedrive_upload")).outcome.block).toBe(true);
+  const {outcome,execute}=await approve();
+  expect(outcome.requireApproval?.allowedDecisions,outcome.blockReason).toEqual(["allow-once","deny"]);
+  expect(outcome.requireApproval.description).toContain("Replace the original XLSX");
+  expect(writes).toHaveLength(0);
+  await outcome.requireApproval.onResolution("allow-once");
+  state.readback=mode;
+  state.mismatch=mode==="mismatch";
+  if(mode==="412") state.status=412;
+  if(mode==="lost") { state.status=0; state.applyBeforeLoss=true; }
+  const receipt=await execute();
+  expect(receipt).toMatchObject({
+    writeStatus:mode==="412"?"conflict":mode==="lost"?"uncertain":"accepted",
+    verification:mode==="412"?"not_attempted":mode==="advanced"?"later_revision":mode==="mismatch"?"discrepancy":
+      mode==="normal"?"verified":"unavailable",safeToRetry:false});
+  const put=graph.mock.calls.findIndex(([,init])=>init?.method==="PUT");
+  expect(String(graph.mock.calls[put-1][0])).toContain("source.xlsx");
+  expect(String(graph.mock.calls[put][0])).toMatch(/\/items\/source\/content$/);
+  expect(new Headers(graph.mock.calls[put][1]?.headers).get("if-match")).toBe("revision");
+  expect((await approve()).outcome.block).toBe(true);
+  expect(writes).toHaveLength(1);
+});
+
+linuxTest.each(["before","after","id","missing","revoked","deny","allow-always"])("retires original without PUT: %s",async mode=>{
+  const {state,writes,approve}=await host({original:true});
+  if(mode==="before") state.revision="B";
+  const {outcome,execute}=await approve();
+  const denied=mode==="deny" || mode==="allow-always";
+  await outcome.requireApproval.onResolution(denied?mode:"allow-once");
+  if(mode==="after") state.revision="B";
+  if(mode==="id") state.sourceId="other";
+  if(mode==="missing") state.revision="";
+  if(mode==="revoked") state.readback="revoked";
+  if(!denied) expect(await execute()).toMatchObject({writeStatus:mode==="missing" || mode==="revoked"?"failed":"conflict",mutationApplied:false});
+  expect((await approve()).outcome.block).toBe(true);
+  expect(writes).toHaveLength(0);
+});
 
 linuxTest.each([
   [409, "conflict"], [412, "conflict"],

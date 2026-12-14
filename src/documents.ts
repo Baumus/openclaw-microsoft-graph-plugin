@@ -316,6 +316,7 @@ function plannedChange(action: string, result: any) {
   return {action, sheet, table, range, addresses, count};
 }
 type Copy = Owner & {
+  replaceOriginal: boolean;
   plannedChange: ReturnType<typeof plannedChange>;
   agent?: string; account?: string; expires:number; pins:Pin[]; operationId:string;
   rootLabel:string; relativePath:string; sourceMediaUri:string; sourceSha256:string; sourceByteSize:number;
@@ -323,9 +324,9 @@ type Copy = Owner & {
 const registry = globalThis as typeof globalThis & {[key:symbol]:Map<string,Copy>};
 const copies = registry[Symbol.for("@baumus/graph/routine-copies/v1")] ??= new Map<string,Copy>();
 
-export function copyForApproval(p:Record<string,unknown>, agent:string|undefined, session:string|undefined, account?:string) {
+export function copyForApproval(p:Record<string,unknown>, agent:string|undefined, session:string|undefined, account:string|undefined, replaceOriginal:boolean) {
   const copy = copies.get(String(p.routineId));
-  requireValid(copy && copy.session===session && copy.agent===agent && copy.account===account &&
+  requireValid(copy && copy.replaceOriginal===replaceOriginal && copy.session===session && copy.agent===agent && copy.account===account &&
     copy.expires>Date.now() && copy.rootLabel===p.rootLabel && copy.relativePath===p.relativePath &&
     p.sourceMediaUri===undefined && p.sourceWorkspacePath===undefined && p.sourceSha256===undefined && p.sourceByteSize===undefined);
   return {...p, sourceMediaUri:copy.sourceMediaUri, sourceSha256:copy.sourceSha256, sourceByteSize:copy.sourceByteSize};
@@ -334,10 +335,10 @@ export function copyForApproval(p:Record<string,unknown>, agent:string|undefined
 export function discardCopy(id: string) {
   copies.delete(id);
 }
-export function claimCopy(config:Options, context:Context, account:string|undefined, p:Record<string,unknown>) {
+export function claimCopy(config:Options, context:Context, account:string|undefined, p:Record<string,unknown>, replaceOriginal=false) {
   const key=String(p.routineId);
   const copy=copies.get(key);
-  requireValid(copy && copy.scope===owner(config,context,account).scope && copy.expires>Date.now() &&
+  requireValid(copy && copy.replaceOriginal===replaceOriginal && copy.scope===owner(config,context,account).scope && copy.expires>Date.now() &&
     copy.rootLabel===p.rootLabel && copy.relativePath===p.relativePath && copy.sourceMediaUri===p.sourceMediaUri &&
     copy.sourceSha256===p.sourceSha256 && copy.sourceByteSize===p.sourceByteSize);
   copies.delete(key);
@@ -370,6 +371,7 @@ export async function processDocument(
     const pins:Pin[]=p.inputs.map(({documentId,name}:{documentId:string;name:string})=>{
       const e=sources.get(documentId);
       requireValid(e?.pin && e.scope===binding.scope && e.expires>Date.now() && name.endsWith("."+extension));
+      if (p.routine.replaceOriginal) requireValid(/\.xlsx$/i.test(e.pin.relativePath));
       return e.pin;
     });
     requireValid(recheck);
@@ -521,17 +523,19 @@ export async function processDocument(
         if(task.verify){
           requireValid(collected?.verified===true);
           const {result,artifact}=task.verify;
-          const destination=task.request.copy;
+          const replaceOriginal=task.request.replaceOriginal===true;
+          const {rootLabel,relativePath}=task.pins[0];
+          const destination=replaceOriginal ? {rootLabel,relativePath} : task.request.copy;
           const summary={ok:true,result,validation:"verified_locally",sources:task.pins.map(({rootLabel,relativePath})=>({rootLabel,relativePath}))};
           sources.delete(artifact.documentId);
           if(!destination) return {...summary,preview:true};
           for(const [key,c] of copies) if(c.expires<=Date.now()) copies.delete(key);
           requireValid(copies.size<128);
           const routineId=randomBytes(32).toString("hex");
-          copies.set(routineId,{...binding,account,agent:context.agentId,expires:job.expires,pins:task.pins,
+          copies.set(routineId,{...binding,replaceOriginal,account,agent:context.agentId,expires:job.expires,pins:task.pins,
             plannedChange:plannedChange(task.request.intent.action,result),
             operationId:randomUUID(),...destination,sourceMediaUri:artifact.uri,sourceSha256:artifact.sha256,sourceByteSize:artifact.sizeBytes});
-          return {...summary,destination,nextAction:"onedrive_upload",params:{routineId,...destination,...(account ? {accountId:account} : {})}};
+          return {...summary,destination,nextAction:replaceOriginal?"onedrive_update":"onedrive_upload",params:{routineId,...destination,...(account ? {accountId:account} : {})}};
         }
         if (!artifacts.length) {
           const partial = collected?.complete === false || collected?.coverage?.partial === true;

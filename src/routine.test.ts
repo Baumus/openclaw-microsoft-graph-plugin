@@ -34,7 +34,9 @@ it.each([201,409,412,504])("makes only one create attempt (%i)",async status=>{
 const read={action:"read_range",sheet:"Orders",range:"A1"};
 const copy={rootLabel:"documents",relativePath:"new.xlsx"};
 it("rejects mixed actions, read destinations, bad shapes and invalid sources",()=>{
-  for(const request of [{intent:read,copy},{intent:{...read,code:"data"}},{intent:{...read,table:"Orders"}},
+  for(const request of [{intent:read,copy},{intent:read,replaceOriginal:true},
+    {intent:{...read,action:"set_values",values:[[{type:"clear"}]]},copy,replaceOriginal:true},
+    {intent:{action:"replace_text",scope:"body",find:"x",replacement:"y",expectedCount:1},replaceOriginal:true},{intent:{...read,code:"data"}},{intent:{...read,table:"Orders"}},
     {intent:{...read,action:"set_values",values:[[{type:"clear"}],[{type:"clear"},{type:"clear"}]]}},
     {intent:{action:"merge_pdf",parts:[{source:2}]}},{intent:{action:"extract_pdf",ranges:[{start:2,end:1}]}}])
     expect(()=>checkRoutine(request,1)).toThrow();
