@@ -26,7 +26,13 @@ for i,item in enumerate(job["inputs"]):
     inputs.append(str(p))
 if job["outputs"]: outputs.append("out" + pathlib.Path(job["outputs"][0]["name"]).suffix)
 scope = dict(inputs=inputs, outputs=outputs)
-exec(job["code"],scope)
+try:
+    exec(job["code"],scope)
+except ValueError as exc:
+    # Report the actual verifier exception to the harness, not to the tool.
+    if not scope.get("verify"): raise
+    print(json.dumps(dict(rejected=str(exc))))
+    sys.exit(0)
 print(json.dumps(dict(result=scope["result"], files=[base64.b64encode(pathlib.Path(p).read_bytes()).decode() for p in outputs])))
 `;
 
@@ -74,7 +80,41 @@ linuxTest("registered set: reordered key repeated on saved copy is a no-op", () 
 const previewCases = ["corrected preview saved", "stale preview rejected"] as const;
 linuxTest.each(previewCases)("registered set: T04 %s", exercise);
 
-async function exercise(scenario: typeof appendCases[number] | "matrix" | "keyed" | typeof previewCases[number]) {
+const corruptions = [
+  ["wrong_record", "wrong cell value"],
+  ["lost_formula_with_cached_value_intact", "unrelated package change"],
+  ["changed_number_format", "unrelated package change"],
+  ["missing_sheet_without_dangling_references", "package parts differ"],
+  ["missing_drawing", "excel_unsupported_fidelity"],
+] as const;
+linuxTest.each(corruptions)("registered set: T08 rejects %s", (name, reason) => exercise({name, reason}));
+
+// Reuse the preservation suite's exact mutations and reader assertions. The
+// editing worker claims success; only the separate verifier can reject it.
+function corruptedFixture(name: string) {
+  return JSON.parse(execFileSync("python3", ["-IB", "-c", `
+import base64, json, pathlib, sys
+sys.path.insert(0, str(pathlib.Path("scripts").resolve()))
+from test_excel_preservation import Preservation, x
+class Capture(Preservation):
+    def reject(self, reason, status="Paid"):
+        super().reject(reason, status)
+        encode = lambda path: base64.b64encode(path.read_bytes()).decode()
+        print(json.dumps(dict(source=encode(self.source), candidate=encode(self.output), result=self.edit)))
+case = Capture()
+try:
+    case.setUp()
+    case.edit = case.run_excel(x.SET, [case.source], [case.output])
+    getattr(case, "test_" + sys.argv[1])()
+finally:
+    case.doCleanups()
+`, name], {encoding:"utf8"}));
+}
+
+async function exercise(scenario: typeof appendCases[number] | "matrix" | "keyed" | typeof previewCases[number]
+  | {name:string; reason:string}) {
+  const corruption = typeof scenario === "object" ? scenario : undefined;
+  const fixture = corruption && corruptedFixture(corruption.name);
   const previewCase = scenario === "corrected preview saved" || scenario === "stale preview rejected";
   const matrix = scenario === "matrix" || previewCase;
   dir = await fs.mkdtemp(join(tmpdir(), "routine-"));
@@ -86,13 +126,13 @@ async function exercise(scenario: typeof appendCases[number] | "matrix" | "keyed
   root.agents.main.permissions.write = true;
   const sourceName = "source.xlsx";
   const copyName = "copy.xlsx";
-  const source = execFileSync("python3", ["-IB", "-c", `
+  const source = fixture ? Buffer.from(fixture.source as string, "base64") : execFileSync("python3", ["-IB", "-c", `
 import pathlib, runpy, sys
 helpers = runpy.run_path("scripts/test_excel.py")
 path = pathlib.Path(sys.argv[1]) / "orders.xlsx"
 helpers["save"](path, helpers["fixture"](reverse=sys.argv[2] == "keyed"))
 sys.stdout.buffer.write(path.read_bytes())
-`, dir, scenario]);
+`, dir, String(scenario)]);
 
   const before = snapshot(source, matrix);
   const store = new Map([[sourceName, Buffer.from(source)]]);
@@ -172,7 +212,8 @@ sys.stdout.buffer.write(path.read_bytes())
   const intent = matrix ? {
     action:"set_values", sheet:"Notes", range:"A1:B2",
     values:[[{type:"clear"}, text("=1+1")], [{type:"date", value:"2024-02-29"}, text("001234567890123456789")]],
-  } : scenario === "keyed" ? {
+  } : scenario === "keyed" || corruption ? {
+    ...(corruption ? {expected:[[text("Open")]]} : {}),
     action:"set_values", table:"Orders", key:{column:"ID", value:text("0017")},
     columns:["Status"], values:[[text("Paid")]],
   } : {
@@ -200,6 +241,7 @@ sys.stdout.buffer.write(path.read_bytes())
     expect(store).toEqual(new Map([[sourceName, source]]));
     return;
   }
+  let verifierRejection: string | undefined;
   async function collect({jobId,command}: any, verify: boolean, expectedIntent = intent, inspect?: (bytes: Buffer) => void) {
     expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
     // The server stops listening as soon as the launch ticket is authenticated.
@@ -222,7 +264,26 @@ sys.stdout.buffer.write(path.read_bytes())
         const { job } = JSON.parse(raw);
         expect(job.code).toBe(await routineProgram(expectedIntent, verify));
 
-        const response = execFileSync("python3", ["-IB", "-c", worker], {cwd:dir, input:JSON.stringify(job)});
+        if (corruption) {
+          expect(job.inputs.map((input: any) => input.data)).toEqual(
+            verify ? [fixture.source, fixture.candidate] : [fixture.source]);
+          if (!verify) {
+            socket.end(JSON.stringify({result:fixture.result, files:[fixture.candidate]}));
+            return;
+          }
+        }
+        const response = execFileSync("python3", ["-IB", "-c", worker],
+          {cwd:dir, input:JSON.stringify(job)});
+        if (corruption) {
+          const reply = JSON.parse(response.toString());
+          if (corruption.name !== "missing_drawing") {
+            verifierRejection = reply.rejected;
+            // An unhandled verification exception produces no worker result.
+            socket.end();
+            return;
+          }
+          verifierRejection = "excel_" + reply.result.excelRefusal;
+        }
         if (inspect) inspect(Buffer.from(JSON.parse(response.toString()).files[0], "base64"));
         if (scenario === "existing key" || scenario === "batch duplicate") {
           expect(JSON.parse(response.toString()).files).toEqual([source.toString("base64")]);
@@ -295,6 +356,21 @@ sys.stdout.buffer.write(path.read_bytes())
     return;
   }
   expect(first.ok).toBe(true);
+  if (corruption) {
+    expect(first.params).toBeUndefined();
+    expect(first.jobId).not.toBe(prepared.jobId);
+    expect(first.nextAction).not.toBe(upload);
+    const refusal = await collect(first, true);
+    expect(verifierRejection).toBe(corruption.reason);
+    expect(refusal).toMatchObject({ok:false, error:corruption.name === "missing_drawing"
+      ? "excel_unsupported_fidelity" : "invalid_document_worker_reply"});
+    expect(refusal.nextAction).not.toBe(upload);
+    expect(refusal.params).toBeUndefined();
+    expect(refusal.command).toBeUndefined();
+    expect(writes).toEqual([]);
+    expect(store).toEqual(new Map([[sourceName, source]]));
+    return;
+  }
   const result = await collect(first, true);
   expect(result).toMatchObject({ok:true, nextAction:upload, validation:"verified_locally"});
   const {outcome, execute} = await call(upload, result.params);

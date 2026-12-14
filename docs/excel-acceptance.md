@@ -94,7 +94,7 @@ Expected and observed: wrong account, changed target/hash/size, expiry, session 
 
 P `test_wrong_record`, `test_lost_formula_with_cached_value_intact`, `test_changed_number_format`, `test_missing_sheet_without_dangling_references`, `test_missing_drawing`; X `test_reject_tampering`.
 
-Expected and observed: five candidates reopened through the reader but failed verification. Drawing loss was refused because the original had unsupported content, not because drawing equivalence was established. **Gap:** inject these candidates through registered upload gating and count dispatches; no native office application tested.
+Expected and observed: five candidates reopened through the reader but failed verification. Drawing loss was refused because the original had unsupported content, not because drawing equivalence was established. Supplement A: all five injected candidates reached independent verification. Four verifier exceptions resulted in no worker reply; the drawing case returned excel_unsupported_fidelity. All five produced no upload continuation, zero PUTs and unchanged storage. **Gap:** no native office application tested.
 
 ### T09 — Conflict instead of overwrite
 
