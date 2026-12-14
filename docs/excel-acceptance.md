@@ -64,19 +64,19 @@ Expected: no invented values or implicit completion. Observed: Notes A1:H1 disti
 
 X `test_key`; I `returns no continuation for identical values`.
 
-Expected and observed: 0017 Open → Paid at B2 or reordered A4, count 1. Repeating without the old-value condition produced byte-identical output. Separate registered A1=1 → 1 returned “No changes needed”, no upload parameters or receipt, 0 PUTs. **Gap:** repeated keyed request against a stored copy in one session.
+Expected and observed: 0017 Open → Paid at B2 or reordered A4, count 1. Repeating without the old-value condition produced byte-identical output. Separate registered A1=1 → 1 returned “No changes needed”, no upload parameters or receipt, 0 PUTs. Supplement A: repeating the reordered keyed request against the saved copy in the same session was a no-op (one PUT total).
 
 ### T04 — Exact rectangle or refusal
 
 X `test_matrix`.
 
-Expected and observed: Notes A1:B2 changed four cells, clearing A1, storing literal =1+1, leap date and long text ID; original formulas remained. Bad dimensions, formula target, mismatched prior and ambiguous date produced no output. **Gap:** independent persisted date readback and correction bound to a fresh preview.
+Expected and observed: Notes A1:B2 changed four cells, clearing A1, storing literal =1+1, leap date and long text ID; original formulas remained. Bad dimensions, formula target, mismatched prior and ambiguous date produced no output. Supplement A: independent persisted 2×2 readback verified all four values including the leap date. **Gap:** correction bound to a fresh preview.
 
 ### T05 — Whole batch or nothing
 
 X `test_append`, `test_atomic`; A `registered append: %s` (accepted, existing key, batch duplicate, lost ack).
 
-Expected: append two rows despite gap and G99 formatting, never half a batch. Observed: table/filter A1:B4 → A1:B6, rows 5–6 ordered, G99 retained. Accepted and lost-ack stores each received one copy PUT with both rows and unchanged source; only accepted reported verified. Both key conflicts returned `excel_key_conflict`, 0 PUTs, source only. Malformed second row, occupied cell, totals, calculated column, protection and merge refused locally. **Gap:** registered malformed-second-row storage test and provider atomicity.
+Expected: append two rows despite gap and G99 formatting, never half a batch. Observed: table/filter A1:B4 → A1:B6, rows 5–6 ordered, G99 retained. Accepted and lost-ack stores each received one copy PUT with both rows and unchanged source; only accepted reported verified. Both key conflicts returned `excel_key_conflict`, 0 PUTs, source only. Malformed second row, occupied cell, totals, calculated column, protection and merge refused locally. Supplement A: malformed second row refused before worker launch, unchanged store, zero PUTs. **Gap:** provider atomicity.
 
 ### T06 — Respect permission and cancellation
 
@@ -119,6 +119,10 @@ Expected and observed: 1 PUT each. Orders A1 1 → 2 verified; normalized size a
 R `rejects mixed actions, read destinations, bad shapes and invalid sources`; X `test_disambiguate`, `test_bounds`; I `expires a stalled %s worker without fallback`, `expires during a pending source check without waiting for late metadata`.
 
 Expected and observed: invalid requests rejected; A1:H512 partial with continuation, A1:H513 refused. Edit and verification deadlines removed the socket, left no dispatch record or fallback command, 0 PUTs. **Gap:** real container termination and exact 16 MiB file, 24 MiB direction and 16,384-byte result boundaries through the installed runtime.
+
+## Supplemental registered and native limits checks after 523dc6e
+
+A (7 tests) and src/document-boundaries.integration.test.ts (6 tests) passed together with the local image below. The latter covers download admission and native input/output at 16 MiB per file and 24 MiB combined, and serialized UTF-8 JSON at 16,384 bytes. Each limit passed exactly and failed at +1 byte. This covers checkout code, not an installed Gateway.
 
 ## Supplemental native checks at efbf282
 

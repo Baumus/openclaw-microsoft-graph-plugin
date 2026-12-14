@@ -45,26 +45,33 @@ afterEach(async () => {
 
 
 // Read the persisted package independently of both worker reports and upload buffers.
-function snapshot(bytes: Buffer) {
+function snapshot(bytes: Buffer, inspectNotes = false) {
   return JSON.parse(execFileSync("python3", ["-IB", "-c", `
 import io, json, sys, zipfile, xml.etree.ElementTree as ET
 with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
     sheet = ET.fromstring(archive.read("xl/worksheets/sheet2.xml"))
     table = ET.fromstring(archive.read("xl/tables/table1.xml"))
-    print(json.dumps(dict(
-        rows=[[r.get("r"), [[c.get("r"), c.get("t"), c.findtext(".//{*}t"),
+    def rows(sheet):
+        return [[r.get("r"), [[c.get("r"), c.get("t"), c.findtext(".//{*}t"),
                               c.findtext("{*}v"), c.findtext("{*}f"), c.get("s")]
                              for c in r.findall("{*}c")]]
-              for r in sheet.findall(".//{*}row")],
+              for r in sheet.findall(".//{*}row")]
+    notes = archive.read("xl/worksheets/sheet1.xml")
+    print(json.dumps(dict(
+        rows=rows(sheet),
         table=table.get("ref"), filter=table.find("{*}autoFilter").get("ref"),
-        notes=archive.read("xl/worksheets/sheet1.xml").decode())))
-`], {input: bytes, encoding: "utf8"}));
+        notes=rows(ET.fromstring(notes)) if sys.argv[1] == "true" else notes.decode())))
+`, String(inspectNotes)], {input: bytes, encoding: "utf8"}));
 }
 
 const linuxTest = it.runIf(process.platform === "linux" && !!process.getuid?.());
 
-linuxTest.each(["accepted", "existing key", "batch duplicate", "lost ack"] as const)(
-  "registered append: %s", async scenario => {
+const appendCases = ["accepted", "existing key", "batch duplicate", "lost ack", "malformed second row"] as const;
+linuxTest.each(appendCases)("registered append: %s", exercise);
+linuxTest("registered set: persisted typed 2x2", () => exercise("matrix"));
+linuxTest("registered set: reordered key repeated on saved copy is a no-op", () => exercise("keyed"));
+
+async function exercise(scenario: typeof appendCases[number] | "matrix" | "keyed") {
   dir = await fs.mkdtemp(join(tmpdir(), "routine-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
   const policy = graphPolicyFixture();
@@ -78,17 +85,17 @@ linuxTest.each(["accepted", "existing key", "batch duplicate", "lost ack"] as co
 import pathlib, runpy, sys
 helpers = runpy.run_path("scripts/test_excel.py")
 path = pathlib.Path(sys.argv[1]) / "orders.xlsx"
-helpers["save"](path, helpers["fixture"]())
+helpers["save"](path, helpers["fixture"](reverse=sys.argv[2] == "keyed"))
 sys.stdout.buffer.write(path.read_bytes())
-`, dir]);
+`, dir, scenario]);
 
-  const before = snapshot(source);
+  const before = snapshot(source, scenario === "matrix");
   const store = new Map([[sourceName, Buffer.from(source)]]);
   const writes: string[] = [];
   let reads = 0;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const path = String(url);
-    const copy = path.includes(copyName) || path.endsWith("/items/copy/content");
+    const copy = path.includes(copyName) || path.endsWith("/items/copy/content") || path.endsWith("/items/copy");
     const name = copy ? copyName : sourceName;
     const put = init?.method === "PUT";
     if (put) {
@@ -154,17 +161,38 @@ sys.stdout.buffer.write(path.read_bytes())
 
   const secondId = scenario === "existing key" ? "0018" : scenario === "batch duplicate" ? "0019" : "0020";
   const text = (value: string) => ({type:"text", value});
-  const intent = {
+  const intent = scenario === "matrix" ? {
+    action:"set_values", sheet:"Notes", range:"A1:B2",
+    values:[[{type:"clear"}, text("=1+1")], [{type:"date", value:"2024-02-29"}, text("001234567890123456789")]],
+  } : scenario === "keyed" ? {
+    action:"set_values", table:"Orders", key:{column:"ID", value:text("0017")},
+    columns:["Status"], values:[[text("Paid")]],
+  } : {
     action:"append_rows", table:"Orders", columns:["Status","ID"], uniqueKey:"ID",
-    rows:[[text("New"), text("0019")], [text("Done"), text(secondId)]],
+    rows:[[text("New"), text("0019")], scenario === "malformed second row" ? [text("Done")] : [text("Done"), text(secondId)]],
   };
   const copy = {rootLabel:root.label, relativePath:copyName};
   const file = await offline(download, {rootLabel:root.label, relativePath:sourceName, bindVersion:true});
   expect(file.documentId).toMatch(/^[a-f0-9]{64}$/);
 
-  const prepared = await offline(documentTool, {
-    action:"prepare", inputs:[{name:sourceName, documentId:file.documentId}], routine:{intent,copy},
+  const request = (name: string, documentId: string, relativePath: string) => ({
+    action:"prepare", inputs:[{name, documentId}], routine:{intent, copy:{...copy, relativePath}},
   });
+  const params = request(sourceName, file.documentId, copyName);
+  if (scenario === "malformed second row") {
+    const {outcome, execute} = await call(documentTool, params);
+    expect(outcome?.block).not.toBe(true);
+    expect(outcome?.requireApproval).toBeUndefined();
+    const refusal = await execute();
+    expect(refusal).toMatchObject({ok:false, error:"invalid_document_request"});
+    expect(refusal.command).toBeUndefined();
+    expect(refusal.params).toBeUndefined();
+    expect(Server.prototype.listen).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+    expect(store).toEqual(new Map([[sourceName, source]]));
+    return;
+  }
+  const prepared = await offline(documentTool, params);
   async function collect({jobId,command}: any, verify: boolean) {
     expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
     // The server stops listening as soon as the launch ticket is authenticated.
@@ -228,6 +256,44 @@ sys.stdout.buffer.write(path.read_bytes())
   expect((await call(upload, result.params)).outcome.block).toBe(true);
   expect(writes).toEqual([copyName]);
   expect(store.get(sourceName)).toEqual(source);
+  if (scenario === "matrix") {
+    expect(receipt.plannedChange).toMatchObject({sheet:"Notes", range:"A1:B2", count:4});
+    const original = before.notes[0][1];
+    expect(original.slice(0, 2)).toEqual([
+      ["A1", null, null, "0", null, null], ["B1", "b", null, "0", null, null],
+    ]);
+    expect(snapshot(store.get(copyName)!, true)).toEqual({
+      ...before, notes:[
+        ["1", [["A1", null, null, null, null, null], ["B1", "inlineStr", "=1+1", null, null, null], ...original.slice(2)]],
+        ["2", [["A2", "d", null, "2024-02-29", null, null], ["B2", "inlineStr", "001234567890123456789", null, null, null]]],
+      ],
+    });
+    return;
+  }
+  if (scenario === "keyed") {
+    const saved = Buffer.from(store.get(copyName)!);
+    const expected = structuredClone(before);
+    expect(expected.rows[2]).toEqual(["4", [
+      ["A4", "inlineStr", "Open", null, null, null], ["B4", "inlineStr", "0017", null, null, null],
+    ]]);
+    expected.rows[2][1][0][2] = "Paid";
+    expect(snapshot(saved)).toEqual(expected);
+    // Fresh version-bound download, same session and intent, distinct prospective destination.
+    const downloaded = await offline(download, {...copy, bindVersion:true});
+    expect(downloaded.documentId).toMatch(/^[a-f0-9]{64}$/);
+    expect(downloaded.documentId).not.toBe(file.documentId);
+    expect(reads).toBeGreaterThan(1);
+    const repeat = await offline(documentTool, request(copyName, downloaded.documentId, "repeat.xlsx"));
+    const noOp = await collect(repeat, false);
+    expect(noOp).toMatchObject({ok:true, noOp:true, result:{changed:false, count:0}});
+    expect(noOp.nextAction).toContain("No changes needed");
+    expect(noOp.writeStatus).toBeUndefined();
+    expect(noOp.params).toBeUndefined();
+    expect(noOp.command).toBeUndefined();
+    expect(writes).toEqual([copyName]);
+    expect(store).toEqual(new Map([[sourceName, source], [copyName, saved]]));
+    return;
+  }
   const cell = (address: string, value: string) => [address, "inlineStr", value, null, null, null];
   expect(snapshot(store.get(copyName)!)).toEqual({
     ...before, table:"A1:B6", filter:"A1:B6",
@@ -238,4 +304,4 @@ sys.stdout.buffer.write(path.read_bytes())
       ...before.rows.slice(3),
     ],
   });
-});
+}
