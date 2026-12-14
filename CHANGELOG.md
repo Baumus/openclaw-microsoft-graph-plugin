@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.51.1
+
+- Avoid duplicate native delete prompts on repeated preflight of the same approved invocation. Execution still consumes the exact approval once.
+
+## 3.51.0
+
+- Find and rank Outlook meeting slots directly from authorized calendar views and guest schedules. Guard bookings with a fresh check and exact event readback.
+- Check reviewed Outlook message versions before replying, forwarding, revising or sending. Tool guidance and receipts work without the bundled skill.
+- Reconcile the Outlook skill alongside matching grants in supported Control UI configurations, preserving operator-owned skill settings.
+
 ## 3.50.0
 
 - Guide Outlook replies, forwards, and scheduling in chat with the bundled workflow skill and setup examples.

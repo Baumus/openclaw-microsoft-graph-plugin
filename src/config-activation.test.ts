@@ -20,6 +20,35 @@ async function setup() {
   return { dir, before, after, snapshot, entries, journal, persist, file };
 }
 describe("durable exact-target activation journal", () => {
+  const workflow = "graph-outlook-workflows";
+  async function skillsFixture(skills: string[]) {
+    const h = await setup();
+    Object.assign(h.snapshot.config.plugins.entries["microsoft-graph"].config, { enabled: true });
+    const entry = Object.assign(h.entries.selected, { skills });
+    Object.assign(h.snapshot.parsed, { agents: { entries: h.entries } });
+    return { ...h, entry };
+  }
+  it("tracks verified additions, not manual entries, through revocation", async () => {
+    const h = await skillsFixture(["other"]);
+    const claim = await h.journal().reconcile("before", hash(h.before));
+    expect(claim?.patch.selected.skills).toEqual(["other", workflow]);
+    h.entry.tools.alsoAllow = claim!.expected.selected.value;
+    await expect(h.journal().complete(claim!.record.id, hash(h.before))).rejects.toThrow("activation_conflict");
+    h.entry.skills = ["other", workflow];
+    await h.journal().complete(claim!.record.id, hash(h.before));
+    const revoked = structuredClone(h.before);
+    Reflect.deleteProperty(revoked.services.calendar.agents, "selected");
+    h.snapshot.config.plugins.entries["microsoft-graph"].config.policy = revoked;
+    expect((await h.journal().reconcile("before", hash(revoked)))?.patch.selected.skills).toEqual(["other"]);
+  });
+  it.each(["disabled", "empty", "manual", "inherited", "denied"])("preserves %s skill policy", async kind => {
+    const h = await skillsFixture(kind === "empty" ? [] : kind === "manual" ? [workflow] : ["other"]);
+    if (kind === "disabled") Object.assign(h.snapshot.config, { skills: { entries: { [workflow]: { enabled: false } } } });
+    if (kind === "inherited") Reflect.deleteProperty(h.snapshot.parsed, "agents");
+    if (kind === "denied") h.entry.tools.deny.push("outlook_calendar_*");
+    expect((await h.journal().reconcile("before", hash(h.before)))?.patch.selected?.skills).toBeUndefined();
+  });
+
   it("survives fresh instance, gates on exact active policy and claims only narrowed selected tools once", async () => {
     const h=await setup(); const intent=await h.journal().prepare("before", h.before, h.after);
     expect(await h.journal().status()).toBeNull(); h.persist();
