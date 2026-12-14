@@ -1132,8 +1132,43 @@ export function validTransferContentType(value: unknown): value is string {
   });
 }
 
-export async function driveRead(root: AllowedRoot, relativePath: string, token: string, mode: "text" | "base64" | "digest", maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, target?: { metadata: any; pathname: string }) {
+export const ITEM_METADATA_SELECT = "id,name,size,file,folder,package,lastModifiedDateTime,eTag,parentReference,remoteItem";
+
+export function validateMetadataIdentity(item: any) {
+  try { safeId(item?.id); } catch { throw new Error("invalid_provider_response"); }
+  if (item.id === "." || item.id === ".." || typeof item.name !== "string" || !item.name.trim() ||
+      item.name.length > 255 || /[\/\\\u0000-\u001f\u007f]/.test(item.name) || item.package != null)
+    throw new Error("invalid_provider_response");
+  const facet = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value);
+  if ((item.file != null) === (item.folder != null) || !facet(item.file ?? item.folder))
+    throw new Error("invalid_provider_response");
+}
+
+function metadataItem(root: AllowedRoot, path: string, item: any, resolved: boolean) {
+  validateMetadataIdentity(item);
+  if (item.remoteItem != null || (!resolved && item.parentReference?.driveId != null && item.parentReference.driveId !== root.drive_id) ||
+      (!resolved && !path.includes("/") && item.parentReference?.id != null && item.parentReference.id !== root.item_id))
+    throw new Error("invalid_provider_response");
+  const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  return {
+    root_label: root.label, relative_path: path, id: item.id, name: item.name, is_folder: item.folder != null,
+    size: item.file ? count(item.size) : null,
+    mime_type: validTransferContentType(item.file?.mimeType) ? item.file.mimeType : null,
+    last_modified: isStrictDateTimeOffset(item.lastModifiedDateTime) ? item.lastModifiedDateTime : null,
+    child_count: count(item.folder?.childCount),
+    etag: typeof item.eTag === "string" && item.eTag.trim() && item.eTag.length <= 1024 &&
+      !/[\u0000-\u001f\u007f]/.test(item.eTag) ? item.eTag : null,
+  };
+}
+
+export async function driveRead(root: AllowedRoot, relativePath: string, token: string, mode: "text" | "base64" | "digest" | "metadata", maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, target?: { metadata: any; pathname: string }) {
   if (!relativePath) throw new Error("invalid_relative_path");
+  if (mode === "metadata") {
+    const item = target ? target.metadata : await graphRequest(token,
+      `${drivePath(root, relativePath)}?$select=${encodeURIComponent(ITEM_METADATA_SELECT)}`, { signal }, fetchFn);
+    signal?.throwIfAborted();
+    return { ok: true, operation: "read", mode, item: metadataItem(root, relativePath, item, !!target) };
+  }
   const metadata = target?.metadata ?? await graphRequest(token, `${drivePath(root, relativePath)}?$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
   if (metadata.folder) throw new Error("file_required");
   const mime = String(metadata.file?.mimeType ?? "application/octet-stream").toLowerCase();
