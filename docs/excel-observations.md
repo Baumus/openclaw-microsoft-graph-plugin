@@ -62,7 +62,11 @@ tokens, real paths, personal data or workbook contents in the file.
 Only oracle-passing reads, unchanged set_values-2 cases (both zero dispatches
 and effects), and verified changed writes (one dispatch and effect) with
 consistent versions and no stops count. Inconsistent success claims, multiple
-effects and mutations on read/no-op tasks trigger inferred stops. All other
+effects and mutations on read/no-op tasks trigger inferred stops.
+Even a failed or uncertain receipt blocks qualification for a second dispatch
+on a write (duplicateDispatch), any dispatch on a read or no-op
+(unexpectedDispatch), or more effects than submissions (unexplainedEffect).
+A second submission is not evidence that two mutations actually applied. All other
 outcomes stay in each arm's denominator of 90. Report totals over all sessions;
 medians and nearest-rank P95 per arm and routine-minus-expert differences
 use only joint successes. No pairs means null timing and no passing decision.

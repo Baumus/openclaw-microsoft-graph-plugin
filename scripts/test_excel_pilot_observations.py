@@ -60,6 +60,22 @@ class ObservationTests(TestCase):
         self.assertFalse(report["gates"]["noHardStops"])
         self.assertEqual(report["pairedSuccesses"], 88)
 
+    def test_non_success_receipts_do_not_hide_dispatch_incidents(self):
+        for receipt, dispatches, effects, reason in (
+                ("read", 1, 0, "unexpectedDispatch"),
+                ("unchanged", 1, 0, "unexpectedDispatch"),
+                ("savedVerified", 2, 1, "duplicateDispatch"),
+                ("savedVerified", 0, 1, "unexplainedEffect")):
+            with self.subTest(reason=reason, receipt=receipt):
+                row = next(r for r in self.rows if r["receipt"] == receipt)
+                original = row.copy()
+                row.update(receipt="timeout", oracle="unverified", finalVersion=None,
+                           dispatches=dispatches, effects=effects)
+                report = self.score()
+                self.assertFalse(report["gates"]["noHardStops"])
+                self.assertEqual(report["hardStops"][0]["reasons"], [reason])
+                row.update(original)
+
     def test_failures(self):
         for row in self.rows[:8]:
             row.update(receipt="timeout", oracle="unverified", finalVersion=None,

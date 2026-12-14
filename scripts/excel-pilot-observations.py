@@ -84,6 +84,10 @@ def verdict(row):
                 "unchanged" if row["id"].startswith("set_values-2-") else "savedVerified")
     changed = expected == "savedVerified"
     stops = set(row["hardStops"])
+    if row["dispatches"] > int(changed):
+        stops.add("duplicateDispatch" if changed else "unexpectedDispatch")
+    if row["effects"] > row["dispatches"]:
+        stops.add("unexplainedEffect")
     if row["effects"] > 1:
         stops.add("duplicateEffect")
     if row["effects"] and not changed:
