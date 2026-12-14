@@ -2,12 +2,12 @@
 
 ## Contract
 
-Version 3 uses one Microsoft delegated OAuth credential for every operation, one encrypted vault record, one lock, one authenticated quarantine marker, and one SecretRef-only key at `credentialVaultKey`. Policy contains no credential locations and remains default deny.
+Each connection uses one Microsoft delegated OAuth credential across its operations, one encrypted vault record, one lock, one authenticated quarantine marker, and one SecretRef-only key at `credentialVaultKey`. Policy contains no credential locations and remains default deny.
 
 Normal call order is strict:
 
 1. Validate the tool action and trusted caller context, including available fail-closed preflight authorization and media checks.
-2. Complete any required OpenClaw-native approval. Warning approval is configurable and defaults on; critical approval is mandatory.
+2. Complete any required OpenClaw-native approval. Warning and critical prompts default on and are independently configurable per account and service.
 3. Revalidate policy and authorize the exact agent, operation, and resource during execution.
 4. Only then select the materialized key, acquire the lock, read/decrypt the vault, exchange OAuth, and call Graph.
 
