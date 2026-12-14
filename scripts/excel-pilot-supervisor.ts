@@ -44,6 +44,15 @@ export interface Pilot {
     exchange: Buffer; signal: AbortSignal }): Promise<Review>;
 }
 
+interface Prepared {
+  drive: Pilot["drive"];
+  close(): Promise<void>;
+}
+export type PreparedPilot = Omit<Pilot, "drive"> & {
+  // No arm, task or store is available until the bridge starts measurement.
+  prepare(session: string, signal: AbortSignal): Promise<Prepared>;
+};
+
 function syncDirectory(path: string) {
   const fd = openSync(path, constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try { fsyncSync(fd); } finally { closeSync(fd); }
@@ -160,8 +169,29 @@ async function arm(bridge: Bridge, drive: Pilot["drive"], session: string, abort
   return { context, evidence: copy, snapshot: snapshot as Record<string, unknown> };
 }
 
-export async function supervise(pilot: Pilot) {
-  const { deadlineMs, model, drive, review: independentReview } = pilot;
+async function capture(pilot: Pilot | PreparedPilot, bridge: Bridge, session: string) {
+  const driver = new AbortController();
+  const { deadlineMs } = pilot;
+  let prepared: Prepared | undefined;
+  try {
+    if ("prepare" in pilot) {
+      await bounded(async () => {
+        const host = await pilot.prepare(session, driver.signal);
+        // A cooperative setup can still settle after the supervisor timed out.
+        if (driver.signal.aborted) await host.close();
+        else prepared = host;
+      }, deadlineMs);
+    }
+    const drive = "prepare" in pilot ? prepared!.drive : pilot.drive;
+    return await bounded(deadline => arm(bridge, drive, session, driver, deadline), deadlineMs);
+  } finally {
+    driver.abort();
+    if (prepared) await bounded(() => prepared!.close(), deadlineMs);
+  }
+}
+
+export async function supervise(pilot: Pilot | PreparedPilot) {
+  const { deadlineMs, model, review: independentReview } = pilot;
   check(Number.isSafeInteger(deadlineMs) && deadlineMs > 0 && deadlineMs <= 86400000);
   check(Buffer.isBuffer(pilot.protocol) && pilot.protocol.length && pilot.protocol.length <= 262144);
   const protocol = Buffer.from(pilot.protocol);
@@ -175,13 +205,12 @@ export async function supervise(pilot: Pilot) {
     check(init.manifest === manifest && init.total === 180);
     save("init.jsonl", bridge.journal());
     for (let i = 0; i < 180; i++) {
+      bridge.clearJournal();
       prefix = String(i).padStart(3, "0");
       const session = randomUUID();
-      const driver = new AbortController();
       const reviewer = new AbortController();
       try {
-        const { context, evidence, snapshot } = await bounded(
-          deadline => arm(bridge, drive, session, driver, deadline), deadlineMs);
+        const { context, evidence, snapshot } = await capture(pilot, bridge, session);
         const exchange = bridge.journal();
         check(snapshot.model === model && snapshot.manifest === manifest &&
           snapshot.protocolHash === hash(protocol) && snapshot.contextHash === hash(context));
@@ -210,7 +239,6 @@ export async function supervise(pilot: Pilot) {
           return { path, stopped: reply.stop, sessions: records.length };
         }
       } finally {
-        driver.abort();
         reviewer.abort();
       }
     }

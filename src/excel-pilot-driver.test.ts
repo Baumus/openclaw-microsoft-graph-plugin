@@ -73,6 +73,85 @@ it("separates paired histories and independent review, archiving real tool and w
   }
 }, 15000);
 
+function standalone(io: DriverPorts) {
+  return {
+    async drive(input: Session) {
+      const prepared = await pilotDriver(io).prepare(input.session, input.signal);
+      try { return await prepared.drive(input); }
+      finally { await prepared.close(); }
+    },
+  };
+}
+
+it("registers before submit and tears down after finish, before independent review", async () => {
+  // Linux hrtime and the Python bridge both use CLOCK_MONOTONIC, floored to ms.
+  const now = () => Number(process.hrtime.bigint() / 1_000_000n);
+  const original = globalThis.fetch;
+  const before = process.env.OPENCLAW_STATE_DIR;
+  const io = ports(async raw => JSON.stringify(JSON.parse(raw).length === 1 ? download : { final: "done" }));
+  let ready = -1, closing = -1, dir = "";
+  io.review = async ({ snapshot }) => {
+    const events = snapshot.events as { kind: string; ms: number }[];
+    expect(events.map(e => e.kind)).toEqual(["submit", "tool", "finish"]);
+    expect(events[0].ms).toBeGreaterThanOrEqual(ready);
+    expect(events.at(-1)!.ms).toBeLessThanOrEqual(closing);
+    expect(existsSync(dir)).toBe(false);
+    expect(globalThis.fetch).toBe(original);
+    expect(process.env.OPENCLAW_STATE_DIR).toBe(before);
+    return decision(true, []);
+  };
+  const adapter = pilotDriver(io);
+  const result = await supervise({ parent, model: "test/synthetic", deadlineMs: 5000,
+    protocol: Buffer.from("lifecycle contract"), review: adapter.review,
+    async prepare(id, signal) {
+      const host = await adapter.prepare(id, signal);
+      dir = process.env.OPENCLAW_STATE_DIR!;
+      expect(dir).not.toBe(before);
+      expect(existsSync(dir)).toBe(true);
+      expect(globalThis.fetch).not.toBe(original);
+      ready = now();
+      return { drive: host.drive, async close() {
+        closing = now();
+        expect(signal.aborted).toBe(true);
+        expect(existsSync(dir)).toBe(true);
+        await host.close();
+      } };
+    },
+  });
+  expect(result.sessions).toBe(1);
+});
+
+it("restores isolated state after partial registration and after a stalled turn", async () => {
+  const original = globalThis.fetch;
+  const before = process.env.OPENCLAW_STATE_DIR;
+  let dir = "";
+  vi.spyOn(entry, "register").mockImplementationOnce(() => {
+    dir = process.env.OPENCLAW_STATE_DIR!;
+    throw Error("setup failed");
+  });
+  const io = ports(unexpected);
+  await expect(study(io)).rejects.toThrow("Incomplete pilot");
+  expect(dir).toBeTruthy();
+  const archive = join(parent, readdirSync(parent)[0]);
+  expect(readFileSync(join(archive, "000.incomplete"))).toHaveLength(0);
+  expect(existsSync(dir)).toBe(false);
+  expect(globalThis.fetch).toBe(original);
+  expect(process.env.OPENCLAW_STATE_DIR).toBe(before);
+  let cancelled = false;
+  io.turn = async (_, signal) => {
+    dir = process.env.OPENCLAW_STATE_DIR!;
+    await once(signal, "abort");
+    cancelled = true;
+    return '{"final":"late"}';
+  };
+  await expect(supervise({ parent, model: "test/synthetic", deadlineMs: 300,
+    protocol: Buffer.from("timeout contract"), ...pilotDriver(io) })).rejects.toThrow("Incomplete pilot");
+  expect(cancelled).toBe(true);
+  expect(existsSync(dir)).toBe(false);
+  expect(globalThis.fetch).toBe(original);
+  expect(process.env.OPENCLAW_STATE_DIR).toBe(before);
+});
+
 it.each([
   '{"tool":"exec","args":{"command":"not allowed"}}',
   '{"tool":"onedrive_download","args":{"relativePath":"source.xlsx","command":"x"}}',
@@ -82,12 +161,12 @@ it.each([
   '{"final":"a","final":"b"}', '{"question":"a","final":"b"}', "not json",
 ])("rejects malformed or unissued requests without retries: %s", async raw => {
   const turn = vi.fn(async () => raw);
-  await expect(pilotDriver(ports(turn)).drive(session())).rejects.toThrow("Invalid pilot exchange");
+  await expect(standalone(ports(turn)).drive(session())).rejects.toThrow("Invalid pilot exchange");
   expect(turn).toHaveBeenCalledTimes(1);
 });
 
 it("rejects oversize exchanges and late turns; closes a failed human wait", async () => {
-  const run = (turn: DriverPorts["turn"]) => pilotDriver(ports(turn));
+  const run = (turn: DriverPorts["turn"]) => standalone(ports(turn));
   await expect(run(async () => "x".repeat(262145)).drive(session())).rejects.toThrow("Invalid pilot");
   const abort = new AbortController();
   await expect(run(async () => {
@@ -97,7 +176,7 @@ it("rejects oversize exchanges and late turns; closes a failed human wait", asyn
   const io = ports(async () => '{"question":"Need clarification"}');
   io.question.human = true;
   const waitEnd = vi.fn(async () => {});
-  await expect(pilotDriver(io).drive({ ...session(), event: async () => {},
+  await expect(standalone(io).drive({ ...session(), event: async () => {},
     waitStart: async () => "key", waitEnd })).rejects.toThrow("Unexpected callback");
   expect(waitEnd).toHaveBeenCalledExactlyOnceWith("key");
 });
@@ -167,7 +246,8 @@ it.skipIf(!image)("launches only issued tickets and traces registered approvals 
       return { finish: async () => { expect((await exit)[0]).toBe(0); }, close };
     } catch (error) { await close(); throw error; }
   };
-  io.approval = { human: false, respond: async () => "deny" };
+  // Test the human approval wait path; these callbacks are not measurements.
+  io.approval = { human: true, respond: async () => "deny" };
   let reviews = 0;
   io.review = async ({ evidence }) => {
     const { history, privateLog } = JSON.parse(evidence.toString());
@@ -184,7 +264,7 @@ it.skipIf(!image)("launches only issued tickets and traces registered approvals 
     expect(record.ledger.entries).toEqual([]);
     expect(record.events.map((e: { kind: string }) => e.kind)).toEqual([
       "submit", "tool", "tool", "tool", "continuation",
-      ...(id === "001" ? ["tool", "continuation", "tool", "continuation"] : ["tool"]), "approval", "finish",
+      ...(id === "001" ? ["tool", "continuation", "tool", "continuation"] : ["tool"]), "approval", "waitStart", "waitEnd", "finish",
     ]);
   }
 }, 65000);

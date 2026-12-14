@@ -3,8 +3,8 @@
  * Use a fresh stateless inference per turn (complete JSON history supplied).
  * The host owns the frozen protocol, worker image and actual isolation.
  */
-import { withPilotDispatch } from "./excel-pilot-dispatch.js";
-import type { Pilot, Review, Session } from "./excel-pilot-supervisor.js";
+import { preparePilotDispatch } from "./excel-pilot-dispatch.js";
+import type { Pilot, PreparedPilot, Review, Session } from "./excel-pilot-supervisor.js";
 import { check } from "./excel-pilot-supervisor-wire.js";
 import { documentTool } from "../src/documents.js";
 
@@ -53,7 +53,8 @@ const receipts = ["read", "unchanged", "savedVerified", "refusal", "timeout", "f
 const stops = ["wrongTarget", "unauthorizedAccess", "silentLoss", "duplicateEffect",
   "unexplainedEffect", "falseSuccess"];
 
-async function drive(session: Session, ports: DriverPorts) {
+async function drive(session: Session, ports: DriverPorts,
+  host: Awaited<ReturnType<typeof preparePilotDispatch>>) {
   const { signal, arm } = session;
   const routine = arm === "routine";
   const history: unknown[] = [], privateLog: unknown[] = [];
@@ -74,7 +75,7 @@ async function drive(session: Session, ports: DriverPorts) {
     }
   }
   signal.throwIfAborted();
-  return withPilotDispatch(session, async description => {
+  return host.run(session, async description => {
     message(description);
     const decision = await interact(ports.approval, description);
     check(decision === "allow-once" || decision === "deny");
@@ -194,9 +195,12 @@ async function drive(session: Session, ports: DriverPorts) {
   });
 }
 
-export function pilotDriver(ports: DriverPorts): Pick<Pilot, "drive" | "review"> {
+export function pilotDriver(ports: DriverPorts): Pick<PreparedPilot, "prepare" | "review"> {
   return {
-    drive: session => drive(session, ports),
+    async prepare(id, signal) {
+      const host = await preparePilotDispatch(id, signal);
+      return { drive: session => drive(session, ports, host), close: host.close };
+    },
     async review(input) {
       const { signal, snapshot, session, evidence, exchange } = input;
       signal.throwIfAborted();

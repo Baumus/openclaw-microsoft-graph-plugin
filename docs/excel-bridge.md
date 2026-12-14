@@ -81,7 +81,18 @@ cannot attest those properties or distinguish fabricated callbacks.
 ## Local TypeScript supervisor
 
 `scripts/excel-pilot-supervisor.ts` runs the bridge with caller-supplied
-driver and review callbacks. Each has a separate monotonic deadline.
+driver and review callbacks. Spread `...pilotDriver(ports)` into the supervisor
+options for registered tools. Before sending start, the supervisor prepares
+the private state directory, fetch isolation and registration using only the
+new session ID and cancellation signal. The returned driver binds the arm
+and context only after submission. After the finish snapshot it closes the
+dispatcher (session-end hooks, global restoration, directory removal) before
+review. Setup, measured drive, cleanup and review each get a separate
+monotonic budget of `deadlineMs`. Driver failure aborts the session and still
+attempts cleanup; a failed or overdue phase stops the study as incomplete.
+Do not reuse an isolated worker with unsettled callbacks. Question and
+approval waits stay inside drive; only human interactions open wait intervals.
+The plain `drive` callback form remains for tests without host setup.
 Driver exchanges have at most five seconds or the remaining driver budget,
 whichever is shorter. Synchronous work cannot be preempted in-process:
 late results are rejected, not counted. Use isolated workers for untrusted

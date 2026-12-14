@@ -78,6 +78,8 @@ export function openBridge() {
 
   let journal: Buffer[] = [];
   return {
+    // Setup can fail before the next start request resets the wire budget.
+    clearJournal() { check(!pending); journal = []; },
     journal: () => Buffer.concat(journal),
     async request(op: string, args: Record<string, unknown> = {}, deadline = Infinity) {
       try {
