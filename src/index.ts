@@ -446,6 +446,11 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
     ? "No file was changed. Verify the connection, exact destination, and finished source. If the task is still authorized, make a fresh call from an interactive run that can surface native approval. If the error recurs, report the failure and stop retrying."
     : undefined;
   const nextAction = code === "invalid_document_output_validation" ? "Local output validation failed. No remote write. Check file readability, format and active content." : code === "invalid_document_worker_reply" ? "Local worker returned no data. Check execution and input; no remote write." : record.draftCreated === true && !ok ? "Read the exact created draft before retrying content insertion; do not recreate it." : toolName === "outlook_contacts_write" && record.appliedButUnverified === true ? "The contact write was accepted but fax readback failed. Read the exact contact before any retry; do not repeat the completed write." : !ok && record.action === "multiwrite" ? "Inspect each operation and read back uncertain targets before retrying only unapplied operations." : !ok ? code === "credential_scope_missing" ? "Ask the operator to inspect credential status in the Control UI and follow its guided reauthorization; do not retry unchanged." : code === "credential_refresh_retry_later" ? "OAuth refresh had an uncertain outcome; no Graph request was sent. Wait at least 60 seconds before a fresh authorized operation; recovery is bounded to one attempt. Do not automatically replay data writes." : code === "credential_refresh_temporarily_unavailable" ? "Microsoft token endpoint is temporarily unavailable; no Graph request was sent. Wait before a fresh authorized operation; do not automatically replay data writes." : code === "credential_reauthorization_required" || code === "credential_refresh_outcome_uncertain" ? "Credential refresh is blocked. Ask the operator to inspect credential status and arrange reviewed recovery; do not retry unchanged." : code === "authentication_failed" ? "Ask the operator to inspect credential status, account, and tenant before considering reauthorization; do not retry unchanged." : providerAuthorizationFailure ? `${uncertain ? "Read back the exact target before retrying; the remote outcome is unknown. " : ""}Ask the operator to check policy, Microsoft consent, account, and tenant; use guided Control UI reauthorization only if consent is missing.` : uncertain ? "Read back the exact target before retrying; the remote outcome is unknown." : code === "access_denied" ? "Call microsoft_graph_capabilities with {} to discover this caller's effective roots/actions. Use only an exact returned rootLabel, never an agent ID, folder name, or path inferred as a label. Local access_denied does not prove Microsoft consent failure or a UI contradiction. If the required root/action is absent or discovery is unavailable, ask the operator to review access; do not guess labels, widen rights, or retry unchanged." : code.startsWith("approval_context_") ? "Request a new exact call and native approval; the previous approval cannot be reused." : code === "shortcut_target_changed" ? "The verified shortcut destination changed. Do not retry; ask the operator to review and configure the intended target." : code === "workspace_file_unavailable" ? "Use an existing regular file relative to this agent workspace; links and host-absolute paths are not accepted." : code === "workspace_file_changed" ? "Finish writing the file, then make a fresh call; no OneDrive write was attempted." : code === "workspace_context_unavailable" ? "This tool needs a trusted agent workspace context; ask the OpenClaw operator to check the tool route." : code === "exactly_one_source_required" ? "Pass exactly one of sourceWorkspacePath or sourceMediaUri." : "Correct the request or prerequisite, then make a fresh call." : incomplete && record.action === "multiwrite" ? "Inspect per-operation outcomes and read back unverified targets before retrying." : record.cleanupWarning === STAGING_CLEANUP_DEFERRED ? "The action result is preserved; staged-file cleanup is queued for retry. Do not repeat a completed write." : incomplete ? record.continuation ? "Repeat the same criteria with continuation for the next page." : "Narrow the query or time range; completeness is not proven." : mutation && toolName === "outlook_mail_write" && record.action === "send_draft" ? "Graph accepted the send request; delivery is not proven. Inspect Sent Items before any retry." : "No further action required.";
+  const readRecovery = !ok && toolName === "onedrive_read"
+    ? code === "item_not_found" || record.httpStatus === 404 ? "Not found or unavailable at this path; deletion is not established. Verify the exact path without widening scope."
+      : code === "onedrive_agents_instructions_required" ? "Use onedrive_agents_instructions separately for the parent directory and acknowledge before retrying."
+      : code === "provider_throttled" ? "Respect Retry-After before retrying the same path. Availability is unknown." : undefined
+    : undefined;
   const scopedSearchAction = ok && toolName === "onedrive_search"
     ? record.continuation_reason === "provider_throttled" && record.continuation
       ? "Microsoft throttled this search. If further results are needed, wait before continuing with the same criteria and cursor; do not restart."
@@ -466,7 +471,7 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   const recovery = writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write."
     : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record.draftCreated
       ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : undefined;
-  return { ...record, ...(writeStatus ? { writeStatus, safeToRetry: false } : {}), phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: documentAction ?? recovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation ? record.httpStatus === 423 || conflict || uncertain || record.action === "send_draft" || record.action === "multiwrite" || record.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...(record.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}), ...(record.items && Array.isArray(record.items) && record.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record.match_satisfied !== true) } : {}) };
+  return { ...record, ...(writeStatus ? { writeStatus, safeToRetry: false } : {}), phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: documentAction ?? recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation ? record.httpStatus === 423 || conflict || uncertain || record.action === "send_draft" || record.action === "multiwrite" || record.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...(record.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}), ...(record.items && Array.isArray(record.items) && record.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record.match_satisfied !== true) } : {}) };
 }
 function result(value: unknown, toolName?: string) { const details = toolName ? lifecycleResult(toolName, value) : value; return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details }; }
 function errorCode(error: unknown): string {
@@ -594,7 +599,7 @@ export async function oneDriveAgentsInstructions(config: RuntimeConfig, context:
   }, signal, dependencies);
 }
 
-async function oneDriveAgentsInstructionsForDirectories(config: RuntimeConfig, context: OneDriveAgentsRuntimeContext, params: { rootLabel: string; relativeDirectories: string[]; acknowledgement?: string }, signal?: AbortSignal, dependencies: OneDriveAgentsDependencies = {}) {
+async function oneDriveAgentsInstructionsForDirectories(config: RuntimeConfig, context: OneDriveAgentsRuntimeContext, params: { rootLabel: string; relativeDirectories: string[]; acknowledgement?: string; inspection?: string }, signal?: AbortSignal, dependencies: OneDriveAgentsDependencies = {}) {
   if (!context.sessionId) throw new Error("trusted_session_identity_required");
   if (!context.agentId) throw new Error("trusted_agent_identity_required");
   const relativeDirectories = [...new Set(params.relativeDirectories.map((value) => normalizeRelativePath(value)))];
@@ -647,6 +652,8 @@ async function oneDriveAgentsInstructionsForDirectories(config: RuntimeConfig, c
       const providerBounded = deadlineSignal(loadSignal, config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS, requestTimeoutMs);
       // Binding an external data tree does not opt it in as an instruction source.
       if (root.shortcut_bindings?.some(pin => relativePath.startsWith(pin.path + "/"))) return null;
+      // Never fetch the inspected entry as an automatic instruction, even on a cache miss.
+      if (params.inspection?.toLowerCase() === relativePath.toLowerCase()) throw new Error("onedrive_agents_instructions_required");
       const accessToken = await token(loadSignal);
       if (root.shortcut_bindings !== undefined && !dependencies.candidateReader) {
         try {
@@ -664,6 +671,16 @@ const INSTRUCTION_GATED_ONEDRIVE_TOOLS = new Set([
   "onedrive_search", "onedrive_list", "onedrive_read", "onedrive_download", "onedrive_upload",
   "onedrive_update", "onedrive_metadata_update", "onedrive_create_folder", "onedrive_delete",
 ]);
+
+function metadataPath(params: Record<string, unknown>) {
+  const raw = params.relativePath;
+  if (typeof raw !== "string" || raw.length > 1024 || raw.trimStart().startsWith("/") || raw.includes(":") ||
+      Object.keys(params).some(key => !["rootLabel", "relativePath", "mode", "agentsInstructionAck", "accountId"].includes(key)))
+    throw new Error("invalid_relative_path");
+  const path = normalizeRelativePath(raw);
+  if (!path) throw new Error("invalid_relative_path");
+  return path;
+}
 
 function parentDirectory(relativePath: string): string {
   const path = normalizeRelativePath(relativePath);
@@ -701,6 +718,7 @@ export async function enforceOneDriveInstructionPreflight(
   dependencies: OneDriveAgentsDependencies = {},
 ): Promise<{ block: true; blockReason: string } | undefined> {
   if (config.enabled !== true) return undefined;
+  const inspection = toolName === "onedrive_read" && params.mode === "metadata" ? metadataPath(params) : undefined;
   const directories = oneDriveInstructionDirectories(toolName, params);
   if (!directories) return undefined;
   if (!context.sessionId) return { block: true, blockReason: "trusted_session_identity_required" };
@@ -713,15 +731,19 @@ export async function enforceOneDriveInstructionPreflight(
     discovered = await oneDriveAgentsInstructionsForDirectories(config, context, {
       rootLabel: params.rootLabel,
       relativeDirectories: directories,
+      inspection,
       acknowledgement,
     }, signal, dependencies);
   } catch (error) {
+    if (error instanceof Error && error.message === "onedrive_agents_instructions_required") return { block: true, blockReason: error.message };
     if (error instanceof Error && error.message === "instruction_acknowledgement_invalid") {
       return { block: true, blockReason: "instruction_acknowledgement_invalid" };
     }
     throw error;
   }
   if (discovered.instructionsIncluded) {
+    if (inspection && discovered.instructions?.some(entry => entry.relativePath.toLowerCase() === inspection.toLowerCase()))
+      return { block: true, blockReason: "onedrive_agents_instructions_required" };
     return {
       block: true,
       blockReason: `onedrive_agents_instructions_required:${JSON.stringify({
@@ -859,10 +881,10 @@ export async function openProtectedMediaUploadSource(sourceMediaUri: string, wor
 const TOOL_GUIDANCE: Readonly<Record<string, string>> = {
   microsoft_graph_document_process: documentHelp,
   microsoft_graph_stage_sandbox_upload: "Pass the finished sandbox relativePath under graph-transfer/ and the existing upload target. Returns a same-session one-use sourceMediaUri; use it as attachmentMediaUri for attachments. No Microsoft write or approval occurs until the existing upload tool is called.",
-  onedrive_search: "Use direct read/download for a known path. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
+  onedrive_search: "Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
   onedrive_list: "List direct children of an allowlisted root or exact relative directory. Use returned folder relativePath to narrow onedrive_search; never guess a folder path. Continue only as needed. Trusted AGENTS.md instructions may require acknowledgement first.",
-  onedrive_read: "Read bounded text or SHA-256 digest from rootLabel and exact relativePath discovered by list/search. Digest does not return bytes. Use download for private media; inspect truncation and narrow large reads.",
-  onedrive_download: "Download any file type from a read-authorized rootLabel and exact relativePath to private media, never inline bytes or a host path. Locate the file by list/search first. Download transfers opaque bytes; it does not parse, render, execute, or trust file content. Content reading remains type-restricted; uploading has separate authorization and source-integrity checks. Large transfers may exceed the host's 600-second outer limit; an aborted result may need readback.",
+  onedrive_read: "Known OneDrive or SharePoint file/folder status, existence, type, size, last modified, child count, ID or eTag: use mode metadata directly with rootLabel and exact relativePath, without opening it. Use microsoft_graph_capabilities for roots/accounts; clarify ambiguity, never switch. Unknown path: onedrive_list or onedrive_search. For readable content use text (bounded); for SHA-256 use digest (reads bytes); private copy: onedrive_download; rename: onedrive_metadata_update. Null means unknown or inapplicable. Compare IDs only with a prior same-drive observation. Changed eTag proves neither content change nor recursive freshness. Unavailable does not prove deletion. For trusted AGENTS.md use onedrive_agents_instructions separately if required.",
+  onedrive_download: "Download any file type from a read-authorized rootLabel and exact relativePath to private media, never inline bytes or a host path. Use list/search if the path is unknown. Download transfers opaque bytes; it does not parse, render, execute, or trust file content. Content reading remains type-restricted; uploading has separate authorization and source-integrity checks. Large transfers may exceed the host's 600-second outer limit; an aborted result may need readback.",
   onedrive_upload: "Create one file without overwrite. For a file you created in your workspace, pass sourceWorkspacePath relative to your workspace; the plugin stages it privately, hashes it, requests native approval, and uploads in this same call. Alternatively pass an existing media://inbound/... sourceMediaUri. Supply exactly one source, plus authorized rootLabel and destination relativePath. On uncertain timeout, read back before retrying.",
   onedrive_update: "Replace an existing file in OneDrive or SharePoint with ETag protection. Discover the authorized rootLabel and any accountId with microsoft_graph_capabilities({}). Find the exact relativePath with onedrive_list or onedrive_search, and use the same connection for the replacement. Supply exactly one source: sourceWorkspacePath for a finished file in this agent's workspace, or an existing sourceMediaUri returned by a tool. The plugin stages workspace files and computes SHA-256 and size in this call. Make the write from an authorized interactive run so OpenClaw can surface native approval when required. Swarm collectors cannot prompt for approval. Wait for the tool result and read back the exact file after an uncertain timeout.",
   onedrive_metadata_update: "Rename, move, or change metadata of exact rootLabel/relativePath; destination stays in the same root. Discover path first. Native warning approval is required unless policy permits bypass; read back on uncertain outcome.",
@@ -2080,7 +2102,7 @@ const plugin = defineToolPlugin({
       continuation,
     }, { additionalProperties: false });
     const listSchema = Type.Object({ rootLabel, relativePath: optionalRelative, agentsInstructionAck, limit, continuation }, { additionalProperties: false });
-    const readSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, mode: Type.Union([Type.Literal("text"), Type.Literal("digest")]) }, { additionalProperties: false });
+    const readSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, mode: Type.Union([Type.Literal("text"), Type.Literal("digest"), Type.Literal("metadata")]) }, { additionalProperties: false });
     const downloadSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, bindVersion: Type.Optional(Type.Boolean({description:"Require a version-bound documentId for a fixed document routine."})), sandboxCopy }, { additionalProperties: false });
     const uploadSchema = Type.Object({
       rootLabel,
@@ -2195,11 +2217,16 @@ const plugin = defineToolPlugin({
           else providerPath = continuationStore.providerPath(verified, expectedPath);
         } });
       }) }),
-      accountTool({ name: "onedrive_read", label: "OneDrive Read", optional: true, description: "Read bounded text or stream a digest for supported files, including XLSX, in one allowlisted root. Digest mode returns metadata, byte count, and SHA-256 only.", parameters: readSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_read", readSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, mode }, signal) => withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
-        const path = normalizeRelativePath(relativePath);
-        const target = path && followsOneDriveShortcuts(root) ? await resolveOneDriveShortcutPath(root, path, token, bounded) : undefined;
-        return driveRead(root, path, token, mode, mode === "digest" ? config.maxReadBytes ?? ONEDRIVE_READ_MAX_BYTES : config.maxReadOutputBytes ?? DEFAULT_READ_OUTPUT_BYTES, bounded, fetch, target);
-      })) }),
+      accountTool({ name: "onedrive_read", label: "OneDrive Read", optional: true, description: TOOL_GUIDANCE.onedrive_read, parameters: readSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_read", readSchema, toolContext.agentId, toolContext.sessionId, api.logger, async (params, signal) => {
+        const { rootLabel, relativePath, mode } = params;
+        if (mode === "metadata") await enforceOneDriveInstructionExecution(config, toolContext, "onedrive_read", params, signal);
+        return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
+          const path = normalizeRelativePath(relativePath);
+          const target = path && followsOneDriveShortcuts(root) ? await resolveOneDriveShortcutPath(root, path, token, bounded,
+            fetch, undefined, undefined, undefined, false, mode === "metadata" ? "metadata" : false) : undefined;
+          return driveRead(root, path, token, mode, mode === "digest" ? config.maxReadBytes ?? ONEDRIVE_READ_MAX_BYTES : config.maxReadOutputBytes ?? DEFAULT_READ_OUTPUT_BYTES, bounded, fetch, target);
+        });
+      }) }),
       accountTool({ name: "onedrive_download", label: "OneDrive Download", optional: true, description: "Stream any file type from a read-authorized OneDrive root into OpenClaw's private media store without exposing bytes or host paths. Opaque transfer only: no content parsing, rendering, or execution; content-reading restrictions remain separate.", parameters: downloadSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_download", downloadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, sandboxCopy, bindVersion, agentsInstructionAck }, signal) => withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
         const path=normalizeRelativePath(relativePath);
         const pin=bindVersion?await version(root,path,token,bounded,agentsInstructionAck):undefined;
