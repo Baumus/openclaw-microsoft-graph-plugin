@@ -1,0 +1,241 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import { connect, Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import entry from "./index.js";
+import { documentTool, endDocuments } from "./documents.js";
+import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
+import { routineProgram } from "./routine-schema.js";
+
+vi.mock("./credential.js", () => ({
+  tokenForAuthorizedOperation: vi.fn(async () => "synthetic"),
+  readCredential: vi.fn(), exchangeRefreshToken: vi.fn(), selectScope: vi.fn(),
+}));
+
+// Only the fixed, locally generated program for this synthetic intent is run.
+const worker = `
+import json,sys,base64,pathlib
+job = json.load(sys.stdin)
+inputs,outputs = [],[]
+for i,item in enumerate(job["inputs"]):
+    p = pathlib.Path(f"in{i}" + pathlib.Path(item["name"]).suffix)
+    p.write_bytes(base64.b64decode(item["data"]))
+    inputs.append(str(p))
+if job["outputs"]: outputs.append("out" + pathlib.Path(job["outputs"][0]["name"]).suffix)
+scope = dict(inputs=inputs, outputs=outputs)
+exec(job["code"],scope)
+print(json.dumps(dict(result=scope["result"], files=[base64.b64encode(pathlib.Path(p).read_bytes()).decode() for p in outputs])))
+`;
+
+let dir: string;
+const ctx = {
+  agentId: "main", sessionId: "synthetic-routine", sessionKey: "agent:main:synthetic",
+  requesterProfile: { id: "synthetic" }, runId: "run", assertInvocationCurrent: vi.fn(),
+};
+afterEach(async () => {
+  endDocuments(ctx.sessionId);
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  if (dir) await fs.rm(dir, {recursive:true, force:true});
+});
+
+
+// Read the persisted package independently of both worker reports and upload buffers.
+function snapshot(bytes: Buffer) {
+  return JSON.parse(execFileSync("python3", ["-IB", "-c", `
+import io, json, sys, zipfile, xml.etree.ElementTree as ET
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
+    sheet = ET.fromstring(archive.read("xl/worksheets/sheet2.xml"))
+    table = ET.fromstring(archive.read("xl/tables/table1.xml"))
+    print(json.dumps(dict(
+        rows=[[r.get("r"), [[c.get("r"), c.get("t"), c.findtext(".//{*}t"),
+                              c.findtext("{*}v"), c.findtext("{*}f"), c.get("s")]
+                             for c in r.findall("{*}c")]]
+              for r in sheet.findall(".//{*}row")],
+        table=table.get("ref"), filter=table.find("{*}autoFilter").get("ref"),
+        notes=archive.read("xl/worksheets/sheet1.xml").decode())))
+`], {input: bytes, encoding: "utf8"}));
+}
+
+const linuxTest = it.runIf(process.platform === "linux" && !!process.getuid?.());
+
+linuxTest.each(["accepted", "existing key", "batch duplicate", "lost ack"] as const)(
+  "registered append: %s", async scenario => {
+  dir = await fs.mkdtemp(join(tmpdir(), "routine-"));
+  vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+  const policy = graphPolicyFixture();
+  const root = policy.services.onedrive.allowed_roots[0];
+  delete root.agents_instructions;
+  root.agents.main.permissions.read = true;
+  root.agents.main.permissions.write = true;
+  const sourceName = "source.xlsx";
+  const copyName = "copy.xlsx";
+  const source = execFileSync("python3", ["-IB", "-c", `
+import pathlib, runpy, sys
+helpers = runpy.run_path("scripts/test_excel.py")
+path = pathlib.Path(sys.argv[1]) / "orders.xlsx"
+helpers["save"](path, helpers["fixture"]())
+sys.stdout.buffer.write(path.read_bytes())
+`, dir]);
+
+  const before = snapshot(source);
+  const store = new Map([[sourceName, Buffer.from(source)]]);
+  const writes: string[] = [];
+  let reads = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    const path = String(url);
+    const copy = path.includes(copyName) || path.endsWith("/items/copy/content");
+    const name = copy ? copyName : sourceName;
+    const put = init?.method === "PUT";
+    if (put) {
+      writes.push(name);
+      store.set(name, Buffer.from(init.body as Uint8Array));
+      if (scenario === "lost ack") throw Error("response lost after storage");
+    }
+    const data = store.get(name);
+    if (!data) return new Response(null, {status:404});
+    if (!put && path.endsWith("/content")) {
+      if (copy) reads++;
+      return new Response(new Uint8Array(data));
+    }
+    return Response.json({
+      id: copy ? "copy" : "source", name, size: data.length, file: {},
+      eTag: copy ? "v2" : "v1", parentReference: {driveId: root.drive_id},
+    }, {status: put ? 201 : 200});
+  });
+  const controller = new AbortController();
+  // Redirect only the synthetic runner's socket to the private test directory.
+  const lstat = fs.lstat;
+  vi.spyOn(fs, "lstat").mockImplementation(((path: string, ...args: any[]) =>
+    lstat(path === "/run/user/" + process.getuid!() ? dir : path, ...args)) as typeof fs.lstat);
+  const listen = Server.prototype.listen;
+  const socketPath = join(dir, "worker.sock");
+  vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args: any[]) {
+    return listen.call(this, socketPath, args.at(-1));
+  } as typeof listen);
+  const factories: Record<string, any> = {};
+  const hooks: Record<string, any> = {};
+  entry.register({
+    pluginConfig: { enabled: true, policy, documentRuntime: {
+      agents: ["main"], image: "a".repeat(64), trustedDedicatedHost: true,
+    }},
+    runtime: { state: {resolveStateDir: () => dir}, agent: { session: {
+      getSessionEntryAsync: async () => ({sessionId: ctx.sessionId}),
+    }}},
+    registerTool: (factory: any, options: any) => { factories[options.name] = factory; },
+    on: (name: string, hook: any) => { hooks[name] = hook; },
+    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  } as any);
+  const upload = "onedrive_upload";
+  const download = "onedrive_download";
+  const tools: Record<string, any> = {};
+  for (const name of [upload, download, documentTool]) {
+    expect(factories[name]).toMatchObject({contextVersion: 2});
+    tools[name] = factories[name].create(ctx);
+  }
+  async function call(toolName: string, params: any) {
+    const toolCallId = randomUUID();
+    const outcome = await hooks.before_tool_call({toolName, toolCallId, params}, ctx);
+    const execute = async () => (await tools[toolName].execute(toolCallId, outcome?.params ?? params, controller.signal)).details;
+    return {outcome, execute};
+  }
+  async function offline(tool: string, params: any) {
+    const {outcome, execute} = await call(tool, params);
+    expect(outcome?.block, outcome?.blockReason).not.toBe(true);
+    expect(outcome?.requireApproval).toBeUndefined();
+    const result = await execute();
+    expect(result).toMatchObject({ok:true});
+    return result;
+  }
+
+  const secondId = scenario === "existing key" ? "0018" : scenario === "batch duplicate" ? "0019" : "0020";
+  const text = (value: string) => ({type:"text", value});
+  const intent = {
+    action:"append_rows", table:"Orders", columns:["Status","ID"], uniqueKey:"ID",
+    rows:[[text("New"), text("0019")], [text("Done"), text(secondId)]],
+  };
+  const copy = {rootLabel:root.label, relativePath:copyName};
+  const file = await offline(download, {rootLabel:root.label, relativePath:sourceName, bindVersion:true});
+  expect(file.documentId).toMatch(/^[a-f0-9]{64}$/);
+
+  const prepared = await offline(documentTool, {
+    action:"prepare", inputs:[{name:sourceName, documentId:file.documentId}], routine:{intent,copy},
+  });
+  async function collect({jobId,command}: any, verify: boolean) {
+    expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
+    // The server stops listening as soon as the launch ticket is authenticated.
+    const close = Server.prototype.close;
+    let ready!: () => void;
+    const authenticated = new Promise<void>(resolve => { ready = resolve; });
+    const spy = vi.spyOn(Server.prototype, "close").mockImplementationOnce(function(this: Server) {
+      ready();
+      return close.call(this);
+    });
+    const socket = connect(socketPath);
+    socket.write(Buffer.from(jobId, "hex"));
+    await authenticated;
+    spy.mockRestore();
+    const reply = async () => {
+      let raw = "";
+      for await (const chunk of socket) {
+        raw += chunk;
+        if (!raw.endsWith("\n")) continue;
+        const { job } = JSON.parse(raw);
+        expect(job.code).toBe(await routineProgram(intent, verify));
+
+        const response = execFileSync("python3", ["-IB", "-c", worker], {cwd:dir, input:JSON.stringify(job)});
+        if (scenario === "existing key" || scenario === "batch duplicate") {
+          expect(JSON.parse(response.toString()).files).toEqual([source.toString("base64")]);
+        }
+        socket.end(response);
+        return;
+      }
+    };
+    const {execute} = await call(documentTool, {action:"collect",jobId});
+    const [result] = await Promise.all([execute(), reply()]);
+    return result;
+  }
+
+  const first = await collect(prepared, false);
+  if (scenario === "existing key" || scenario === "batch duplicate") {
+    expect(first).toMatchObject({ok:false, error:"excel_key_conflict", writeAttempted:false, safeToRetry:false});
+    expect(first.nextAction).not.toBe(upload);
+    expect(first.params).toBeUndefined();
+    expect(writes).toEqual([]);
+    expect([...store.keys()]).toEqual([sourceName]);
+    expect(store.get(sourceName)).toEqual(source);
+    return;
+  }
+  expect(first.ok).toBe(true);
+  const result = await collect(first, true);
+  expect(result).toMatchObject({ok:true, nextAction:upload, validation:"verified_locally"});
+  const {outcome, execute} = await call(upload, result.params);
+  expect(writes).toEqual([]);
+  await outcome.requireApproval.onResolution("allow-once");
+  const receipt = await execute();
+  if (scenario === "lost ack") {
+    expect(receipt).toMatchObject({ok:false, writeStatus:"uncertain", mutationApplied:"unknown",
+      verification:"unavailable", retrySafety:"do_not_repeat", safeToRetry:false});
+  } else {
+    expect(receipt).toMatchObject({ok:true, writeStatus:"accepted", verification:"verified"});
+    expect(reads).toBe(1);
+  }
+  expect(await execute()).toMatchObject({ok:false});
+  expect((await call(upload, result.params)).outcome.block).toBe(true);
+  expect(writes).toEqual([copyName]);
+  expect(store.get(sourceName)).toEqual(source);
+  const cell = (address: string, value: string) => [address, "inlineStr", value, null, null, null];
+  expect(snapshot(store.get(copyName)!)).toEqual({
+    ...before, table:"A1:B6", filter:"A1:B6",
+    rows:[
+      ...before.rows.slice(0, 3),
+      ["5", [cell("A5","0019"), cell("B5","New")]],
+      ["6", [cell("A6","0020"), cell("B6","Done")]],
+      ...before.rows.slice(3),
+    ],
+  });
+});
