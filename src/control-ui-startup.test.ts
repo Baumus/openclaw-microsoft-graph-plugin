@@ -29,6 +29,9 @@ describe("self-contained native startup", () => {
     try {
       expect(test.host.ui.registerPage).toHaveBeenCalledOnce();
       expect(test.host.ui.registerNavigation).toHaveBeenCalledOnce();
+      const { name: label } = JSON.parse(readFileSync("openclaw.plugin.json", "utf8"));
+      expect(test.host.ui.registerPage).toHaveBeenCalledWith(expect.objectContaining({ label }));
+      expect(test.host.ui.registerNavigation).toHaveBeenCalledWith(expect.objectContaining({ label }));
       expect(document.querySelector(selector)?.textContent).toBe(readFileSync("src/control-ui.css", "utf8"));
       expect(document.querySelectorAll(selector)).toHaveLength(1);
     } finally { stop(); }

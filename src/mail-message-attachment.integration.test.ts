@@ -54,6 +54,22 @@ beforeEach(() => { vi.mocked(tokenForAuthorizedOperation).mockClear(); });
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe("attach original messages to existing Outlook drafts", () => {
+  it("creates a native reply and attaches the original without a send grant", async () => {
+    const policy = graphPolicyFixture();
+    policy.services.mail!.agents.main.operations = ["read", "draft", "update"];
+    const { run } = registered(policy);
+    const draft = { id: params.messageId, isDraft: true };
+    const fetchSpy = transport()
+      .mockResolvedValueOnce(Response.json(draft))
+      .mockResolvedValueOnce(Response.json({ ...draft, body: { contentType: "html", content: "<body>History</body>" } }))
+      .mockResolvedValueOnce(Response.json(draft));
+    const reply = await run({ action: "reply_draft", messageId: params.sourceMessageId, bodyHtml: "<p>Thanks, received.</p>" });
+    expect(reply.details).toMatchObject({ ok: true, item: { id: params.messageId } });
+    expect(String(fetchSpy.mock.calls[0][0])).toContain("/createReply");
+    expect((await run({ ...params, attachmentName: "original.eml" })).details).toMatchObject({ ok: true });
+    expect(fetchSpy).toHaveBeenCalledTimes(7);
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("/send"))).toBe(false);
+  });
   it("preserves exact original MIME bytes, encodes both IDs, minimizes echoed bytes and never sends", async () => {
     const fetchSpy = transport({ echo: true });
     const { run, logger } = registered();

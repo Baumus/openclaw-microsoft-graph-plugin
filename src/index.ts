@@ -215,21 +215,30 @@ async function sessionIdentityCurrent(lookup: SessionEntryLookup | undefined, ag
  * plugin also verifies the exact params that reach its tool implementation.
  */
 export class NativeApprovalSnapshotStore {
+  readonly #approvedDeletes = new WeakSet<NativeApprovalSnapshot>();
   readonly #snapshots = new Map<string, NativeApprovalSnapshot>();
 
   constructor(private readonly maximum = MAX_NATIVE_APPROVAL_SNAPSHOTS) {
     if (!Number.isSafeInteger(maximum) || maximum < 1) throw new Error("invalid_approval_snapshot_store");
   }
 
-  record(toolCallId: string, snapshot: NativeApprovalSnapshot): void {
+  record(toolCallId: string, snapshot: NativeApprovalSnapshot, approvedDelete = false): void {
     if (!toolCallId || !snapshot.toolName) throw new Error("approval_context_invalid_or_changed");
     const existing = this.#snapshots.get(toolCallId);
     if (existing && normalizedCriteria(existing) !== normalizedCriteria(snapshot)) throw new Error("approval_context_invalid_or_changed");
     if (!this.#snapshots.has(toolCallId) && this.#snapshots.size >= this.maximum) throw new Error("approval_context_capacity_exceeded");
-    if (existing) return;
-    this.#snapshots.set(toolCallId, snapshot.oneDriveRoot
+    const stored = existing ?? (snapshot.oneDriveRoot
       ? { ...snapshot, oneDriveRoot: { ...snapshot.oneDriveRoot } }
       : { ...snapshot });
+    this.#snapshots.set(toolCallId, stored);
+    if (approvedDelete) this.#approvedDeletes.add(stored);
+  }
+
+  // Only an explicit native allow-once counts, never a policy bypass. Execution
+  // still consumes the original snapshot; discard and session reset remove it.
+  matchesApprovedDelete(toolCallId: string, binding: NativeApprovalSnapshot): boolean {
+    const stored = this.#snapshots.get(toolCallId);
+    return !!stored && this.#approvedDeletes.has(stored) && normalizedCriteria(stored) === normalizedCriteria(binding);
   }
 
   // A host may preflight the same invocation at native admission and dispatch.
@@ -2097,7 +2106,7 @@ export async function approvalInventory(policyInput: unknown) {
 }
 
 const plugin = defineToolPlugin({
-  id: "microsoft-graph", name: "Connect Microsoft 365 to OpenClaw", description: "Bring Outlook mail, calendar, contacts, OneDrive files, and Microsoft To Do into OpenClaw with per-agent access you control.", activation: { onStartup: true }, configSchema: Config,
+  id: "microsoft-graph", name: "Connect Microsoft 365 (M365) to OpenClaw", description: "Use Outlook, OneDrive and Microsoft To Do across Microsoft 365 (M365) accounts. Choose what each OpenClaw agent can do with Microsoft Graph.", activation: { onStartup: true }, configSchema: Config,
   tools: (tool) => {
     const searchSchema = Type.Object({
       rootLabel,
@@ -4500,16 +4509,7 @@ async function beforeAccountToolCall(
   if (severity !== "none" && !event.toolCallId) return { block: true, blockReason: "approval_context_tool_call_id_required" };
 
   let shortcutUpdate: ApprovedShortcutUpdate | undefined;
-  const bindExecutionSnapshot = async (isCurrent = () => true) => {
-    const sessionCurrent = await sessionIdentityCurrent(lookupSession, ctx.agentId, ctx.sessionKey, ctx.sessionId);
-    const resolutionCurrent = isCurrent();
-    approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "bind_session", {
-      current: sessionCurrent, resolution_current: resolutionCurrent,
-    });
-    if (!sessionCurrent || !resolutionCurrent) throw new Error("approval_context_invalid_or_changed");
-    approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "snapshot_bind");
-    reusedArtifact?.assertCurrent();
-    try { if (event.toolCallId) approvalSnapshots.record(event.toolCallId, {
+  const executionBinding = (): NativeApprovalSnapshot => ({
       agentId: ctx.agentId,
       sessionId: ctx.sessionId,
       toolName: event.toolName,
@@ -4518,7 +4518,17 @@ async function beforeAccountToolCall(
       ...(defaultTodoParams ? { resolvedTodoListId: String(params.listId) } : {}),
       ...(authorizedRoot ? { oneDriveRoot: authorizedRoot } : {}),
       ...(shortcutUpdate ? { shortcutUpdate } : {}),
-    }); } catch (error) {
+    });
+  const bindExecutionSnapshot = async (isCurrent = () => true, approvedDelete = false) => {
+    const sessionCurrent = await sessionIdentityCurrent(lookupSession, ctx.agentId, ctx.sessionKey, ctx.sessionId);
+    const resolutionCurrent = isCurrent();
+    approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "bind_session", {
+      current: sessionCurrent, resolution_current: resolutionCurrent,
+    });
+    if (!sessionCurrent || !resolutionCurrent) throw new Error("approval_context_invalid_or_changed");
+    approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "snapshot_bind");
+    reusedArtifact?.assertCurrent();
+    try { if (event.toolCallId) approvalSnapshots.record(event.toolCallId, executionBinding(), approvedDelete); } catch (error) {
       approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "snapshot_bind_error", { category: approvalDiagnosticCategory(errorCode(error)) });
       throw error;
     }
@@ -4531,6 +4541,13 @@ async function beforeAccountToolCall(
       try { await bindExecutionSnapshot(); bindOwnedLease(); }
       catch (error) { if (!reusedArtifact) approvalSnapshots.discard(event.toolCallId); return { block: true, blockReason: errorCode(error) }; }
       return { params: hookParams() };
+    }
+    const deleting = event.toolName === "onedrive_delete" || params.action === "delete" ||
+      (event.toolName === "microsoft_todo_write" && String(params.action).startsWith("delete_"));
+    if (deleting && event.toolCallId && ctx.agentId && ctx.sessionId) {
+      try { await waitForApprovalResolution(event.toolCallId, ctx.abortSignal); }
+      catch { return { block: true, blockReason: "approval_context_invalid_or_changed" }; }
+      if (approvalSnapshots.matchesApprovedDelete(event.toolCallId, executionBinding())) return { params: hookParams() };
     }
     const approval = mutationApprovalText(event.toolName, params);
     if (event.toolName === "onedrive_delete" && authorizedRoot?.shortcut_bindings) {
@@ -4552,7 +4569,7 @@ async function beforeAccountToolCall(
           approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "resolution", { decision: approvalDiagnosticDecision(decision), lease_present: !ownedLease || workspaceStagingStore.has(event.toolCallId!) });
           if (ownedLease && !workspaceStagingStore.has(event.toolCallId!)) return;
           if (decision === "allow-once") {
-            try { await bindExecutionSnapshot(isCurrent); }
+            try { await bindExecutionSnapshot(isCurrent, deleting); }
             catch {
               if (isCurrent()) {
                 await discardReusedBinding();

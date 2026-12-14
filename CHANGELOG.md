@@ -3,6 +3,10 @@
 
 - Add fixed, offline Excel reads, edits and table append, Word literal replacement, and PDF page extraction and merge. Use version-bound downloads, separate native verification, preview by default and explicit new-copy approval. Explicit XLSX edits can replace the original after one-time approval, a final identity/version check and conditional PUT, with separate readback status. Concurrent changes between check and save remain possible. No automatic activation or extra permission.
 
+## 3.51.1
+
+- Avoid duplicate native delete prompts on repeated preflight of the same approved invocation. Execution still consumes the exact approval once.
+
 ## 3.51.0
 
 - Find and rank Outlook meeting slots directly from authorized calendar views and guest schedules. Guard bookings with a fresh check and exact event readback.
