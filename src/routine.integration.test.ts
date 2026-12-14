@@ -34,10 +34,10 @@ import json,sys,base64,pathlib
 job = json.load(sys.stdin)
 inputs,outputs = [],[]
 for i,item in enumerate(job["inputs"]):
-    p = pathlib.Path(f"in{i}.xlsx")
+    p = pathlib.Path(f"in{i}" + pathlib.Path(item["name"]).suffix)
     p.write_bytes(base64.b64decode(item["data"]))
     inputs.append(str(p))
-if job["outputs"]: outputs.append("out.xlsx")
+if job["outputs"]: outputs.append("out" + pathlib.Path(job["outputs"][0]["name"]).suffix)
 scope = dict(inputs=inputs, outputs=outputs)
 exec(job["code"],scope)
 print(json.dumps(dict(result=scope["result"], files=[base64.b64encode(pathlib.Path(p).read_bytes()).decode() for p in outputs])))
@@ -55,7 +55,15 @@ afterEach(async () => {
   if (dir) await fs.rm(dir, {recursive:true, force:true});
 });
 
-async function host(value = 2, writable = true, abortDuringCheck = false, alias = "source.xlsx") {
+async function host({
+  value = 2, writable = true, abortDuringCheck = false, format = "xlsx", alias = "source." + format,
+}: {
+  value?: number;
+  writable?: boolean;
+  abortDuringCheck?: boolean;
+  format?: "xlsx" | "docx" | "pdf";
+  alias?: string;
+} = {}) {
   dir = await fs.mkdtemp(join(tmpdir(), "routine-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
   const policy = graphPolicyFixture();
@@ -63,16 +71,35 @@ async function host(value = 2, writable = true, abortDuringCheck = false, alias 
   delete root.agents_instructions;
   root.agents.main.permissions.read = true;
   root.agents.main.permissions.write = writable;
-  const source = execFileSync("python3", ["-I", "-c", workbook]);
+  const sourceName = "source." + format;
+  const copyName = "copy." + format;
+  function fixture(label: string) {
+    if (format === "xlsx") return execFileSync("python3", ["-I", "-c", workbook]);
+    return execFileSync("python3", ["-IB", "-c", `
+import pathlib, runpy, sys
+kind, folder, label = sys.argv[1:]
+path = pathlib.Path(folder) / (label + "." + kind)
+if kind == "docx":
+    runpy.run_path("scripts/test_word.py")["fixture"](path)
+else:
+    text = b"BT /F 12 Tf 10 260 Td (" + label.encode() + b") Tj ET"
+    runpy.run_path("scripts/test_pdf.py")["fixture"](path, [(text, 0)])
+sys.stdout.buffer.write(path.read_bytes())
+`, format, dir, label]);
+  }
+  const source = fixture("Alpha");
+  const second = format === "pdf" ? fixture("Bravo") : undefined;
   const writes: Buffer[] = [];
-  const state = {revision:"revision", sourceId:"source", readback: "normal", mismatch:false, status:201};
+  const state = {denySecond:false, revision:"revision", sourceId:"source", readback: "normal", mismatch:false, status:201};
   const controller = new AbortController();
   let checking = false;
   let contentRead = false;
   const graph = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const path = String(url);
     if (checking) controller.abort();
-    const copy = path.includes("copy.xlsx") || path.endsWith("/items/copy/content");
+    const copy = path.includes(copyName) || path.endsWith("/items/copy/content");
+    const other = path.includes("second.pdf") || path.endsWith("/items/second/content");
+    if (other && state.denySecond) return new Response(null, {status:403});
     if (init?.method === "PUT") {
       writes.push(Buffer.from(init.body as Uint8Array));
       if (state.readback === "malformed") return new Response("{", {status:201});
@@ -81,7 +108,7 @@ async function host(value = 2, writable = true, abortDuringCheck = false, alias 
     }
     const readingCopy = copy && init?.method !== "PUT";
     if (readingCopy && state.readback === "denied") return new Response(null, {status:403});
-    const data = copy && !state.mismatch ? writes[0] : source;
+    const data = copy && !state.mismatch ? writes[0] : other ? second! : source;
     if (path.endsWith("/content")) {
       if (readingCopy) contentRead = true;
       return new Response(new Uint8Array(data));
@@ -89,7 +116,8 @@ async function host(value = 2, writable = true, abortDuringCheck = false, alias 
     const replaced = readingCopy && contentRead && state.readback === "replaced";
     const advanced = readingCopy && contentRead && state.readback === "advanced";
     return Response.json({
-      id: copy ? (replaced ? "other" : "copy") : state.sourceId, name: copy ? "copy.xlsx" : "source.xlsx",
+      id: copy ? (replaced ? "other" : "copy") : other ? "second" : state.sourceId,
+      name: copy ? copyName : other ? "second.pdf" : sourceName,
       size: data.length + (readingCopy && state.readback === "normalized" ? 1 : 0),
       file: {}, eTag: copy ? (advanced || readingCopy && state.readback === "later" ? "B" : "revision") : state.revision, parentReference: {driveId: root.drive_id},
     }, {status: init?.method === "PUT" ? 201 : 200});
@@ -138,12 +166,21 @@ async function host(value = 2, writable = true, abortDuringCheck = false, alias 
     expect(result).toMatchObject({ok:true});
     return result;
   }
-  const intent = {action:"set_values", sheet:"Orders", range:"A1", values:[[{type:"number",value}]]};
-  const copy = {rootLabel:root.label, relativePath:"copy.xlsx"};
-  const file = await offline(download, {rootLabel:root.label, relativePath:"source.xlsx", bindVersion:true});
+  const intent = format === "docx"
+    ? {action:"replace_text", scope:"body", find:"{{x}}", replacement:"A & B", expectedCount:1}
+    : format === "pdf"
+    ? {action:"merge_pdf", parts:[{source:2}, {source:1}]}
+    : {action:"set_values", sheet:"Orders", range:"A1", values:[[{type:"number",value}]]};
+  const copy = {rootLabel:root.label, relativePath:copyName};
+  const file = await offline(download, {rootLabel:root.label, relativePath:sourceName, bindVersion:true});
   expect(file.documentId).toMatch(/^[a-f0-9]{64}$/);
+  const inputs = [{name:alias, documentId:file.documentId}];
+  if (second) {
+    const next = await offline(download, {rootLabel:root.label, relativePath:"second.pdf", bindVersion:true});
+    inputs.push({name:"second.pdf", documentId:next.documentId});
+  }
   const prepared = await offline(documentTool, {
-    action:"prepare", inputs:[{name:alias,documentId:file.documentId}], routine:{intent,copy},
+    action:"prepare", inputs, routine:{intent,copy},
   });
   async function collect({jobId,command}: any, verify: boolean) {
     expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
@@ -226,7 +263,7 @@ linuxTest("verifies and dispatches a registered copy once, then reads it back", 
 });
 
 linuxTest("returns no continuation for identical values", async () => {
-  const {result,writes} = await host(1);
+  const {result,writes} = await host({value:1});
   expect(result.noOp).toBe(true);
   expect(await fs.readdir(join(dir, "media", "inbound"))).toHaveLength(1);
   expect(result.params).toBeUndefined();
@@ -257,7 +294,7 @@ linuxTest("preserves acceptance and discrepancy guidance after mismatched readba
 });
 
 linuxTest.each([true,false])("does not dispatch after denial (write grant %s)", async writable => {
-  const {approve,writes} = await host(2,writable);
+  const {approve,writes} = await host({writable});
   const {outcome, execute} = await approve();
   if (writable) await outcome.requireApproval.onResolution("deny");
   else expect(outcome).toMatchObject({block:true, blockReason:"access_denied"});
@@ -295,12 +332,60 @@ linuxTest.each(["deny", "cancelled", "timeout"])("retires the copy after %s", as
 
 
 linuxTest("delivers zero worker bytes if cancelled during source recheck", async () => {
-  const {writes} = await host(2, true, true);
+  const {writes} = await host({abortDuringCheck:true});
   expect(writes).toHaveLength(0);
 });
 
 linuxTest("keeps a valid input alias distinct from the verification candidate", async () => {
-  const { result, writes } = await host(2, true, false, "verification.xlsx");
+  const { result, writes } = await host({alias:"verification.xlsx"});
   expect(result).toMatchObject({nextAction:"onedrive_upload", validation:"verified_locally"});
+  expect(writes).toHaveLength(0);
+});
+
+for (const format of ["docx", "pdf"] as const) {
+  linuxTest.each(["cancelled", "stale", "denied", "occupied", "lost", "saved"] as const)(
+    format + " copy: %s", async scenario => {
+      const { result, approve, writes, state } = await host({
+        writable:scenario !== "denied", alias:"verification." + format, format,
+      });
+      expect(result.validation).toBe("verified_locally");
+      if (format === "pdf") {
+        expect(result.result.pageMap).toEqual([
+          {source:2, page:1, output:1}, {source:1, page:1, output:2},
+        ]);
+      } else {
+        expect(result.result).toMatchObject({scope:"body", matchCount:1, changed:true});
+      }
+      expect(writes).toHaveLength(0);
+      const {outcome, execute} = await approve();
+      if (scenario === "denied") {
+        expect(outcome).toMatchObject({block:true, blockReason:"access_denied"});
+        expect(writes).toHaveLength(0);
+        return;
+      }
+      await outcome.requireApproval.onResolution(scenario === "cancelled" ? "cancelled" : "allow-once");
+      if (scenario === "stale") state.revision = "B";
+      if (scenario === "occupied") state.status = 409;
+      if (scenario === "lost") state.status = 0;
+      const report = await execute();
+      if (scenario === "cancelled" || scenario === "stale") {
+        expect(report.ok).toBe(false);
+        expect(writes).toHaveLength(0);
+      } else {
+        expect(report.writeStatus).toBe({occupied:"conflict", lost:"uncertain", saved:"accepted"}[scenario]);
+        if (scenario === "saved") expect(report.verification).toBe("verified");
+        expect(writes).toHaveLength(1);
+      }
+      expect((await approve()).outcome.block).toBe(true);
+    },
+  );
+}
+
+linuxTest("stops a PDF merge if the second source loses read access after approval", async () => {
+  const {approve, writes, state} = await host({alias:"first.pdf", format:"pdf"});
+  const {outcome, execute} = await approve();
+  await outcome.requireApproval.onResolution("allow-once");
+  state.denySecond = true;
+  expect(await execute()).toMatchObject({ok:false, mutationApplied:false});
   expect(writes).toHaveLength(0);
 });

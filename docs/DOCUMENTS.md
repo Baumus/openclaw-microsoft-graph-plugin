@@ -236,9 +236,14 @@ chat handoff. No external send or original update is part of these tests.
 
 ### Reproducing structured qualification
 
-Run `npm test -- src/routine.integration.test.ts` on unprivileged Linux for synthetic
+Run `npm test -- src/routine.integration.test.ts` on unprivileged Linux with
+Python 3, qpdf and Poppler utilities for synthetic
 registered-tool approval, exact-copy dispatch, identity changes, 409/412, response loss
 and readback classification. This suite substitutes a test launcher and a mock provider.
+For Word (#197) and PDF merge (#198), it checks the local match count or reverse
+page map before approval, cancellation, stale input, denied write, occupied target,
+lost response and verified creation. The PDF test also withdraws read access to
+the second input after approval and checks that no PUT occurs.
 A size metadata difference with identical bytes can verify; a different encoding of the
 same document is not automatically equivalent.
 
