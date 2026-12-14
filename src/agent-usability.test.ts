@@ -36,6 +36,55 @@ function check(schema: any, path: string) {
 
 
 describe("agent-facing Microsoft Graph contracts", () => {
+  const startDateTime = "2026-10-25T00:30:00Z", endDateTime = "2026-10-25T01:00:00Z";
+  const busy = { start: { dateTime: "2026-10-25T00:30:00", timeZone: "UTC" }, end: { dateTime: "2026-10-25T01:00:00", timeZone: "UTC" }, showAs: "busy", subject: "private" };
+  const page = (value: any) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
+  it("finds slots across expanded pages without exposing titles or writing", async () => {
+    const { tools } = runtime();
+    const fetch = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(page({ value: [], "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendarView?$skiptoken=second" }))
+      .mockResolvedValueOnce(page({ value: [busy] }));
+    try {
+      const result = (await tools.outlook_calendar_read.execute("find", { action: "find_slots", startDateTime,
+        endDateTime: "2026-10-25T02:00:00Z", timeZone: "Europe/Berlin", durationMinutes: 30 })).details;
+      expect(result).toMatchObject({ ok: true, reserved: false, excluded: 2 });
+      expect(result.options[0]).toMatchObject({ status: "available", startDateTime: "2026-10-25T01:00:00.000Z" });
+      expect(JSON.stringify(result)).not.toContain("private");
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally { fetch.mockRestore(); }
+  });
+
+  it.each([true, false])("rechecks after approval, creates once and reads the exact event (blocked=%s)", async blocked => {
+    const { tools, hooks, context } = runtime();
+    const name = "outlook_calendar_write";
+    const params = { action: "create", subject: "Review", startDateTime, endDateTime, calendarId: "synthetic-calendar", expectedOptionalConflicts: 0 };
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(page({ value: blocked ? [busy] : [] }))
+      .mockResolvedValueOnce(page({ id: "created" })).mockResolvedValueOnce(page({ id: "created", subject: "Review", start: busy.start, end: busy.end }));
+    try {
+      const gate = await hooks.before_tool_call({ toolName: name, toolCallId: "book", params }, context);
+      expect(fetch).not.toHaveBeenCalled();
+      await gate.requireApproval.onResolution("allow-once");
+      const result = (await tools[name].execute("book", params)).details;
+      expect(result).toMatchObject(blocked ? { ok: false, error: "availability_changed", mutationApplied: false } : { ok: true, verification: { matched: true } });
+      expect(fetch).toHaveBeenCalledTimes(blocked ? 1 : 3);
+      if (!blocked) expect(String(fetch.mock.calls[2][0])).toContain("/calendars/synthetic-calendar/events/created");
+    } finally { fetch.mockRestore(); }
+  });
+
+  it.each(["reply_draft", "reply_all_draft", "forward_draft", "update_draft", "prepend_reply_draft", "send_draft"])("stops %s on a changed reviewed message", async action => {
+    const { tools, hooks, context } = runtime();
+    const name = "outlook_mail_write";
+    const params = { action, messageId: "reviewed", expectedChangeKey: "before", ...(action === "send_draft" ? {} : { bodyText: "New" }),
+      ...(action === "forward_draft" ? { to: ["guest@example.org"] } : {}) };
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(page({ id: "reviewed", changeKey: "changed", isDraft: !["reply_draft", "reply_all_draft", "forward_draft"].includes(action) }));
+    try {
+      const gate = await hooks.before_tool_call({ toolName: name, toolCallId: action, params }, context);
+      await gate.requireApproval.onResolution("allow-once");
+      expect((await tools[name].execute(action, params)).details).toMatchObject({ ok: false, error: "item_conflict" });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally { fetch.mockRestore(); }
+  });
+
   it("covers every registered tool, action and nested parameter without a parallel inventory", () => {
     const definitions = getToolPluginMetadata(entry)!.tools;
     const { tools } = runtime();

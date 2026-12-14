@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,10 +19,10 @@ function vaultPolicy() {
   const current = graphPolicyFixture();
   return { version: 2 as const, rules: current.rules, services: current.services };
 }
-function registeredTools(agentId: string) {
+function registeredTools(agentId: string, policy = vaultPolicy()) {
   const factories: Array<(context: any) => any> = [];
   entry.register({
-    pluginConfig: { enabled: true, credentialVaultKey: key(), policy: vaultPolicy() },
+    pluginConfig: { enabled: true, credentialVaultKey: key(), policy },
     runtime: { state: { resolveStateDir: () => "/synthetic-state-never-read-when-denied" } },
     registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(),
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -47,6 +48,26 @@ function registeredRuntime(agentId: string, workspaceDir?: string) {
 beforeEach(() => mocks.tokenForAuthorizedOperation.mockReset());
 
 describe("vault authorization ordering", () => {
+  it("limits the listing agenda to one agent and the default calendar", async () => {
+    const guide = readFileSync(new URL("../docs/OUTLOOK_AGENDA.md", import.meta.url), "utf8");
+    const policy = JSON.parse(guide.split("```json\n")[1].split("```")[0]);
+    const window = { action: "list_events", startDateTime: "2026-12-15T00:00:00+01:00",
+      endDateTime: "2026-12-16T00:00:00+01:00", timeZone: "Europe/Berlin" };
+    mocks.tokenForAuthorizedOperation.mockResolvedValue("synthetic-token");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
+      value: [{ id: "demo", subject: "Weekly planning" }],
+    }));
+    try {
+      const read = registeredTools("main", policy).outlook_calendar_read;
+      expect((await read.execute("agenda", window)).details).toMatchObject({ ok: true, items: [{ subject: "Weekly planning" }] });
+      expect(String(fetchSpy.mock.calls[0][0])).toContain("/me/calendarView?");
+      expect((await read.execute("other", { ...window, calendarId: "other" })).details.ok).toBe(false);
+      const denied = registeredTools("ungranted", policy).outlook_calendar_read;
+      expect((await denied.execute("denied", window)).details).toMatchObject({ error: "access_denied" });
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      expect(mocks.tokenForAuthorizedOperation).toHaveBeenCalledOnce();
+    } finally { fetchSpy.mockRestore(); }
+  });
   it("denies before plugin-side key selection, vault access, decryption, or network", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const response = await registeredTools("unauthorized-agent").outlook_calendar_read.execute("denied", { action: "list_calendars" });

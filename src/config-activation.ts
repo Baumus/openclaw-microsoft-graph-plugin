@@ -11,8 +11,8 @@ import { planChangedToolExposure, planPolicyToolReconciliation, requiredPolicyTo
 
 type Entries = Parameters<typeof planToolExposure>[1];
 type Expected = ReturnType<typeof planToolExposure>["expected"];
-type Snapshot = { hash: string; config: { tools?: { deny?: string[] }; agents?: { entries?: Entries }; plugins?: { entries?: Record<string, { config?: { policy?: unknown; accounts?: Record<string, unknown> } }> } }; parsed?: unknown };
-export type ActivationIntent = { version: 1; id: string; createdAt: number; targetHash: string; ownerHash: string; sourceHash: string; beforeToolsHash: string; required: Record<string, string[]>; state: "prepared" | "issued" | "complete" | "cancelled"; expected?: Expected };
+type Snapshot = { hash: string; config: { skills?: { entries?: Record<string, { enabled?: boolean }>; allowBundled?: string[] }; tools?: { deny?: string[] }; agents?: { entries?: Entries }; plugins?: { entries?: Record<string, { enabled?: boolean; config?: { enabled?: boolean; policy?: unknown; accounts?: Record<string, unknown> } }> } }; parsed?: unknown };
+export type ActivationIntent = { version: 1; id: string; createdAt: number; targetHash: string; ownerHash: string; sourceHash: string; beforeToolsHash: string; required: Record<string, string[]>; state: "prepared" | "issued" | "complete" | "cancelled"; expected?: Expected; managed?: Record<string, string>; skillChecks?: Record<string, string> };
 const digest = (v: unknown) => createHash("sha256").update(canonicalPolicy(v)).digest("hex");
 const policyHash = (v: unknown) => digest(validatePolicy(v));
 const configEntry = (s: Snapshot) => s.config.plugins?.entries?.["microsoft-graph"]?.config;
@@ -27,6 +27,37 @@ function sourceHash(s: Snapshot, accountId?: string) {
 function toolsHash(s: Snapshot, required: Record<string, string[]>) {
   return digest({ deny: s.config.tools?.deny ?? [], agents: Object.fromEntries(Object.keys(required).map(id => [id, s.config.agents?.entries?.[id] ?? null])) });
 }
+const workflow = "graph-outlook-workflows";
+
+// Only operator-authorized UI reconciliation can claim a change. Never create
+// a skill list (which would shadow inherited policy), or take over a manual one.
+function syncWorkflow(s: Snapshot, plan: ReturnType<typeof planPolicyToolReconciliation>, desired: Record<string, string[]>, managed: Record<string, string>) {
+  const plugin = s.config.plugins?.entries?.["microsoft-graph"];
+  const settings = s.config.skills;
+  const checks: Record<string, string> = {};
+  if (plugin?.enabled === false || plugin?.config?.enabled !== true ||
+      settings?.entries?.[workflow]?.enabled === false || (settings?.allowBundled && !settings.allowBundled.includes(workflow))) return checks;
+  const authored = (s.parsed as Snapshot["config"] | undefined)?.agents?.entries;
+  for (const [agent, entry] of Object.entries(s.config.agents?.entries ?? {})) {
+    const list = entry.skills;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(agent) || !Array.isArray(list) || !list.length ||
+        !list.every(name => typeof name === "string") || !Array.isArray(authored?.[agent]?.skills) ||
+        JSON.stringify(authored[agent].skills) !== JSON.stringify(list)) continue;
+    const owned = Object.hasOwn(managed, agent);
+    if (owned ? managed[agent] !== digest(list) : list.includes(workflow)) continue;
+    const issue = plan.drift[agent];
+    const wanted = !issue?.reason && (desired[agent] ?? []).some(name =>
+      /^outlook_(calendar|mail)_(read|write)$/.test(name) && !issue?.blocked.includes(name));
+    if (wanted === list.includes(workflow)) continue;
+    const skills = wanted ? [...list, workflow] : list.filter(name => name !== workflow);
+    if (!skills.length) continue;
+    const patch = plan.patch[agent] ??= { tools: {} };
+    patch.skills = skills;
+    checks[agent] = digest(skills);
+  }
+  return checks;
+}
+
 function parseRecord(v: unknown): ActivationIntent | null {
   if (v === null) return null;
   if (!v || typeof v !== "object" || Array.isArray(v)) throw Error("invalid_activation_record");
@@ -36,6 +67,8 @@ function parseRecord(v: unknown): ActivationIntent | null {
     || !["prepared", "issued", "complete", "cancelled"].includes(r.state) || !r.required || typeof r.required !== "object" || Array.isArray(r.required)
     || Object.entries(r.required).some(([id, names]) => !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || !Array.isArray(names) || names.length > 32 || names.some(n => typeof n !== "string" || !/^(onedrive_[a-z_]+|outlook_(calendar|mail|contacts)_(read|write)|microsoft_todo_(read|write)|microsoft_graph_capabilities)$/.test(n)))) throw Error("invalid_activation_record");
   if (r.expected && (typeof r.expected !== "object" || Array.isArray(r.expected) || Object.entries(r.expected).some(([id, e]) => !Object.hasOwn(r.required, id) || !e || !["allow", "alsoAllow"].includes(e.key) || !Array.isArray(e.value) || e.value.some(n => typeof n !== "string")))) throw Error("invalid_activation_record");
+  for (const map of [r.managed, r.skillChecks]) if (map !== undefined && (!map || typeof map !== "object" || Array.isArray(map)
+    || Object.entries(map).some(([id, hash]) => !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)))) throw Error("invalid_activation_record");
   return r;
 }
 function missing(e: unknown): boolean {
@@ -80,7 +113,7 @@ export class ActivationJournal {
       const plan = planChangedToolExposure(before, after, s.config.agents?.entries, s.config.tools?.deny);
       const required = Object.fromEntries(Object.entries(plan.expected).map(([id, e]) => [id, e.value.filter(n => !(s.config.agents?.entries?.[id]?.tools?.[e.key] ?? []).includes(n))]));
       if (!Object.keys(required).length) throw Error("activation_no_tools");
-      const record: ActivationIntent = { version: 1, ownerHash: this.ownerHash, id: randomUUID(), createdAt: Date.now(), targetHash: policyHash(after), sourceHash: sourceHash(s, this.accountId), beforeToolsHash: toolsHash(s, required), required, state: "prepared" };
+      const record: ActivationIntent = { version: 1, ownerHash: this.ownerHash, id: randomUUID(), createdAt: Date.now(), targetHash: policyHash(after), sourceHash: sourceHash(s, this.accountId), beforeToolsHash: toolsHash(s, required), required, managed: current?.managed, state: "prepared" };
       await write(record); return record;
     });
   }
@@ -93,10 +126,14 @@ export class ActivationJournal {
       const policy = validatePolicy(savedPolicy(s, this.accountId)); const targetHash = policyHash(policy);
       if (this.projectHash(s.hash) !== baseHash || activeHash !== targetHash) throw Error("activation_conflict");
       const plan = planPolicyToolReconciliation(policy, s.config.agents?.entries, s.config.tools?.deny, this.accountId !== undefined || Object.keys(configEntry(s)?.accounts ?? {}).length > 0);
-      if (!Object.keys(plan.patch).length) return null;
       const desired = requiredPolicyTools(policy);
+      const managed = current?.managed ?? {};
+      // Multiple account journals cannot prove sole ownership of a shared entry.
+      const skillChecks = this.accountId === undefined && !Object.keys(configEntry(s)?.accounts ?? {}).length
+        ? syncWorkflow(s, plan, desired, managed) : {};
+      if (!Object.keys(plan.patch).length) return null;
       const required = Object.fromEntries(Object.keys(plan.patch).map(agent => [agent, desired[agent] ?? []]));
-      const record: ActivationIntent = { version: 1, ownerHash: this.ownerHash, id: randomUUID(), createdAt: Date.now(), targetHash, sourceHash: sourceHash(s, this.accountId), beforeToolsHash: toolsHash(s, required), required, expected: plan.expected, state: "issued" };
+      const record: ActivationIntent = { version: 1, ownerHash: this.ownerHash, id: randomUUID(), createdAt: Date.now(), targetHash, sourceHash: sourceHash(s, this.accountId), beforeToolsHash: toolsHash(s, required), required, managed, skillChecks, expected: plan.expected, state: "issued" };
       await write(record);
       return { record, patch: plan.patch, expected: plan.expected, baseHash };
     });
@@ -132,6 +169,13 @@ export class ActivationJournal {
       if (!record || record.ownerHash !== this.ownerHash || record.id !== id || record.state !== "issued" || !record.expected) throw Error("activation_conflict");
       const s = await this.snapshot();
       if (activeHash !== record.targetHash || policyHash(savedPolicy(s, this.accountId)) !== record.targetHash || !oneDriveToolExposureSaved(s.config.agents?.entries, record.expected)) throw Error("activation_conflict");
+      for (const [agent, expected] of Object.entries(record.skillChecks ?? {})) {
+        const skills = s.config.agents?.entries?.[agent]?.skills;
+        if (!skills || digest(skills) !== expected) throw Error("activation_conflict");
+        record.managed ??= {};
+        if (skills.includes(workflow)) record.managed[agent] = expected;
+        else delete record.managed[agent];
+      }
       record.state = "complete"; await write(record); return { complete: true };
     });
   }

@@ -1,14 +1,14 @@
 # Microsoft Graph access — focused Control UI
 
-**Status:** Implemented in version 3.5.0. This document describes the policy editor; guided Microsoft sign-in is a separate Control UI workflow.
+Select the connection before editing its policy. Guided Microsoft sign-in is a separate workflow.
 
-The native Control UI page has exactly three editable areas:
+Review these access controls for the selected account:
 
 1. **OneDrive:** select a configured agent and grant read, write, or delete access for a displayed folder path. A grant always includes descendants. New paths are resolved by an admin-only Gateway method to immutable drive/item IDs before they enter policy; the browser never edits IDs. The add flow currently resolves paths in the signed-in account's own OneDrive (`/me/drive`). Removing a root affects all agents and requires an explicit confirmation.
-2. **Services:** toggle Calendar, Mail, and To Do for each agent. Existing fine-grained operation/resource grants remain unchanged when a service stays on or is toggled off and back on in one draft. A genuinely new service grant includes all supported operations for that service and its default `me` resource.
-3. **Approvals:** for each of the four services, show that recognized reads need no mutation approval, choose whether warning-level changes ask first, and explain that critical delete/send/respond operations always require call-bound allow-once approval. These warning choices live in `policy.rules.warningApprovalsByService`; the older global `warningApprovalsRequired` remains a runtime fallback, not an editable field on this page.
+2. **Services:** review Calendar, Mail, Contacts and To Do operations and resources per agent.
+3. **Approval rules:** reads need no mutation prompt. Warning and critical prompts default on for each service. Review `rules.warningApprovalsByService` (fallback: `warningApprovalsRequired`) and `rules.criticalApprovalsByService` independently. An explicit critical opt-out permits authorized deletes, sends or responses without prompting.
 
-There is one review/save step, but it introduces no fourth category of configuration. Credential handling, transport limits, plugin enablement, raw IDs, operation lists, and resource identifiers are not editable on this page. The generic OpenClaw plugin settings and CLI remain separate host surfaces.
+Review and save the changes, then confirm the Gateway has applied them.
 
 ## Source and save contract
 
