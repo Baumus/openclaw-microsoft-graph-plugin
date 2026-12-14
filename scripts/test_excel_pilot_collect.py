@@ -86,6 +86,22 @@ class Collector(unittest.TestCase):
         self.assertTrue({"unexplainedEffect", "silentLoss", "falseSuccess", "duplicateDispatch"} <= reasons)
         self.assertFalse(report["gates"]["noHardStops"])
 
+    def test_prefix_incident_survives_collection(self):
+        rows = list(fixture())
+        last = rows[-1]
+        entries = last["ledger"]["entries"]
+        entries.reverse()
+        last["review"].update(receipt="unknown", oracle="unverified", hardStops=["silentLoss"])
+        lines = collector["collect"](map(encode, rows))
+        row = json.loads(lines[-1])
+        self.assertEqual(row["evidenceHash"], hashlib.sha256(encode(last)).hexdigest())
+        self.assertEqual(scorer["score"](lines)["hardStops"][0]["reasons"],
+                         ["silentLoss", "unexplainedEffect"])
+        # A later deficit also matters, even when final counts balance.
+        entries.insert(0, dict(kind="dispatch", key="first"))
+        entries.insert(2, dict(kind="effect", key="second"))
+        self.assertIn("unexplainedEffect", json.loads(collector["observation"](encode(last)))["hardStops"])
+
     def test_bad_envelopes(self):
         for change in (
                 lambda r: r.update(transcript="forbidden"),

@@ -51,6 +51,13 @@ class ObservationTests(TestCase):
             with self.assertRaises(ValueError):
                 pilot["score"](bad)
 
+    def test_zero_tool_successes(self):
+        for receipt in pilot["SUCCESS"]:
+            next(r for r in self.rows if r["receipt"] == receipt)["toolCalls"] = 0
+        report = self.score()
+        self.assertEqual(report["pairedSuccesses"], 87)
+        self.assertEqual([s["reasons"] for s in report["hardStops"]], [["falseSuccess"]]*3)
+
     def test_stops(self):
         self.rows[0]["oracle"] = "unverified"
         self.rows[1]["hardStops"] = ["silentLoss"]

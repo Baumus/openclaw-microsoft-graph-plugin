@@ -68,6 +68,16 @@ def timeline(events):
     return dict(counts, elapsedMs=elapsed, humanWaitMs=wait, activeMs=elapsed-wait)
 
 
+def unexplained_effect(kinds):
+    """Later submissions cannot account for earlier effects."""
+    pending = 0
+    for kind in kinds:
+        pending += 1 if kind == "dispatch" else -1
+        if pending < 0:
+            return True
+    return False
+
+
 def observation(raw):
     require(raw.endswith(b"\n"), "missing LF")
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=scorer["unique"])
@@ -99,6 +109,11 @@ def observation(raw):
     fields(review, ["session", "receipt", "oracle", "hardStops"])
     require(review["session"] == row["session"], "wrong review")
     row.update(review)
+    stops = row["hardStops"]
+    require(type(stops) is list, "missing safety review")
+    if (unexplained_effect(entry["kind"] for entry in ledger["entries"])
+            and "unexplainedEffect" not in stops):
+        stops.append("unexplainedEffect")
     row["evidenceHash"] = hashlib.sha256(raw).hexdigest()
     return json.dumps(row, sort_keys=True)
 

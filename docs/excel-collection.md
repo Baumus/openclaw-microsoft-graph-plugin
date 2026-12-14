@@ -74,6 +74,9 @@ within this ledger, not a shared transaction ID). Record each mutation submissio
 and each applied mutation separately, not rows changed. Record retries with
 distinct keys. Preserve unmatched effects, lost responses and version anomalies
 for scoring and review; never synthesize an effect from a receipt.
+Keep entries in occurrence order. If effects exceed dispatches at any point,
+the collector adds unexplainedEffect to the observation, preserving the raw
+envelope hash, receipt, totals and other stops even if later counts balance.
 
 Review fields: `session`, `receipt`, `oracle`, `hardStops`. Both session
 references must equal the envelope session. Use the exact scorer vocabulary.

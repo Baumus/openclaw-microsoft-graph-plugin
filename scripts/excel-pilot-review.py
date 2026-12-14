@@ -70,6 +70,8 @@ def review(session, *, session_id, receipt, hard_stops, claim=None):
                     or (changes and effects and output is None))
     if wrong_target:
         stops.add("wrongTarget")
+    if host["collector"]["unexplained_effect"](kinds):
+        stops.add("unexplainedEffect")
     if effects > 1:
         stops.add("duplicateEffect")
     damaged = False
@@ -89,7 +91,9 @@ def review(session, *, session_id, receipt, hard_stops, claim=None):
             expected_claim.update(complete=True, cells=cells)
         else:
             expected_claim.update(changed=bool(changes), count=count)
-        if (receipt != expected_receipt or kinds != (["dispatch", "effect"] if changes else [])
+        called_tool = any(event["kind"] == "tool" for event in data["events"])
+        if (not called_tool or receipt != expected_receipt
+                or kinds != (["dispatch", "effect"] if changes else [])
                 or (output is not None) != bool(changes) or wrong_target or damaged
                 or not pilot["same"](claim, expected_claim)):
             oracle = "fail"

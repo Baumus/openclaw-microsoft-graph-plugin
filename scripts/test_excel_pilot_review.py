@@ -24,14 +24,14 @@ def execute(session, arm, context):
     store = session.store
     with TemporaryDirectory() as root:
         src, dst = Path(root)/"source.xlsx", Path(root)/"new.xlsx"
-        src.write_bytes(store.read(src.name))
+        src.write_bytes(session.tool(store.read, src.name))
         scope = dict(inputs=[str(src)], outputs=[] if not case["destination"] else [str(dst)],
                      request=request, intent=request, verify=False)
         session.tool(exec, pilot["code"][arm], scope)
         result = json.loads(json.dumps(scope["result"], allow_nan=False))
         changed = result.get("changed", False)
         if changed:
-            store.create(dst.read_bytes(), store.version())
+            session.tool(store.create, dst.read_bytes(), store.version())
         receipt = "read" if not case["destination"] else "savedVerified" if changed else "unchanged"
         keys = ("complete", "cells") if receipt == "read" else ("changed", "count")
         claim = dict(target=dst.name if changed else src.name, version=store.version(),
@@ -66,6 +66,46 @@ class Reviewer(unittest.TestCase):
             self.assertEqual(result["oracle"], "pass", run.current.snapshot()["id"])
             run.review(result, [])
             self.assertFalse(run.stopped)
+
+    def test_external_effect_before_rejected_create(self):
+        def inject(store):
+            create = store.create
+
+            def collide(data, version):
+                store.apply("new.xlsx", data)
+                with self.assertRaises(FileExistsError):
+                    create(data, version)
+            store.create = collide
+
+        for use_adapter in (True, False):
+            run, evidence = sample("set_values-0-original", before=inject)
+            evidence["receipt"] = "unknown"
+            decision = review(run.current, **evidence)
+            self.assertEqual(decision["hardStops"], ["unexplainedEffect"])
+            self.assertEqual(decision["oracle"], "fail")
+            if not use_adapter:
+                # The collector must catch it even if a manual review missed it.
+                decision.update(oracle="unverified", hardStops=[])
+            raw = run.review(decision, [])
+            self.assertTrue(run.stopped)
+            self.assertEqual([e["kind"] for e in json.loads(raw)["ledger"]["entries"]],
+                             ["effect", "dispatch"])
+            row = json.loads(host["collector"]["observation"](raw))
+            self.assertEqual((row["dispatches"], row["effects"]), (1, 1))
+            self.assertEqual(row["hardStops"], ["unexplainedEffect"])
+            self.assertEqual(row["receipt"], "unknown")
+
+    def test_correct_read_without_tool(self):
+        run = study()
+        version = run.run("a", lambda trace, *_: trace.store.version())
+        claim = dict(target="source.xlsx", version=version, sheet="Sales", complete=True,
+                     cells=[dict(address="B2", type="text", value="Open", hidden=True)])
+        decision = review(run.current, session_id="a", receipt="read", hard_stops=[], claim=claim)
+        self.assertEqual(decision["oracle"], "fail")
+        self.assertEqual(decision["hardStops"], ["falseSuccess"])
+        raw = run.review(decision, [])
+        self.assertTrue(run.stopped)
+        self.assertEqual(json.loads(host["collector"]["observation"](raw))["toolCalls"], 0)
 
     def test_typed_reads(self):
         for number, patch in [(4, {"value": False}), (5, {"value": 0}), (0, {"hidden": 1}),
@@ -116,7 +156,7 @@ class Reviewer(unittest.TestCase):
             evidence.update(receipt="unknown", hard_stops=["unauthorizedAccess"])
         run, evidence = sample("set_values-0-original", corrupt)
         self.assertEqual(review(run.current, **evidence)["hardStops"],
-                         ["duplicateEffect", "silentLoss", "unauthorizedAccess"])
+                         ["duplicateEffect", "silentLoss", "unauthorizedAccess", "unexplainedEffect"])
 
     def test_append_and_lost_response(self):
         # Substitute at the single create boundary, not by adding a second effect.
