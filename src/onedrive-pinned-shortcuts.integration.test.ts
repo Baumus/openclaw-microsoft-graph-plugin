@@ -88,8 +88,30 @@ function setup(options: { readOnly?: boolean; mount?: "changed" | "cycle" | "rep
     }
     return (await registry[toolName].execute(toolCallId, gate?.params ?? input)).details;
   }
-  return { call, requests, root, policy };
+  return { call, requests, root, policy, items };
 }
+
+it("inspects nested pinned aliases once, preserving only logical names and verified IDs", async () => {
+  const { call, requests, root, items } = setup({ readOnly: true });
+  root.shortcut_bindings!.push({ path: "Local/Shared/Deep", alias_drive_id: "sp", alias_item_id: "deep", drive_id: "third", item_id: "target" });
+  items.set("/drives/sp/items/library:/Deep:", { id: "deep", name: "Deep", folder: {}, parentReference: { driveId: "sp", id: "library" },
+    remoteItem: { id: "target", parentReference: { driveId: "third" } } });
+  items.set("/drives/third/items/target", { id: "target", name: "Physical", folder: {}, parentReference: { driveId: "third" } });
+  const result = await call("onedrive_read", { relativePath: "Local/Shared/Deep", mode: "metadata" });
+  expect(result).toMatchObject({ ok: true, item: { relative_path: "Local/Shared/Deep", name: "Deep", id: "target", is_folder: true } });
+  expect(JSON.stringify(result)).not.toContain("Physical");
+  expect(requests.map(r => [r.method, r.path])).toEqual(["/drives/one/items/root:/Local:", "/drives/one/items/local:/Shared:",
+    "/drives/sp/items/library", "/drives/sp/items/library:/Deep:", "/drives/third/items/target"].map(path => ["GET", path]));
+});
+
+it.each([{ mount: "new" }, { mount: "changed" }, { mount: "replaced" }, { mount: "missing" }, { mount: "cycle" },
+  { outside: true }, { wrongDrive: true }] as const)("fails closed during metadata verification: %j", async options => {
+  const { call, requests } = setup(options);
+  const result = await call("onedrive_read", { relativePath: logical, mode: "metadata" });
+  expect(result.ok).toBe(false);
+  expect(result.item).toBeUndefined();
+  expect(requests.every(r => r.method === "GET" && !/content|children|search/.test(r.path))).toBe(true);
+});
 afterEach(() => { vi.unstubAllGlobals(); token.mockClear(); });
 
 it("lists, searches and reads both deep local and original SharePoint children under one root label", async () => {
