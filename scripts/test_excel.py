@@ -142,6 +142,11 @@ class Routine(unittest.TestCase):
             save(self.src,fixture(epoch=epoch))
             row = self.call(dict(action="read_range",sheet="Notes",range="A1:H1"))["cells"]
             self.assertEqual([x.get("type") for x in row],["number","boolean","error",None,None,"number","text","empty"])
+            # Python compares False equal to 0; check the scalar types separately.
+            self.assertIn(type(row[0]["value"]), (int, float))
+            self.assertEqual(row[0]["value"], 0)
+            self.assertIs(row[1]["value"], False)
+            self.assertEqual(row[2]["value"], "#N/A")
             self.assertEqual(row[3]["cached"]["value"],9)
             self.assertEqual(row[3]["freshness"],"unknown")
             self.assertIsNone(row[4]["cached"])

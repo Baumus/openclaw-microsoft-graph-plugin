@@ -100,10 +100,12 @@ Run `npm test -- src/routine.integration.test.ts` with the prerequisites in
 | T06 | disabled, trust and stale grants, read-only preview, cancellation, denied write/approval, second PDF source revoked | installed host exec denial |
 | T07 | launcher integrity, privacy marker, legacy grants, wrong account, changed target, substituted bytes, expiry, session end | full legacy execution |
 | T08 | wrong cell, formula, style, missing sheet, drawing refusal | dropped drawing in otherwise valid output |
-| T09 | changed source ID/version/path, single create incl. 409/412, stale source at approval | replacement through commit |
+| T09 | Historical: changed source ID/version/path, single create incl. 409/412, stale source at approval. [Current #193 tests and results](excel-acceptance.md#t09--conflict-instead-of-overwrite): explicit original edit, one-time approval, final recheck, one conditional PUT, invalid receipts and no replay. | Pragmatic [R12](DOCUMENTS.md#storage-evidence-and-recovery) supersedes the through-commit requirement. Concurrent edits between check and save may still be lost. |
 | T10 | registered two-row XLSX append with concurrent approvals, both lost-response outcomes, fresh dispatcher process using original claim, abrupt exit probes | whole Gateway restart with append |
 | T11 | normalized size, accepted verified/unavailable/later/discrepant mock XLSX readback | provider re-encoding equivalence |
 | T12 | invalid action, bounds, registered edit and verifier deadline, socket cleanup, no fallback or writes | container deadline |
+
+Separate #193 checkout check (not a pilot rerun): all 18 T09/R12 original-edit cases passed with mocked Graph. See the linked acceptance record for test names and full-suite results.
 
 Full repository npm test, typecheck, build, plugin:build:check, plugin:validate,
 package:check, image/runtime and browser checks not run by this pilot. Run applicable

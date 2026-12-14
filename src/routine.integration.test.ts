@@ -133,8 +133,25 @@ sys.stdout.buffer.write(path.read_bytes())
     if (init?.method === "PUT") {
       writes.push(Buffer.from(init.body as Uint8Array));
       if (state.status === 200 || state.status === 201 || (state.status === 0 && state.applyBeforeLoss)) {
-        // Return a valid but incorrect workbook with identical size and eTag.
-        state.persisted.push(state.mismatch ? execFileSync("python3", ["-IB", "-c", `
+        if (state.readback === "recompressed") {
+          state.persisted.push(execFileSync("python3", ["-IB", "-c", `
+import io, sys, zipfile
+original = sys.stdin.buffer.read()
+out = io.BytesIO()
+with zipfile.ZipFile(io.BytesIO(original)) as src:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as dst:
+        for part in src.infolist():
+            dst.writestr(part.filename, src.read(part))
+    with zipfile.ZipFile(out) as saved:
+        assert saved.namelist() == src.namelist()
+        parts = list(zip(saved.infolist(), src.infolist()))
+        assert all(saved.read(a) == src.read(b) for a, b in parts)
+        assert any(a.compress_size != b.compress_size for a, b in parts)
+sys.stdout.buffer.write(out.getvalue())
+`], {input:writes[0]}));
+        } else {
+          // Return a valid but incorrect workbook with identical size and eTag.
+          state.persisted.push(state.mismatch ? execFileSync("python3", ["-IB", "-c", `
 import io, sys, zipfile
 out = io.BytesIO()
 with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as src, zipfile.ZipFile(out, "w") as dst:
@@ -146,6 +163,7 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as src, zipfile.ZipFil
         dst.writestr(info, data)
 sys.stdout.buffer.write(out.getvalue())
 `], {input:writes[0]}) : Buffer.from(init.body as Uint8Array));
+        }
       }
       if (state.readback === "malformed") return new Response("{", {status:state.status});
       if (state.status === 0) throw new Error("lost response");
@@ -458,6 +476,21 @@ linuxTest.each(["sourceId", "revision"] as const)("stops if source %s changes du
   expect(writes).toHaveLength(0);
 });
 
+linuxTest("reports recompressed XLSX with identical parts as a byte discrepancy, not semantic loss", async () => {
+  const {approve, writes, state} = await host({append:true});
+  const {outcome, execute} = await approve();
+  await outcome.requireApproval.onResolution("allow-once");
+  state.readback = "recompressed";
+  expect(await execute()).toMatchObject({
+    writeStatus:"accepted", mutationApplied:true, verification:"discrepancy", phase:"partial",
+    retrySafety:"do_not_repeat", safeToRetry:false,
+    nextAction:"Investigate the mismatch in the accepted version; do not overwrite.",
+  });
+  expect(writes).toHaveLength(1);
+  expect(state.persisted).toHaveLength(1);
+  expect(state.persisted[0].equals(writes[0])).toBe(false);
+});
+
 linuxTest("preserves acceptance and discrepancy guidance after mismatched readback", async () => {
   const {approve,writes,state} = await host();
   const {outcome, execute} = await approve();
@@ -693,8 +726,10 @@ linuxTest("two simultaneous approved continuations dispatch at most one copy", a
   expect((await approve()).outcome.block).toBe(true);
 });
 
-linuxTest.each([false, true])("lost append response: persisted=%s, no replay", async applied => {
-  const {approve, writes, state} = await host({append:true});
+linuxTest.each([
+  [false, false], [false, true], [true, false], [true, true],
+])("lost append response: original=%s, persisted=%s, no replay", async (original, applied) => {
+  const {approve, writes, state, graph} = await host({original, append:true});
   state.status = 0;
   state.applyBeforeLoss = applied;
   const calls = await Promise.all([approve(), approve()]);
@@ -708,7 +743,12 @@ linuxTest.each([false, true])("lost append response: persisted=%s, no replay", a
   expect((await approve()).outcome.block).toBe(true);
   expect(writes).toHaveLength(1);
   expect(state.persisted).toHaveLength(applied ? 1 : 0);
-  // Restart the dispatcher with the actual claim created by the registered upload.
+  if (original) {
+    const [url, init] = graph.mock.calls.find(([,init]) => init?.method === "PUT")!;
+    expect(String(url)).toMatch(/\/items\/source\/content$/);
+    expect(new Headers(init?.headers).get("if-match")).toBe("revision");
+  }
+  // Restart the dispatcher with the actual claim created by the registered write.
   const claims = (await fs.readdir(dir, {recursive:true})).filter(name => name.endsWith(".dispatch"));
   expect(claims).toHaveLength(1);
   const retry = execFileSync(process.execPath, ["--input-type=module", "-e", `

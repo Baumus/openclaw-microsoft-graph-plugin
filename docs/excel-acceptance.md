@@ -1,6 +1,6 @@
 # Excel acceptance evidence — synthetic only
 
-[Issue #180](https://github.com/Baumus/openclaw-microsoft-graph-plugin/issues/180), T01–T12, code at `02e9a09`. The checkout advanced to `efbf282` during validation; only two documentation files differed. **Not release qualification.** The local accuracy comparison passed, the speed target did not, and replacement through commit remains unproven.
+[Issue #180](https://github.com/Baumus/openclaw-microsoft-graph-plugin/issues/180), T01–T12, code at `02e9a09`. The checkout advanced to `efbf282` during validation; only two documentation files differed. **Not release qualification.** The local accuracy comparison passed, the speed target did not, and replacement through commit was unproven (historical T09 criterion, superseded by R12 below).
 
 ## Reproduce
 
@@ -100,7 +100,17 @@ Expected and observed: five candidates reopened through the reader but failed ve
 
 R `rejects changed source %j`, `checks the original item bytes and brackets readback with version checks`, `makes only one create attempt (%i)`; I `stops if source %s changes during approval`, `never repeats a %i dispatch (%s)`.
 
-Expected: do not overwrite B. Observed: changed ID/version during approval failed with document version conflict and 0 PUTs; A→B across readback rejected. Copy create used If-None-Match: * and conflict behavior fail. 409/412: 1 attempt, conflict, no retry. **Gap:** no proof of original-version replacement before/after approval through final transfer commit. Keep replacement unfulfilled; preview or explicitly requested new copy only.
+Expected: do not overwrite B. Observed: changed ID/version during approval failed with document version conflict and 0 PUTs; A→B across readback rejected. Copy create used If-None-Match: * and conflict behavior fail. 409/412: 1 attempt, conflict, no retry. **Historical T09 decision (superseded):** without proof of a version check through final commit, the original run allowed only preview or explicit copy.
+
+**Current #193 — [pragmatic R12](DOCUMENTS.md#storage-evidence-and-recovery).** For an explicit XLSX original edit, require one-time approval, then recheck access, path, item ID and pinned version immediately before one PUT by ID with the original If-Match. Stop on changed or unverifiable targets. No retry or copy fallback. A concurrent edit between check and save may be lost; provider enforcement through commit is neither required by R12 nor proven here.
+
+I (mock Graph, 18 cases):
+- `requires one-time original append approval even without standard warnings` — one verified append.
+- `retires original without PUT: %s` — changed version before/after approval, changed ID, missing version, revoked access, denial or allow-always: zero PUTs.
+- `replaces only the approved original: %s` — one PUT; verified, later revision, unavailable or discrepant readback, 412 conflict or lost response (uncertain).
+- `accepts HTTP 200 without verifying or replaying invalid original receipt: %s` — malformed JSON, wrong ID, unchanged ETag or wildcard: accepted but unverified, no readback or replay.
+
+Local #193 check (`db58ad9`, Linuxbrew PATH): all 74 registered routine integration tests passed, including these 18. TypeScript `--noEmit` passed. Full Vitest rerun with the matching worker `4ebaa1fb2fbf` and `--no-cache --maxWorkers=2`: 1,469 passed, 2 skipped, 0 failed. This supersedes nine failures with the outdated worker `87d15717`. The synthetic pilot does not measure model performance.
 
 ### T10 — Uncertain append is not retried
 
@@ -166,3 +176,13 @@ one approved create and content readback, and independently checked four
 cells in persisted bytes. This covers one scripted edit per route, not
 whole-workbook equivalence. Graph storage and approval decisions are synthetic;
 neither the installed Gateway UI nor matched model sessions were exercised.
+
+### Regression supplement after db58ad9
+
+This supersedes historical gaps for these specific cases. All 8 tests in
+`python3 -B scripts/test_excel.py` and 77 in
+`vitest run --no-cache src/routine.integration.test.ts` passed, as did `tsc --noEmit`.
+
+- T02 (#192): `Routine.test_types` distinguishes numeric zero from boolean false and checks the exact #N/A error for both date epochs.
+- T10 (#194): `lost append response: original=%s, persisted=%s, no replay` covers original and copy, before and after persistence. Two competing continuations issue one PUT, and a fresh dispatcher refuses replay. This is not a full Gateway restart.
+- T11 (#193): `reports recompressed XLSX with identical parts as a byte discrepancy, not semantic loss` checks identical unpacked entries but different compressed bytes. The receipt retains acceptance, reports a discrepancy and forbids retry. No general semantic equivalence detection is claimed.
