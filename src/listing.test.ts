@@ -43,3 +43,11 @@ it("does not promise unconditional approval prompts in current guidance", () => 
     expect(read(file), file).not.toMatch(/always (?:require|retain) (?:OpenClaw )?call-bound approval|critical approval is mandatory/i);
   }
 });
+
+it("keeps the review worksheet navigable and the example account explicit", () => {
+  const guide = read("CONTRIBUTING.md");
+  expect(guide).toContain("[contributor checks](#required-checks)");
+  expect(guide).toContain("[matrix](docs/OAUTH_ACCESS_MATRIX.md)");
+  expect(read("docs/OUTLOOK_AGENDA.md")).toMatch(/^> .*accountId.*List tomorrow/m);
+  expect(readme).not.toContain("write grant, native approval, protected source");
+});

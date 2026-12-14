@@ -29,7 +29,7 @@ for the Gateway to apply the policy before testing.
 
 ## Copy this prompt
 
-> List tomorrow's appointments from my allowed Outlook calendar, in Europe/Berlin time. Use that calendar only. Show start and end times and titles, in chronological order. Don't change anything, respond to invitations, or send messages. If you can't read the calendar, say so rather than guessing.
+> Use accountId `<your-connection-name>`. List tomorrow's appointments from my allowed Outlook calendar, in Europe/Berlin time. Use that calendar only. Show start and end times and titles, in chronological order. Don't change anything, respond to invitations, or send messages. If you can't read the calendar, say so rather than guessing.
 
 Replace `Europe/Berlin` with your time zone. If you selected a specific calendar rather than the default, name it in the prompt.
 

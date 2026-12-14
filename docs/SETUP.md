@@ -8,7 +8,7 @@ Do not use a client secret or application permissions.
 
 1. Review the independent Baumus plugin and its declared capabilities. Install
    with `openclaw plugins install clawhub:@baumus/openclaw-microsoft-graph`.
-2. Follow **Configuration reference** in the [README](../README.md) to create
+2. Follow [Configuration reference](../README.md#configuration-reference) in the [README](../README.md) to create
    a vault-key SecretRef and configure the plugin. For a new connection use
    the [calendar-only policy](OUTLOOK_AGENDA.md), not a broad service grant.
    Keep the key separate from encrypted backups. Do not overwrite an existing

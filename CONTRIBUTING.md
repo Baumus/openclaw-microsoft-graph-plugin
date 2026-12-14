@@ -92,7 +92,7 @@ digest, surface URL, viewport, sanitized captures, discrepancies and status
 
 - Start from the exact proposed tag in a clean worktree. Record
   `git rev-parse HEAD` and confirm the tag resolves to it. Run the
-  [contributor checks](../CONTRIBUTING.md) and CI matrix for that revision.
+  [contributor checks](#required-checks) and CI matrix for that revision.
   Inspect `npm pack --json` and the extracted archive: compare README, package
   and manifest descriptions, identity, version, host/API and Node ranges,
   install command, linked documentation and assets byte-for-byte with the tag.
@@ -109,7 +109,7 @@ digest, surface URL, viewport, sanitized captures, discrepancies and status
     path, rejected foreign/revoked target, incomplete coverage not absence.
     Check To Do partial results and default personal contacts limits.
   - Match grant names and delegated scopes to the policy and
-    [matrix](OAUTH_ACCESS_MATRIX.md). Check each navigation target’s actual
+    [matrix](docs/OAUTH_ACCESS_MATRIX.md). Check each navigation target’s actual
     heading, instructions or example, not just its HTTP status.
 - Use text alone unless a synthetic image passes human inspection for
   metadata removal, no IDs, private data, auth screens or browser chrome,
