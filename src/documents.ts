@@ -307,7 +307,16 @@ type Routine = {
   inputs: {documentId:string; name:string}[];
   verify?: {result: unknown; artifact: {uri:string; sizeBytes:number; sha256:string; documentId:string}};
 };
+// Retain the requested delta for the final caller receipt, never in the
+// approval payload or the durable dispatch ledger. Exclude document values.
+function plannedChange(action: string, result: any) {
+  if (action === "replace_text") return {action, scope:result.scope, matchCount:result.matchCount};
+  if (action === "merge_pdf") return {action, pageCount:result.pageCount};
+  const {sheet, table, range, addresses, count} = result;
+  return {action, sheet, table, range, addresses, count};
+}
 type Copy = Owner & {
+  plannedChange: ReturnType<typeof plannedChange>;
   agent?: string; account?: string; expires:number; pins:Pin[]; operationId:string;
   rootLabel:string; relativePath:string; sourceMediaUri:string; sourceSha256:string; sourceByteSize:number;
 };
@@ -506,10 +515,14 @@ export async function processDocument(
           requireValid(copies.size<128);
           const routineId=randomBytes(32).toString("hex");
           copies.set(routineId,{...binding,account,agent:context.agentId,expires:job.expires,pins:task.pins,
+            plannedChange:plannedChange(task.request.intent.action,result),
             operationId:randomUUID(),...destination,sourceMediaUri:artifact.uri,sourceSha256:artifact.sha256,sourceByteSize:artifact.sizeBytes});
-          return {...summary,nextAction:"onedrive_upload",params:{routineId,...destination,...(account ? {accountId:account} : {})}};
+          return {...summary,destination,nextAction:"onedrive_upload",params:{routineId,...destination,...(account ? {accountId:account} : {})}};
         }
-        if(!artifacts.length) return {ok:true,result:collected};
+        if (!artifacts.length) {
+          const partial = collected?.complete === false || collected?.coverage?.partial === true;
+          return {ok:true, result:collected, ...(partial ? {completeness:"partial"} : {})};
+        }
         const artifact=artifacts[0];
         const suffix = artifact.name.split(".").at(-1);
         const aliases = new Set(task.inputs.map(input => input.name));

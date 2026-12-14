@@ -56,10 +56,12 @@ afterEach(async () => {
 });
 
 async function host({
-  value = 2, writable = true, abortDuringCheck = false, format = "xlsx", alias = "source." + format,
+  value = 2, writable = true, preview = false, oversizedRead = false, abortDuringCheck = false, format = "xlsx", alias = "source." + format,
 }: {
   value?: number;
   writable?: boolean;
+  preview?: boolean;
+  oversizedRead?: boolean;
   abortDuringCheck?: boolean;
   format?: "xlsx" | "docx" | "pdf";
   alias?: string;
@@ -74,7 +76,13 @@ async function host({
   const sourceName = "source." + format;
   const copyName = "copy." + format;
   function fixture(label: string) {
-    if (format === "xlsx") return execFileSync("python3", ["-I", "-c", workbook]);
+    if (format === "xlsx") {
+      const fixtureCode = oversizedRead ? workbook.replace(
+        '<c r="A1"><v>1</v></c>',
+        '<c r="A1" t="inlineStr"><is><t>' + "Z".repeat(20000) + '</t></is></c>',
+      ) : workbook;
+      return execFileSync("python3", ["-I", "-c", fixtureCode]);
+    }
     return execFileSync("python3", ["-IB", "-c", `
 import pathlib, runpy, sys
 kind, folder, label = sys.argv[1:]
@@ -166,7 +174,8 @@ sys.stdout.buffer.write(path.read_bytes())
     expect(result).toMatchObject({ok:true});
     return result;
   }
-  const intent = format === "docx"
+  const intent = oversizedRead ? {action:"read_range", sheet:"Orders", range:"A1"}
+    : format === "docx"
     ? {action:"replace_text", scope:"body", find:"{{x}}", replacement:"A & B", expectedCount:1}
     : format === "pdf"
     ? {action:"merge_pdf", parts:[{source:2}, {source:1}]}
@@ -180,7 +189,7 @@ sys.stdout.buffer.write(path.read_bytes())
     inputs.push({name:"second.pdf", documentId:next.documentId});
   }
   const prepared = await offline(documentTool, {
-    action:"prepare", inputs, routine:{intent,copy},
+    action:"prepare", inputs, routine:preview || oversizedRead ? {intent} : {intent,copy},
   });
   async function collect({jobId,command}: any, verify: boolean) {
     expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
@@ -226,8 +235,8 @@ sys.stdout.buffer.write(path.read_bytes())
     return result;
   }
   const first = await collect(prepared, false);
-  const result = first.noOp ? first : await collect(first, true);
-  return {result, graph, writes, state, approve: () => call(upload, result.params)};
+  const result = first.noOp || oversizedRead ? first : await collect(first, true);
+  return {result, graph, writes, state, approve: (params = result.params) => call(upload, params)};
 }
 
 const linuxTest = it.runIf(process.platform === "linux" && !!process.getuid?.());
@@ -247,14 +256,17 @@ linuxTest.each([409, 412, 0])("never repeats a conflict or ambiguous dispatch (%
 
 linuxTest("verifies and dispatches a registered copy once, then reads it back", async () => {
   const {result, graph, writes, approve} = await host();
-  expect(result).toMatchObject({nextAction:"onedrive_upload",validation:"verified_locally"});
+  expect(result).toMatchObject({nextAction:"onedrive_upload",validation:"verified_locally",destination:{relativePath:"copy.xlsx"}});
   const {outcome, execute} = await approve();
   expect(outcome.requireApproval?.description).toContain("copy.xlsx");
   expect(outcome.requireApproval?.description).toContain("content SHA-256");
   expect(outcome.params).toEqual(result.params);
   expect(writes).toHaveLength(0);
   await outcome.requireApproval.onResolution("allow-once");
-  expect(await execute()).toMatchObject({ok:true, writeStatus:"accepted", verification:"verified"});
+  const receipt = await execute();
+  expect(receipt).toMatchObject({ok:true, writeStatus:"accepted", verification:"verified",
+    plannedChange:{action:"set_values", sheet:"Orders", range:"A1", count:1}});
+  expect(receipt.plannedChange).not.toHaveProperty("differences");
   expect(await execute()).toMatchObject({ok:false});
   expect((await approve()).outcome.block).toBe(true);
   expect(writes).toEqual([await fs.readFile(join(dir, "out.xlsx"))]);
@@ -265,6 +277,8 @@ linuxTest("verifies and dispatches a registered copy once, then reads it back", 
 linuxTest("returns no continuation for identical values", async () => {
   const {result,writes} = await host({value:1});
   expect(result.noOp).toBe(true);
+  expect(result.nextAction).toContain("No changes needed");
+  expect(result.writeStatus).toBeUndefined();
   expect(await fs.readdir(join(dir, "media", "inbound"))).toHaveLength(1);
   expect(result.params).toBeUndefined();
   expect(writes).toHaveLength(0);
@@ -388,4 +402,78 @@ linuxTest("stops a PDF merge if the second source loses read access after approv
   state.denySecond = true;
   expect(await execute()).toMatchObject({ok:false, mutationApplied:false});
   expect(writes).toHaveLength(0);
+});
+
+linuxTest("verifies an Excel preview without a write grant or upload continuation", async () => {
+  const {result, writes} = await host({preview:true, writable:false});
+  expect(result).toMatchObject({
+    preview:true, validation:"verified_locally", result:{count:1},
+    sources:[{relativePath:"source.xlsx"}],
+  });
+  expect(result.params).toBeUndefined();
+  expect(result.nextAction).toContain("Preview only");
+  expect(result.writeStatus).toBeUndefined();
+  expect(result.mutationApplied).toBe(false);
+  expect(writes).toHaveLength(0);
+});
+
+linuxTest.each([
+  {relativePath:"other.xlsx"},
+  {accountId:"other"},
+  {sourceSha256:"f".repeat(64)},
+  {sourceByteSize:1},
+  {sourceWorkspacePath:"different.xlsx"},
+])("rejects changed copy parameters before approval: %j", async override => {
+  const {approve, result, writes} = await host();
+  const {outcome} = await approve({...result.params, ...override});
+  expect(outcome.block).toBe(true);
+  expect(outcome.requireApproval).toBeUndefined();
+  expect(writes).toHaveLength(0);
+});
+
+linuxTest.each(["expired", "ended", "substituted"])("stops an approved copy when %s", async mode => {
+  const {approve, writes} = await host();
+  const {outcome, execute} = await approve();
+  await outcome.requireApproval.onResolution("allow-once");
+  if (mode === "expired") {
+    const later = Date.now() + 301_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+  } else if (mode === "ended") {
+    endDocuments(ctx.sessionId);
+  } else {
+    const inbound = join(dir, "media", "inbound");
+    const candidate = await fs.readFile(join(dir, "out.xlsx"));
+    const matches = [];
+    for (const file of await fs.readdir(inbound)) {
+      const path = join(inbound, file);
+      if ((await fs.readFile(path)).equals(candidate)) matches.push(path);
+    }
+    expect(matches).toHaveLength(1);
+    candidate[0] ^= 1;
+    await fs.writeFile(matches[0], candidate);
+  }
+  expect(await execute()).toMatchObject({ok:false});
+  expect(writes).toHaveLength(0);
+  expect((await approve()).outcome.block).toBe(true);
+});
+
+linuxTest("marks an oversized cell partial through the registered read-only tool", async () => {
+  const {result, writes} = await host({oversizedRead:true, writable:false});
+  expect(result).toMatchObject({
+    ok:true, phase:"partial", code:"partial_results", mutationApplied:false,
+    result:{complete:false, requested:1, returned:0, nextAddress:"A1", cells:[]},
+  });
+  expect(result.writeStatus).toBeUndefined();
+  expect(result.nextAction).toContain("narrow");
+  expect(writes).toHaveLength(0);
+});
+
+linuxTest("two simultaneous approved continuations dispatch at most one copy", async () => {
+  const {approve, writes} = await host();
+  const calls = await Promise.all([approve(), approve()]);
+  await Promise.all(calls.map(({outcome}) => outcome.requireApproval.onResolution("allow-once")));
+  const results = await Promise.all(calls.map(({execute}) => execute()));
+  expect(results.filter(result => result.ok)).toHaveLength(1);
+  expect(writes).toHaveLength(1);
+  expect((await approve()).outcome.block).toBe(true);
 });

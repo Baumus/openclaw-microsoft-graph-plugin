@@ -423,6 +423,9 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   }
   const documentAction = toolName === documentTool && ok
     ? record.jobId ? "Start the exact returned command via native exec, then collect with this jobId."
+      : record.preview === true ? "Preview only. Nothing was saved remotely."
+      : record.noOp === true ? "No changes needed. No remote write was attempted."
+      : record.completeness === "partial" ? "Review coverage and narrow the selection. Do not infer missing content."
       : record.nextAction === "onedrive_upload" ? record.nextAction : undefined
     : undefined;
   const credentialFailure = code.startsWith("credential_") || code === "authentication_failed";
@@ -2236,7 +2239,7 @@ const plugin = defineToolPlugin({
                 return verifyCopy(root, path, token, bounded, accepted, copy.sourceSha256);
               });
             });
-          return {ok:report.writeStatus==="accepted",rootLabel,relativePath:path,validation:"verified_locally",...report};
+          return {ok:report.writeStatus==="accepted",rootLabel,relativePath:path,validation:"verified_locally",plannedChange:copy.plannedChange,...report};
         }
         const trace = oneDriveRequestTrace(event => api.logger.info(event), "create", accountContext.getStore(), rootLabel, path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
         validateProtectedMediaUri(sourceMediaUri);

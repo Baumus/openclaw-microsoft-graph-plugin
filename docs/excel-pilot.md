@@ -83,21 +83,24 @@ and paired denominator/threshold handling. These exercise the scorer, not tool
 or provider enforcement.
 
 8 worker tests passed; previously reported: 35 Vitest passed / 2 skipped for documents and dispatch;
-14 passed for routine. Component evidence only; **no complete T01–T12 qualification**.
+14 passed for routine. Additional registered-tool cases in
+`src/routine.integration.test.ts` use a synthetic launcher and mocked Graph.
+Run `npm test -- src/routine.integration.test.ts` with the prerequisites in
+[DOCUMENTS.md](DOCUMENTS.md). Component evidence only; **no complete T01–T12 qualification**.
 
 | Matrix | Exercised separately | Still needed |
 |---|---|---|
 | T01 | missing table/column, duplicate keys, reversed layout | multi-file clarification, incomplete discovery |
-| T02 | typed values, epochs, stale/missing caches, bounded partial read | oversized single cell via tool |
-| T03 | reordered keyed change, repeated no-op | no upload via actual route |
+| T02 | typed values, epochs, stale/missing caches, bounded partial read, oversized cell via registered tool | installed host presentation |
+| T03 | reordered keyed change, repeated no-op, no upload continuation | installed host |
 | T04 | typed rectangle, shape, stale prior, formula refusal | preview-to-apply binding |
 | T05 | filtered gap, distant style, collision, invalid second row | stored atomicity |
-| T06 | disabled, trust and stale grants, offline preparation | cancellation, approval denial/revocation matrix |
-| T07 | launcher integrity, privacy marker, legacy document grants | account/artifact substitution, expiry, full legacy execution |
+| T06 | disabled, trust and stale grants, read-only preview, cancellation, denied write/approval, second PDF source revoked | installed host exec denial |
+| T07 | launcher integrity, privacy marker, legacy grants, wrong account, changed target, substituted bytes, expiry, session end | full legacy execution |
 | T08 | wrong cell, formula, style, missing sheet, drawing refusal | dropped drawing in otherwise valid output |
-| T09 | changed source ID/version/path, single create incl. 409/412 | races around approval and transfer |
-| T10 | applied/unapplied loss, concurrent dispatch, module restart | actual continuation and process restart |
-| T11 | accepted verified/unavailable/later/discrepant mocks | normalized size, persisted XLSX comparison |
+| T09 | changed source ID/version/path, single create incl. 409/412, stale source at approval | replacement through commit |
+| T10 | applied/unapplied loss, concurrent dispatch and registered copy continuations, module restart | process restart with append |
+| T11 | normalized size, accepted verified/unavailable/later/discrepant mock XLSX readback | provider re-encoding equivalence |
 | T12 | invalid action, bounds, temporary fixture cleanup | production timeout, cleanup and no fallback |
 
 Full repository npm test, typecheck, build, plugin:build:check, plugin:validate,
