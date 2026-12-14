@@ -21,4 +21,6 @@ All indices are **one-based** integers. Ranges inclusive, start <= end. Source i
 
 ## Synthetic checks
 
-Run `python3 -B scripts/test_pdf.py -v` with worker utilities (qpdf, Poppler, Tesseract with English). Fixtures exercise mixed pages, absent OCR, bounded text, reordered and repeated selections, fresh verification, equal-length swaps, hidden stream changes, page count and rotation changes, encryption, signatures, forms, limits and occupied local output. No provider or remote writes. These checks do not test transport, permissions, production packaging or recovery.
+Run `python3 -B scripts/test_pdf.py -v` with worker utilities (qpdf, Poppler, Tesseract with English). Fixtures exercise mixed pages, real OCR of a rasterized image-only page (recognized text remains uncertain and coverage partial), absent OCR, bounded text, reordered and repeated selections, fresh verification, equal-length swaps, hidden stream changes, substituted render pixels with unchanged page graphs, page count and rotation changes, encryption, signatures, forms, limits and occupied local output. No provider or remote writes.
+
+On Linux as a non-root user, run `npx --no-install vitest run src/routine.integration.test.ts -t "extracts a mixed PDF"` with the same utilities. The registered tool reads a synthetic text/scan/blank PDF with write permission disabled, reports partial coverage without upload parameters, and makes only GET requests to a mocked provider. Neither check exercises live provider permissions or production isolation.

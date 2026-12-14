@@ -57,13 +57,14 @@ afterEach(async () => {
 });
 
 async function host({
-  append = false, value = 2, writable = true, preview = false, oversizedRead = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
+  append = false, value = 2, writable = true, preview = false, oversizedRead = false, mixedPdf = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
 }: {
   append?: boolean;
   value?: number;
   writable?: boolean;
   preview?: boolean;
   oversizedRead?: boolean;
+  mixedPdf?: boolean;
   abortDuringCheck?: boolean;
   stall?: "recheck" | "edit" | "verify";
   format?: "xlsx" | "docx" | "pdf";
@@ -95,18 +96,20 @@ sys.stdout.buffer.write(path.read_bytes())
     }
     return execFileSync("python3", ["-IB", "-c", `
 import pathlib, runpy, sys
-kind, folder, label = sys.argv[1:]
+kind, folder, label, mixed = sys.argv[1:]
 path = pathlib.Path(folder) / (label + "." + kind)
 if kind == "docx":
     runpy.run_path("scripts/test_word.py")["fixture"](path)
+elif mixed == "true":
+    runpy.run_path("scripts/test_pdf.py")["mixed_fixture"](path)
 else:
     text = b"BT /F 12 Tf 10 260 Td (" + label.encode() + b") Tj ET"
     runpy.run_path("scripts/test_pdf.py")["fixture"](path, [(text, 0)])
 sys.stdout.buffer.write(path.read_bytes())
-`, format, dir, label]);
+`, format, dir, label, String(mixedPdf)]);
   }
   const source = fixture("Alpha");
-  const second = format === "pdf" ? fixture("Bravo") : undefined;
+  const second = format === "pdf" && !mixedPdf ? fixture("Bravo") : undefined;
   const writes: Buffer[] = [];
   const state = {applyBeforeLoss:false, persisted:[] as Buffer[], denySecond:false, revision:"revision", sourceId:"source", readback: "normal", mismatch:false, status:201};
   const controller = new AbortController();
@@ -213,6 +216,7 @@ sys.stdout.buffer.write(out.getvalue())
       [{type:"text",value:"0020"}, {type:"text",value:"Done"}],
     ],
   } : oversizedRead ? {action:"read_range", sheet:"Orders", range:"A1"}
+    : mixedPdf ? {action:"extract_pdf"}
     : format === "docx"
     ? {action:"replace_text", scope:"body", find:"{{x}}", replacement:"A & B", expectedCount:1}
     : format === "pdf"
@@ -229,7 +233,7 @@ sys.stdout.buffer.write(out.getvalue())
   // Keep the registered hooks and Unix socket real; advance only the job deadline.
   if (stall) vi.useFakeTimers({toFake:["Date", "setTimeout", "clearTimeout"]});
   const prepared = await offline(documentTool, {
-    action:"prepare", inputs, routine:preview || oversizedRead ? {intent} : {intent,copy},
+    action:"prepare", inputs, routine:preview || oversizedRead || mixedPdf ? {intent} : {intent,copy},
   });
   async function collect({jobId,command,expires}: any, verify: boolean) {
     expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
@@ -306,7 +310,7 @@ sys.stdout.buffer.write(out.getvalue())
     return result;
   }
   const first = await collect(prepared, false);
-  const result = stall === "edit" || first.noOp || oversizedRead ? first : await collect(first, true);
+  const result = stall === "edit" || first.noOp || oversizedRead || mixedPdf ? first : await collect(first, true);
   return {result, graph, writes, state, approve: (params = result.params) => call(upload, params)};
 }
 
@@ -562,6 +566,28 @@ linuxTest.each(["expired", "ended", "substituted"])("stops an approved copy when
   expect(await execute()).toMatchObject({ok:false});
   expect(writes).toHaveLength(0);
   expect((await approve()).outcome.block).toBe(true);
+});
+
+linuxTest("extracts a mixed PDF through the registered read-only tool without provider mutations", async () => {
+  const {result, graph, writes} = await host({format:"pdf", mixedPdf:true, writable:false});
+  expect(result).toMatchObject({
+    ok:true, phase:"partial", code:"partial_results", mutationApplied:false,
+    result:{
+      coverage:{selected:3, withText:2, blank:1, partial:true},
+      pages:[
+        {page:1, status:"text", method:"embedded", text:"Alpha"},
+        {page:2, status:"possible_scan", method:"local_ocr", gap:"ocr_uncertain", text:expect.stringMatching(/alpha\s+bravo/i)},
+        {page:3, status:"blank", method:"none", text:""},
+      ],
+    },
+  });
+  expect(result.writeStatus).toBeUndefined();
+  expect(result.params).toBeUndefined();
+  expect(writes).toHaveLength(0);
+  expect(graph).toHaveBeenCalled();
+  for (const [url, init] of graph.mock.calls) {
+    expect(init?.method ?? (url instanceof Request ? url.method : "GET")).toBe("GET");
+  }
 });
 
 linuxTest("marks an oversized cell partial through the registered read-only tool", async () => {
