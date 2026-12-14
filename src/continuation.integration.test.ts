@@ -294,7 +294,7 @@ describe("opaque continuation tool integration", () => {
       onedrive_search: ["rootLabel", "agentsInstructionAck", "relativePath", "directOnly", "fileName", "fileExtension", "modifiedAfter", "modifiedBefore", "query", "mode", "exhaustive", "limit", "continuation"],
       onedrive_list: ["rootLabel", "relativePath", "agentsInstructionAck", "limit", "continuation"],
       onedrive_read: ["rootLabel", "relativePath", "agentsInstructionAck", "mode"],
-      onedrive_download: ["rootLabel", "relativePath", "agentsInstructionAck", "sandboxCopy"],
+      onedrive_download: ["rootLabel", "relativePath", "agentsInstructionAck", "bindVersion", "sandboxCopy"],
     };
     for (const [toolName, fields] of Object.entries(oneDriveSchemas)) {
       const schema = metadata.tools.find((tool) => tool.name === toolName)!.parameters as any;

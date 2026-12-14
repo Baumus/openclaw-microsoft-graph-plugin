@@ -1,4 +1,6 @@
-import { documentTool, documentSchema, documentHelp, documentConfig, admitDownload, processDocument, endDocuments } from "./documents.js";
+import { dispatch } from "./routine-dispatch.js";
+import { version, unchanged, verifyBytes, createCopy } from "./routine-drive.js";
+import { type Pin, claimCopy, copyForApproval, documentTool, documentSchema, documentHelp, documentConfig, admitDownload, processDocument, endDocuments } from "./documents.js";
 import { oneDriveRequestTrace } from "./onedrive-request-trace.js";
 import { shortcutCacheFile, shortcutTargetKnown, rememberShortcutTarget } from "./onedrive-shortcut-target-cache.js";
 import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation } from "./onedrive-shortcuts.js";
@@ -499,6 +501,13 @@ async function withCalendarMultiwrite<T>(config: RuntimeConfig, agentId: string 
     for (const authorization of authorizations) authorizeOperation(policy, agentId, "calendar", authorization.operation, authorization.resource);
     const token = await tokenForAuthorizedOperation({ config, policy, allowedScopes: SCOPES.calendar_write, signal: bounded, stateDir: stateDirForVault(), requestTimeoutMs });
     return action(token, bounded);
+  });
+}
+
+async function recheckDocument(config:RuntimeConfig, context:{agentId?:string;sessionId?:string}, pin:Pin, signal?:AbortSignal) {
+  await enforceOneDriveInstructionExecution(config,context,"onedrive_download",{rootLabel:pin.rootLabel,relativePath:pin.relativePath,agentsInstructionAck:pin.ack},signal);
+  await withDrive(config,context.agentId,pin.rootLabel,"read",signal,async(root,token,bounded)=>{
+    unchanged(pin,await version(root,pin.relativePath,token,bounded));
   });
 }
 
@@ -2058,7 +2067,7 @@ const plugin = defineToolPlugin({
     }, { additionalProperties: false });
     const listSchema = Type.Object({ rootLabel, relativePath: optionalRelative, agentsInstructionAck, limit, continuation }, { additionalProperties: false });
     const readSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, mode: Type.Union([Type.Literal("text"), Type.Literal("digest")]) }, { additionalProperties: false });
-    const downloadSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, sandboxCopy }, { additionalProperties: false });
+    const downloadSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, bindVersion: Type.Optional(Type.Boolean({description:"Require a version-bound documentId for a fixed document routine."})), sandboxCopy }, { additionalProperties: false });
     const uploadSchema = Type.Object({
       rootLabel,
       relativePath: relative,
@@ -2072,6 +2081,9 @@ const plugin = defineToolPlugin({
       contentType: Type.Optional(Type.String({ maxLength: 160, description: "Optional MIME type. For sourceWorkspacePath, common file extensions (including .pdf) are inferred; unknown extensions use application/octet-stream." })),
     }, { additionalProperties: false });
     const writeSchema = uploadSchema;
+    const createSchema = Type.Object({...uploadSchema.properties,
+      routineId: Type.Optional(Type.String({pattern:"^[a-f0-9]{64}$",description:"Verified new-copy continuation. No other source fields."})),
+    },{additionalProperties:false});
     const metadataSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })), destinationRelativePath: Type.Optional(Type.String({ maxLength: 1024 })), description: Type.Optional(Type.Union([Type.String({ maxLength: 4096 }), Type.Null()])), fileSystemInfo: Type.Optional(fileSystemInfoInput) }, { additionalProperties: false });
     const folderSchema = Type.Object({ rootLabel, parentRelativePath: optionalRelative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.String({ minLength: 1, maxLength: 255 }), conflictBehavior: Type.Optional(Type.Union([Type.Literal("fail"), Type.Literal("rename")], { default: "fail" })) }, { additionalProperties: false });
     const deleteSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken }, { additionalProperties: false });
@@ -2174,13 +2186,46 @@ const plugin = defineToolPlugin({
         const target = path && followsOneDriveShortcuts(root) ? await resolveOneDriveShortcutPath(root, path, token, bounded) : undefined;
         return driveRead(root, path, token, mode, mode === "digest" ? config.maxReadBytes ?? ONEDRIVE_READ_MAX_BYTES : config.maxReadOutputBytes ?? DEFAULT_READ_OUTPUT_BYTES, bounded, fetch, target);
       })) }),
-      accountTool({ name: "onedrive_download", label: "OneDrive Download", optional: true, description: "Stream any file type from a read-authorized OneDrive root into OpenClaw's private media store without exposing bytes or host paths. Opaque transfer only: no content parsing, rendering, or execution; content-reading restrictions remain separate.", parameters: downloadSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_download", downloadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, sandboxCopy }, signal) => withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
-        const downloaded = await downloadOneDriveFile({ root, relativePath: normalizeRelativePath(relativePath), token, signal: bounded });
-        return { ok: true, operation: "download", ...downloaded, ...admitDownload(config, toolContext, accountContext.getStore(), downloaded.artifact, downloaded.sha256), ...await stageDownloadedCopy(toolContext, sandboxCopy, downloaded.artifact, downloaded.sha256, bounded) };
+      accountTool({ name: "onedrive_download", label: "OneDrive Download", optional: true, description: "Stream any file type from a read-authorized OneDrive root into OpenClaw's private media store without exposing bytes or host paths. Opaque transfer only: no content parsing, rendering, or execution; content-reading restrictions remain separate.", parameters: downloadSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_download", downloadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, sandboxCopy, bindVersion, agentsInstructionAck }, signal) => withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
+        const path=normalizeRelativePath(relativePath);
+        const pin=bindVersion?await version(root,path,token,bounded,agentsInstructionAck):undefined;
+        const downloaded = await downloadOneDriveFile({ root, relativePath:path, token, signal: bounded });
+        if(pin && (downloaded.item.id!==pin.id || !(await verifyBytes(root,pin,token,bounded,downloaded.sha256))))
+          throw new Error("document_version_conflict");
+        return { ok: true, operation: "download", ...downloaded, ...admitDownload(config, toolContext, accountContext.getStore(), downloaded.artifact, downloaded.sha256,pin), ...await stageDownloadedCopy(toolContext, sandboxCopy, downloaded.artifact, downloaded.sha256, bounded) };
       }, undefined, config.oneDriveTransferTimeoutMs ?? DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS)) }),
-      accountTool({ name: "onedrive_upload", label: "OneDrive Upload", optional: true, description: "Create one file without overwrite from a workspace-relative sourceWorkspacePath or existing media://inbound/... sourceMediaUri; supply exactly one. The plugin computes SHA-256 and size before native approval and rechecks them before transfer. Optional fingerprint fields are assertions, not prerequisites. A blocked preflight means no approval was requested; chat confirmation tokens cannot authorize the action. Uses a Graph upload session above 250 MB.", parameters: uploadSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("onedrive_upload", uploadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, sourceMediaUri, sourceSha256, sourceByteSize, contentType = "application/octet-stream", chatConfirmed, chatConfirmationToken, agentsInstructionAck }, signal, approvedShortcut) => {
+      accountTool({ name: "onedrive_upload", label: "OneDrive Upload", optional: true, description: "Create one file without overwrite from a workspace-relative sourceWorkspacePath or existing media://inbound/... sourceMediaUri; supply exactly one. The plugin computes SHA-256 and size before native approval and rechecks them before transfer. Optional fingerprint fields are assertions, not prerequisites. A blocked preflight means no approval was requested; chat confirmation tokens cannot authorize the action. Uses a Graph upload session above 250 MB.", parameters: createSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("onedrive_upload", createSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, routineId, sourceMediaUri, sourceSha256, sourceByteSize, contentType = "application/octet-stream", chatConfirmed, chatConfirmationToken, agentsInstructionAck }, signal, approvedShortcut) => {
         void chatConfirmed; void chatConfirmationToken;
         const path = normalizeRelativePath(relativePath);
+        if(routineId){
+          const state=stateDirForVault();
+          if(!state || approvedShortcut) throw new Error("access_denied");
+          const copy=claimCopy(config,toolContext,accountContext.getStore(),{routineId,rootLabel,relativePath:path,sourceMediaUri,sourceSha256,sourceByteSize});
+          const target={rootLabel,relativePath:path,agentsInstructionAck};
+          await enforceOneDriveInstructionExecution(config,toolContext,"onedrive_upload",target,signal);
+          for(const pin of copy.pins) await recheckDocument(config,toolContext,pin,signal);
+          const data=await readProtectedMediaSource(copy.sourceMediaUri,undefined,copy.sourceByteSize);
+          if(data.length!==copy.sourceByteSize || createHash("sha256").update(data).digest("hex")!==copy.sourceSha256)
+            throw new Error("invalid_source_fingerprint");
+          let accepted:{id:string;etag:string}|undefined;
+          const report=await dispatch(state,copy.operationId,
+            ()=>withDrive(config,toolContext.agentId,rootLabel,"write",signal,async(root,token,bounded)=>{
+              toolContext.assertInvocationCurrent!();
+              if(copy.expires<=Date.now() || followsOneDriveShortcuts(root) || path.includes("/")) return "failed" as const;
+              return createCopy(root,path,token,bounded,data,(id,etag)=>{accepted={id,etag};});
+            }),
+            async()=>{
+              toolContext.assertInvocationCurrent!();
+              await enforceOneDriveInstructionExecution(config,toolContext,"onedrive_download",target,signal);
+              return withDrive(config,toolContext.agentId,rootLabel,"read",signal,async(root,token,bounded)=>{
+                const current=await version(root,path,token,bounded);
+                if(!accepted || current.id!==accepted.id) return "unavailable" as const;
+                if(current.etag!==accepted.etag) return "later_revision" as const;
+                return await verifyBytes(root,current,token,bounded,copy.sourceSha256)?"verified" as const:"discrepancy" as const;
+              });
+            });
+          return {ok:report.writeStatus==="accepted",rootLabel,relativePath:path,validation:"verified_locally",...report};
+        }
         const trace = oneDriveRequestTrace(event => api.logger.info(event), "create", accountContext.getStore(), rootLabel, path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
         validateProtectedMediaUri(sourceMediaUri);
         if (!validTransferContentType(contentType)) throw new Error("invalid_write_input");
@@ -2331,7 +2376,7 @@ const plugin = defineToolPlugin({
         factory: ({config,toolContext,api}) => concrete(documentTool,documentSchema,toolContext.agentId,toolContext.sessionId,api.logger,
           async (params,signal) => {
             if (!getResolvePluginStateDir()?.() || !hasAccountGrants(callerCapabilities(config,toolContext.agentId))) throw new Error("access_denied");
-            return processDocument(config,toolContext,accountContext.getStore(),params,readProtectedMediaSource,signal);
+            return processDocument(config,toolContext,accountContext.getStore(),params,readProtectedMediaSource,signal,pin=>recheckDocument(config,toolContext,pin,signal));
           },undefined,()=>sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync,toolContext.agentId,toolContext.sessionKey,toolContext.sessionId)),
       }),
     ];
@@ -4125,6 +4170,11 @@ async function beforeAccountToolCall(
   try { authorizedRoot = authorizeOneDriveMutationPreflight(runtimeConfig, ctx.agentId, event.toolName, params); }
   catch (error) { return { block: true, blockReason: errorCode(error) }; }
 
+  const copyParams=event.toolName==="onedrive_upload" && params.routineId!==undefined?params:undefined;
+  if(copyParams){
+    try { params=copyForApproval(copyParams,ctx.agentId,ctx.sessionId,accountId); }
+    catch {return {block:true,blockReason:"invalid_document_request"};}
+  }
   try { validateOneDriveSourceSelection(isMailAttachment(event.toolName, params) ? "onedrive_upload" : event.toolName, isMailAttachment(event.toolName, params) ? { ...params, sourceMediaUri: params.attachmentMediaUri } : params); }
   catch (error) { return { block: true, blockReason: errorCode(error) }; }
   const schemaParams = Object.fromEntries(Object.entries(callParams(event.params)).filter(([, value]) => value !== undefined));
@@ -4154,7 +4204,7 @@ async function beforeAccountToolCall(
   const sandboxToken = typeof publicUri === "string" && publicUri.startsWith(sandboxUploadTokenPrefix) ? publicUri : undefined;
   const stageTarget = oneDriveUpload ? event.toolName : `${event.toolName}:${params.action}`;
   if (sandboxToken && (!sandboxUploadLimits.has(stageTarget) || severity === "none" || params.sourceWorkspacePath !== undefined || !event.toolCallId)) return { block: true, blockReason: "invalid_source_media_uri" };
-  const originalArtifactParams = (sandboxToken || event.toolName === "onedrive_upload" || event.toolName === "onedrive_update" || isMailAttachment(event.toolName, params)) ? params : undefined;
+  const originalArtifactParams = copyParams ?? ((sandboxToken || event.toolName === "onedrive_upload" || event.toolName === "onedrive_update" || isMailAttachment(event.toolName, params)) ? params : undefined);
   const hookParams = () => accountScopedParams(originalArtifactParams ? event.params as Record<string, unknown> : defaultTodoParams ?? params, accountId);
   let ownedLease: WorkspaceStagingLease | undefined;
   let reusedArtifact: ReturnType<NativeApprovalSnapshotStore["artifactForPreflight"]>;

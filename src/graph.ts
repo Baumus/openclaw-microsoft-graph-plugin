@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { AllowedRoot } from "./policy.js";
 
-const GRAPH = "https://graph.microsoft.com/v1.0";
+export const GRAPH = "https://graph.microsoft.com/v1.0";
 const MAX_JSON_BYTES = 512 * 1024;
 const DEFAULT_GRAPH_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_GRAPH_READ_RETRIES = 2;
@@ -475,7 +475,7 @@ export async function graphStreamRequest(token: string, path: string, options: P
   return response;
 }
 
-async function graphDigestRequest(token: string, path: string, maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch): Promise<{ bytes: number; sha256: string }> {
+export async function graphDigestRequest(token: string, path: string, maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch): Promise<{ bytes: number; sha256: string }> {
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") || /[\u0000-\u001f\u007f]/.test(path)) throw new Error("invalid_graph_path");
   return fetchGraphValue(`${GRAPH}${path}`, {
       method: "GET",
@@ -1236,7 +1236,7 @@ function driveWriteReceipt(root: AllowedRoot, update: boolean, source: DriveUplo
   };
 }
 
-async function parseDriveItemResponse(response: Response): Promise<unknown> {
+export async function parseDriveItemResponse(response: Response): Promise<unknown> {
   const bytes = await readBytes(response, MAX_JSON_BYTES);
   try { return bytes.byteLength ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) : {}; }
   catch { throw new Error("invalid_provider_response"); }

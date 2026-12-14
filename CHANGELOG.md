@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add fixed, offline Excel reads, edits and table append, Word literal replacement, and PDF page extraction and merge. Use version-bound downloads, separate native verification, preview by default and explicit new-copy approval. In-place replacement remains blocked. No automatic activation or extra permission.
+
 ## 3.48.1
 
 - Separate warning and critical approval checkboxes into full-width rows for each service. Long labels wrap beside the checkbox on narrow screens.
