@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.51.0
+
+- Find and rank Outlook meeting slots directly from authorized calendar views and guest schedules. Guard bookings with a fresh check and exact event readback.
+- Check reviewed Outlook message versions before replying, forwarding, revising or sending. Tool guidance and receipts work without the bundled skill.
+- Reconcile the Outlook skill alongside matching grants in supported Control UI configurations, preserving operator-owned skill settings.
+
+## 3.50.0
+
+- Guide Outlook replies, forwards, and scheduling in chat with the bundled workflow skill and setup examples.
+
+## 3.49.0
+
+- Inspect a known OneDrive file or folder with `onedrive_read` mode `metadata`, using existing read access without opening the item.
+
 ## 3.48.1
 
 - Separate warning and critical approval checkboxes into full-width rows for each service. Long labels wrap beside the checkbox on narrow screens.

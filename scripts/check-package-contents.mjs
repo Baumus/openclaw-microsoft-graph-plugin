@@ -29,6 +29,7 @@ const expected = [
     "documents/wheels.lock",
     "documents/runner.mjs",
     "documents/SKILL.md",
+  "skills/graph-outlook-workflows/SKILL.md",
   "docs/CREDENTIAL_VAULT_DESIGN.md",
   "docs/CONTACT_ADDRESS_FAX.md",
   "docs/CONTACT_FIELDS.md",

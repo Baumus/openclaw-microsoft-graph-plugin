@@ -4,6 +4,17 @@ export const hostLocales = ["en", "ar", "de", "es", "fa", "fr", "hi", "id", "it"
 export type HostLocale = typeof hostLocales[number];
 const catalogs: Record<string, Record<string, string>> = {
   "en": {
+    "outlook.title": "Try Outlook in chat",
+    "outlook.hint": "Copying runs nothing. Adapt the example in private chat. Missing access still blocks actions. Disabling the skill removes guidance, not permissions.",
+    "outlook.guide": "Open guide",
+    "outlook.done": "Copied",
+    "outlook.failed": "Please copy the text manually.",
+    "outlook.0": "Save an Outlook reply draft to Alex’s “Project plan” email: Thanks for the plan.",
+    "outlook.1": "Forward Alex’s “Project plan” email to pat@example.org as an Outlook draft.",
+    "outlook.2": "Find 30 minutes in my Outlook calendar tomorrow between 09:00 and noon (Europe/Berlin), without booking.",
+    "outlook.copy0": "Copy reply",
+    "outlook.copy1": "Copy forward",
+    "outlook.copy2": "Copy time search",
     "documents.title": "Documents",
     "documents.available": "Available agents",
     "documents.reviewHint": "Check the workspace under Advanced settings and diagnosis before saving.",
@@ -567,6 +578,17 @@ const catalogs: Record<string, Record<string, string>> = {
     "Statusprüfung unterbrochen. Verbindung prüfen; diese Seite versucht es erneut.": "Status check interrupted. Check the connection; this page will retry."
   },
   "de": {
+    "outlook.title": "Outlook im Chat ausprobieren",
+    "outlook.hint": "Kopieren führt nichts aus. Passe das Beispiel im privaten Chat an. Ohne Zugriff bleiben Aktionen gesperrt. Ist der Skill deaktiviert, fehlt die Anleitung; die Zugriffsrechte bleiben gleich.",
+    "outlook.guide": "Anleitung öffnen",
+    "outlook.done": "Kopiert",
+    "outlook.failed": "Bitte den Text manuell kopieren.",
+    "outlook.0": "Speichere in Outlook eine Antwort auf Alex’ Mail „Projektplan“ als Entwurf: Danke für den Plan.",
+    "outlook.1": "Leite Alex’ Mail „Projektplan“ in Outlook als Entwurf an pat@example.org weiter.",
+    "outlook.2": "Finde in meinem Outlook-Kalender morgen zwischen 9 und 12 Uhr (Europe/Berlin) 30 Minuten, ohne zu buchen.",
+    "outlook.copy0": "Antwort kopieren",
+    "outlook.copy1": "Weiterleitung kopieren",
+    "outlook.copy2": "Terminsuche kopieren",
     "documents.title": "Dokumente",
     "documents.available": "Verfügbare Agenten",
     "documents.reviewHint": "Prüfe vor dem Speichern den Arbeitsbereich unter „Erweiterte Einstellungen und Diagnose“.",

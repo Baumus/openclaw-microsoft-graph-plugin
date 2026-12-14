@@ -26,8 +26,10 @@ Use one copy per surface (plugin search, human-facing search). Each cell needs U
 
 | Surface / exact query | Before | After indexing |
 | --- | --- | --- |
-| Native `openclaw plugins search clawhub m365` | 2026-12-14: 1 result, inspected 1–1: `carapace-m365` only; `@baumus/openclaw-microsoft-graph` absent. Version not recorded. | pending |
-| OpenClaw plugin picker: `m365` | pending | pending |
+| Native `openclaw plugins search m365` | 2026-12-14: 1 result, inspected 1–1: `carapace-m365` only; `@baumus/openclaw-microsoft-graph` absent. carapace-m365 v2.0.2. | pending |
+| [ClawHub web](https://clawhub.ai/plugins?q=m365) | 2026-12-14 10:12 UTC: server HTML, 1/1 Microsoft 365 (carapace-m365); Baumus absent. | pending |
+| OpenClaw Plugins → All: `m365` (installed) | not observed | pending |
+| OpenClaw Plugins → All: `m365` (clean, not installed) | not observed | pending |
 
 ## Optional newcomer observations
 

@@ -46,6 +46,35 @@ PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/path/to/chrome npm run test:ui:browser
 
 This uses `playwright-core` supplied by the pinned OpenClaw development dependency. Set `UI_EVIDENCE_DIR` to override the default `/tmp/msgraph-instructions-ui-evidence` directory for desktop/mobile screenshots and the JSON report.
 
+## Outlook workflow regression
+
+After `npm run plugin:build`, run:
+
+```bash
+npm test -- scripts/outlook-mail.test.mjs scripts/outlook-calendar.test.mjs
+npm run package:check
+PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/path/to/chrome npm run test:ui:outlook
+```
+
+The numbered synthetic fixtures exercise the first-match tables in the shipped
+skill, the plugin's payload builders and schedule projection, and a disposable
+in-memory mailbox/calendar. Groups 1–5 cover identity, effect, reply/forward,
+in-place revision and send recovery. Groups 6–8 cover coverage, ranking, DST
+and booking. Groups 10–11 vary local preferences and compare an inactive
+correction with a synthetic legacy rule; no personal files are inputs.
+
+Group 9 installs an actual npm archive offline with local runtime dependencies,
+uses an isolated OpenClaw CLI for discovery, disablement and name precedence,
+and exercises the installed UI in Chromium with network blocked, a mock host
+and a clipboard spy. Keyboard copies must agree with the installed README and
+produce the intended actions in the bilingual fixture adapter without extra RPCs.
+
+These checks do not run a model or prove natural-language routing, Microsoft
+delivery, user comprehension or concurrency safety. Before release, separately
+compare examples only, skill + README and skill + setup with the same model and
+permissions and counterbalanced tasks. Record first-use discovery separately.
+Do not use real mailboxes, or conflate a fixture pass with a participant result.
+
 ## Pull requests
 
 - Explain the behavior and security boundary being changed.
@@ -139,7 +168,7 @@ inspected range. Keep errors distinct from absence.
 
 Queries: Microsoft Graph; Outlook; OneDrive; Microsoft To Do; SharePoint; `m365`.
 
-**A9 — lowercase discovery.** Run `openclaw plugins search clawhub m365`
+**A9 — lowercase discovery.** Run `openclaw plugins search m365`
 and type exactly `m365` in the OpenClaw plugin picker. Record each surface
 separately in the repository worksheet `docs/LISTING_CHECKS.md`. After indexing,
 verify that both return the Baumus plugin without requiring its full name.
