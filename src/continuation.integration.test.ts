@@ -138,12 +138,16 @@ describe("opaque continuation tool integration", () => {
       const params = { rootLabel: "synthetic_documents", query: "SYNTHETIC_RECORD.pdf", mode: "filename_exact", exhaustive: true, limit: 1 };
       const first = await tool.execute("first", params);
       expect(first.details).toMatchObject({ ok: true, items: [expect.objectContaining({ id: "root-file" })], truncated: true, scan_complete: false, match_satisfied: true });
+      expect(first.details.nextAction).toMatch(/not proof of uniqueness.*exact path/);
       expect(first.details).not.toHaveProperty("fallback");
       expect(first.details.continuation).toMatch(/^mgc1_[A-Za-z0-9_-]{43}$/);
       expect(JSON.stringify(first.details)).not.toContain("graph.microsoft.com");
 
       const second = await tool.execute("second", { ...params, continuation: first.details.continuation });
       expect(second.details).toMatchObject({ ok: true, items: [expect.objectContaining({ id: "nested-file" })], truncated: false, scan_complete: true, match_satisfied: true });
+      expect(second.details.nextAction).toMatch(/all pages.*ask for the exact path/);
+      expect(fetchSpy.mock.calls.every(([input, init]) =>
+        (init?.method ?? "GET") === "GET" && !String(input).includes("/content"))).toBe(true);
       expect(fetchSpy.mock.calls.some(([input]) => String(input).includes("/search("))).toBe(false);
       const credentialCalls = mocks.readCredential.mock.calls.length;
       const networkCalls = fetchSpy.mock.calls.length;
@@ -296,7 +300,7 @@ describe("opaque continuation tool integration", () => {
       onedrive_search: ["rootLabel", "agentsInstructionAck", "relativePath", "directOnly", "fileName", "fileExtension", "modifiedAfter", "modifiedBefore", "query", "mode", "exhaustive", "limit", "continuation"],
       onedrive_list: ["rootLabel", "relativePath", "agentsInstructionAck", "limit", "continuation"],
       onedrive_read: ["rootLabel", "relativePath", "agentsInstructionAck", "mode"],
-      onedrive_download: ["rootLabel", "relativePath", "agentsInstructionAck", "sandboxCopy"],
+      onedrive_download: ["rootLabel", "relativePath", "agentsInstructionAck", "bindVersion", "sandboxCopy"],
     };
     for (const [toolName, fields] of Object.entries(oneDriveSchemas)) {
       const schema = metadata.tools.find((tool) => tool.name === toolName)!.parameters as any;

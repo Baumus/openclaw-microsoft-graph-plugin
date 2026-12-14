@@ -1,4 +1,6 @@
-import { documentTool, documentSchema, documentHelp, documentConfig, admitDownload, processDocument, endDocuments } from "./documents.js";
+import { dispatch } from "./routine-dispatch.js";
+import { version, unchanged, verifyBytes, verifyCopy, createCopy, replaceOriginal } from "./routine-drive.js";
+import { type Pin, discardCopy, claimCopy, copyForApproval, documentTool, documentSchema, documentHelp, documentConfig, admitDownload, processDocument, endDocuments } from "./documents.js";
 import { oneDriveRequestTrace } from "./onedrive-request-trace.js";
 import { shortcutCacheFile, shortcutTargetKnown, rememberShortcutTarget } from "./onedrive-shortcut-target-cache.js";
 import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation } from "./onedrive-shortcuts.js";
@@ -422,6 +424,20 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   const ok = record.ok !== false;
   const incomplete = (toolName === "onedrive_search" && record.scan_complete === false) || record.truncated === true || record.completeness === "partial" || record.completeness === "unknown" || record.outcome === "partial" || record.outcome === "applied_with_warning" || (record.action === "aggregate_open_tasks" && (record.outputLimited === true || record.coverageOutputLimited === true));
   const code = typeof record.error === "string" ? record.error : ok ? incomplete ? "partial_results" : "ok" : "operation_failed";
+  // A routine's dispatch report distinguishes acceptance from readback and
+  // has more precise retry guidance than the generic mutation wrapper.
+  if ((toolName === "onedrive_upload" || toolName === "onedrive_update") && record.validation === "verified_locally" && record.writeStatus) {
+    const unverified = ok && record.verification !== "verified";
+    return { ...record, phase: !ok ? "failed" : unverified ? "partial" : "complete",
+      code: !ok ? record.writeStatus : unverified ? "partial_results" : code };
+  }
+  const documentAction = toolName === documentTool && ok
+    ? record.jobId ? "Start the exact returned command via native exec, then collect with this jobId."
+      : record.preview === true ? "Preview only. Nothing was saved remotely."
+      : record.noOp === true ? "No changes needed. No remote write was attempted."
+      : record.completeness === "partial" ? "Review coverage and narrow the selection. Do not infer missing content."
+      : record.nextAction === "onedrive_upload" || record.nextAction === "onedrive_update" ? record.nextAction : undefined
+    : undefined;
   const credentialFailure = code.startsWith("credential_") || code === "authentication_failed";
   const providerAuthorizationFailure = code === "provider_error_401" || code === "provider_error_403" || code === "provider_access_denied";
   const conflict = code === "item_conflict" || record.httpStatus === 409 || record.httpStatus === 412;
@@ -450,12 +466,12 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
       ? "Microsoft throttled this search. If further results are needed, wait before continuing with the same criteria and cursor; do not restart."
       : record.continuation
         ? record.match_satisfied === true
-          ? "Use the returned matches. Continue with the same criteria and cursor only if more results are needed."
+          ? "Matches are not proof of uniqueness. Continue with the same criteria and cursor only if more results are needed. Before selecting a document, narrow the folder or ask for the exact path if ambiguous."
           : "Continue with the same criteria and cursor; this is not a confirmed miss. Alternatively narrow the folder without the cursor or use directOnly:true for immediate children."
         : incomplete
-          ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent."
+          ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent. A match is not proof of uniqueness; narrow the folder or ask for the exact path."
           : record.match_satisfied === true
-            ? "Search completed with matches under the supplied criteria."
+            ? "Search completed with matches under the supplied criteria. Consider all pages; if multiple documents fit, ask for the exact path before download. Never select the first by default."
             : "No match under the supplied criteria in the checked search scope; this does not prove the file is absent. Try filename_exact in the expected folder or onedrive_list."
     : undefined;
   const writeStatus = !mutation ? undefined
@@ -469,14 +485,14 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
     : writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write."
     : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record.draftCreated
       ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : undefined;
-  return { ...record, ...(writeStatus ? { writeStatus, safeToRetry: false } : {}), phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation ? record.httpStatus === 423 || conflict || uncertain || record.action === "send_draft" || record.action === "multiwrite" || record.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...(record.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}), ...(record.items && Array.isArray(record.items) && record.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record.match_satisfied !== true) } : {}) };
+  return { ...record, ...(writeStatus ? { writeStatus, safeToRetry: false } : {}), phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: documentAction ?? recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation ? record.httpStatus === 423 || conflict || uncertain || record.action === "send_draft" || record.action === "multiwrite" || record.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...(record.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}), ...(record.items && Array.isArray(record.items) && record.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record.match_satisfied !== true) } : {}) };
 }
 function result(value: unknown, toolName?: string) { const details = toolName ? lifecycleResult(toolName, value) : value; return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details }; }
 function errorCode(error: unknown): string {
   if (error instanceof DOMException && error.name === "AbortError") return "request_aborted";
   if (error instanceof DOMException && error.name === "TimeoutError") return "request_timeout";
   const code = error instanceof Error ? error.message : "internal_error";
-  return /^(access_denied|approval_context_|connector_disabled|trusted_(?:agent_identity|workspace|session_identity)_required|instruction_|onedrive_agents_instructions_required|invalid_|unsupported_|credential_|authentication_|provider_|item_|file_|binary_|request_|workspace_|shortcut_target_(?:changed|cache_unavailable)$|exactly_one_)/.test(code) ? code : "internal_error";
+  return /^(document_version_conflict$|access_denied|approval_context_|connector_disabled|trusted_(?:agent_identity|workspace|session_identity)_required|instruction_|onedrive_agents_instructions_required|invalid_|unsupported_|credential_|authentication_|provider_|item_|file_|binary_|request_|workspace_|shortcut_target_(?:changed|cache_unavailable)$|exactly_one_)/.test(code) ? code : "internal_error";
 }
 export async function withConcurrency<T>(limit: number, action: () => Promise<T>): Promise<T> {
   if (activeRequests >= limit) throw new Error("request_concurrency_exceeded");
@@ -518,6 +534,13 @@ async function withCalendarMultiwrite<T>(config: RuntimeConfig, agentId: string 
     for (const authorization of authorizations) authorizeOperation(policy, agentId, "calendar", authorization.operation, authorization.resource);
     const token = await tokenForAuthorizedOperation({ config, policy, allowedScopes: SCOPES.calendar_write, signal: bounded, stateDir: stateDirForVault(), requestTimeoutMs });
     return action(token, bounded);
+  });
+}
+
+async function recheckDocument(config:RuntimeConfig, context:{agentId?:string;sessionId?:string}, pin:Pin, signal?:AbortSignal) {
+  await enforceOneDriveInstructionExecution(config,context,"onedrive_download",{rootLabel:pin.rootLabel,relativePath:pin.relativePath,agentsInstructionAck:pin.ack},signal);
+  await withDrive(config,context.agentId,pin.rootLabel,"read",signal,async(root,token,bounded)=>{
+    unchanged(pin,await version(root,pin.relativePath,token,bounded));
   });
 }
 
@@ -877,7 +900,7 @@ const TOOL_GUIDANCE: Readonly<Record<string, string>> = {
   onedrive_read: "Known OneDrive or SharePoint file/folder status, existence, type, size, last modified, child count, ID or eTag: use mode metadata directly with rootLabel and exact relativePath, without opening it. Use microsoft_graph_capabilities for roots/accounts; clarify ambiguity, never switch. Unknown path: onedrive_list or onedrive_search. For readable content use text (bounded); for SHA-256 use digest (reads bytes); private copy: onedrive_download; rename: onedrive_metadata_update. Null means unknown or inapplicable. Compare IDs only with a prior same-drive observation. Changed eTag proves neither content change nor recursive freshness. Unavailable does not prove deletion. For trusted AGENTS.md use onedrive_agents_instructions separately if required.",
   onedrive_download: "Download any file type from a read-authorized rootLabel and exact relativePath to private media, never inline bytes or a host path. Use list/search if the path is unknown. Download transfers opaque bytes; it does not parse, render, execute, or trust file content. Content reading remains type-restricted; uploading has separate authorization and source-integrity checks. Large transfers may exceed the host's 600-second outer limit; an aborted result may need readback.",
   onedrive_upload: "Create one file without overwrite. For a file you created in your workspace, pass sourceWorkspacePath relative to your workspace; the plugin stages it privately, hashes it, requests native approval, and uploads in this same call. Alternatively pass an existing media://inbound/... sourceMediaUri. Supply exactly one source, plus authorized rootLabel and destination relativePath. On uncertain timeout, read back before retrying.",
-  onedrive_update: "Replace an existing file in OneDrive or SharePoint with ETag protection. Discover the authorized rootLabel and any accountId with microsoft_graph_capabilities({}). Find the exact relativePath with onedrive_list or onedrive_search, and use the same connection for the replacement. Supply exactly one source: sourceWorkspacePath for a finished file in this agent's workspace, or an existing sourceMediaUri returned by a tool. The plugin stages workspace files and computes SHA-256 and size in this call. Make the write from an authorized interactive run so OpenClaw can surface native approval when required. Swarm collectors cannot prompt for approval. Wait for the tool result and read back the exact file after an uncertain timeout.",
+  onedrive_update: "Replace an existing file in OneDrive or SharePoint with ETag protection. Discover the authorized rootLabel and any accountId with microsoft_graph_capabilities({}). Find the exact relativePath with onedrive_list or onedrive_search, and use the same connection for the replacement. For an explicitly requested original XLSX routine update, pass the returned routineId and target unchanged for one-time approval, without source fields. Otherwise supply exactly one source: sourceWorkspacePath for a finished file in this agent's workspace, or an existing sourceMediaUri returned by a tool. The plugin stages workspace files and computes SHA-256 and size in this call. Make the write from an authorized interactive run so OpenClaw can surface native approval when required. Swarm collectors cannot prompt for approval. Wait for the tool result and read back the exact file after an uncertain timeout.",
   onedrive_metadata_update: "Rename, move, or change metadata of exact rootLabel/relativePath; destination stays in the same root. Discover path first. Native warning approval is required unless policy permits bypass; read back on uncertain outcome.",
   onedrive_create_folder: "Create a folder below authorized rootLabel/parentRelativePath. Discover parent first. Native warning approval is required unless policy permits bypass; inspect returned path before further writes.",
   onedrive_delete: "Delete one exact rootLabel/relativePath only when both root and caller-agent policy permit delete. Discover and inspect target first. Native critical allow-once approval is the default; timeoutMs should cover the 120-second prompt. Read back on uncertain outcome.",
@@ -976,7 +999,7 @@ export function concrete(name: string, parameters: any, agentId: string | undefi
         // The shared store can belong to a different plugin import. Capture the account in this invocation's module.
         const approvalSnapshotMatches = nativeApprovalSnapshots.consume(_id, agentId, sessionId, name, accountScopedParams(semantic), oneDriveRoot, (snapshot) => { resolvedTodoListId = snapshot.resolvedTodoListId; resolvedArtifactParams = snapshot.resolvedArtifactParams; shortcutUpdate = snapshot.shortcutUpdate; }, (fields) => approvalDiagnostic(logger, name, _id, "consume", fields));
         const requiresSnapshot = classifyApproval(name, semantic) !== "none";
-        if (name === documentTool && semantic.action === "prepare" && !(await sessionIsCurrent())) {
+        if (name === documentTool && !(await sessionIsCurrent())) {
           throw new Error("trusted_session_identity_required");
         }
         const sessionCurrent = approvalSnapshotMatches === true && requiresSnapshot ? await sessionIsCurrent() : undefined;
@@ -2108,7 +2131,7 @@ const plugin = defineToolPlugin({
     }, { additionalProperties: false });
     const listSchema = Type.Object({ rootLabel, relativePath: optionalRelative, agentsInstructionAck, limit, continuation }, { additionalProperties: false });
     const readSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, mode: Type.Union([Type.Literal("text"), Type.Literal("digest"), Type.Literal("metadata")]) }, { additionalProperties: false });
-    const downloadSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, sandboxCopy }, { additionalProperties: false });
+    const downloadSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, bindVersion: Type.Optional(Type.Boolean({description:"Require a version-bound documentId for a fixed document routine."})), sandboxCopy }, { additionalProperties: false });
     const uploadSchema = Type.Object({
       rootLabel,
       relativePath: relative,
@@ -2121,7 +2144,12 @@ const plugin = defineToolPlugin({
       sourceByteSize,
       contentType: Type.Optional(Type.String({ maxLength: 160, description: "Optional MIME type. For sourceWorkspacePath, common file extensions (including .pdf) are inferred; unknown extensions use application/octet-stream." })),
     }, { additionalProperties: false });
-    const writeSchema = uploadSchema;
+    const writeSchema = Type.Object({...uploadSchema.properties,
+      routineId: Type.Optional(Type.String({pattern:"^[a-f0-9]{64}$",description:"Verified original XLSX replacement only. Use returned params without other source fields."})),
+    },{additionalProperties:false});
+    const createSchema = Type.Object({...uploadSchema.properties,
+      routineId: Type.Optional(Type.String({pattern:"^[a-f0-9]{64}$",description:"Verified new-copy continuation. No other source fields."})),
+    },{additionalProperties:false});
     const metadataSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })), destinationRelativePath: Type.Optional(Type.String({ maxLength: 1024 })), description: Type.Optional(Type.Union([Type.String({ maxLength: 4096 }), Type.Null()])), fileSystemInfo: Type.Optional(fileSystemInfoInput) }, { additionalProperties: false });
     const folderSchema = Type.Object({ rootLabel, parentRelativePath: optionalRelative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.String({ minLength: 1, maxLength: 255 }), conflictBehavior: Type.Optional(Type.Union([Type.Literal("fail"), Type.Literal("rename")], { default: "fail" })) }, { additionalProperties: false });
     const deleteSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken }, { additionalProperties: false });
@@ -2229,13 +2257,47 @@ const plugin = defineToolPlugin({
           return driveRead(root, path, token, mode, mode === "digest" ? config.maxReadBytes ?? ONEDRIVE_READ_MAX_BYTES : config.maxReadOutputBytes ?? DEFAULT_READ_OUTPUT_BYTES, bounded, fetch, target);
         });
       }) }),
-      accountTool({ name: "onedrive_download", label: "OneDrive Download", optional: true, description: "Stream any file type from a read-authorized OneDrive root into OpenClaw's private media store without exposing bytes or host paths. Opaque transfer only: no content parsing, rendering, or execution; content-reading restrictions remain separate.", parameters: downloadSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_download", downloadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, sandboxCopy }, signal) => withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
-        const downloaded = await downloadOneDriveFile({ root, relativePath: normalizeRelativePath(relativePath), token, signal: bounded });
-        return { ok: true, operation: "download", ...downloaded, ...admitDownload(config, toolContext, accountContext.getStore(), downloaded.artifact, downloaded.sha256), ...await stageDownloadedCopy(toolContext, sandboxCopy, downloaded.artifact, downloaded.sha256, bounded) };
+      accountTool({ name: "onedrive_download", label: "OneDrive Download", optional: true, description: "Stream any file type from a read-authorized OneDrive root into OpenClaw's private media store without exposing bytes or host paths. Opaque transfer only: no content parsing, rendering, or execution; content-reading restrictions remain separate.", parameters: downloadSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_download", downloadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, sandboxCopy, bindVersion, agentsInstructionAck }, signal) => withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
+        const path=normalizeRelativePath(relativePath);
+        const pin=bindVersion?await version(root,path,token,bounded,agentsInstructionAck):undefined;
+        const downloaded = await downloadOneDriveFile({ root, relativePath:path, token, signal: bounded });
+        if(pin && (downloaded.item.id!==pin.id || !(await verifyBytes(root,pin,token,bounded,downloaded.sha256))))
+          throw new Error("document_version_conflict");
+        return { ok: true, operation: "download", ...downloaded, ...admitDownload(config, toolContext, accountContext.getStore(), downloaded.artifact, downloaded.sha256,pin), ...await stageDownloadedCopy(toolContext, sandboxCopy, downloaded.artifact, downloaded.sha256, bounded) };
       }, undefined, config.oneDriveTransferTimeoutMs ?? DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS)) }),
-      accountTool({ name: "onedrive_upload", label: "OneDrive Upload", optional: true, description: "Create one file without overwrite from a workspace-relative sourceWorkspacePath or existing media://inbound/... sourceMediaUri; supply exactly one. The plugin computes SHA-256 and size before native approval and rechecks them before transfer. Optional fingerprint fields are assertions, not prerequisites. A blocked preflight means no approval was requested; chat confirmation tokens cannot authorize the action. Uses a Graph upload session above 250 MB.", parameters: uploadSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("onedrive_upload", uploadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, sourceMediaUri, sourceSha256, sourceByteSize, contentType = "application/octet-stream", chatConfirmed, chatConfirmationToken, agentsInstructionAck }, signal, approvedShortcut) => {
+      accountTool({ name: "onedrive_upload", label: "OneDrive Upload", optional: true, description: "Create one file without overwrite from a workspace-relative sourceWorkspacePath or existing media://inbound/... sourceMediaUri; supply exactly one. The plugin computes SHA-256 and size before native approval and rechecks them before transfer. Optional fingerprint fields are assertions, not prerequisites. A blocked preflight means no approval was requested; chat confirmation tokens cannot authorize the action. Uses a Graph upload session above 250 MB.", parameters: createSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("onedrive_upload", createSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, routineId, sourceMediaUri, sourceSha256, sourceByteSize, contentType = "application/octet-stream", chatConfirmed, chatConfirmationToken, agentsInstructionAck }, signal, approvedShortcut) => {
         void chatConfirmed; void chatConfirmationToken;
         const path = normalizeRelativePath(relativePath);
+        if(routineId){
+          const state=stateDirForVault();
+          if(!state || approvedShortcut) throw new Error("access_denied");
+          const copy=claimCopy(config,toolContext,accountContext.getStore(),{routineId,rootLabel,relativePath:path,sourceMediaUri,sourceSha256,sourceByteSize});
+          const target={rootLabel,relativePath:path,agentsInstructionAck};
+          await enforceOneDriveInstructionExecution(config,toolContext,"onedrive_upload",target,signal);
+          try {
+            for (const pin of copy.pins) await recheckDocument(config, toolContext, pin, signal);
+          } catch (error) {
+            throw Object.assign(new Error(errorCode(error)), { writeAttempted: false });
+          }
+          const data=await readProtectedMediaSource(copy.sourceMediaUri,undefined,copy.sourceByteSize);
+          if(data.length!==copy.sourceByteSize || createHash("sha256").update(data).digest("hex")!==copy.sourceSha256)
+            throw new Error("invalid_source_fingerprint");
+          let accepted:{id:string;etag:string}|undefined;
+          const report=await dispatch(state,copy.operationId,
+            ()=>withDrive(config,toolContext.agentId,rootLabel,"write",signal,async(root,token,bounded)=>{
+              toolContext.assertInvocationCurrent!();
+              if(copy.expires<=Date.now() || followsOneDriveShortcuts(root) || path.includes("/")) return "failed" as const;
+              return createCopy(root,path,token,bounded,data,(id,etag)=>{accepted={id,etag};});
+            }),
+            async()=>{
+              toolContext.assertInvocationCurrent!();
+              await enforceOneDriveInstructionExecution(config,toolContext,"onedrive_download",target,signal);
+              return withDrive(config,toolContext.agentId,rootLabel,"read",signal,async(root,token,bounded)=>{
+                return verifyCopy(root, path, token, bounded, accepted, copy.sourceSha256);
+              });
+            });
+          return {ok:report.writeStatus==="accepted",rootLabel,relativePath:path,validation:"verified_locally",plannedChange:copy.plannedChange,...report};
+        }
         const trace = oneDriveRequestTrace(event => api.logger.info(event), "create", accountContext.getStore(), rootLabel, path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
         validateProtectedMediaUri(sourceMediaUri);
         if (!validTransferContentType(contentType)) throw new Error("invalid_write_input");
@@ -2270,9 +2332,50 @@ const plugin = defineToolPlugin({
           );
         } finally { await source?.close(); }
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId))) }),
-      accountTool({ name: "onedrive_update", label: "OneDrive Update", optional: true, description: TOOL_GUIDANCE.onedrive_update, parameters: writeSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("onedrive_update", writeSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, sourceMediaUri, sourceSha256, sourceByteSize, contentType = "application/octet-stream", chatConfirmed, chatConfirmationToken, agentsInstructionAck }, signal, approvedShortcut) => {
+      accountTool({ name: "onedrive_update", label: "OneDrive Update", optional: true, description: TOOL_GUIDANCE.onedrive_update, parameters: writeSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("onedrive_update", writeSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, routineId, sourceMediaUri, sourceSha256, sourceByteSize, contentType = "application/octet-stream", chatConfirmed, chatConfirmationToken, agentsInstructionAck }, signal, approvedShortcut) => {
         void chatConfirmed; void chatConfirmationToken;
         const path = normalizeRelativePath(relativePath);
+        if (routineId) {
+          const state = stateDirForVault();
+          if (!state || approvedShortcut) throw new Error("access_denied");
+          const change = claimCopy(config,toolContext,accountContext.getStore(),
+            {routineId,rootLabel,relativePath:path,sourceMediaUri,sourceSha256,sourceByteSize},true);
+          const [pin] = change.pins;
+          const target = {rootLabel,relativePath:path,agentsInstructionAck};
+          const data = await readProtectedMediaSource(change.sourceMediaUri,undefined,change.sourceByteSize);
+          if (data.length!==change.sourceByteSize || createHash("sha256").update(data).digest("hex")!==change.sourceSha256)
+            throw new Error("invalid_source_fingerprint");
+          let accepted: {id:string;etag:string}|undefined;
+          const report = await dispatch(state,change.operationId,async()=>{
+            let attempted = false;
+            try {
+              await enforceOneDriveInstructionExecution(config,toolContext,"onedrive_update",target,signal);
+              await enforceOneDriveInstructionExecution(config,toolContext,"onedrive_download",{...target,agentsInstructionAck:pin.ack},signal);
+              return await withDrive(config,toolContext.agentId,rootLabel,"write",signal,async(root,token,bounded)=>{
+                authorizeRoot(validatePolicy(config.policy),toolContext.agentId,rootLabel,"read");
+                return replaceOriginal(root,pin,token,bounded,data,()=>{
+                  toolContext.assertInvocationCurrent!();
+                  if (change.expires<=Date.now()) throw new Error("invalid_document_request");
+                  attempted = true;
+                },(id,etag)=>{accepted={id,etag};});
+              });
+            } catch (error) {
+              if (attempted) throw error;
+              return "failed" as const;
+            }
+          },async()=>{
+            toolContext.assertInvocationCurrent!();
+            await enforceOneDriveInstructionExecution(config,toolContext,"onedrive_download",{...target,agentsInstructionAck:pin.ack},signal);
+            return withDrive(config,toolContext.agentId,rootLabel,"read",signal,async(root,token,bounded)=>{
+              if (root.drive_id!==pin.drive || root.item_id!==pin.root) return "unavailable" as const;
+              return verifyCopy(root,path,token,bounded,accepted,change.sourceSha256);
+            });
+          });
+          return {ok:report.writeStatus==="accepted",rootLabel,relativePath:path,validation:"verified_locally",
+            plannedChange:change.plannedChange,...report,
+            ...(report.writeStatus==="failed" || report.writeStatus==="conflict"
+              ? {nextAction:"Original not saved. Download again and review a fresh preview before new approval."} : {})};
+        }
         validateProtectedMediaUri(sourceMediaUri);
         if (!validTransferContentType(contentType)) throw new Error("invalid_write_input");
         const fingerprint = sourceFingerprint({ sourceSha256, sourceByteSize });
@@ -2386,7 +2489,7 @@ const plugin = defineToolPlugin({
         factory: ({config,toolContext,api}) => concrete(documentTool,documentSchema,toolContext.agentId,toolContext.sessionId,api.logger,
           async (params,signal) => {
             if (!getResolvePluginStateDir()?.() || !hasAccountGrants(callerCapabilities(config,toolContext.agentId))) throw new Error("access_denied");
-            return processDocument(config,toolContext,accountContext.getStore(),params,readProtectedMediaSource,signal);
+            return processDocument(config,toolContext,accountContext.getStore(),params,readProtectedMediaSource,signal,pin=>recheckDocument(config,toolContext,pin,signal));
           },undefined,()=>sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync,toolContext.agentId,toolContext.sessionKey,toolContext.sessionId)),
       }),
     ];
@@ -4279,6 +4382,13 @@ async function beforeAccountToolCall(
   try { authorizedRoot = authorizeOneDriveMutationPreflight(runtimeConfig, ctx.agentId, event.toolName, params); }
   catch (error) { return { block: true, blockReason: errorCode(error) }; }
 
+  const replacing = event.toolName==="onedrive_update" && params.routineId!==undefined;
+  const copyParams=(event.toolName==="onedrive_upload" || replacing) && params.routineId!==undefined?params:undefined;
+  const pendingCopyId = copyParams?.routineId;
+  if(copyParams){
+    try { params=copyForApproval(copyParams,ctx.agentId,ctx.sessionId,accountId,replacing); }
+    catch {return {block:true,blockReason:"invalid_document_request"};}
+  }
   try { validateOneDriveSourceSelection(isMailAttachment(event.toolName, params) ? "onedrive_upload" : event.toolName, isMailAttachment(event.toolName, params) ? { ...params, sourceMediaUri: params.attachmentMediaUri } : params); }
   catch (error) { return { block: true, blockReason: errorCode(error) }; }
   const schemaParams = Object.fromEntries(Object.entries(callParams(event.params)).filter(([, value]) => value !== undefined));
@@ -4308,7 +4418,7 @@ async function beforeAccountToolCall(
   const sandboxToken = typeof publicUri === "string" && publicUri.startsWith(sandboxUploadTokenPrefix) ? publicUri : undefined;
   const stageTarget = oneDriveUpload ? event.toolName : `${event.toolName}:${params.action}`;
   if (sandboxToken && (!sandboxUploadLimits.has(stageTarget) || severity === "none" || params.sourceWorkspacePath !== undefined || !event.toolCallId)) return { block: true, blockReason: "invalid_source_media_uri" };
-  const originalArtifactParams = (sandboxToken || event.toolName === "onedrive_upload" || event.toolName === "onedrive_update" || isMailAttachment(event.toolName, params)) ? params : undefined;
+  const originalArtifactParams = copyParams ?? ((sandboxToken || event.toolName === "onedrive_upload" || event.toolName === "onedrive_update" || isMailAttachment(event.toolName, params)) ? params : undefined);
   const hookParams = () => accountScopedParams(originalArtifactParams ? event.params as Record<string, unknown> : defaultTodoParams ?? params, accountId);
   let ownedLease: WorkspaceStagingLease | undefined;
   let reusedArtifact: ReturnType<NativeApprovalSnapshotStore["artifactForPreflight"]>;
@@ -4520,7 +4630,7 @@ async function beforeAccountToolCall(
   catch (error) { return { block: true, blockReason: errorCode(error) }; }
   const service = event.toolName.startsWith("onedrive_") ? "onedrive" : event.toolName.startsWith("outlook_calendar_") ? "calendar" : event.toolName.startsWith("outlook_mail_") ? "mail" : event.toolName.startsWith("outlook_contacts_") ? "contacts" : "todo";
   const warningRequired = runtimeConfig.policy?.rules.warningApprovalsByService?.[service] ?? runtimeConfig.warningApprovalsRequired ?? true;
-  const warningApprovalBypassed = warningRequired === false || warningApprovalTrustStore.has(scope);
+  const warningApprovalBypassed = !replacing && (warningRequired === false || warningApprovalTrustStore.has(scope));
   approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "approval_route", { bypassed: warningApprovalBypassed });
   if (warningApprovalBypassed) {
     try { await bindExecutionSnapshot(); bindOwnedLease(); }
@@ -4533,16 +4643,19 @@ async function beforeAccountToolCall(
     params: hookParams(),
     requireApproval: {
       title: approval.title,
-      description: shortcutUpdate
+      description: replacing
+        ? `Replace the original XLSX once. ${approval.description}${accountId ? ` Connection: ${accountId}.` : ""} A concurrent edit between check and save may be lost.`
+        : shortcutUpdate
         ? "cacheFile" in shortcutUpdate
           ? shortcutCreateApprovalDescription(params.rootLabel, params.relativePath, accountId, shortcutUpdate.pathname, sourceFingerprint(params), shortcutUpdate.cached)
           : shortcutUpdateApprovalDescription(params.rootLabel, params.relativePath, accountId, shortcutUpdate.pathname, sourceFingerprint(params))
         : `${approval.description}${accountId ? ` Connection: ${accountId}.` : ""} Allow-always trusts only this agent, connection, tool, and action until plugin reload or process restart.`,
       severity,
-      allowedDecisions: ["allow-once", "allow-always", "deny"] as Array<"allow-once" | "allow-always" | "deny">,
+      allowedDecisions: (replacing ? ["allow-once","deny"] : ["allow-once", "allow-always", "deny"]) as Array<"allow-once" | "allow-always" | "deny">,
       timeoutMs: 120_000,
       onResolution(decision: "allow-once" | "allow-always" | "deny" | "timeout" | "cancelled") {
         return trackApprovalResolution(event.toolCallId!, ctx.sessionId, async (isCurrent) => {
+          if (replacing && decision==="allow-always") decision="deny";
           approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "resolution", { decision: approvalDiagnosticDecision(decision), lease_present: !ownedLease || workspaceStagingStore.has(event.toolCallId!) });
           if (ownedLease && !workspaceStagingStore.has(event.toolCallId!)) return;
           if (decision === "allow-once" || decision === "allow-always") {
@@ -4554,7 +4667,10 @@ async function beforeAccountToolCall(
               throw new Error("approval_context_invalid_or_changed");
             }
             if (decision === "allow-always") warningApprovalTrustStore.grant(scope);
-          } else { await discardReusedBinding(); }
+          } else {
+            if (typeof pendingCopyId === "string") discardCopy(pendingCopyId);
+            await discardReusedBinding();
+          }
         });
       },
     },
@@ -4580,7 +4696,7 @@ plugin.register = (api) => {
     setResolvePluginStateDir(() => stateResolver(process.env));
     workspaceStagingStore.startReconciliation(stateResolver(process.env), () => api.logger.warn("Microsoft Graph transfer reconciliation failed; retrying on the next interval"), reconcileTransfers);
   }
-  const sandboxAwareTools = new Set([documentTool, "onedrive_download", "outlook_mail_read", "outlook_calendar_read", "microsoft_graph_stage_sandbox_upload"]);
+  const sandboxAwareTools = new Set([documentTool, "onedrive_download", "onedrive_upload", "onedrive_update", "outlook_mail_read", "outlook_calendar_read", "microsoft_graph_stage_sandbox_upload"]);
   const registerTool: typeof api.registerTool = (tool, options) => {
     if (typeof tool === "function" && options?.name && sandboxAwareTools.has(options.name)) {
       api.registerTool({ contextVersion: 2, create: tool }, options);

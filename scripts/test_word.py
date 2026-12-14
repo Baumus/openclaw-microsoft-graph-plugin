@@ -113,17 +113,35 @@ class Word(unittest.TestCase):
 
     def test_reject_before_output(self):
         for patch in (dict(scope="all"), dict(expectedCount=False), dict(find=""),
-                      dict(expectedCount=2), dict(action="read"), dict(extra=True),
+                      dict(action="read"), dict(extra=True),
                       dict(replacement="\n"), dict(expectedCount=None)):
             self.invoke(req=dict(REQUEST, **patch), error="ValueError")
             self.assertFalse(self.out.exists())
         self.assertEqual(self.src.read_bytes(), self.initial)
 
+    def refusal(self, code, req=REQUEST):
+        before = self.src.read_bytes()
+        self.assertEqual(self.invoke(req=req), {"wordRefusal": code})
+        self.assertEqual(self.out.read_bytes(), before)
+        self.assertEqual(self.src.read_bytes(), before)
+        self.out.unlink()
+
+    def test_refusals(self):
+        self.refusal("count_mismatch", dict(REQUEST, expectedCount=2))
+        self.refusal("count_mismatch", dict(REQUEST, find="private"))
+        fixture(self.src, BODY.replace("prefix", " prefix"))
+        self.refusal("ambiguous_whitespace")
+        fixture(self.src, BODY.replace("prefix", "x" * 10001))
+        self.refusal("limit_exceeded", dict(REQUEST, find="x"))
+
     def test_unsupported(self):
         for mark in ("fldChar", "ins", "del", "fldSimple", "instrText", "rPrChange",
                      "tab", "drawing"):
             fixture(self.src, BODY.replace("<w:r>", f"<w:r><w:{mark}/>"))
-            self.invoke(error="ValueError")
+            code = "unsupported_structure" if mark in ("tab", "drawing") else "fields_or_revisions"
+            self.refusal(code)
+            req = {k: v for k, v in REQUEST.items() if k != "expectedCount"}
+            self.assertEqual(self.invoke("read", req), {"wordRefusal": code})
             self.assertFalse(self.out.exists())
 
     def test_boundaries_and_empty_middle_run(self):
@@ -150,6 +168,9 @@ class Word(unittest.TestCase):
                            ("word/settings.xml", f'<w:settings xmlns:w="{W}">'
                             '<w:trackRevisions/></w:settings>')):
             pack(self.src, {**initial, key: value})
+            if key != MAIN:
+                self.refusal("protected_or_tracked" if key == "word/settings.xml" else "unsupported_fidelity")
+                continue
             self.invoke(error="ValueError")
             self.assertFalse(self.out.exists())
 

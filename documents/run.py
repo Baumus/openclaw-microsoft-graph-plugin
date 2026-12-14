@@ -325,4 +325,5 @@ if __name__ == "__main__":
         with os.fdopen(channel, "wb") as stream:
             stream.write(serialize(main()))
     except BaseException:
+        # Fixed routines report known refusals via result, never exception text.
         os._exit(1)

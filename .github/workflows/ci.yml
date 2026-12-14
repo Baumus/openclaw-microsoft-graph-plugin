@@ -44,6 +44,20 @@ jobs:
         if: matrix.node-version == '26.13.0'
         run: npm install --no-save --package-lock=false openclaw@2026.11.3
 
+      - name: Install PDF utilities for registered-tool integration tests
+        run: |
+          # Only Ubuntu packages are needed; unrelated runner feeds may be unreachable.
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$sources"
+          apt_opts=(-o "Dir::Etc::sourcelist=$sources" -o "Dir::Etc::sourceparts=-" -o Acquire::Retries=3)
+          sudo apt-get "${apt_opts[@]}" update
+          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends qpdf poppler-utils tesseract-ocr tesseract-ocr-eng
+      - name: Exercise offline routines with synthetic documents
+        if: matrix.node-version == '26.13.0'
+        run: |
+          python3 -I -B -m unittest discover -s scripts -p 'test_*.py'
+          python3 -I -S -B scripts/excel-pilot-run.py --summary
+
       - name: Run tests
         run: npm test -- --maxWorkers=2
 

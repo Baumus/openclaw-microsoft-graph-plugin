@@ -1,4 +1,7 @@
 # Changelog
+## Unreleased
+
+- Add fixed, offline Excel reads, edits and table append, Word literal replacement, and PDF page extraction and merge. Use version-bound downloads, separate native verification, preview by default and explicit new-copy approval. Explicit XLSX edits can replace the original after one-time approval, a final identity/version check and conditional PUT, with separate readback status. Concurrent changes between check and save remain possible. No automatic activation or extra permission.
 
 ## 3.51.1
 
