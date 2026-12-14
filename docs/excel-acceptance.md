@@ -118,7 +118,7 @@ Expected and observed: 1 PUT each. Orders A1 1 → 2 verified; normalized size a
 
 R `rejects mixed actions, read destinations, bad shapes and invalid sources`; X `test_disambiguate`, `test_bounds`; I `expires a stalled %s worker without fallback`, `expires during a pending source check without waiting for late metadata`.
 
-Expected and observed: invalid requests rejected; A1:H512 partial with continuation, A1:H513 refused. Edit and verification deadlines removed the socket, left no dispatch record or fallback command, 0 PUTs. **Gap:** real container termination and exact 16 MiB file, 24 MiB direction and 16,384-byte result boundaries through the installed runtime.
+Expected and observed: invalid requests rejected; A1:H512 partial with continuation, A1:H513 refused. Edit and verification deadlines removed the socket, left no dispatch record or fallback command, 0 PUTs. Supplement: src/document-timeout.native.test.ts observed a running Podman container at 50 seconds, failure at the 60-second deadline without caller cancellation or fallback, removal and a healthy next job. **Gap:** installed Gateway coverage of deadline and exact byte limits.
 
 ## Supplemental registered and native limits checks after 523dc6e
 
