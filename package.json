@@ -29,6 +29,7 @@
     "documents/wheels.lock",
     "documents/runner.mjs",
     "documents/SKILL.md",
+    "skills/graph-outlook-workflows/SKILL.md",
     "docs/CREDENTIAL_VAULT_DESIGN.md",
     "docs/CONTACT_ADDRESS_FAX.md",
     "docs/CONTACT_FIELDS.md",
@@ -52,13 +53,14 @@
   ],
   "scripts": {
     "test": "vitest run --config ./vitest.config.ts",
+    "test:ui:outlook": "node scripts/check-outlook-package.mjs --browser",
     "test:ui:browser": "node scripts/check-instructions-ui-browser.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "npm run typecheck && esbuild src/index.ts --bundle --platform=node --format=esm --target=node24 --packages=external --outfile=dist/index.js",
     "plugin:build": "npm run build && openclaw plugins build --root . --entry ./dist/index.js",
     "plugin:build:check": "openclaw plugins build --check --root . --entry ./dist/index.js",
     "plugin:validate": "openclaw plugins validate --json --root . --entry ./dist/index.js",
-    "package:check": "node scripts/check-package-contents.mjs",
+    "package:check": "node scripts/check-package-contents.mjs && node scripts/check-outlook-package.mjs",
     "prepack": "npm run build",
     "test:ui:healing": "node scripts/check-tool-healing-ui-browser.mjs"
   },
@@ -106,6 +108,7 @@
     "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
     "openclaw": "2026.11.10",
+    "playwright-core": "1.58.2",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   },

@@ -1320,6 +1320,31 @@ class ConfigurationPage {
     } catch { this.error = "Der Vorgang konnte nicht beendet werden. Prüfe Verbindung und aktuellen Stand."; }
     finally { this.busy = false; this.render(); }
   }
+  private renderOutlookExamples(body: HTMLElement) {
+    const panel = el("details", "mg-section mg-outlook-examples");
+    append(panel, el("summary", "mg-label", "outlook.title"), el("p", "mg-hint", "outlook.hint"));
+    const status = el("p", "mg-hint");
+    status.setAttribute("role", "status");
+    for (const index of [0, 1, 2]) {
+      const example = el("p", "", `outlook.${index}`);
+      const copy = button(`outlook.copy${index}`, async () => {
+        try {
+          await navigator.clipboard.writeText(example.textContent!);
+          status.textContent = localize("outlook.done");
+        } catch {
+          status.textContent = localize("outlook.failed");
+        }
+      });
+      append(panel, example, copy);
+    }
+    const link = el("a", "mg-button secondary", "outlook.guide");
+    link.href = "https://github.com/Baumus/openclaw-microsoft-graph-plugin#outlook-chat";
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    append(panel, status, link);
+    append(body, panel);
+  }
+
   private renderAccounts(body: HTMLElement) {
     append(body, el("p", "mg-hint", "Microsoft-Verbindungen und Anmeldestatus verwalten."));
     if (this.accountRemovalPending) {
@@ -1345,6 +1370,7 @@ class ConfigurationPage {
       this.renderSetup(body);
       this.renderSignIn(body);
     }
+    this.renderOutlookExamples(body);
     if (this.accountId !== undefined) {
       const remove = this.action("Verbindung entfernen", () => void this.removeAccount(), "danger");
       remove.disabled = this.dirty || this.authBusy || this.authState === "pending" || this.statusInFlight || this.accountWriteUnconfirmed;

@@ -75,7 +75,7 @@ jobs:
 
       - name: Check npm package contents
         if: matrix.node-version == '26.13.0'
-        run: npm run package:check
+        run: PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)" npm run package:check -- --browser
 
       - name: Validate ClawHub package
         if: matrix.node-version == '26.13.0'
