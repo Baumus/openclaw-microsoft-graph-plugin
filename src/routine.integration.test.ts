@@ -127,7 +127,19 @@ sys.stdout.buffer.write(path.read_bytes())
     if (init?.method === "PUT") {
       writes.push(Buffer.from(init.body as Uint8Array));
       if (state.status === 201 || (state.status === 0 && state.applyBeforeLoss)) {
-        state.persisted.push(Buffer.from(init.body as Uint8Array));
+        // Return a valid but incorrect workbook with identical size and eTag.
+        state.persisted.push(state.mismatch ? execFileSync("python3", ["-IB", "-c", `
+import io, sys, zipfile
+out = io.BytesIO()
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as src, zipfile.ZipFile(out, "w") as dst:
+    for info in src.infolist():
+        data = src.read(info)
+        if info.filename == "xl/worksheets/sheet1.xml":
+            assert data.count(b">2<") == 1
+            data = data.replace(b">2<", b">9<")
+        dst.writestr(info, data)
+sys.stdout.buffer.write(out.getvalue())
+`], {input:writes[0]}) : Buffer.from(init.body as Uint8Array));
       }
       if (state.readback === "malformed") return new Response("{", {status:201});
       if (state.status === 0) throw new Error("lost response");
@@ -135,7 +147,8 @@ sys.stdout.buffer.write(path.read_bytes())
     }
     const readingCopy = copy && init?.method !== "PUT";
     if (readingCopy && state.readback === "denied") return new Response(null, {status:403});
-    const data = copy && !state.mismatch ? writes[0] : other ? second! : source;
+    if (readingCopy && state.readback === "missing" && path.endsWith("/content")) return new Response(null, {status:404});
+    const data = copy ? state.persisted[0] ?? writes[0] : other ? second! : source;
     if (path.endsWith("/content")) {
       if (readingCopy) contentRead = true;
       return new Response(new Uint8Array(data));
@@ -145,7 +158,7 @@ sys.stdout.buffer.write(path.read_bytes())
     return Response.json({
       id: copy ? (replaced ? "other" : "copy") : other ? "second" : state.sourceId,
       name: copy ? copyName : other ? "second.pdf" : sourceName,
-      size: data.length + (readingCopy && state.readback === "normalized" ? 1 : 0),
+      size: data.length + (copy && state.readback === "normalized" ? 1 : 0),
       file: {}, eTag: copy ? (advanced || readingCopy && state.readback === "later" ? "B" : "revision") : state.revision, parentReference: {driveId: root.drive_id},
     }, {status: init?.method === "PUT" ? 201 : 200});
   });
@@ -365,9 +378,14 @@ linuxTest("preserves acceptance and discrepancy guidance after mismatched readba
   await outcome.requireApproval.onResolution("allow-once");
   state.mismatch = true;
   expect(await execute()).toMatchObject({
-    writeStatus:"accepted", verification:"discrepancy", phase:"partial", retrySafety:"do_not_repeat",
+    writeStatus:"accepted", mutationApplied:true, safeToRetry:false,
+    verification:"discrepancy", phase:"partial", retrySafety:"do_not_repeat",
     nextAction:expect.stringContaining("do not overwrite"),
   });
+  expect(state.persisted).toHaveLength(1);
+  expect(state.persisted[0]).toHaveLength(writes[0].length);
+  expect(state.persisted[0].equals(writes[0])).toBe(false);
+  expect(await execute()).toMatchObject({ok:false});
   expect(writes).toHaveLength(1);
 });
 
@@ -386,6 +404,7 @@ linuxTest.each([
   ["replaced", "unavailable"],
   ["later", "later_revision"],
   ["denied", "unavailable"],
+  ["missing", "unavailable"],
   ["normalized", "verified"],
 ])("separates provider acceptance from %s readback", async (mode, verification) => {
   const {approve, writes, state, graph} = await host();
@@ -394,9 +413,14 @@ linuxTest.each([
   state.readback = mode;
   expect(await execute()).toMatchObject({
     writeStatus:"accepted", mutationApplied:true, verification, safeToRetry:false,
+    phase:verification === "verified" ? "complete" : "partial", retrySafety:"do_not_repeat",
+    nextAction:expect.stringContaining(verification === "verified" ? "No further action"
+      : verification === "later_revision" ? "later revision" : "authorized readback"),
   });
+  expect(state.persisted).toEqual(writes);
+  expect(await execute()).toMatchObject({ok:false});
   const reads = graph.mock.calls.filter(([url]) => String(url).endsWith("/items/copy/content"));
-  expect(reads).toHaveLength(["normalized", "advanced", "replaced"].includes(mode) ? 1 : 0);
+  expect(reads).toHaveLength(["normalized", "advanced", "replaced", "missing"].includes(mode) ? 1 : 0);
   expect(writes).toHaveLength(1);
 });
 
