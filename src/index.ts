@@ -45,6 +45,7 @@ const DEFAULT_READ_OUTPUT_BYTES = 262144;
 const DEFAULT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_READ_OPERATION_TIMEOUT_MS = 30_000;
+import { calendarCoverage, guestCoverage, rankSlots, schedulingWindow } from "./outlook-availability.js";
 const DEFAULT_CALENDAR_MULTIWRITE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_CALENDAR_MULTIWRITE_INPUT_BYTES = 4 * 1024 * 1024;
 const MAX_CALENDAR_MULTIWRITE_OPERATIONS = 100;
@@ -452,7 +453,11 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
     : operations && operations.some(op => !op.ok) ? "uncertain"
     : !ok ? conflict ? "conflict" : uncertain || record.draftCreated ? "uncertain" : "failed"
     : "accepted";
-  const recovery = writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write."
+  const recovery = code === "availability_changed" ? "Not booked. Refresh find_slots; do not bypass the recheck."
+    : toolName === "outlook_calendar_write" && record.appliedButUnverified ? "Read the exact event on the target calendar; never repeat creation."
+    : toolName === "outlook_mail_write" && ok && typeof record.action === "string" && record.action.endsWith("_draft") && record.action !== "send_draft"
+      ? "Saved, not sent. Verify the same draft with get_message including full HTML, recipients, subject, changeKey and list_attachments before sending."
+    : writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write."
     : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record.draftCreated
       ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : undefined;
   return { ...record, ...(writeStatus ? { writeStatus, safeToRetry: false } : {}), phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation ? record.httpStatus === 423 || conflict || uncertain || record.action === "send_draft" || record.action === "multiwrite" || record.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...(record.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}), ...(record.items && Array.isArray(record.items) && record.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record.match_satisfied !== true) } : {}) };
@@ -867,10 +872,10 @@ const TOOL_GUIDANCE: Readonly<Record<string, string>> = {
   onedrive_metadata_update: "Rename, move, or change metadata of exact rootLabel/relativePath; destination stays in the same root. Discover path first. Native warning approval is required unless policy permits bypass; read back on uncertain outcome.",
   onedrive_create_folder: "Create a folder below authorized rootLabel/parentRelativePath. Discover parent first. Native warning approval is required unless policy permits bypass; inspect returned path before further writes.",
   onedrive_delete: "Delete one exact rootLabel/relativePath only when both root and caller-agent policy permit delete. Discover and inspect target first. Native critical allow-once approval is the default; timeoutMs should cover the 120-second prompt. Read back on uncertain outcome.",
-  outlook_calendar_read: "Read own or policy-authorized calendar. Start with list_calendars for exact calendarId, then list/search events, get_event, get_schedule, or attachments. Follow continuation; narrow date range if capped. Downloads return private media.",
-  outlook_calendar_write: "Create/update/multiwrite/respond/attach/delete an event. Discover calendarId/eventId with calendar_read. Native approval is the default for critical respond/delete and normally warning mutations. Multiwrite is non-atomic; inspect per-operation outcomes and read back before retry. Include timeoutMs up to 600000 for approval and work.",
+  outlook_calendar_read: "For availability use find_slots; report gaps and tentative separately, not as free. A suggestion reserves nothing. Read own or policy-authorized calendar. Start with list_calendars for exact calendarId, then list/search events, get_event, get_schedule, or attachments. Follow continuation; narrow date range if capped. Downloads return private media.",
+  outlook_calendar_write: "For an explicitly authorized booking use create with expectedOptionalConflicts from find_slots and identical calendars, guests, buffers and onsite requirements. Never bypass a changed result. Create/update/multiwrite/respond/attach/delete an event. Discover calendarId/eventId with calendar_read. Native approval is the default for critical respond/delete and normally warning mutations. Multiwrite is non-atomic; inspect per-operation outcomes and read back before retry. Include timeoutMs up to 600000 for approval and work.",
   outlook_mail_read: "Read own mailbox. Start with list_folders to obtain folderId, list/search messages to obtain messageId, then get_message or attachments. delta_messages manually reads change metadata for one exact folder ID within the existing Outlook read scope; explicit Delta folder restrictions still apply. Follow continuation and narrow capped searches; attachment downloads return private media.",
-  outlook_mail_write: "Edit existing Outlook drafts in place: use update_draft with the draft’s own messageId and bodyHtml or bodyText to replace its body. Do not delete, recreate, or send a draft to revise it. Also creates, replies, forwards, copies, moves, marks, attaches, sends or deletes own mail. To draft an answer to a specific email, resolve its messageId with mail_read and use reply_draft; use reply_all_draft only when all recipients are intended. Use create_draft only for a new, independent message. If the original email is ambiguous or cannot be found, ask the user instead of creating a standalone draft. Native critical allow-once approval is the default for send/delete; other writes normally need warning approval. Send acceptance is not delivery; inspect Sent Items before retry. Include timeoutMs up to 600000.",
+  outlook_mail_write: "Wording only means no write. Use expectedChangeKey from get_message for reply/forward/revise/send. Respect Reply-To and inspect recipients, attachments and quoted history before forwarding. Edit existing Outlook drafts in place: use update_draft with the draft’s own messageId and bodyHtml or bodyText to replace its body. Do not delete, recreate, or send a draft to revise it. Also creates, replies, forwards, copies, moves, marks, attaches, sends or deletes own mail. To draft an answer to a specific email, resolve its messageId with mail_read and use reply_draft; use reply_all_draft only when all recipients are intended. Use create_draft only for a new, independent message. If the original email is ambiguous or cannot be found, ask the user instead of creating a standalone draft. Native critical allow-once approval is the default for send/delete; other writes normally need warning approval. Send acceptance is not delivery; inspect Sent Items before retry. Include timeoutMs up to 600000.",
   outlook_contacts_read: "Read only your own default Outlook contacts. list_contacts pages through the collection; search_contacts scans at most 500 records and reports incomplete results; get_contact requires an exact contactId. Includes all v1.0 contact properties: birthday, homePhones, all names, email slots, work/family details, notes, categories, addresses, and read-only metadata; also fixed native fax numbers. Photo and arbitrary extensions are separate relationships, not supported contact fields. Search or list before writing, and ask if a person is ambiguous.",
   outlook_contacts_write: "Create, update, or delete one contact in your own default Outlook contacts. Resolve an exact contactId with contacts_read before update/delete; never guess among matching people. Create requires an independent new contact. Supports all writable v1.0 contact fields, including birthday (date or timestamp; null clears), homePhones, email slots, family/work details and notes. Collections replace in full; [] clears. Omit fields to preserve. parentFolderId changes folder membership; resolve the exact destination first. Postal addresses are full replacements with all five fields (street/city/state/postalCode/countryOrRegion); use empty strings for unused parts, null to clear, or omit to preserve. Fax fields businessFaxNumber/homeFaxNumber/primaryFaxNumber use empty string to clear and omission to preserve. Delete defaults to native critical allow-once approval; other writes normally need warning approval. Include timeoutMs up to 600000.",
   microsoft_todo_read: "Read own To Do lists/tasks: list_lists, then list_tasks with listId. search_tasks filters by status (notStarted/inProgress/completed/waitingOnOthers/deferred), not isCompleted; omit status for all states. Unfinished is not just notStarted. If inputs are abbreviated, call tool_describe before guessing. Discover taskId with list/search tasks; child collections need both IDs. Follow continuation and narrow capped searches; inspect completeness before concluding no results. Summary results (view: summary) omit notes and categories; use get_task for full details.",
@@ -887,10 +892,10 @@ function toolGuidance(name: string): string {
 }
 
 const ACTION_SCHEMA_GUIDANCE: Readonly<Record<string, string>> = {
-  outlook_calendar_read: "list_calendars: no ID; list_events/search_events: optional exact calendarId from list_calendars and bounded dates; get_event/list_attachments: eventId plus calendarId when non-default; download_attachment: also attachmentId; get_schedule: startDateTime, endDateTime, schedules. Continue list pages; narrow client-filtered searches.",
-  outlook_calendar_write: "create: subject/startDateTime/endDateTime; update: eventId plus changed fields; multiwrite: operations with unique operationId and create/update payloads; respond: eventId and response; attach: eventId and private media; delete: eventId. calendarId must be an exact authorized ID. Native approval is separate from deprecated chat fields.",
+  outlook_calendar_read: "find_slots: explicit offset startDateTime/endDateTime up to seven days, durationMinutes, target calendarId plus additionalCalendarIds, schedules for required and optionalSchedules for optional guests (work/school only, 20 total); 15-minute grid. list_calendars: no ID; list_events/search_events: optional exact calendarId from list_calendars and bounded dates; get_event/list_attachments: eventId plus calendarId when non-default; download_attachment: also attachmentId; get_schedule: startDateTime, endDateTime, schedules. Continue list pages; narrow client-filtered searches.",
+  outlook_calendar_write: "create: subject/startDateTime/endDateTime; for booking copy expectedOptionalConflicts from an available option; update: eventId plus changed fields; multiwrite: operations with unique operationId and create/update payloads; respond: eventId and response; attach: eventId and private media; delete: eventId. calendarId must be an exact authorized ID. Native approval is separate from deprecated chat fields.",
   outlook_mail_read: "list_folders: no ID or parentFolderId; list_messages/search_messages: folder/folderId or mailbox-wide; get_message/list_attachments: messageId; download_attachment: messageId and attachmentId; delta_messages: exact policy-granted folderId; pass either the preceding continuation or the last completed checkpoint, never both. Folder and message IDs come from preceding read actions; follow continuation.",
-  outlook_mail_write: "reply_draft: native answer to one exact original; bodyHtml/bodyText is ONLY the new answer, never include quoted history. Omitting content creates the native draft unchanged; reply_all_draft: only when all recipients are intended; create_draft: only for a new, independent message with subject and body. If the original message is ambiguous or missing, ask the user; do not fall back to create_draft. prepend_reply_draft: prepend only new bodyHtml/bodyText to an existing draft while retaining its opaque HTML and images (not idempotent; read before retry). update_draft: revise the exact existing draft in place, using its own messageId from the draft receipt or outlook_mail_read (not the original email ID). Read the exact current draft with get_message, includeBody: true and bodyContentType: html before editing. Decide which content to change, then supply the complete revised HTML in bodyHtml, keeping any signature, quoted history and images that should remain. Use bodyText only when intentionally replacing the whole body with plain text. Omit body fields for metadata-only changes. Omitted fields stay unchanged. Re-read the same draft to verify; do not delete or recreate it on failure. update_properties: messageId and changed metadata fields, not draft text; forward_draft: messageId and content; copy/move: messageId and exactly one destination or destinationFolderId; mark_read: messageId and isRead; add_attachment: messageId, attachmentName and exactly one of sourceWorkspacePath relative to this agent workspace or an existing attachmentMediaUri. The plugin privately stages and fingerprints the file before native approval. add_message_attachment: existing draft messageId, original sourceMessageId, optional .eml attachmentName; attaches original MIME up to 150 MB using direct or upload-session transport, requires read and update access, never sends. For an inline image, place <img src=\"cid:IMAGE_ID\"> at the desired position in bodyHtml, then add_attachment with the same inlineContentId=IMAGE_ID and an image MIME type; send_draft/delete: messageId. Native approval remains sole authority.",
+  outlook_mail_write: "reply_draft: native answer to one exact original; bodyHtml/bodyText is ONLY the new answer, never include quoted history. Omitting content creates the native draft unchanged; reply_all_draft: only when all recipients are intended; create_draft: only for a new, independent message with subject and body. If the original message is ambiguous or missing, ask the user; do not fall back to create_draft. prepend_reply_draft: prepend only new bodyHtml/bodyText to an existing draft while retaining its opaque HTML and images (not idempotent; read before retry). update_draft: revise the exact existing draft in place, using its own messageId from the draft receipt or outlook_mail_read (not the original email ID). Read the exact current draft with get_message, includeBody: true and bodyContentType: html before editing. Decide which content to change, then supply the complete revised HTML in bodyHtml, keeping any signature, quoted history and images that should remain. Use bodyText only when intentionally replacing the whole body with plain text. Omit body fields for metadata-only changes. Omitted fields stay unchanged. Re-read the same draft to verify; do not delete or recreate it on failure. update_properties: messageId and changed metadata fields, not draft text; forward_draft: original messageId, confirmed to address and new covering content; check all attachment pages and history; copy/move: messageId and exactly one destination or destinationFolderId; mark_read: messageId and isRead; add_attachment: messageId, attachmentName and exactly one of sourceWorkspacePath relative to this agent workspace or an existing attachmentMediaUri. The plugin privately stages and fingerprints the file before native approval. add_message_attachment: existing draft messageId, original sourceMessageId, optional .eml attachmentName; attaches original MIME up to 150 MB using direct or upload-session transport, requires read and update access, never sends. For an inline image, place <img src=\"cid:IMAGE_ID\"> at the desired position in bodyHtml, then add_attachment with the same inlineContentId=IMAGE_ID and an image MIME type; send_draft/delete: messageId. Send only on explicit intent after checking actual draft body, subject, To/Cc/Bcc, attachments and expectedChangeKey; never resend on timeout. Native approval remains sole authority.",
   outlook_contacts_read: "list_contacts: optional limit/continuation; search_contacts: search plus optional limit, capped client-side scan; get_contact: exact contactId. Search may be incomplete; never treat a truncated search as proof of absence.",
   outlook_contacts_write: "create: at least one name or email field; update: exact contactId and at least one changed field; delete: exact contactId. Search and disambiguate before changing an existing contact. Addresses require all five components or null to clear; omitted addresses/faxes are unchanged, empty fax clears. Fax writes return provider readback, never a caller-input echo. Native approval remains sole authority.",
   microsoft_todo_read: "list_lists: no ID; search_lists: search; aggregate_open_tasks: optional limit (5 by default, up to 20); inspect coverage and output limits; list_tasks/search_tasks: listId from list_lists. Only search_tasks accepts status (notStarted/inProgress/completed/waitingOnOthers/deferred), not isCompleted; omit status for all states. Unfinished includes every non-completed state, not just notStarted. For summary results (view: summary), use get_task with listId and taskId to read omitted fields. get_task/list_checklist/list_linked_resources/list_attachments: listId and taskId; get_attachment: also attachmentId. Follow continuation where offered; narrow capped search.",
@@ -1348,9 +1353,18 @@ function publicStatePage(page: Record<string, unknown>, binding: ContinuationBin
   return { ...value, continuation: continuationStore.issueState(binding, expectedPath, continuationState as Record<string, unknown>) };
 }
 
+const slotFields = {
+  additionalCalendarIds: Type.Optional(Type.Array(calendarId, { maxItems: 7, description: "Other exact authorized calendar IDs from list_calendars to include, in addition to the target." })),
+  bufferMinutes: Type.Optional(Type.Integer({ minimum: 0, maximum: 120, multipleOf: 5, description: "Required gap before and after each option in five-minute units." })),
+  onsite: Type.Optional(Type.Boolean({ description: "Exclude required guests or self working elsewhere." })),
+};
 const calendarReadSchema = Type.Object({
+  ...slotFields,
+  durationMinutes: Type.Optional(Type.Integer({ minimum: 5, maximum: 1440, multipleOf: 5, description: "Meeting length in five-minute units for find_slots." })),
+  preferredStarts: Type.Optional(Type.Array(dateTime, { maxItems: 20, description: "Preferred start instants with explicit UTC offsets." })),
+  optionalSchedules: Type.Optional(Type.Array(email, { maxItems: 20, description: "Optional guest addresses; rank after required coverage and preferences." })),
   sandboxCopy,
-  action: Type.Union([Type.Literal("list_calendars"), Type.Literal("list_events"), Type.Literal("search_events"), Type.Literal("get_event"), Type.Literal("get_schedule"), Type.Literal("list_attachments"), Type.Literal("download_attachment")]),
+  action: Type.Union([Type.Literal("list_calendars"), Type.Literal("list_events"), Type.Literal("search_events"), Type.Literal("get_event"), Type.Literal("get_schedule"), Type.Literal("find_slots"), Type.Literal("list_attachments"), Type.Literal("download_attachment")]),
   calendarId: Type.Optional(calendarId), startDateTime: Type.Optional(dateTime), endDateTime: Type.Optional(dateTime), eventId: Type.Optional(resourceId), schedules: scheduleList, timeZone: Type.Optional(timeZone), limit,
   attachmentId: Type.Optional(resourceId),
   search: Type.Optional(Type.String({ minLength: 1, maxLength: 300 })),
@@ -1377,6 +1391,8 @@ const calendarMultiwriteOperationSchema = Type.Object({
   ...calendarEventWriteInputFields,
 }, { additionalProperties: false });
 const calendarWriteSchema = Type.Object({
+  ...slotFields,
+  expectedOptionalConflicts: Type.Optional(Type.Integer({ minimum: 0, maximum: 20, description: "For booking, copy optionalConflicts (including zero) from find_slots. Requires read access; rechecks target, additional calendars and all attendees, then verifies creation." })),
   action: Type.Union([Type.Literal("create"), Type.Literal("update"), Type.Literal("multiwrite"), Type.Literal("respond"), Type.Literal("attach"), Type.Literal("delete")]),
   chatConfirmed,
   chatConfirmationToken,
@@ -1403,6 +1419,7 @@ const mailReadSchema = Type.Object({
   checkpoint: Type.Optional(Type.String({ pattern: "^mgc1_[A-Za-z0-9_-]{43}$", description: "delta_messages only: opaque checkpoint from the last completed round." })),
 }, { additionalProperties: false });
 const mailWriteSchema = Type.Object({
+  expectedChangeKey: Type.Optional(Type.String({ minLength: 1, maxLength: 1024, description: "Exact changeKey from reviewed get_message. Recheck original before reply/forward or draft before revise/send; requires mail read." })),
   action: Type.Union([Type.Literal("create_draft"), Type.Literal("update_draft"), Type.Literal("update_properties"), Type.Literal("reply_draft"), Type.Literal("reply_all_draft"), Type.Literal("prepend_reply_draft"), Type.Literal("forward_draft"), Type.Literal("copy"), Type.Literal("add_attachment"), Type.Literal("add_message_attachment"), Type.Literal("move"), Type.Literal("mark_read"), Type.Literal("send_draft"), Type.Literal("delete")]),
   chatConfirmed,
   chatConfirmationToken,
@@ -1488,6 +1505,7 @@ export const READ_ACTION_FIELDS = {
     list_events: ["action", "calendarId", "startDateTime", "endDateTime", "timeZone", "limit", "includeBody", "bodyContentType", "continuation"],
     search_events: ["action", "calendarId", "startDateTime", "endDateTime", "timeZone", "limit", "search", "searchFields", "eventType", "showAs", "sensitivity", "importance", "categories", "isAllDay", "isCancelled", "hasAttachments", "isOnlineMeeting", "organizer", "attendee", "includeBody", "bodyContentType"],
     get_event: ["action", "calendarId", "eventId", "timeZone", "includeBody", "bodyContentType"],
+    find_slots: ["action", "calendarId", "additionalCalendarIds", "startDateTime", "endDateTime", "timeZone", "schedules", "optionalSchedules", "durationMinutes", "preferredStarts", "onsite", "bufferMinutes"],
     get_schedule: ["action", "startDateTime", "endDateTime", "schedules", "timeZone", "availabilityViewInterval"],
     list_attachments: ["action", "calendarId", "eventId", "limit", "continuation"],
     download_attachment: ["action", "calendarId", "eventId", "attachmentId", "sandboxCopy"],
@@ -1553,7 +1571,7 @@ const CONTACT_WRITE_FIELDS = Object.keys(contactFields);
 
 export const WRITE_ACTION_FIELDS = {
   calendar: {
-    create: ["action", "calendarId", ...CALENDAR_EVENT_WRITE_FIELDS, "transactionId"],
+    create: ["action", "calendarId", ...CALENDAR_EVENT_WRITE_FIELDS, "transactionId", "expectedOptionalConflicts", "additionalCalendarIds", "bufferMinutes", "onsite"],
     update: ["action", "calendarId", "eventId", ...CALENDAR_EVENT_WRITE_FIELDS],
     multiwrite: ["action", "operations"],
     respond: ["action", "calendarId", "eventId", "response", "comment", "sendResponse"],
@@ -1562,18 +1580,18 @@ export const WRITE_ACTION_FIELDS = {
   },
   mail: {
     create_draft: ["action", ...MAIL_DRAFT_WRITE_FIELDS, ...MAIL_PROPERTY_WRITE_FIELDS, "internetMessageHeaders"],
-    update_draft: ["action", "messageId", ...MAIL_DRAFT_WRITE_FIELDS, ...MAIL_PROPERTY_WRITE_FIELDS],
+    update_draft: ["action", "messageId", "expectedChangeKey", ...MAIL_DRAFT_WRITE_FIELDS, ...MAIL_PROPERTY_WRITE_FIELDS],
     update_properties: ["action", "messageId", ...MAIL_PROPERTY_WRITE_FIELDS],
-    reply_draft: ["action", "messageId", "bodyHtml", "bodyText"],
-    reply_all_draft: ["action", "messageId", "bodyHtml", "bodyText"],
-    prepend_reply_draft: ["action", "messageId", "bodyHtml", "bodyText"],
-    forward_draft: ["action", "messageId", "bodyHtml", "bodyText", "to", "cc", "bcc"],
+    reply_draft: ["action", "messageId", "expectedChangeKey", "bodyHtml", "bodyText"],
+    reply_all_draft: ["action", "messageId", "expectedChangeKey", "bodyHtml", "bodyText"],
+    prepend_reply_draft: ["action", "messageId", "expectedChangeKey", "bodyHtml", "bodyText"],
+    forward_draft: ["action", "messageId", "expectedChangeKey", "bodyHtml", "bodyText", "to", "cc", "bcc"],
     copy: ["action", "messageId", "destination", "destinationFolderId"],
     add_attachment: ["action", "messageId", "attachmentName", "attachmentContentType", "attachmentMediaUri", "sourceWorkspacePath", "sourceSha256", "sourceByteSize", "inlineContentId"],
     add_message_attachment: ["action", "messageId", "sourceMessageId", "attachmentName"],
     move: ["action", "messageId", "destination", "destinationFolderId"],
     mark_read: ["action", "messageId", "isRead"],
-    send_draft: ["action", "messageId"],
+    send_draft: ["action", "messageId", "expectedChangeKey"],
     delete: ["action", "messageId"],
   },
   contacts: {
@@ -1675,6 +1693,7 @@ export function calendarApprovalCriteria(params: Record<string, unknown>): Recor
       calendarId: params.calendarId ?? "me",
       ...(plan.id ? { eventId: plan.id } : {}),
       event: canonicalCalendarEventConfirmationBody(plan.eventPlan!),
+      ...(params.expectedOptionalConflicts === undefined ? {} : { expectedOptionalConflicts: params.expectedOptionalConflicts, additionalCalendarIds: params.additionalCalendarIds ?? [], bufferMinutes: params.bufferMinutes ?? 0, onsite: params.onsite === true }),
     };
   }
   return Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined));
@@ -1980,7 +1999,7 @@ export function classifyApproval(toolName: string, rawParams: unknown): Approval
   const action = typeof callParams(rawParams).action === "string" ? String(callParams(rawParams).action) : undefined;
   if (new Set(["onedrive_search", "onedrive_list", "onedrive_read", "onedrive_download", "onedrive_agents_instructions"]).has(toolName)) return "none";
   const readOnlyActions: Record<string, Set<string>> = {
-    outlook_calendar_read: new Set(["list_calendars", "list_events", "search_events", "get_event", "get_schedule", "list_attachments", "download_attachment"]),
+    outlook_calendar_read: new Set(["list_calendars", "list_events", "search_events", "get_event", "get_schedule", "find_slots", "list_attachments", "download_attachment"]),
     outlook_mail_read: new Set(["delta_messages", "list_folders", "list_messages", "search_messages", "get_message", "list_attachments", "download_attachment"]),
     outlook_contacts_read: new Set(["list_contacts", "search_contacts", "get_contact"]),
     microsoft_todo_read: new Set(["list_lists", "search_lists", "aggregate_open_tasks", "list_tasks", "search_tasks", "get_task", "list_checklist", "list_linked_resources", "list_attachments", "get_attachment"]),
@@ -2960,12 +2979,75 @@ export function calendarViewQuery(startDateTime: string, endDateTime: string, zo
   return new URLSearchParams({ startDateTime: start, endDateTime: end, "$top": String(top) });
 }
 
+function availabilityPlan(p: any, event?: Record<string, unknown>) {
+  const attendees = (event?.attendees ?? []) as any[];
+  const required: string[] = event ? attendees.filter(a => a.type !== "optional").map(a => a.emailAddress.address) : p.schedules ?? [];
+  const optional: string[] = event ? attendees.filter(a => a.type === "optional").map(a => a.emailAddress.address) : p.optionalSchedules ?? [];
+  const guests = [...required, ...optional];
+  if (guests.length > 20 || new Set(guests.map(g => g.toLowerCase())).size !== guests.length || event?.recurrence || event?.isAllDay) throw Error("invalid_schedule_request");
+  const calendars: (string | undefined)[] = [p.calendarId, ...(p.additionalCalendarIds ?? [])];
+  calendars.forEach(id => calendarViewPath(id));
+  const zone = p.timeZone ?? "UTC";
+  formatterForZone(zone);
+  for (const value of [p.startDateTime, p.endDateTime, ...(p.preferredStarts ?? [])]) {
+    if (!value || parseDateTime(value).offsetMinutes === undefined) throw Error("invalid_calendar_window");
+  }
+  const duration = event ? (Date.parse(p.endDateTime) - Date.parse(p.startDateTime)) / 60000 : p.durationMinutes;
+  const window = schedulingWindow(p.startDateTime, p.endDateTime, duration, p.bufferMinutes);
+  // Keep the approved instants unambiguous in Graph even across DST folds.
+  if (event) {
+    event.start = dt(p.startDateTime, "UTC");
+    event.end = dt(p.endDateTime, "UTC");
+  }
+  return { calendars, guests, optional, window, zone, onsite: p.onsite === true, preferences: p.preferredStarts };
+}
+
+type AvailabilityPlan = ReturnType<typeof availabilityPlan>;
+function authorizeAvailability(config: RuntimeConfig, agentId: string | undefined, plan: AvailabilityPlan) {
+  const policy = validatePolicy(config.policy);
+  for (const id of plan.calendars) authorizeOperation(policy, agentId, "calendar", "read", id ?? "me");
+  if (plan.guests.length) authorizeOperation(policy, agentId, "calendar", "read", "me");
+}
+
+async function checkAvailability(token: string, plan: AvailabilityPlan, signal: AbortSignal) {
+  const start = new Date(plan.window.start).toISOString(), end = new Date(plan.window.end).toISOString();
+  const sources = [];
+  for (const calendar of plan.calendars) {
+    const prefix = calendarViewPath(calendar);
+    const query = calendarViewQuery(start, end, "UTC", MAX_RESULTS);
+    const fields = ["start", "end", "showAs", "isCancelled"];
+    query.set("$select", fields.join(","));
+    const page = await collectFilteredCollection(prefix + "?" + query, prefix, fields, MAX_EVENT_SCAN, MAX_EVENT_SCAN, () => true, async path => {
+      const data = await graphRequest(token, path, { signal, headers: { Prefer: 'outlook.timezone="UTC"' } });
+      if (!Array.isArray(data?.value)) throw Error("invalid_provider_response");
+      return data;
+    });
+    sources.push(calendarCoverage(page.items, page.truncated));
+  }
+  if (plan.guests.length) {
+    const data = await graphRequest(token, "/me/calendar/getSchedule", { method: "POST", signal,
+      body: { schedules: plan.guests, startTime: dt(start, "UTC"), endTime: dt(end, "UTC"), availabilityViewInterval: 5 } });
+    const rows = Array.isArray(data?.value) && !data["@odata.nextLink"] && data.value.length <= 20 ? data.value : [];
+    for (const guest of plan.guests) sources.push(guestCoverage(rows, guest, plan.optional.includes(guest), plan.window));
+  }
+  const ranked = rankSlots(plan.window, sources, plan.onsite, plan.preferences);
+  return { ok: true, action: "find_slots", ...ranked, timeZone: plan.zone, options: ranked.options.map(slot => ({
+    ...slot, localStart: dt(slot.startDateTime, plan.zone), localEnd: dt(slot.endDateTime, plan.zone),
+  })) };
+}
+
 async function calendarRead(config: RuntimeConfig, agentId: string | undefined, p: any, signal?: AbortSignal, toolContext: SandboxCopyContext = {}) {
-  if (p.calendarId !== undefined && !new Set(["list_events", "search_events", "get_event", "list_attachments", "download_attachment"]).has(p.action)) throw new Error("invalid_calendar_target");
+  if (p.calendarId !== undefined && !new Set(["find_slots", "list_events", "search_events", "get_event", "list_attachments", "download_attachment"]).has(p.action)) throw new Error("invalid_calendar_target");
   assertReadActionFields(p, READ_ACTION_FIELDS.calendar);
   if (p.searchFields !== undefined && p.search === undefined) throw new Error("invalid_search");
   if (p.action === "get_schedule" && (!Array.isArray(p.schedules) || p.schedules.length < 1 || p.schedules.length > 20 || !p.startDateTime || !p.endDateTime)) throw new Error("invalid_schedule_request");
-  const resource = new Set(["list_events", "search_events", "get_event", "list_attachments", "download_attachment"]).has(p.action) ? p.calendarId ?? "me" : "me";
+  const resource = new Set(["find_slots", "list_events", "search_events", "get_event", "list_attachments", "download_attachment"]).has(p.action) ? p.calendarId ?? "me" : "me";
+  if (p.action === "find_slots") {
+    const plan = availabilityPlan(p);
+    authorizeAvailability(config, agentId, plan);
+    return withService(config, agentId, "calendar", "read", "calendar_read", signal,
+      (token, bounded) => checkAvailability(token, plan, bounded), resource);
+  }
   const max = boundedLimit(p.limit);
   if (p.continuation && !new Set(["list_calendars", "list_events", "list_attachments"]).has(p.action)) throw new Error("invalid_continuation");
   if (new Set(["list_attachments", "download_attachment"]).has(p.action) && !p.eventId) throw new Error("invalid_resource_id");
@@ -3378,6 +3460,8 @@ function planCalendarWrite(p: any): CalendarWritePlan {
   const id = p.eventId !== undefined ? safeId(p.eventId) : undefined;
   const eventPlan = p.action === "create" || p.action === "update" ? calendarEventPayload(p) : undefined;
   if (p.action === "create" && (!eventPlan?.subject || !eventPlan.start || !eventPlan.end)) throw new Error("invalid_event_payload");
+  if (p.expectedOptionalConflicts !== undefined) availabilityPlan(p, eventPlan);
+  else if (p.additionalCalendarIds || p.bufferMinutes !== undefined || p.onsite !== undefined) throw Error("invalid_schedule_request");
   if (p.action === "update" && (!id || !eventPlan || Object.keys(eventPlan).length === 0)) throw new Error("invalid_event_payload");
   if (p.action !== "create" && p.action !== "update" && !id) throw new Error("invalid_resource_id");
   const operation = p.action === "create" ? "create" : p.action === "respond" ? "respond" : p.action === "attach" ? "attach" : p.action === "delete" ? "delete" : "update";
@@ -3391,9 +3475,28 @@ async function calendarWrite(config: RuntimeConfig, agentId: string | undefined,
     return withCalendarMultiwrite(config, agentId, authorizations, signal, (token, bounded) => executeCalendarMultiwrite(token, multiwritePlans, bounded, config.requestTimeoutMs ?? 5000));
   }
   let attachmentPlan: AttachmentWritePlan | undefined;
+  const booking = p.expectedOptionalConflicts === undefined ? undefined : availabilityPlan(p, eventPlan);
+  if (booking) authorizeAvailability(config, agentId, booking);
   return withService(config, agentId, "calendar", operation!, "calendar_write", signal, async (token, bounded) => {
     if (p.action === "create" || p.action === "update") {
+      if (booking) {
+        let slot;
+        try { [slot] = (await checkAvailability(token, booking, bounded)).options; }
+        catch { return { ok: false, action: p.action, error: "availability_changed", writeAttempted: false }; }
+        if (slot?.status !== "available" || slot.optionalConflicts !== p.expectedOptionalConflicts)
+          return { ok: false, action: p.action, error: "availability_changed", writeAttempted: false, nextAction: "Not booked. Refresh find_slots before choosing again." };
+      }
       const item = await graphRequest(token, p.action === "create" ? calendarCollectionPath(p.calendarId) : calendarEventPath(p.calendarId, p.eventId), { method: p.action === "create" ? "POST" : "PATCH", body: eventPlan, signal: bounded });
+      if (booking) {
+        try {
+          if (!item?.id) throw Error("invalid_provider_response");
+          const saved = await graphRequest(token, calendarEventPath(p.calendarId, item.id), { signal: bounded, headers: { Prefer: 'outlook.timezone="UTC"' } });
+          if (saved?.id !== item.id) throw Error("invalid_provider_response");
+          return verifiedEventReceipt("create", eventPlan!, saved);
+        } catch {
+          return { ...verifiedEventReceipt("create", eventPlan!, undefined), event: { id: item?.id }, warning: "booking_readback_failed" };
+        }
+      }
       return verifiedEventReceipt(p.action, eventPlan!, item);
     }
     if (p.action === "respond") {
@@ -3413,7 +3516,7 @@ async function calendarWrite(config: RuntimeConfig, agentId: string | undefined,
     }
     if (p.action === "delete") { await graphRequest(token, calendarEventPath(p.calendarId, p.eventId), { method: "DELETE", response: "none", signal: bounded }); return { ok: true, action: p.action, deleted: true }; }
     throw new Error("unsupported_action");
-  }, p.calendarId ?? "me", undefined, p.action === "attach" ? async () => {
+  }, p.calendarId ?? "me", booking ? config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS : undefined, p.action === "attach" ? async () => {
     attachmentPlan = await prepareAttachmentWritePlan(p, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
   } : undefined);
 }
@@ -3530,10 +3633,11 @@ function planMailWrite(p: any) {
   return { operation, scope, replyForwardPlan, id, messagePlan, destinationPlan };
 }
 
-async function prependNativeReply(token: string, draftId: string, fragment: string, signal?: AbortSignal) {
+async function prependNativeReply(token: string, draftId: string, fragment: string, signal?: AbortSignal, expectedChangeKey?: string) {
   const path = `/me/messages/${safeId(draftId)}`;
-  const draft = await graphRequest(token, `${path}?$select=id,isDraft,body`, { signal, maxBytes: MAX_REPLY_HISTORY_BYTES * 6, headers: { Prefer: 'outlook.body-content-type="html"' } });
+  const draft = await graphRequest(token, `${path}?$select=id,isDraft,body${expectedChangeKey ? ',changeKey' : ''}`, { signal, maxBytes: MAX_REPLY_HISTORY_BYTES * 6, headers: { Prefer: 'outlook.body-content-type="html"' } });
   if (draft.id !== draftId || draft.isDraft !== true) throw new Error("invalid_mail_draft_target");
+  if (expectedChangeKey && draft.changeKey !== expectedChangeKey) throw Error("item_conflict");
   if (draft.body?.contentType?.toLowerCase() !== "html") throw new Error("reply_history_unavailable");
   const content = prependReplyHtml(draft.body.content, fragment);
   // Existing remote images are passed through, never downloaded or converted to CID.
@@ -3543,17 +3647,30 @@ async function prependNativeReply(token: string, draftId: string, fragment: stri
 async function mailWrite(config: RuntimeConfig, agentId: string | undefined, workspaceDir: string | undefined, p: any, signal?: AbortSignal) {
   const { operation, scope, replyForwardPlan, id, messagePlan, destinationPlan } = planMailWrite(p);
   let attachmentPlan: AttachmentWritePlan | undefined;
+  if (p.expectedChangeKey !== undefined) authorizeOperation(validatePolicy(config.policy), agentId, "mail", "read");
   return withService(config, agentId, "mail", operation, scope, signal, async (token, bounded) => {
+    if (p.expectedChangeKey !== undefined && p.action !== "prepend_reply_draft") {
+      // A Send token is not a read credential. Resolve the narrow token separately.
+      const readToken = operation === "send" ? await tokenForAuthorizedOperation({
+        config, policy: validatePolicy(config.policy), allowedScopes: SCOPES.mail_read, signal: bounded,
+        stateDir: stateDirForVault(), requestTimeoutMs: config.requestTimeoutMs ?? 5000,
+      }) : token;
+      const reviewed = await graphRequest(readToken, `/me/messages/${id}?$select=id,isDraft,changeKey`, { signal: bounded });
+      if (reviewed?.id !== p.messageId || reviewed.isDraft !== !replyForwardPlan || reviewed.changeKey !== p.expectedChangeKey)
+        throw Error("item_conflict");
+    }
     if (p.action === "create_draft") {
       return { ok: true, action: p.action, item: await graphRequest(token, "/me/messages", { method: "POST", body: messagePlan, signal: bounded }) };
     }
-    if (p.action === "update_draft") {
+    if (p.action === "update_draft" && p.expectedChangeKey === undefined) {
       const target = await graphRequest(token, `/me/messages/${id}?$select=id,isDraft`, { signal: bounded });
       if (target?.id !== p.messageId || target?.isDraft !== true) throw new Error("invalid_mail_draft_target");
     }
     if (p.action === "update_draft" || p.action === "update_properties") return { ok: true, action: p.action, item: await graphRequest(token, `/me/messages/${id}`, { method: "PATCH", body: messagePlan, signal: bounded }) };
     if (p.action === "reply_draft" || p.action === "reply_all_draft" || p.action === "forward_draft") {
       const draft = await graphRequest(token, mailMessageActionPath(p.messageId, replyForwardPlan!.endpoint), { method: "POST", body: replyForwardPlan!.body, signal: bounded, maxBytes: MAX_REPLY_HISTORY_BYTES * 6, headers: { Prefer: 'outlook.body-content-type="html"' } });
+      if (!draft?.id || draft.id === p.messageId || draft.isDraft === false)
+        return { ok: false, action: p.action, error: "invalid_provider_response", draftCreated: true, outcomeUnknown: true };
       if (replyForwardPlan!.replyHtml === undefined) return { ok: true, action: p.action, item: draft };
       // Creation has already happened. Always return its identity on subsequent failure;
       // never retry creation or delete the recoverable native draft.
@@ -3564,7 +3681,7 @@ async function mailWrite(config: RuntimeConfig, agentId: string | undefined, wor
         return { ok: false, action: p.action, error: "reply_content_update_failed", draftCreated: true, item: { id: draft.id }, outcomeUnknown: true, nextAction: "Read this exact draft before any retry; do not recreate it." };
       }
     }
-    if (p.action === "prepend_reply_draft") return { ok: true, action: p.action, item: await prependNativeReply(token, p.messageId, replyFragment(configuredBody(p)!), bounded) };
+    if (p.action === "prepend_reply_draft") return { ok: true, action: p.action, item: await prependNativeReply(token, p.messageId, replyFragment(configuredBody(p)!), bounded, p.expectedChangeKey) };
     if (p.action === "move") {
       return { ok: true, action: p.action, item: await graphRequest(token, mailMessageActionPath(p.messageId, "move"), { method: "POST", body: destinationPlan, signal: bounded }) };
     }
@@ -4136,10 +4253,11 @@ async function beforeAccountToolCall(
       const policy = validatePolicy(runtimeConfig.policy);
       if (plan.multiwritePlans) for (const operation of plan.multiwritePlans) authorizeOperation(policy, ctx.agentId, "calendar", operation.kind, operation.calendarId ?? "me");
       else authorizeOperation(policy, ctx.agentId, "calendar", plan.operation!, String(params.calendarId ?? "me"));
+      if (params.expectedOptionalConflicts !== undefined) authorizeAvailability(runtimeConfig, ctx.agentId, availabilityPlan(params, plan.eventPlan));
     } else if (event.toolName === "outlook_mail_write") {
       const plan = planMailWrite(params);
       authorizeOperation(validatePolicy(runtimeConfig.policy), ctx.agentId, "mail", plan.operation);
-      if (params.action === "add_message_attachment") authorizeOperation(validatePolicy(runtimeConfig.policy), ctx.agentId, "mail", "read");
+      if (params.action === "add_message_attachment" || params.expectedChangeKey !== undefined) authorizeOperation(validatePolicy(runtimeConfig.policy), ctx.agentId, "mail", "read");
     } else if (event.toolName === "outlook_contacts_write") {
       const plan = planContactWrite(params);
       authorizeOperation(validatePolicy(runtimeConfig.policy), ctx.agentId, "contacts", plan.operation);
