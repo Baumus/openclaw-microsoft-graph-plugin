@@ -70,8 +70,8 @@ Apply the first matching row per interval, combining all calendars and attendees
 | slot | hard constraint violated | exclude |
 | slot | required busy or out of office | exclude |
 | slot | required on site but elsewhere | exclude |
-| slot | required tentative | tentative |
 | slot | missing, coarse or contradictory required coverage | unchecked |
+| slot | required tentative | tentative |
 | slot | otherwise | available |
 | book | suggestion or no booking authority | suggestion only, nothing reserved |
 | book | ambiguous time or incomplete details | clarify booking |
