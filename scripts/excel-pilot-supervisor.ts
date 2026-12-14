@@ -11,6 +11,7 @@ import { bounded, bytes, check, openBridge, remainingMs } from "./excel-pilot-su
 const manifest = "232a32f67f08d506755fc521bb63c33f6828d872c6be28ca197dfb7458cf9587";
 const hash = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 type Store = {
+  metadata(name: "source.xlsx" | "new.xlsx"): Promise<{ size: number; eTag: string } | null>;
   read(name: "source.xlsx" | "new.xlsx"): Promise<{ data: Buffer | null; version: string }>;
   create(data: Buffer, expected: string): Promise<{ version: string } | { error: "exists" | "stale" }>;
 };
@@ -103,6 +104,16 @@ function callbacks(bridge: Bridge, session: string, signal: AbortSignal, deadlin
       try {
         remainingMs(deadline);
         return await invoke({
+          async metadata(name) {
+            check(active === token && !stop);
+            const reply = await send("metadata", { name });
+            const { size, eTag } = reply;
+            check(Object.keys(reply).length === 3 && !("data" in reply));
+            if (size === null && eTag === null) return null;
+            check(typeof size === "number" && Number.isSafeInteger(size) && size >= 0 && size <= 262144);
+            check(typeof eTag === "string" && /^[0-9a-f]{64}$/.test(eTag));
+            return { size, eTag };
+          },
           async read(name) {
             check(active === token && !stop);
             const { data, version } = await send("read", { name });

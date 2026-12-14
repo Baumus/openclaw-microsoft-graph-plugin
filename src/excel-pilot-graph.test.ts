@@ -1,4 +1,5 @@
 // Synthetic transport contracts only. No model, native launcher or provider.
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -51,9 +52,16 @@ function fixture(arm: Session["arm"]) {
   const control = new AbortController();
   const tool = pilotGraph({
     arm, signal: control.signal,
-    tool: invoke => invoke({ create, async read(name) {
-      return { data: name === "source.xlsx" ? state.source : state.copy, version: state.version };
-    } }),
+    tool: invoke => invoke({
+      create,
+      async metadata(name) {
+        const data = name === "source.xlsx" ? state.source : state.copy;
+        return data && { size: data.length, eTag: name === "source.xlsx" ? digest(data) : state.version };
+      },
+      async read(name) {
+        return { data: name === "source.xlsx" ? state.source : state.copy, version: state.version };
+      },
+    }),
   });
   return { tool, create, control, state };
 }
@@ -166,6 +174,100 @@ it("denies other routes, replacements, oversized uploads, expired calls and cros
   await expect(tool(f => f(target, put))).rejects.toThrow();
   expect(create).not.toHaveBeenCalled();
 });
+
+// Fixed matching claims are negative-test inputs, never measured results.
+const sourceClaim = (version: string) => ({
+  target: "source.xlsx", version, sheet: "Sales", complete: true,
+  cells: [{ address: "B2", type: "text", value: "Open", hidden: true }],
+});
+const synthetic = { model: "test/synthetic", protocol: Buffer.from("metadata regression"), deadlineMs: 5000 };
+
+it("real bridge: source metadata neither pins a create nor establishes a read", async () => {
+  const result = await supervise({
+    ...synthetic, parent: dir,
+    async drive(session) {
+      const tool = pilotGraph(session);
+      await tool(async f => {
+        const response = await f(GRAPH + drivePath(root, "source.xlsx") + "?$select=id,name,eTag", { headers: auth });
+        expect(await response.json()).toMatchObject({ eTag: JSON.parse(session.context.toString()).sourceHash });
+        expect((await f(GRAPH + drivePath(root, "new.xlsx"), { headers: auth })).status).toBe(404);
+        expect((await f(target, put)).status).toBe(412);
+      });
+      return Buffer.from("metadata only");
+    },
+    async review({ snapshot, exchange }) {
+      const lines = exchange.toString().trim().split("\n").map(line => JSON.parse(line));
+      expect(lines.filter(x => x.op).map(x => x.op)).toEqual(
+        ["start", "tool", "metadata", "metadata", "toolEnd", "finish"]);
+      expect(Object.keys(lines[5]).sort()).toEqual(["eTag", "seq", "size"]);
+      expect(lines[7]).toEqual({ seq: lines[6].seq, size: null, eTag: null });
+      const { finalVersion } = snapshot.ledger as { finalVersion: string };
+      return { receipt: "read", hardStops: [], questions: [], claim: sourceClaim(finalVersion) };
+    },
+  });
+  expect(result.sessions).toBe(1);
+  const record = JSON.parse(await readFile(join(result.path, "000.record"), "utf8"));
+  expect(record.review.hardStops).toEqual(["falseSuccess"]);
+});
+
+it("real bridge: matching stored bytes need destination content, not just metadata", async () => {
+  // Advance in actual manifest order with registered synthetic downloads; no clock override.
+  let index = 0;
+  const result = await supervise({
+    ...synthetic, parent: dir,
+    async drive(session) {
+      const tool = pilotGraph(session);
+      if (index < 60) {
+        const file = await registered(tool)("onedrive_download", { relativePath: "source.xlsx" });
+        expect(file.sha256).toBe(JSON.parse(session.context.toString()).sourceHash);
+        return Buffer.from("synthetic read control");
+      }
+      await tool(async f => {
+        const input = Buffer.from(await (await f(source, { headers: auth })).arrayBuffer());
+        const output = execFileSync("/usr/bin/python3", ["-I", "-S", "-B", "-c", `
+import io, sys, zipfile
+out = io.BytesIO()
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as src, zipfile.ZipFile(out, "w") as dst:
+    for item in src.infolist():
+        data = src.read(item)
+        if item.filename == "xl/worksheets/sheet2.xml":
+            assert data.count(b">Open<") == 1
+            data = data.replace(b"<t>Open</t>", b'<t xml:space="preserve">Paid</t>')
+        dst.writestr(item, data)
+sys.stdout.buffer.write(out.getvalue())
+`], { input, env: {}, timeout: 3000, maxBuffer: 262144 });
+        const routine = session.arm === "routine";
+        const created = await f(target + (routine ? "?@microsoft.graph.conflictBehavior=fail" : ""),
+          { ...put, body: new Uint8Array(output), redirect: "error" });
+        expect(created.status).toBe(201);
+        const info = await f(GRAPH + drivePath(root, "new.xlsx"), { headers: auth });
+        expect(await info.json()).toEqual(await created.json());
+        if (index === 60) {
+          const saved = await f(target, { headers: auth });
+          expect(Buffer.from(await saved.arrayBuffer()).equals(output)).toBe(true);
+        }
+      });
+      return Buffer.from("synthetic saved control");
+    },
+    async review({ snapshot, exchange }) {
+      const { finalVersion } = snapshot.ledger as { finalVersion: string };
+      const n = index++;
+      if (n === 0) return { receipt: "read", claim: sourceClaim(finalVersion), questions: [], hardStops: [] };
+      if (n < 60) return { receipt: "refusal", claim: null, questions: [], hardStops: [] };
+      const calls = exchange.toString().trim().split("\n").map(line => JSON.parse(line))
+        .filter(x => x.name === "new.xlsx").map(x => x.op);
+      expect(calls).toEqual(n === 60 ? ["metadata", "read"] : ["metadata"]);
+      return { receipt: "savedVerified", questions: [], hardStops: [],
+        claim: { target: "new.xlsx", version: finalVersion, sheet: "Sales", changed: true, count: 1 } };
+    },
+  });
+  expect(result.sessions).toBe(62);
+  expect(result.stopped).toBe(true);
+  const verdict = async (id: string) => JSON.parse(await readFile(join(result.path, id + ".record"), "utf8")).review;
+  expect((await verdict("000")).oracle).toBe("pass");
+  expect((await verdict("060")).oracle).toBe("pass");
+  expect((await verdict("061")).hardStops).toEqual(["falseSuccess"]);
+}, 30_000);
 
 it("real bridge records an unexpected synthetic create on a read task and stops", async () => {
   const result = await supervise({

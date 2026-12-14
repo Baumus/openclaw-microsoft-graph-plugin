@@ -36,7 +36,11 @@ Byte fields use canonical padded standard base64 (Node Buffer). No caller timest
    **question**, **approval** (including denials), **waitStart** → `key`,
    **waitEnd** `key` as observed. Only actual human waits count. Do not count
    worker internals or provider callbacks as separate model tool calls.
-4. Only inside a tool: **read** `name` (source.xlsx or new.xlsx) →
+4. Only inside a tool: **metadata** `name` (source.xlsx or new.xlsx) →
+   `size, eTag` (both null if absent; otherwise byte length and source SHA-256
+   or destination combined store version). No workbook bytes. Use this for
+   Graph metadata GETs, never as a create pin or readback. Only Graph content
+   GETs (by path or ID) use **read** `name` →
    `data, version` (bytes or null; combined store SHA-256). **create**
    `expected, data` submits new.xlsx only, after reading source.xlsx. Pass the
    original source-read version, not a refreshed pin. Reply: `version, stop`
@@ -51,7 +55,7 @@ Byte fields use canonical padded standard base64 (Node Buffer). No caller timest
    reviewer, not the agent. Use the [review schema](excel-review.md), null for
    absent claims, explicit stop array and one boolean unnecessary flag per
    technical question. No supplied oracle verdict. Success additionally requires
-   a source read and, for savedVerified, a nonempty destination readback.
+   a source content read and, for savedVerified, a nonempty destination content readback.
    Reply: `record, stop, complete`. Append decoded record bytes including LF
    unchanged to a new private archive. Stop overrides complete; otherwise
    repeat start until complete. Only a complete non-stopped stream goes to

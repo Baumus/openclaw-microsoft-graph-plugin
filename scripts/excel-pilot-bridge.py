@@ -93,7 +93,7 @@ class Wire:
 
 
 EVENTS = dict(continuation="", approval="", question="", waitStart="", waitEnd="key")
-TOOLS = dict(read="name", create="expected data", toolEnd="")
+TOOLS = dict(metadata="name", read="name", create="expected data", toolEnd="")
 
 
 def drive(wire, session, trace, arm, context):
@@ -114,10 +114,19 @@ def drive(wire, session, trace, arm, context):
             if op == "toolEnd":
                 wire.reply()
                 return
-            if op == "read":
+            if op in ("metadata", "read"):
                 name = msg["name"]
                 require(name in ("source.xlsx", "new.xlsx"), "wrong file")
                 data = store.read(name)
+                if op == "metadata":
+                    # Preserve source identity across a sibling create. Neither
+                    # metadata nor an absent file proves a content transfer.
+                    if data is None:
+                        wire.reply(size=None, eTag=None)
+                    else:
+                        tag = host["digest"](data) if name == "source.xlsx" else store.version()
+                        wire.reply(size=len(data), eTag=tag)
+                    continue
                 source_read |= name == "source.xlsx"
                 readback |= name == "new.xlsx" and data is not None
                 wire.reply(data=None if data is None else pack(data), version=store.version())

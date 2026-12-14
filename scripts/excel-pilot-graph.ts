@@ -2,7 +2,6 @@
  * Session. Bind the provided fetch only inside the isolated tool host (including
  * preflight and approval). Never install a network fallback or supply real auth.
  */
-import { createHash } from "node:crypto";
 import type { Session } from "./excel-pilot-supervisor.js";
 
 const drive = "synthetic-drive";
@@ -16,12 +15,9 @@ const upload = path("new.xlsx") + "/content";
 const limit = 256 * 1024;
 const deny = (status = 403) => new Response(null, { status });
 
-function metadata(name: Name, data: Buffer, version: string, status = 200) {
-  // Source identity survives creation of a sibling. The destination version
-  // is the bridge's combined version, not an assertion of successful readback.
-  const eTag = name === "source.xlsx" ? createHash("sha256").update(data).digest("hex") : version;
+function metadata(name: Name, size: number, eTag: string, status = 200) {
   return Response.json({
-    id: id(name), name, size: data.length, file: {}, eTag,
+    id: id(name), name, size, file: {}, eTag,
     parentReference: { driveId: drive, id: root },
   }, { status });
 }
@@ -76,7 +72,7 @@ export function pilotGraph(session: Pick<Session, "tool" | "signal" | "arm">) {
           const result = await store.create(data, pin);
           check();
           if ("error" in result) return deny(result.error === "exists" ? 409 : 412);
-          return metadata("new.xlsx", data, result.version, 201);
+          return metadata("new.xlsx", data.length, result.version, 201);
         }
         if (method !== "GET" || init.body != null || headers.has("range")) return deny();
         for (const name of paths) {
@@ -85,10 +81,14 @@ export function pilotGraph(session: Pick<Session, "tool" | "signal" | "arm">) {
           if (!content && input !== target &&
               !(input.startsWith(target + "?$select=") &&
                 /^[a-zA-Z]+(?:(?:,|%2C)[a-zA-Z]+)*$/.test(input.slice(target.length + 9)))) continue;
+          if (!content) {
+            const info = await store.metadata(name);
+            check();
+            return info ? metadata(name, info.size, info.eTag) : deny(404);
+          }
           const { data, version } = await store.read(name);
           check();
           if (data === null) return deny(404);
-          if (!content) return metadata(name, data, version);
           if (name === "source.xlsx") pin ??= version;
           return new Response(new Uint8Array(data), {
             headers: { "content-length": String(data.length), "content-type": "application/octet-stream" },

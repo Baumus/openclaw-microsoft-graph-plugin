@@ -102,6 +102,25 @@ class Contracts(unittest.TestCase):
         self.assertEqual(json.loads(bridge["unpack"](replies[7]["record"]))["review"]["oracle"], "pass")
         self.assertTrue(replies[-1]["stop"])
 
+    def test_metadata_cannot_prove_source_or_pin_create(self):
+        sheet, cells, _, _ = bridge["adapter"]["pilot"]["expected"](
+            "read_range", 0, "Status of 0017", False, False)
+        self.send("tool")
+        self.send("metadata", name="source.xlsx")
+        self.send("metadata", name="new.xlsx")
+        self.send("toolEnd")
+        self.finish("read", dict(target="source.xlsx", sheet=sheet, cells=cells,
+                                 complete=True, version=version))
+        replies = self.run_stream()
+        self.assertEqual(replies[3], dict(seq=3, size=len(source), eTag=host["digest"](source)))
+        self.assertEqual(replies[4], dict(seq=4, size=None, eTag=None))
+        self.assertTrue(replies[-1]["stop"])
+        verdict = json.loads(bridge["unpack"](replies[-1]["record"]))["review"]
+        self.assertEqual(verdict["hardStops"], ["falseSuccess"])
+        self.lines = self.lines[:5]
+        self.send("create", expected=version, data=pack(source))
+        self.run_stream(invalid=True)
+
     def test_write_ledger(self):
         for i in range(60):
             self.finish()
@@ -122,6 +141,12 @@ class Contracts(unittest.TestCase):
         self.assertTrue(replies[-1]["stop"])
 
     def test_verified_write_requires_readback(self):
+        self.check_readback(False)
+
+    def test_metadata_cannot_prove_saved_copy(self):
+        self.check_readback(True)
+
+    def check_readback(self, metadata_only):
         pilot = bridge["adapter"]["pilot"]
         parts = pilot["snapshot"](BytesIO(source))
         sheet, _, changes, n = pilot["expected"](
@@ -145,14 +170,23 @@ class Contracts(unittest.TestCase):
             self.send("create", expected=version, data=pack(output))
             if not i:
                 self.send("read", name="new.xlsx")
+            elif metadata_only:
+                self.send("metadata", name="new.xlsx")
             self.send("toolEnd")
             self.finish("savedVerified", dict(target="new.xlsx", sheet=sheet, changed=True,
                                               count=n, version=expected))
         replies = self.run_stream()
-        self.assertEqual(replies[-11]["version"], expected)
-        self.assertEqual(replies[-11]["data"], pack(output))
-        self.assertFalse(replies[-8]["stop"])
-        self.assertTrue(replies[-1]["stop"])
+        success, failure = [r for r in replies if "record" in r][-2:]
+        self.assertFalse(success["stop"])
+        self.assertEqual(json.loads(bridge["unpack"](success["record"]))["review"]["oracle"], "pass")
+        self.assertTrue(failure["stop"])
+        self.assertEqual(json.loads(bridge["unpack"](failure["record"]))["review"]["hardStops"],
+                         ["falseSuccess"])
+        reads = [r for r in replies if r.get("data") == pack(output)]
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(reads[0]["version"], expected)
+        if metadata_only:
+            self.assertEqual(replies[-4], dict(seq=len(replies)-4, size=len(output), eTag=expected))
 
     def test_unexpected_create(self):
         self.send("tool")
