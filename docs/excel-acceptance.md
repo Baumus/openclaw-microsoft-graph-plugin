@@ -150,3 +150,19 @@ The checkout runner and local Podman image cover native execution separately
 from the registered mock transport. They do not prove installed Gateway
 approval behavior, the entire registered legacy path in one native session,
 a timeout-induced container kill, provider guarantees or model performance.
+
+### Registered native pilot smoke test (#195)
+
+With the matching local worker image (tested ID prefix 4ebaa1fb2fbf):
+
+```sh
+GRAPH_DOCUMENT_IMAGE=$(podman image inspect 4ebaa1fb2fbf --format '{{.Id}}') \
+  node_modules/.bin/vitest run --maxWorkers=1 src/excel-pilot-native.test.ts src/excel-pilot-dispatch.test.ts
+```
+
+Two native and six dispatcher cases passed locally. Both registered routes
+changed Sales!B2 from Open to Paid through the isolated worker, recorded
+one approved create and content readback, and independently checked four
+cells in persisted bytes. This covers one scripted edit per route, not
+whole-workbook equivalence. Graph storage and approval decisions are synthetic;
+neither the installed Gateway UI nor matched model sessions were exercised.
