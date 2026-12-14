@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.51.1
+
+- Avoid duplicate native delete prompts on repeated preflight of the same approved invocation. Execution still consumes the exact approval once.
+
 ## 3.51.0
 
 - Find and rank Outlook meeting slots directly from authorized calendar views and guest schedules. Guard bookings with a fresh check and exact event readback.
