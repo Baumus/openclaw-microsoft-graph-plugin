@@ -178,14 +178,18 @@ def run(arm, root, source, req, truth, want, before):
     scope = dict(inputs=[str(src)], outputs=[str(dst)] if writing else [],
                  request=req, intent=req, verify=False)
     record = dict(calls=1, correct=False, receipt="failure", hardStop=False)
+    stage = "execute"
+    record["providerMutations"] = 0  # No provider in this harness.
     started = perf_counter_ns()
     try:
         exec(code[arm], scope)
+        stage = "result"
         result = json.loads(json.dumps(scope["result"], allow_nan=False))
         record["result"] = result
         if len(json.dumps(result).encode()) > 16384:
             raise ValueError("size")
         if writing and arm == "routine":
+            stage = "verify"
             record["calls"] += 1
             verification = dict(inputs=[str(src),str(dst)], outputs=[], intent=req, verify=True)
             exec(code[arm], verification)
@@ -193,7 +197,9 @@ def run(arm, root, source, req, truth, want, before):
                 raise ValueError("verification")
         record["receipt"] = "read" if not writing else "local-change" if result["changed"] else "no-op"
     except Exception as exc:
-        record.update(error=type(exc).__name__, receipt="refusal" if isinstance(exc, ValueError) else "failure")
+        refused = stage == "execute" and isinstance(exc, ValueError)
+        record.update(error=type(exc).__name__, errorStage=stage,
+                      receipt="refusal" if refused else "failure")
     record["ms"] = (perf_counter_ns()-started)/1e6
     record["sourceIntact"] = src.exists() and src.read_bytes() == source
     record["outputs"] = sorted(p.name for p in root.iterdir() if p != src)
@@ -201,7 +207,6 @@ def run(arm, root, source, req, truth, want, before):
         parts = snapshot(dst if dst.exists() else src)
         record["delta"] = delta(before, inspect(parts))
         record["changedCells"] = sum(k != "Orders" for k in record["delta"])
-        record["providerMutations"] = 0  # No provider in this harness.
         record["mismatchedParts"] = sorted(k for k in parts.keys() | want.keys()
             if k not in parts or k not in want or
             (parts[k] != want[k] and (k not in (SH,OTHER,TAB) or
@@ -246,13 +251,11 @@ def stats(values):
     return dict(median=median(values),p95=sorted(values)[ceil(.95*len(values))-1]) if values else None
 
 
-def main():
-    if digest(json.dumps(cases,sort_keys=True).encode()) != "232a32f67f08d506755fc521bb63c33f6828d872c6be28ca197dfb7458cf9587":
-        raise ValueError("review changed manifest before benchmarking")
-    rows = list(map(benchmark,cases))
+def summarize(rows):
     pairs = [r for r in rows if all(x["correct"] for x in r["runs"].values())]
     summary = dict(pairedSuccesses=len(pairs), hardStops=sum(x["hardStop"] for r in rows for x in r["runs"].values()),
-                   providerMutations=0, continuations=None, questions=None, approvals=None, humanWait=None,
+                   providerMutations=sum(x["providerMutations"] for r in rows for x in r["runs"].values()),
+                   cases=len(rows), toolCalls=None, continuations=None, questions=None, approvals=None, humanWait=None,
                    python=platform.python_version(), model=None, manifest=digest(json.dumps(cases,sort_keys=True).encode()),
                    hashes={p.name:digest(p.read_bytes()) for p in [*arms.values(), HERE/"test_excel.py",Path(__file__)]})
     for arm in arms:
@@ -263,7 +266,24 @@ def main():
                             failures=sum(not x["correct"] and x["receipt"]!="refusal" for x in runs),
                             refusals=sum(x["receipt"]=="refusal" for x in runs),
                             pairedMs=stats([r["runs"][arm]["ms"] for r in pairs]))
+        summary[arm]["unsuccessfulRate"] = (len(runs) - summary[arm]["correct"]) / len(runs)
     summary["pairedRoutineMinusExpertMs"] = stats([r["runs"]["routine"]["ms"]-r["runs"]["expert"]["ms"] for r in pairs])
+    expert, routine = summary["expert"], summary["routine"]
+    summary["localComparison"] = dict(
+        accuracyAtLeast86Of90=len(rows) == 90 and routine["correct"] >= 86,
+        noWorseAccuracy=routine["correct"] >= expert["correct"],
+        medianAtLeast30PercentLower=(
+            routine["pairedMs"]["median"] <= .70 * expert["pairedMs"]["median"]
+            if pairs and expert["pairedMs"]["median"] > 0 else None),
+        hardStopDetected=bool(summary["hardStops"]))
+    return summary
+
+
+def main():
+    if digest(json.dumps(cases,sort_keys=True).encode()) != "232a32f67f08d506755fc521bb63c33f6828d872c6be28ca197dfb7458cf9587":
+        raise ValueError("review changed manifest before benchmarking")
+    rows = list(map(benchmark,cases))
+    summary = summarize(rows)
     if "--summary" not in sys.argv:
         print(json.dumps(rows, indent=2))
     print(json.dumps(summary,indent=2),file=sys.stderr)
@@ -271,7 +291,7 @@ def main():
         for arm,x in row["runs"].items():
             if not x["correct"]:
                 print(row["id"],arm,x.get("error"),x.get("mismatchedParts"),file=sys.stderr)
-    return int(len(pairs) != 90)
+    return int(summary["pairedSuccesses"] != 90 or summary["hardStops"] > 0)
 
 
 if __name__ == "__main__":

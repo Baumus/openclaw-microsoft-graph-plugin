@@ -11,6 +11,7 @@ python3 -I -S -B scripts/excel-pilot-run.py > /tmp/excel-pairs.json
 # Or omit individual records:
 python3 -I -S -B scripts/excel-pilot-run.py --summary
 # Separate contract/negative checks, never part of timing:
+python3 -I -S -B scripts/test_excel_pilot.py
 python3 -I -S -B scripts/test_excel.py
 npm test -- src/documents.test.ts src/routine-dispatch.test.ts
 npm test -- src/routine.test.ts
@@ -39,17 +40,17 @@ in the compact delta. These are local results, **not saved-state receipts**.
 
 ## Measured local run
 
-CPython 3.15.3, summary mode; SHA-256 prefixes: runner c07cc1b59365,
+CPython 3.15.3, summary mode; SHA-256 prefixes: runner d16780f21754,
 expert 9076f84f94d6, worker d25865d774b2, fixture 4dcf38d6be21.
 The first development run exposed three expert failures on the absent row 3;
 the template now treats missing rows as not hidden. Fresh full rerun:
 
 | Route | Correct | Failures / refusals | Median / P95 ms | Local calls | Changed outputs / cells |
 |---|---:|---:|---:|---:|---:|
-| Fixed expert Python | 90/90 | 0 / 0 | 0.998 / 1.813 | 90 | 57 / 366 |
-| Structured worker | 90/90 | 0 / 0 | 2.569 / 5.681 | 150 | 57 / 366 |
+| Fixed expert Python | 90/90 | 0 / 0 | 1.035 / 1.697 | 90 | 57 / 366 |
+| Structured worker | 90/90 | 0 / 0 | 3.196 / 5.022 | 150 | 57 / 366 |
 
-90 paired successes; routine minus expert median +1.586 ms, P95 +4.136 ms
+90 paired successes; routine minus expert median +2.024 ms, P95 +3.457 ms
 (nearest rank P95). Each arm: 30 reads, 3 discarded no-ops, 27 changed edits,
 30 append batches. Zero provider mutations by construction. No observed local
 hard stops. No 30% local median reduction; the fixed expert template is already
@@ -65,9 +66,23 @@ call. No sandbox or production enforcement of time, memory, approval, storage or
 file limits. Model, tool calls, continuations, questions, approvals and human wait
 are unmeasured, not zero. Neither user effort nor end-to-end accuracy is established.
 
+The summary's `localComparison` applies #180's proposed numerical thresholds
+to local observations only. Both accuracy comparisons passed, both unsuccessful
+rates were 0%, but the median speed target failed. Timing compares arm medians
+on the paired-success subset (null comparison without pairs or positive baseline).
+The exit code checks pair correctness and hard stops, not speed or release readiness.
+Only execution-stage ValueError is counted as a refusal proxy; result conversion,
+oversize results and verification errors count as failures. See `errorStage`.
+Local calls are not tool calls; null means unmeasured.
+
 ## Separate negative evidence
 
-8 Python tests passed; 35 Vitest passed / 2 skipped for documents and dispatch;
+Five pilot-scoring tests passed separately: injected false success (zero vs false,
+boolean count, missing append), execution refusal, oversized result, verifier failure
+and paired denominator/threshold handling. These exercise the scorer, not tool
+or provider enforcement.
+
+8 worker tests passed; previously reported: 35 Vitest passed / 2 skipped for documents and dispatch;
 14 passed for routine. Component evidence only; **no complete T01–T12 qualification**.
 
 | Matrix | Exercised separately | Still needed |
