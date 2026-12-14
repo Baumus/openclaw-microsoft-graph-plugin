@@ -35,6 +35,37 @@ function candidate() {
 }
 
 describe("native host fire-and-forget approval resolution", () => {
+  it("waits for the first delete decision at dispatch and consumes it only once", async () => {
+    const c = candidate();
+    const { event, gate } = await c.fresh();
+    c.delay();
+    const resolution = gate.requireApproval.onResolution("allow-once");
+    const dispatch = c.fresh(event.toolCallId);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    c.release();
+    await resolution;
+    expect((await dispatch).gate).toEqual({ params: gate.params });
+    expect((await c.tool.execute(event.toolCallId, event.params)).details.error).toBe("credential_vault_unavailable");
+    expect((await c.tool.execute(event.toolCallId, event.params)).details.error).toBe("approval_context_invalid_or_changed");
+    expect((await c.fresh(event.toolCallId)).gate.requireApproval).toBeDefined();
+  });
+
+  it.each(["deny", "timeout", "cancelled"])("does not reuse %s", async decision => {
+    const c = candidate();
+    const { event, gate } = await c.fresh();
+    await gate.requireApproval.onResolution(decision);
+    expect((await c.fresh(event.toolCallId)).gate.requireApproval).toBeDefined();
+  });
+
+  it("never carries approval to a different target or across session cleanup", async () => {
+    const c = candidate();
+    const { event, gate } = await c.fresh();
+    await gate.requireApproval.onResolution("allow-once");
+    expect((await c.fresh(event.toolCallId, { eventId: "other" })).gate.requireApproval).toBeDefined();
+    await c.end();
+    expect((await c.fresh(event.toolCallId)).gate.requireApproval).toBeDefined();
+  });
+
   it.each(["delete", "update"])("waits for async approval binding before consuming the exact calendar %s once", async (action) => {
     const c = candidate();
     const { event, gate } = await c.fresh(undefined, action === "update" ? { action, subject: "Synthetic update" } : {});

@@ -25,6 +25,7 @@ async function candidate(warningApprovalsRequired = true) {
   await writeFile(join(workspaceDir, "reports", "onepager.pdf"), "synthetic private content");
   process.env.OPENCLAW_STATE_DIR = stateDir;
   const policy = graphPolicyFixture();
+  policy.services.contacts = { agents: { main: { operations: ["read", "delete"], resources: ["me"] } } };
   delete policy.services.onedrive.allowed_roots[0].agents_instructions;
   policy.services.onedrive.allowed_roots[0].agents.main.permissions.read = true;
   let storedId: string | undefined = "generation-A";
@@ -59,6 +60,23 @@ async function candidate(warningApprovalsRequired = true) {
 }
 
 describe("host sessionKey-only approval context", () => {
+  it.each([
+    ["outlook_contacts_write", { action: "delete", contactId: "contact" }],
+    ["outlook_mail_write", { action: "delete", messageId: "message" }],
+    ["outlook_calendar_write", { action: "delete", eventId: "event" }],
+    ["microsoft_todo_write", { action: "delete_task", listId: "list", taskId: "task" }],
+  ] as const)("asks once across admission and dispatch: %s", async (toolName, params) => {
+    const { hook, hookContext, event } = await candidate();
+    const call = { toolName, params, toolCallId: event.toolCallId };
+    const first = await hook(call, hookContext);
+    expect(first.requireApproval?.severity, first.blockReason).toBe("critical");
+    await first.requireApproval.onResolution("allow-once");
+    const dispatch = await hook(call, hookContext);
+    expect(dispatch.block).not.toBe(true);
+    expect(dispatch.requireApproval).toBeUndefined();
+    expect((await hook({ ...call, toolCallId: call.toolCallId + "-new" }, hookContext)).requireApproval).toBeDefined();
+  });
+
   it("reuses the bound staged bytes for repeated host preflight of the same call", async () => {
     const { hook, tool, event, hookContext, staged } = await candidate(false);
     event.params = { ...event.params, contentType: "text/markdown", timeoutMs: 180000 } as any;

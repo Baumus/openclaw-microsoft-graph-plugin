@@ -6,9 +6,11 @@ The plugin uses delegated Microsoft Graph permissions only. It does not support 
 
 ## Shared credential consent set
 
-The one credential must contain every scope needed by enabled policy grants, plus `offline_access`. Write scopes may satisfy the corresponding read exchange where Microsoft defines that implication. Grant only workloads and operations actually enabled by policy.
+Each connection’s credential must contain every scope needed by enabled policy grants, plus `offline_access`. Write scopes may satisfy the corresponding read exchange where Microsoft defines that implication. Grant only workloads and operations actually enabled by policy.
 
 This is not provider-side read/write isolation. A shared-credential compromise or plugin bypass has the union of consented scopes. Default-deny policy and write approvals remain the normal runtime authority.
+
+The approval class is not a permission. Warning and critical prompts default on but can be disabled independently for each account and service. A prompt cannot replace an agent grant. OneDrive folder limits are plugin checks within a broader Microsoft scope. See [approval rules](ACCOUNT_ACCESS.md).
 
 ## Tool-to-scope matrix
 
