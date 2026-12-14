@@ -14,6 +14,72 @@ Exit 0: proposed numerical and safety gates met; 1: gate missed or
 indeterminate; 2: invalid input. Keep the input, report, reviewed evidence and
 exact scorer revision together. Tests use fabricated records only.
 
+## Opt-in offline test host
+
+Run the contract tests with
+`node_modules/.bin/vitest run --maxWorkers=1 src/excel-pilot-protocol.test.ts`.
+Set `GRAPH_DOCUMENT_IMAGE` to the verified local image ID to include the
+native expert job test. The two local peers in that test are fixtures. The 180-session path uses real
+registered synthetic downloads but deliberately reports failure receipts.
+It tests completion, **not** task success, model behavior or elapsed performance.
+
+In a dedicated serial Vitest worker, import `runSyntheticPilot` and the
+`Protocol`, `HostRequest` and `HostResponse` types from
+`../scripts/excel-pilot-protocol.js`. Nothing starts on import. Supply the
+exact **previously approved** compact UTF-8 JSON.stringify bytes (no LF,
+at most 256 KiB) and their separately pinned SHA-256, not a hash calculated
+on demand from unreviewed input:
+
+```ts
+const result = await runSyntheticPilot({
+  optIn: true, parent, protocol: frozenBytes, approvedHash,
+  candidate: isolatedCandidatePort, reviewer: independentReviewPort,
+});
+```
+
+Use a fresh private 0700 parent outside workspaces. Schema 1 requires
+`scope: "synthetic-only"`, distinct candidate and reviewer endpoint IDs,
+and exact model and immutable version tokens for each. The recorded model
+is the candidate's `model/version`; include the provider in the model token.
+Pin the checkout revision (40 hex), local image ID and repo runner SHA-256
+(64 hex each), prompt, expert and routine instructions, reviewer rubric,
+temperature, maxTokens, phase deadlineMs and per-response responseMs, fixed
+question answer and scripted approval (deny or allow-once). Freeze the tool
+contract, synthetic policy and mock behavior through the reviewed revision.
+No human waits are claimed for scripted interactions. Document jobs require
+the pinned image locally, non-root Linux and the [native prerequisites](excel-acceptance.md).
+The test host launches only the pinned repository runner with an issued
+ticket and empty environment; no image pulls or provider client are supplied.
+
+Provide two fresh, exclusive Node MessagePorts connected to separate trusted
+local hosts. The adapter closes its ends after the study. For each request:
+
+1. Verify the approved protocol hash, role, synthetic scope, requested route
+   and settings. Start a stateless turn. Only `input` is inference content:
+   shared prompt, arm instructions and complete driver history for the candidate;
+   rubric, sealed snapshot, private evidence and base64 bridge journal for review.
+   Never forward host envelopes, ports, reviewer material or oracle to the candidate.
+2. Return exactly one structured HostResponse. Echo role, scope, session,
+   requestId, protocolHash and inputHash. Obtain `resolved` (endpoint, model,
+   version) and `fallback: false` from **trusted execution metadata**, never
+   from the requested route, generated text or a model self-report. Missing
+   provenance must fail. Only `output` carries the compact driver or
+   [review](excel-review.md) JSON. Enforce the 256 KiB output bound **before**
+   posting; MessagePort clones objects before receiver checks. Candidate input
+   is capped at 512 KiB, reviewer input at 32 MiB. No retries or fallbacks.
+3. On disconnect cancel outstanding work. Drift, invalid envelopes and deadlines
+   terminate the study before advancement. Retain the private supervisor archive
+   and sibling `<session>.host.json` files (0600, response bindings and output
+   hashes, written at review). An incomplete session may have no receipt file;
+   never score it. Only a complete non-stopped stream can go to collection.
+
+External requirements: independently verify the approved checkout and image,
+provision network-disabled and credential-free execution, authenticated host
+metadata, separate reviewer authority and resource limits. MessagePorts and
+hashes do not prove isolation, endpoint honesty, immutability of a provider
+alias, or reviewer independence. The adapter neither discovers credentials nor
+contacts a remote provider. Do not use the test peers for actual observations.
+
 ## Collection contract
 
 Use an approved instrumented host and synthetic stores only. Freeze a protocol
