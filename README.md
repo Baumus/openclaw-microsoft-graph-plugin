@@ -1,5 +1,23 @@
 # Connect Microsoft 365 to OpenClaw
 
+## Outlook chat
+
+Use private chat directly or copy an example from **Accounts → Try Outlook in chat** in the plugin setup. Replace names and details before submitting. Copying never runs a tool.
+
+- Save an Outlook reply draft to Alex’s “Project plan” email: Thanks for the plan.
+- Forward Alex’s “Project plan” email to pat@example.org as an Outlook draft.
+- Find 30 minutes in my Outlook calendar tomorrow between 09:00 and noon (Europe/Berlin), without booking.
+
+Nutze den privaten Chat direkt oder **Konten → Outlook im Chat ausprobieren** in der Einrichtung. Kopieren führt nichts aus. Passe Namen und Angaben vor dem Absenden an.
+
+- Speichere in Outlook eine Antwort auf Alex’ Mail „Projektplan“ als Entwurf: Danke für den Plan.
+- Leite Alex’ Mail „Projektplan“ in Outlook als Entwurf an pat@example.org weiter.
+- Finde in meinem Outlook-Kalender morgen zwischen 9 und 12 Uhr (Europe/Berlin) 30 Minuten, ohne zu buchen.
+
+The [bundled guidance](skills/graph-outlook-workflows/SKILL.md) needs no local skill. It grants no access. Missing read or write access can limit results to wording or partial options. A draft is not sent, time suggestions reserve nothing and readback cannot prevent concurrent changes. Native approvals still apply. For examples alone set `skills.entries["graph-outlook-workflows"].enabled` to `false` and start a fresh session. Check for a higher-priority same-name skill if guidance differs.
+
+Der [Skill](skills/graph-outlook-workflows/SKILL.md) benötigt keine lokalen Skills und erteilt keine Rechte. Bei fehlendem Zugriff sind eventuell nur Text oder eingeschränkte Vorschläge möglich. Entwürfe sind nicht versendet, Vorschläge nicht reserviert. Erneutes Lesen verhindert keine parallelen Änderungen. Native Genehmigungen bleiben erforderlich, wo vorgesehen. Für Beispiele ohne Anleitung `skills.entries["graph-outlook-workflows"].enabled` auf `false` setzen und eine neue Sitzung starten. Gleichnamige lokale Skills können Vorrang haben.
+
 ### Temporary Graph media
 
 With gateway state resolution available, Graph downloads (OneDrive, Outlook and To Do) are temporary. Save anything you want to keep separately. After 24 hours the plugin checks for expired downloads at registration and hourly alongside workspace staging recovery, without an agent or cron. The host can independently expire inbound media earlier. Pending approval admission pins last 15 minutes; executing tools hold their own references. Document preparation reads inputs into memory; completed document outputs are **not** expired by this mechanism.
