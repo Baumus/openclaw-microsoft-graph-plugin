@@ -397,11 +397,23 @@ export async function processDocument(
           requireValid(recheck);
           for (const pin of job.routine.pins) {
             signal?.throwIfAborted();
-            await recheck(pin);
+            // Expiry and cancellation destroy the socket even when the
+            // provider has not returned. Never wait for a late read to settle.
+            requireValid(!socket.destroyed && job.expires > Date.now());
+            let onClose!: () => void;
+            const closed = new Promise<never>((_, reject) => {
+              onClose = () => reject(new Error("invalid_document_transport"));
+              socket.once("close", onClose);
+            });
+            try {
+              await Promise.race([recheck(pin), closed]);
+            } finally {
+              socket.off("close", onClose);
+            }
           }
         }
         signal?.throwIfAborted();
-        requireValid(jobs.has(p.jobId) && job.expires > Date.now());
+        requireValid(!socket.destroyed && jobs.has(p.jobId) && job.expires > Date.now());
         context.assertInvocationCurrent!();
         socket.write(job.bytes);
         for await (const chunk of socket) {

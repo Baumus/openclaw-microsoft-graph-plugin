@@ -65,7 +65,7 @@ async function host({
   preview?: boolean;
   oversizedRead?: boolean;
   abortDuringCheck?: boolean;
-  stall?: "edit" | "verify";
+  stall?: "recheck" | "edit" | "verify";
   format?: "xlsx" | "docx" | "pdf";
   alias?: string;
 } = {}) {
@@ -111,10 +111,16 @@ sys.stdout.buffer.write(path.read_bytes())
   const state = {applyBeforeLoss:false, persisted:[] as Buffer[], denySecond:false, revision:"revision", sourceId:"source", readback: "normal", mismatch:false, status:201};
   const controller = new AbortController();
   let checking = false;
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
   let contentRead = false;
   const graph = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const path = String(url);
-    if (checking) controller.abort();
+    if (checking && stall === "recheck") {
+      entered();
+      await held;
+    } else if (checking) controller.abort();
     const copy = path.includes(copyName) || path.endsWith("/items/copy/content");
     const other = path.includes("second.pdf") || path.endsWith("/items/second/content");
     if (other && state.denySecond) return new Response(null, {status:403});
@@ -226,15 +232,25 @@ sys.stdout.buffer.write(path.read_bytes())
     socket.write(Buffer.from(jobId, "hex"));
     await authenticated;
     spy.mockRestore();
-    if (abortDuringCheck) {
+    if (abortDuringCheck || stall === "recheck") {
       checking = true;
       let received = 0;
       const closed = new Promise<void>(resolve => socket.once("close", () => resolve()));
       socket.on("data", chunk => { received += Buffer.byteLength(chunk); });
       const {execute} = await call(documentTool, {action:"collect",jobId});
-      await expect(execute()).resolves.toMatchObject({ok:false});
-      await closed;
-      expect(controller.signal.aborted).toBe(true);
+      const pending = execute();
+      try {
+        if (stall === "recheck") {
+          await started;
+          await vi.advanceTimersByTimeAsync(expires - Date.now());
+        }
+        await expect(pending).resolves.toMatchObject({ok:false});
+        await closed;
+        expect(controller.signal.aborted).toBe(abortDuringCheck);
+      } finally {
+        release();
+      }
+      await new Promise<void>(resolve => setImmediate(resolve));
       expect(received).toBe(0);
       checking = false;
       const retry = await call(documentTool, {action:"collect",jobId});
@@ -404,6 +420,12 @@ linuxTest.each(["edit", "verify"] as const)("expires a stalled %s worker without
   expect(await fs.readdir(dir)).not.toContain("worker.sock");
   expect((await fs.readdir(dir)).filter(name => name.endsWith(".dispatch"))).toHaveLength(0);
   expect(writes).toHaveLength(0);
+});
+
+linuxTest("expires during a pending source check without waiting for late metadata", async () => {
+  const {writes} = await host({stall:"recheck"});
+  expect(writes).toHaveLength(0);
+  expect(Server.prototype.listen).toHaveBeenCalledTimes(1);
 });
 
 linuxTest("delivers zero worker bytes if cancelled during source recheck", async () => {
