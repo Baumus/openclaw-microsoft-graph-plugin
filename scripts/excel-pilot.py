@@ -19,4 +19,5 @@ for action, tasks in [("read_range", reads), ("set_values", edits), ("append_row
                               order=["expert", "routine"][::1 if len(cases)%2 == 0 else -1],
                               destination=None if action=="read_range" else "new.xlsx"))
 assert len(cases)==90
-print(json.dumps(cases, indent=2))
+if __name__ == "__main__":
+    print(json.dumps(cases, indent=2))

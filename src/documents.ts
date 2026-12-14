@@ -318,7 +318,7 @@ export function copyForApproval(p:Record<string,unknown>, agent:string|undefined
   const copy = copies.get(String(p.routineId));
   requireValid(copy && copy.session===session && copy.agent===agent && copy.account===account &&
     copy.expires>Date.now() && copy.rootLabel===p.rootLabel && copy.relativePath===p.relativePath &&
-    !p.sourceMediaUri && !p.sourceWorkspacePath && p.sourceSha256===undefined && p.sourceByteSize===undefined);
+    p.sourceMediaUri===undefined && p.sourceWorkspacePath===undefined && p.sourceSha256===undefined && p.sourceByteSize===undefined);
   return {...p, sourceMediaUri:copy.sourceMediaUri, sourceSha256:copy.sourceSha256, sourceByteSize:copy.sourceByteSize};
 }
 export function claimCopy(config:Options, context:Context, account:string|undefined, p:Record<string,unknown>) {
@@ -415,6 +415,16 @@ export async function processDocument(
         );
         return b;
       });
+      const task = job.routine;
+      if (task && buffers.length) {
+        requireValid(typeof result?.changed === "boolean");
+        if (!result.changed) {
+          requireValid(jobs.has(p.jobId) && job.expires > Date.now());
+          context.assertInvocationCurrent!();
+          requireValid(digest(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
+          return { ok: true, result, noOp: true };
+        }
+      }
       const { result: collected, artifacts, warnings, media } = await withTransfer("document", async (saveMediaStream) => {
         const artifacts = [];
         for (const [i, b] of buffers.entries()) {
@@ -462,7 +472,6 @@ export async function processDocument(
           media: { outbound: false, attachments: artifacts },
         };
       });
-      const task=job.routine;
       if(task) {
         requireValid(jobs.has(p.jobId) && job.expires>Date.now());
         context.assertInvocationCurrent!();
@@ -478,16 +487,10 @@ export async function processDocument(
           const routineId=randomBytes(32).toString("hex");
           copies.set(routineId,{...binding,account,agent:context.agentId,expires:job.expires,pins:task.pins,
             operationId:randomUUID(),...destination,sourceMediaUri:artifact.uri,sourceSha256:artifact.sha256,sourceByteSize:artifact.sizeBytes});
-          return {...summary,nextAction:"onedrive_upload",params:{routineId,...destination}};
+          return {...summary,nextAction:"onedrive_upload",params:{routineId,...destination,...(account ? {accountId:account} : {})}};
         }
         if(!artifacts.length) return {ok:true,result:collected};
         const artifact=artifacts[0];
-        requireValid(typeof collected?.changed==="boolean");
-        if(!collected.changed) {
-          requireValid(artifact.sha256===sources.get(task.inputs[0].documentId)?.hash);
-          sources.delete(artifact.documentId);
-          return {ok:true,result:collected,noOp:true};
-        }
         return await processDocument(config,context,account,{action:"prepare",
           inputs:[...task.inputs,{name:"verification."+artifact.name.split(".").at(-1),documentId:artifact.documentId}],
           outputs:[],code:await routineProgram(task.request.intent,true)},read,signal,recheck,

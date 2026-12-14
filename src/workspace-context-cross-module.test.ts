@@ -39,7 +39,7 @@ describe("trusted OneDrive workspace context across native module imports", { ti
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const api = { pluginConfig: config, logger, runtime: { state: { resolveStateDir: () => stateDir } } };
     hookModule.default.register({ ...api, registerTool: vi.fn(), on: (name: string, handler: any) => { hooks[name] = handler; } });
-    factoryModule.default.register({ ...api, on: vi.fn(), registerTool: (factory: any, options: any) => factories.set(options.name, factory) });
+    factoryModule.default.register({ ...api, on: vi.fn(), registerTool: (factory: any, options: any) => factories.set(options.name, typeof factory === "function" ? factory : factory.create) });
     const context = { agentId: "main", sessionId: directory!, workspaceDir };
     factories.get("onedrive_upload")!(context);
     const hookContext = { agentId: context.agentId, sessionId: context.sessionId };

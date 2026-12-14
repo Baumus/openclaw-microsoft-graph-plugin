@@ -414,6 +414,17 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   const ok = record.ok !== false;
   const incomplete = (toolName === "onedrive_search" && record.scan_complete === false) || record.truncated === true || record.completeness === "partial" || record.completeness === "unknown" || record.outcome === "partial" || record.outcome === "applied_with_warning" || (record.action === "aggregate_open_tasks" && (record.outputLimited === true || record.coverageOutputLimited === true));
   const code = typeof record.error === "string" ? record.error : ok ? incomplete ? "partial_results" : "ok" : "operation_failed";
+  // A routine's dispatch report distinguishes acceptance from readback and
+  // has more precise retry guidance than the generic mutation wrapper.
+  if (toolName === "onedrive_upload" && record.validation === "verified_locally" && record.writeStatus) {
+    const unverified = ok && record.verification !== "verified";
+    return { ...record, phase: !ok ? "failed" : unverified ? "partial" : "complete",
+      code: !ok ? record.writeStatus : unverified ? "partial_results" : code };
+  }
+  const documentAction = toolName === documentTool && ok
+    ? record.jobId ? "Start the exact returned command via native exec, then collect with this jobId."
+      : record.nextAction === "onedrive_upload" ? record.nextAction : undefined
+    : undefined;
   const credentialFailure = code.startsWith("credential_") || code === "authentication_failed";
   const providerAuthorizationFailure = code === "provider_error_401" || code === "provider_error_403" || code === "provider_access_denied";
   const conflict = code === "item_conflict" || record.httpStatus === 409 || record.httpStatus === 412;
@@ -452,14 +463,14 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   const recovery = writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write."
     : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record.draftCreated
       ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : undefined;
-  return { ...record, ...(writeStatus ? { writeStatus, safeToRetry: false } : {}), phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: recovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation ? record.httpStatus === 423 || conflict || uncertain || record.action === "send_draft" || record.action === "multiwrite" || record.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...(record.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}), ...(record.items && Array.isArray(record.items) && record.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record.match_satisfied !== true) } : {}) };
+  return { ...record, ...(writeStatus ? { writeStatus, safeToRetry: false } : {}), phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: documentAction ?? recovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation ? record.httpStatus === 423 || conflict || uncertain || record.action === "send_draft" || record.action === "multiwrite" || record.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...(record.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}), ...(record.items && Array.isArray(record.items) && record.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record.match_satisfied !== true) } : {}) };
 }
 function result(value: unknown, toolName?: string) { const details = toolName ? lifecycleResult(toolName, value) : value; return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details }; }
 function errorCode(error: unknown): string {
   if (error instanceof DOMException && error.name === "AbortError") return "request_aborted";
   if (error instanceof DOMException && error.name === "TimeoutError") return "request_timeout";
   const code = error instanceof Error ? error.message : "internal_error";
-  return /^(access_denied|approval_context_|connector_disabled|trusted_(?:agent_identity|workspace|session_identity)_required|instruction_|onedrive_agents_instructions_required|invalid_|unsupported_|credential_|authentication_|provider_|item_|file_|binary_|request_|workspace_|shortcut_target_(?:changed|cache_unavailable)$|exactly_one_)/.test(code) ? code : "internal_error";
+  return /^(document_version_conflict$|access_denied|approval_context_|connector_disabled|trusted_(?:agent_identity|workspace|session_identity)_required|instruction_|onedrive_agents_instructions_required|invalid_|unsupported_|credential_|authentication_|provider_|item_|file_|binary_|request_|workspace_|shortcut_target_(?:changed|cache_unavailable)$|exactly_one_)/.test(code) ? code : "internal_error";
 }
 export async function withConcurrency<T>(limit: number, action: () => Promise<T>): Promise<T> {
   if (activeRequests >= limit) throw new Error("request_concurrency_exceeded");
@@ -949,7 +960,7 @@ export function concrete(name: string, parameters: any, agentId: string | undefi
         // The shared store can belong to a different plugin import. Capture the account in this invocation's module.
         const approvalSnapshotMatches = nativeApprovalSnapshots.consume(_id, agentId, sessionId, name, accountScopedParams(semantic), oneDriveRoot, (snapshot) => { resolvedTodoListId = snapshot.resolvedTodoListId; resolvedArtifactParams = snapshot.resolvedArtifactParams; shortcutUpdate = snapshot.shortcutUpdate; }, (fields) => approvalDiagnostic(logger, name, _id, "consume", fields));
         const requiresSnapshot = classifyApproval(name, semantic) !== "none";
-        if (name === documentTool && semantic.action === "prepare" && !(await sessionIsCurrent())) {
+        if (name === documentTool && !(await sessionIsCurrent())) {
           throw new Error("trusted_session_identity_required");
         }
         const sessionCurrent = approvalSnapshotMatches === true && requiresSnapshot ? await sessionIsCurrent() : undefined;
@@ -2203,7 +2214,11 @@ const plugin = defineToolPlugin({
           const copy=claimCopy(config,toolContext,accountContext.getStore(),{routineId,rootLabel,relativePath:path,sourceMediaUri,sourceSha256,sourceByteSize});
           const target={rootLabel,relativePath:path,agentsInstructionAck};
           await enforceOneDriveInstructionExecution(config,toolContext,"onedrive_upload",target,signal);
-          for(const pin of copy.pins) await recheckDocument(config,toolContext,pin,signal);
+          try {
+            for (const pin of copy.pins) await recheckDocument(config, toolContext, pin, signal);
+          } catch (error) {
+            throw Object.assign(new Error(errorCode(error)), { writeAttempted: false });
+          }
           const data=await readProtectedMediaSource(copy.sourceMediaUri,undefined,copy.sourceByteSize);
           if(data.length!==copy.sourceByteSize || createHash("sha256").update(data).digest("hex")!==copy.sourceSha256)
             throw new Error("invalid_source_fingerprint");
@@ -4468,7 +4483,7 @@ plugin.register = (api) => {
     setResolvePluginStateDir(() => stateResolver(process.env));
     workspaceStagingStore.startReconciliation(stateResolver(process.env), () => api.logger.warn("Microsoft Graph transfer reconciliation failed; retrying on the next interval"), reconcileTransfers);
   }
-  const sandboxAwareTools = new Set([documentTool, "onedrive_download", "outlook_mail_read", "outlook_calendar_read", "microsoft_graph_stage_sandbox_upload"]);
+  const sandboxAwareTools = new Set([documentTool, "onedrive_download", "onedrive_upload", "outlook_mail_read", "outlook_calendar_read", "microsoft_graph_stage_sandbox_upload"]);
   const registerTool: typeof api.registerTool = (tool, options) => {
     if (typeof tool === "function" && options?.name && sandboxAwareTools.has(options.name)) {
       api.registerTool({ contextVersion: 2, create: tool }, options);

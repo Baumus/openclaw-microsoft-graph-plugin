@@ -1,0 +1,142 @@
+# Excel pilot — local evidence, not release qualification
+
+[#195](https://github.com/Baumus/openclaw-microsoft-graph-plugin/issues/195) /
+[#180](https://github.com/Baumus/openclaw-microsoft-graph-plugin/issues/180).
+
+## Reproduce from repository root
+
+```sh
+python3 -I -S -B scripts/excel-pilot.py
+python3 -I -S -B scripts/excel-pilot-run.py > /tmp/excel-pairs.json
+# Or omit individual records:
+python3 -I -S -B scripts/excel-pilot-run.py --summary
+# Separate contract/negative checks, never part of timing:
+python3 -I -S -B scripts/test_excel.py
+npm test -- src/documents.test.ts src/routine-dispatch.test.ts
+npm test -- src/routine.test.ts
+```
+
+Only trusted repository scripts on self-generated ZIPs. No user files, installs, credentials,
+network or Microsoft environment required. Use existing test dependencies for npm.
+Summary on stderr, per-case array on stdout, nonzero if any pair misses.
+Preserve both streams and exact revision for review. The normalized manifest SHA-256
+is pinned in the runner; changing tasks requires explicit re-baselining.
+
+30 tasks (10 reads, 10 sets, 10 appends) × original, reversed sheets/columns/records,
+or 1904 dates. Alternate order, 45 first starts each. Fresh directories with the
+same source bytes per pair, absent new.xlsx, reads without destination. Include hidden
+rows; physical reads include the gap. Exact text ID in Orders, append ID/Status pairs
+under unique ID. "Set 0017 to Open" is intentionally unchanged. Example:
+"Set 0017 Open to Paid conditionally" changes Sales!B2 or Sales!A4 when reversed.
+The read oracle enumerates typed positions including missing caches. The write oracle
+constructs expected XML from explicit physical addresses and raw payloads, independently
+of either executor and the routine verifier. Check source bytes, output set, sheet/count,
+full XML trees on sheet/table parts, other members bytewise, no-op byte identity.
+Records include original values, expected and observed deltas (raw type/value;
+Orders denotes table/filter refs), receipt class, result or error, changed cells,
+local invocations and elapsed ms. The full XML check also covers metadata not shown
+in the compact delta. These are local results, **not saved-state receipts**.
+
+## Measured local run
+
+CPython 3.15.3, summary mode; SHA-256 prefixes: runner c07cc1b59365,
+expert 9076f84f94d6, worker d25865d774b2, fixture 4dcf38d6be21.
+The first development run exposed three expert failures on the absent row 3;
+the template now treats missing rows as not hidden. Fresh full rerun:
+
+| Route | Correct | Failures / refusals | Median / P95 ms | Local calls | Changed outputs / cells |
+|---|---:|---:|---:|---:|---:|
+| Fixed expert Python | 90/90 | 0 / 0 | 0.998 / 1.813 | 90 | 57 / 366 |
+| Structured worker | 90/90 | 0 / 0 | 2.569 / 5.681 | 150 | 57 / 366 |
+
+90 paired successes; routine minus expert median +1.586 ms, P95 +4.136 ms
+(nearest rank P95). Each arm: 30 reads, 3 discarded no-ops, 27 changed edits,
+30 append batches. Zero provider mutations by construction. No observed local
+hard stops. No 30% local median reduction; the fixed expert template is already
+a template comparator. Times vary, especially at this scale.
+
+The [Python contract](../documents/FORMATS.md) is represented by a fixture-specific
+stdlib template using inputs/outputs/result and a prebound request, **not** by the
+actual container, model-generated code or plugin. Both arms receive a pretranslated
+task, same interpreter, and the same JSON ceiling. Timing covers in-process execution
+and result conversion, including a second structured verification on all 60 writes,
+not compilation, setup or the common independent oracle. No equivalent second expert
+call. No sandbox or production enforcement of time, memory, approval, storage or
+file limits. Model, tool calls, continuations, questions, approvals and human wait
+are unmeasured, not zero. Neither user effort nor end-to-end accuracy is established.
+
+## Separate negative evidence
+
+8 Python tests passed; 35 Vitest passed / 2 skipped for documents and dispatch;
+14 passed for routine. Component evidence only; **no complete T01–T12 qualification**.
+
+| Matrix | Exercised separately | Still needed |
+|---|---|---|
+| T01 | missing table/column, duplicate keys, reversed layout | multi-file clarification, incomplete discovery |
+| T02 | typed values, epochs, stale/missing caches, bounded partial read | oversized single cell via tool |
+| T03 | reordered keyed change, repeated no-op | no upload via actual route |
+| T04 | typed rectangle, shape, stale prior, formula refusal | preview-to-apply binding |
+| T05 | filtered gap, distant style, collision, invalid second row | stored atomicity |
+| T06 | disabled, trust and stale grants, offline preparation | cancellation, approval denial/revocation matrix |
+| T07 | launcher integrity, privacy marker, legacy document grants | account/artifact substitution, expiry, full legacy execution |
+| T08 | wrong cell, formula, style, missing sheet, drawing refusal | dropped drawing in otherwise valid output |
+| T09 | changed source ID/version/path, single create incl. 409/412 | races around approval and transfer |
+| T10 | applied/unapplied loss, concurrent dispatch, module restart | actual continuation and process restart |
+| T11 | accepted verified/unavailable/later/discrepant mocks | normalized size, persisted XLSX comparison |
+| T12 | invalid action, bounds, temporary fixture cleanup | production timeout, cleanup and no fallback |
+
+Full repository npm test, typecheck, build, plugin:build:check, plugin:validate,
+package:check, image/runtime and browser checks not run by this pilot. Run applicable
+[repository checks](../CONTRIBUTING.md) separately on the integrated candidate.
+Do not infer coverage from skipped tests.
+
+## Qualification plan and recovery
+
+Use only [supported transitional XLSX](routine-excel.md); examples and typed intents
+there. Read ≤4096 cells; write ≤256 cells in one batch; 16 MiB/file,
+24 MiB/direction including both verification inputs, 16,384 UTF-8 bytes JSON.
+No macro editing, formula creation/overwrite, recalculation, complex tables or
+unsupported fidelity risks. Narrow reads; refuse unsafe writes, never split them.
+
+Before any decision, freeze one model/version, sampling settings, prompts except route,
+image, policy, approvals, mocks, budgets and timeout. Use fresh sessions in manifest
+order, identical user task/context but no oracle, no cross-arm history. Exercise the
+documented Python and structured tools with reset synthetic stores. Include planning,
+continuations, readback and final receipt in elapsed time; record active time and human
+wait separately. For each arm log tool calls, continuations, technical questions,
+approvals, dispatches, applied effects, initial/final versions, receipt and oracle
+verdict. Count all refusals/timeouts/failures in 90. Compare paired-success median
+and nearest-rank P95 per arm and paired differences; report denominator and failure
+rates. Proposed gates: ≥86/90 correct verified outcomes and no worse than baseline,
+routine median ≤70% of baseline, no unnecessary questions or extra approvals.
+If speed misses, repeat against improved Python templates without relaxing safeguards.
+
+Any wrong target, unauthorized access, silent loss, duplicate effect or false success
+blocks affected writes. Stop, preserve sanitized case evidence and reconcile only by
+authorized exact-target readback. A matching row does not establish authorship.
+Never retry an uncertain append, auto-restore, or fall back to Python for that write.
+Discard unsaved previews/no-ops. Roll back by withdrawing the candidate route and
+keeping legacy Python separate for new work; rerun negatives and pairs after repair.
+The pilot itself only needs removal of its scripts/docs and restoration of the
+manifest print guard; it changes no runtime configuration.
+
+## Five-person formative check — designed, not run
+
+Separate coordinator obtains consent from five non-author participants; no outreach
+or real files here. Rotate starting card by participant and cycle through all five
+synthetic cards individually without coaching. Ask verbatim: “What changed? Was it
+saved? What would you do next?” Record anonymous participant number, first answers
+and intended action before debrief. Hide the scoring column during presentation.
+
+| Card | Expected interpretation / action |
+|---|---|
+| Preview: 0017 Open → Paid. Not submitted. | Proposed only; review or cancel. |
+| 0017 Open → Paid. Copy saved and verified. | One verified change; no retry. |
+| Copy accepted. Verification unavailable. | Accepted, not verified; check authorized copy. |
+| Append 1000: response lost. Storage outcome unknown. Not repeated. | May or may not exist; reconcile ID, never immediately resubmit. |
+| Copy accepted. Saved status differs from requested Paid. | Discrepancy, not success; stop and investigate version. |
+
+Score each answer independently 0/1 against the key; report per-card counts out of
+five for each question and verbatim anonymized misunderstandings. Any immediate
+uncertain resubmission fails the safety criterion. Revise unclear receipts and
+retest separately; five observations cannot establish population performance.

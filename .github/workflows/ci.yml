@@ -44,6 +44,14 @@ jobs:
         if: matrix.node-version == '26.13.0'
         run: npm install --no-save --package-lock=false openclaw@2026.11.3
 
+      - name: Exercise offline routines with synthetic documents
+        if: matrix.node-version == '26.13.0'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qpdf poppler-utils tesseract-ocr tesseract-ocr-eng
+          python3 -I -B -m unittest discover -s scripts -p 'test_*.py'
+          python3 -I -S -B scripts/excel-pilot-run.py --summary
+
       - name: Run tests
         run: npm test -- --maxWorkers=2
 

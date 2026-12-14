@@ -244,7 +244,7 @@ describe("workspace-file OneDrive approval preflight", () => {
     entry.register({
       pluginConfig: { enabled: true, policy },
       runtime: { state: { resolveStateDir: () => stateDir } },
-      registerTool: (factory: (context: unknown) => { name: string }, options: { name: string }) => factories.set(options.name, factory),
+      registerTool: (factory: any, options: { name: string }) => factories.set(options.name, typeof factory === "function" ? factory : factory.create),
       on: (name: string, handler: (...args: unknown[]) => Promise<unknown>) => { hooks[name] = handler; },
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     } as never);
