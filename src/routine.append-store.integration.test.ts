@@ -71,7 +71,12 @@ linuxTest.each(appendCases)("registered append: %s", exercise);
 linuxTest("registered set: persisted typed 2x2", () => exercise("matrix"));
 linuxTest("registered set: reordered key repeated on saved copy is a no-op", () => exercise("keyed"));
 
-async function exercise(scenario: typeof appendCases[number] | "matrix" | "keyed") {
+const previewCases = ["corrected preview saved", "stale preview rejected"] as const;
+linuxTest.each(previewCases)("registered set: T04 %s", exercise);
+
+async function exercise(scenario: typeof appendCases[number] | "matrix" | "keyed" | typeof previewCases[number]) {
+  const previewCase = scenario === "corrected preview saved" || scenario === "stale preview rejected";
+  const matrix = scenario === "matrix" || previewCase;
   dir = await fs.mkdtemp(join(tmpdir(), "routine-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
   const policy = graphPolicyFixture();
@@ -89,17 +94,20 @@ helpers["save"](path, helpers["fixture"](reverse=sys.argv[2] == "keyed"))
 sys.stdout.buffer.write(path.read_bytes())
 `, dir, scenario]);
 
-  const before = snapshot(source, scenario === "matrix");
+  const before = snapshot(source, matrix);
   const store = new Map([[sourceName, Buffer.from(source)]]);
   const writes: string[] = [];
+  let sourceVersion = "v1";
   let reads = 0;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const path = String(url);
     const copy = path.includes(copyName) || path.endsWith("/items/copy/content") || path.endsWith("/items/copy");
     const name = copy ? copyName : sourceName;
-    const put = init?.method === "PUT";
+    const method = init?.method ?? "GET";
+    const put = method === "PUT";
+    if (method !== "GET") writes.push(put ? name : method);
     if (put) {
-      writes.push(name);
+      if (!init?.body) throw new Error("Missing copy body");
       store.set(name, Buffer.from(init.body as Uint8Array));
       if (scenario === "lost ack") throw Error("response lost after storage");
     }
@@ -111,7 +119,7 @@ sys.stdout.buffer.write(path.read_bytes())
     }
     return Response.json({
       id: copy ? "copy" : "source", name, size: data.length, file: {},
-      eTag: copy ? "v2" : "v1", parentReference: {driveId: root.drive_id},
+      eTag: copy ? "v2" : sourceVersion, parentReference: {driveId: root.drive_id},
     }, {status: put ? 201 : 200});
   });
   const controller = new AbortController();
@@ -161,7 +169,7 @@ sys.stdout.buffer.write(path.read_bytes())
 
   const secondId = scenario === "existing key" ? "0018" : scenario === "batch duplicate" ? "0019" : "0020";
   const text = (value: string) => ({type:"text", value});
-  const intent = scenario === "matrix" ? {
+  const intent = matrix ? {
     action:"set_values", sheet:"Notes", range:"A1:B2",
     values:[[{type:"clear"}, text("=1+1")], [{type:"date", value:"2024-02-29"}, text("001234567890123456789")]],
   } : scenario === "keyed" ? {
@@ -192,8 +200,7 @@ sys.stdout.buffer.write(path.read_bytes())
     expect(store).toEqual(new Map([[sourceName, source]]));
     return;
   }
-  const prepared = await offline(documentTool, params);
-  async function collect({jobId,command}: any, verify: boolean) {
+  async function collect({jobId,command}: any, verify: boolean, expectedIntent = intent, inspect?: (bytes: Buffer) => void) {
     expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
     // The server stops listening as soon as the launch ticket is authenticated.
     const close = Server.prototype.close;
@@ -213,9 +220,10 @@ sys.stdout.buffer.write(path.read_bytes())
         raw += chunk;
         if (!raw.endsWith("\n")) continue;
         const { job } = JSON.parse(raw);
-        expect(job.code).toBe(await routineProgram(intent, verify));
+        expect(job.code).toBe(await routineProgram(expectedIntent, verify));
 
         const response = execFileSync("python3", ["-IB", "-c", worker], {cwd:dir, input:JSON.stringify(job)});
+        if (inspect) inspect(Buffer.from(JSON.parse(response.toString()).files[0], "base64"));
         if (scenario === "existing key" || scenario === "batch duplicate") {
           expect(JSON.parse(response.toString()).files).toEqual([source.toString("base64")]);
         }
@@ -228,6 +236,54 @@ sys.stdout.buffer.write(path.read_bytes())
     return result;
   }
 
+  // Preview has no upload token: applying requires a separate version-bound job.
+  async function preview(proposal: typeof intent) {
+    const job = await offline(documentTool, {...params, routine:{intent:proposal}});
+    let candidate: ReturnType<typeof snapshot>;
+    const edit = await collect(job, false, proposal, bytes => { candidate = snapshot(bytes, true); });
+    const report = await collect(edit, true, proposal);
+    expect(report).toMatchObject({
+      ok:true, preview:true, validation:"verified_locally", mutationApplied:false,
+      result:{sheet:"Notes", range:"A1:B2", count:4},
+    });
+    expect(report.nextAction).toContain("Preview only");
+    expect(report.params).toBeUndefined();
+    expect(report.writeStatus).toBeUndefined();
+    expect(writes).toEqual([]);
+    expect(store).toEqual(new Map([[sourceName, source]]));
+    return {jobId:job.jobId, candidate, result:report.result};
+  }
+
+  let corrected;
+  if (previewCase) {
+    const draft = structuredClone(intent);
+    draft.values![1][1] = text("wrong ID");
+    const initial = await preview(draft);
+    corrected = await preview(intent);
+    expect(corrected.jobId).not.toBe(initial.jobId);
+    const expected = structuredClone(initial.candidate);
+    const b2 = expected.notes[1][1][1];
+    expect(b2).toEqual(["B2", "inlineStr", "wrong ID", null, null, null]);
+    b2[2] = "001234567890123456789";
+    expect(corrected.candidate).toEqual(expected);
+    if (scenario === "stale preview rejected") {
+      sourceVersion = "v3";
+      const launches = vi.mocked(Server.prototype.listen).mock.calls.length;
+      const {outcome, execute} = await call(documentTool, params);
+      expect(outcome?.block).not.toBe(true);
+      expect(outcome?.requireApproval).toBeUndefined();
+      const refusal = await execute();
+      expect(refusal).toMatchObject({ok:false, error:"document_version_conflict", mutationApplied:false});
+      expect(refusal.params).toBeUndefined();
+      expect(refusal.command).toBeUndefined();
+      expect(Server.prototype.listen).toHaveBeenCalledTimes(launches);
+      expect(writes).toEqual([]);
+      expect(store).toEqual(new Map([[sourceName, source]]));
+      return;
+    }
+  }
+  const prepared = await offline(documentTool, params);
+  if (corrected) expect(prepared.jobId).not.toBe(corrected.jobId);
   const first = await collect(prepared, false);
   if (scenario === "existing key" || scenario === "batch duplicate") {
     expect(first).toMatchObject({ok:false, error:"excel_key_conflict", writeAttempted:false, safeToRetry:false});
@@ -256,13 +312,18 @@ sys.stdout.buffer.write(path.read_bytes())
   expect((await call(upload, result.params)).outcome.block).toBe(true);
   expect(writes).toEqual([copyName]);
   expect(store.get(sourceName)).toEqual(source);
-  if (scenario === "matrix") {
+  if (matrix) {
     expect(receipt.plannedChange).toMatchObject({sheet:"Notes", range:"A1:B2", count:4});
     const original = before.notes[0][1];
     expect(original.slice(0, 2)).toEqual([
       ["A1", null, null, "0", null, null], ["B1", "b", null, "0", null, null],
     ]);
-    expect(snapshot(store.get(copyName)!, true)).toEqual({
+    const persisted = snapshot(store.get(copyName)!, true);
+    if (corrected) {
+      expect(result.result).toEqual(corrected.result);
+      expect(persisted).toEqual(corrected.candidate);
+    }
+    expect(persisted).toEqual({
       ...before, notes:[
         ["1", [["A1", null, null, null, null, null], ["B1", "inlineStr", "=1+1", null, null, null], ...original.slice(2)]],
         ["2", [["A2", "d", null, "2024-02-29", null, null], ["B2", "inlineStr", "001234567890123456789", null, null, null]]],

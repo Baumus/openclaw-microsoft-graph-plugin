@@ -70,7 +70,7 @@ Expected and observed: 0017 Open → Paid at B2 or reordered A4, count 1. Repeat
 
 X `test_matrix`.
 
-Expected and observed: Notes A1:B2 changed four cells, clearing A1, storing literal =1+1, leap date and long text ID; original formulas remained. Bad dimensions, formula target, mismatched prior and ambiguous date produced no output. Supplement A: independent persisted 2×2 readback verified all four values including the leap date. **Gap:** correction bound to a fresh preview.
+Expected and observed: Notes A1:B2 changed four cells, clearing A1, storing literal =1+1, leap date and long text ID; original formulas remained. Bad dimensions, formula target, mismatched prior and ambiguous date produced no output. Supplement A: independent persisted 2×2 readback verified all four values including the leap date. A corrected preview used a fresh job, with zero preview writes. A separate version-bound apply produced one copy matching the corrected snapshot; a changed source version stopped before worker launch with zero writes. Preview itself grants no upload token.
 
 ### T05 — Whole batch or nothing
 
