@@ -1,13 +1,14 @@
+import { tmpdir } from 'node:os';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, createWriteStream, symlinkSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { resolve, join } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { chromium } from '../reports/playwright-core/index.mjs';
-const runtime = process.argv[2] ?? '/home/linuxbrew/.linuxbrew/lib/node_modules/openclaw';
-const chrome = process.argv[3] ?? '/home/clawdbot/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell';
-const out = mkdtempSync(resolve('reports/real-gateway-'));
+import { chromium } from 'playwright-core';
+const runtime = resolve(process.argv[2] ?? 'node_modules/openclaw');
+const chrome = process.argv[3] ?? process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+const out = mkdtempSync(join(tmpdir(), 'real-gateway-'));
 console.log('artifacts', out);
 const root = mkdtempSync('/tmp/oc-graph-');
 const state = join(root,'state'), config = join(root,'openclaw.json'), pkg = join(root,'package');

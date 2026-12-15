@@ -26,6 +26,7 @@ For discovery or permission copy, also use the [listing verification worksheet](
 npm test
 npm run typecheck
 npm run build
+npm run plugin:build
 npm run plugin:build:check
 npm run plugin:validate
 npm run package:check
@@ -36,7 +37,7 @@ git diff --check
 
 The include-save regression uses a disposable synthetic config and the pinned host SDK. To also qualify the installed host, set `OPENCLAW_CONFIG_MUTATION_SDK` to its absolute `plugin-sdk/config-mutation.js` path. It must reproduce a rejected cross-owner write, then preserve `$include` while saving the exact calendar policy and tool opt-in separately. It never reads or writes the live config.
 
-If runtime metadata changes, run `npm run plugin:build` once to regenerate `openclaw.plugin.json`, inspect the diff, then rerun `npm run plugin:build:check`.
+On a clean checkout, `npm run plugin:build` compiles the plugin and generates `openclaw.plugin.json` before the plugin checks. Inspect any manifest diff before committing.
 
 For OneDrive folder-instruction controls, also run the synthetic native-browser regression with an existing Chromium installation (no browser download, Gateway connection, or provider access):
 
