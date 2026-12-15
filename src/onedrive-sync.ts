@@ -196,10 +196,9 @@ function plan(access: SyncAccess, state: State) {
 
 // Reconstruct the path from the current queue, including after a restart.
 // Never accept a provider path string as evidence of containment.
-function queuedPath(unit: CatalogUnit, route: Route) {
-  const rows = new Map(unit.rows.map(row => [row.item, row]));
+function queuedPath(unit: CatalogUnit, route: Pick<Route, "path">, id = unit.folders[0],
+  rows = new Map(unit.rows.map(row => [row.item, row]))) {
   const parts: string[] = [];
-  let id = unit.folders[0];
   while (id !== unit.identity.item) {
     const row = rows.get(id);
     check(row?.folder && !row.remote && parts.length < 48);
@@ -207,6 +206,21 @@ function queuedPath(unit: CatalogUnit, route: Route) {
     id = row.parent;
   }
   return [route.path, ...parts].filter(Boolean).join("/");
+}
+
+// Include unfinished children rounds: their rows can survive a restart even
+// though there are no projected items yet. A physical target can have several
+// policy routes, including ones not yet reached by the current round.
+export function checkCatalogDirectories(units: CatalogUnit[], paths: (identity: Ref) => string[],
+  ready: (directory: string) => boolean) {
+  let visits = 0;
+  return units.every(unit => {
+    const aliases = paths(unit.identity);
+    if (unit.mode !== "children" || !aliases.length || !unit.routes.every(r => aliases.includes(r.path))) return false;
+    const rows = new Map(unit.rows.map(row => [row.item, row]));
+    return aliases.every(path => ready(path) && unit.rows.every(row => !row.folder || row.remote ||
+      (++visits <= 100_000 && ready(queuedPath(unit, { path }, row.item, rows)))));
+  });
 }
 
 export function inspectOneDriveCatalog(scope: SyncAccess) {

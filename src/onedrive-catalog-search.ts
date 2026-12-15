@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { safeDriveItem } from "./graph.js";
 import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { catalogVectors, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
-import { syncOneDriveCatalog, inspectOneDriveCatalog } from "./onedrive-sync.js";
+import { checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog } from "./onedrive-sync.js";
 import { embedLocal, hybridRank, semanticRevision, type DiscoveryHit } from "./onedrive-semantic.js";
 import { filenameIndex } from "./onedrive-filename-index.js";
 import type { AllowedRoot } from "./policy.js";
@@ -92,15 +92,18 @@ function localBinding(host: Host, account: string, root: AllowedRoot, agent: str
 export async function catalogSearch(api: object, request: {
   agent?: string; account?: string; sessionId?: string; sessionKey?: string;
   policyDigest: string; current: () => boolean;
+  instructionReady?: (directory: string) => boolean;
   root: AllowedRoot; path: string; query: string; mode: string; filters: Parameters<ReturnType<typeof filenameIndex>>[3];
   discovery?: boolean; limit: number; exhaustive: boolean; cursor?: CatalogCursor; token: string; signal: AbortSignal;
 }) {
   const { agent, account: routedAccount, sessionId, root, path, token, signal, cursor } = request;
   const host = hosts.get(api);
-  if (!host || !agent || !sessionId || !root.include_descendants || root.agents_instructions ||
+  if (!host || !agent || !sessionId || !root.include_descendants ||
       (root.path === "/" && !root.shortcut_bindings)) return;
   const installed = !!host.stateDir;
   if (!installed && routedAccount === undefined) return;
+  const managed = root.agents_instructions === "trusted";
+  if (managed && (!installed || !routedAccount || !root.shortcut_bindings || !request.instructionReady)) return;
   // This storage-only namespace is outside the named account ID grammar.
   const account = routedAccount ?? "@legacy";
   const bindings = host.bindings.filter(b => b.account === account && b.agent === agent &&
@@ -122,11 +125,22 @@ export async function catalogSearch(api: object, request: {
   try {
     const anchor = { drive: root.drive_id, item: root.item_id };
     const pins = root.shortcut_bindings ?? [];
-    const capable = (drive: string, item: string) => binding.subtreeFeeds.some(f => f.drive === drive && f.item === item);
+    // Delta can deliver descendants before their local instruction checks.
+    const capable = (drive: string, item: string) => !managed && binding.subtreeFeeds.some(f => f.drive === drive && f.item === item);
     if ((!installed && (!capable(anchor.drive, anchor.item) || pins.some(p => !capable(p.drive_id, p.item_id)))) ||
         manageOneDriveCatalog(binding, "status") !== "enabled") return;
     if (!binding.sessionGrant?.trim() || !binding.principal?.trim()) return;
-    const authorized = () => !signal.aborted && currentBinding() && request.current();
+    const directories = new Set(["", path, ...pins.map(pin => pin.path)]);
+    let blocked = false;
+    const ready = (directory: string) => {
+      directories.add(directory);
+      try {
+        if (!request.instructionReady?.(directory)) blocked = true;
+      } catch { blocked = true; }
+      return !blocked;
+    };
+    const authorized = () => !signal.aborted && currentBinding() && request.current() &&
+      (!managed || (!blocked && [...directories].every(ready)));
     if (!authorized()) return;
     // Force strict segment names and reject any unbound shortcut at every depth.
     const strict = { ...root, shortcut_bindings: pins };
@@ -151,6 +165,10 @@ export async function catalogSearch(api: object, request: {
         if (!snapshot) return true;
         const state = snapshot.sync;
         if (!state || !routesAllowed(scope, state.units)) return false;
+        if (managed && !checkCatalogDirectories(state.units, ({ drive, item }) => [
+          ...(anchor.drive === drive && anchor.item === item ? [""] : []),
+          ...pins.filter(pin => pin.drive_id === drive && pin.item_id === item).map(pin => pin.path),
+        ], ready)) return false;
         if (state.running) return !snapshot.items.length;
         // A feed can omit a pinned shortcut entirely. Such a round cannot
         // establish coverage, even when Graph returned a terminal deltaLink.
@@ -165,13 +183,15 @@ export async function catalogSearch(api: object, request: {
         }
         return snapshot.items.every(item => item.aliases.length && item.aliases.every(alias => {
           const index = alias.lastIndexOf("/");
-          const parent = folders.get(index < 0 ? "" : alias.slice(0, index));
+          const directory = index < 0 ? "" : alias.slice(0, index);
+          if (managed && !directories.has(directory)) return false;
+          const parent = folders.get(directory);
           return parent && alias.slice(index + 1) === item.name && item.identity.drive === parent.drive &&
             item.parent?.drive === parent.drive && item.parent.item === parent.item;
         }));
       },
       async contains(_route, folder, relative) {
-        if (!installed || !authorized()) return false;
+        if (!installed || !authorized() || (managed && !ready(relative))) return false;
         const { ref, metadata } = await resolve(relative);
         return authorized() && !!metadata.folder && ref.drive === folder.drive && ref.id === folder.item;
       },
@@ -203,6 +223,7 @@ export async function catalogSearch(api: object, request: {
     if (cursor && cursor.generation !== generation) return;
     // Only reuse postings after the encrypted snapshot passed the entire
     // current scope check. Never retain queries, tokens or live hit metadata.
+    if (managed && !authorized()) return;
     if (host.cached?.generation !== generation) {
       const find = filenameIndex(data.items);
       const remaining = Math.min(...data.targets.map(t => t.observedAt)) + catalogFreshMs - Date.now();
@@ -235,7 +256,11 @@ export async function catalogSearch(api: object, request: {
         }) : candidates.filter(hit => Number.isFinite(hit.score));
       } else {
         const cache = catalogVectors(scope, semanticRevision, candidates, matches);
-        ({ hits, available } = await hybridRank(request.query, candidates, signal, embedLocal, { ...cache, current }));
+        const embed: typeof embedLocal = (texts, deadline) => {
+          if (managed && !current()) throw Error("access_denied");
+          return embedLocal(texts, deadline);
+        };
+        ({ hits, available } = await hybridRank(request.query, candidates, signal, embed, { ...cache, current }));
         if (available) {
           const indices = new Map(candidates.map((hit, i) => [hit.key, i]));
           positions = hits.map(hit => indices.get(hit.key)!);

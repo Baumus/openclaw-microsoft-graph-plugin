@@ -278,8 +278,15 @@ the current selected policy after routing, instruction preflight and credential
 authorization. It verifies the root, requested folder and pins live, uses only
 scoped children or explicitly confirmed item feeds, and re-resolves returned paths plus any continuation lookahead
 against live Graph metadata. No broad root Delta probes. Dynamic unpinned
-drive-root shortcuts, trusted folder instruction roots, nonrecursive grants,
-and unsupported feeds stay live. Legacy policy-only roots can use installed
+drive-root shortcuts and nonrecursive grants remain outside the catalog.
+Installed named trusted roots with explicit bindings use children only:
+Delta cannot preflight arbitrary descendants. Execution checks the requested
+chain outside the drive slot. Inside it, require current session/agent/root-pin
+cache readiness for every logical directory, including each alias of a shared
+target, before accepting progress, indexing, embedding, returning hits or
+resuming. Instruction sources remain local; no receipts enter storage.
+Managed non-exhaustive ranked/discovery misses end partial rather than
+falling through to recursive live traversal. Legacy policy-only roots can use installed
 catalogs with separate offline provisioning; embedding host bindings remain
 named-account only. Cold or stale rounds attempt
 the bounded sync above. Incomplete, unavailable or unverifiable data falls

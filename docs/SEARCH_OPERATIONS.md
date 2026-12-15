@@ -79,9 +79,15 @@ For deterministic filename matches within a known folder:
    use item Delta; others walk children. Feed failure never broadens scope.
 4. On standard installations use `mode: "filename_ranked"` without exhaustive
    collection to exercise the catalog. A runtime session ID and session key
-   are required. Nonrecursive roots, roots with folder instructions, unpinned
-   dynamic drive roots are not catalog routes. Standard
-   deterministic searches remain live. A trusted embedding host may instead
+   are required. Nonrecursive and unpinned dynamic drive roots are not catalog
+   routes. Standard deterministic searches remain live.
+   For a named trusted root with explicit shortcut bindings, use the normal
+   instruction discovery and acknowledgement flow for the root, every pin
+   and each nested logical directory in the same session before searching.
+   Even aliases of one folder need separate discovery. Missing or expired
+   chains block the round; an empty partial `catalog_unavailable` or
+   `catalog_changed` is not evidence of no matches. Refresh the chains and
+   restart without a cursor. These roots always use children, not Delta. A trusted embedding host may instead
    [bind reviewed sessions](ARCHITECTURE.md#optional-registered-filename-search-220)
    before registration with independently authorized subtree Delta feeds for
    the anchor and pins. Never probe a broader feed to test support.

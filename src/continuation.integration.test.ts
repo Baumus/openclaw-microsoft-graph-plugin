@@ -13,6 +13,14 @@ vi.mock("./credential.js", () => ({
 
 import entry, { READ_ACTION_FIELDS } from "./index.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
+import { oneDriveAgentsSessionCache as instructions, ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS } from "./onedrive-agents-instructions.js";
+
+// Ordinary provider and filename pagination does not require a trusted session.
+function unmanagedSearchPolicy() {
+  const policy = graphPolicyFixture();
+  delete policy.services.onedrive.allowed_roots[0].agents_instructions;
+  return policy;
+}
 
 describe("opaque continuation tool integration", () => {
   it("round-trips opaque handles across Calendar, Mail, OneDrive, and To Do", async () => {
@@ -55,7 +63,7 @@ describe("opaque continuation tool integration", () => {
   it.each([94, 100])("reports bounded recursive coverage for %i physical folders", async folderCount => {
     const factories: Array<(context: any) => any> = [];
     entry.register({
-      pluginConfig: { enabled: true, policy: graphPolicyFixture() },
+      pluginConfig: { enabled: true, policy: unmanagedSearchPolicy() },
       registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : factory.create),
       on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     } as any);
@@ -122,7 +130,7 @@ describe("opaque continuation tool integration", () => {
     const factories: Array<(context: any) => any> = [];
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     entry.register({
-      pluginConfig: { enabled: true, policy: graphPolicyFixture() },
+      pluginConfig: { enabled: true, policy: unmanagedSearchPolicy() },
       registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger,
     } as any);
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -169,7 +177,7 @@ describe("opaque continuation tool integration", () => {
     const factories: Array<(context: any) => any> = [];
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     entry.register({
-      pluginConfig: { enabled: true, policy: graphPolicyFixture() },
+      pluginConfig: { enabled: true, policy: unmanagedSearchPolicy() },
       registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger,
     } as any);
     const query = mode ? "marker.txt" : "quarterly";
@@ -218,6 +226,70 @@ describe("opaque continuation tool integration", () => {
       expect(fetchSpy).toHaveBeenCalledTimes(calls);
       expect(logger.info.mock.calls.flat().join(" ")).not.toMatch(/mgc1_|graph\.microsoft\.com|\$skiptoken/);
     } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("checks trusted search identity and rechecks instructions before consuming a valid cursor", async () => {
+    const factories: Array<(context: any) => any> = [];
+    const policy = graphPolicyFixture();
+    const root = policy.services.onedrive.allowed_roots[0];
+    expect(root.agents_instructions).toBe("trusted");
+    entry.register({
+      pluginConfig: { enabled: true, policy },
+      registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : factory.create),
+      on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    } as any);
+    const context = { agentId: "fixture-reader", sessionId: "trusted-cursor" };
+    const params = { rootLabel: root.label, query: "marker.txt", mode: "full_text", limit: 1 };
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.pathname.includes("/search(")) {
+        const resumed = url.searchParams.has("$skiptoken");
+        return Response.json({ value: [{ id: resumed ? "second" : "first", name: "Notes.pdf", file: {} }],
+          ...(!resumed ? { "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=next" } : {}) });
+      }
+      const id = url.pathname.split("/").at(-1);
+      return Response.json({ id, ...(id === root.item_id ? {} :
+        { parentReference: { id: root.item_id, driveId: root.drive_id } }) });
+    });
+    try {
+      const before = mocks.readCredential.mock.calls.length;
+      const anonymous = factories[0]({ agentId: context.agentId });
+      expect((await anonymous.execute("missing", params)).details)
+        .toMatchObject({ ok: false, error: "trusted_session_identity_required" });
+      expect(mocks.readCredential).toHaveBeenCalledTimes(before);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      const chain = { ...context, rootLabel: root.label, relativeDirectory: "",
+        rootPin: JSON.stringify([root.drive_id, root.item_id]), load: async () => Buffer.from("initial") };
+      // Expire the one-hour instruction chain while the five-minute cursor is still valid.
+      const initial = await instructions.discover({ ...chain, now: now - ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS + 1000 });
+      const tool = factories[0](context);
+      const first = (await tool.execute("first", { ...params, agentsInstructionAck: initial.acknowledgement })).details;
+      expect(first).toMatchObject({ ok: true, items: [{ id: "first" }], continuation: expect.any(String) });
+      const resume = { ...params, continuation: first.continuation };
+      const credentials = mocks.readCredential.mock.calls.length;
+      const calls = fetchSpy.mock.calls.length;
+      clock.mockReturnValue(now + 1001);
+      expect((await tool.execute("wrong", { ...resume, query: "different" })).details)
+        .toMatchObject({ ok: false, error: "invalid_continuation" });
+      const changed = await instructions.discover({ ...chain, load: async () => Buffer.from("changed") });
+      expect(changed.acknowledgement).toBeTruthy();
+      expect((await tool.execute("expired", resume)).details)
+        .toMatchObject({ ok: false, error: "onedrive_agents_instructions_required:" + JSON.stringify({
+          rootLabel: root.label, relativeDirectories: [""], acknowledgement: changed.acknowledgement,
+          instructions: changed.instructions,
+        }) });
+      expect(mocks.readCredential).toHaveBeenCalledTimes(credentials);
+      expect(fetchSpy).toHaveBeenCalledTimes(calls);
+      expect((await tool.execute("resume", { ...resume, agentsInstructionAck: changed.acknowledgement })).details)
+        .toMatchObject({ ok: true, items: [{ id: "second" }] });
+    } finally {
+      instructions.clearSession(context.sessionId);
+      clock.mockRestore();
       fetchSpy.mockRestore();
     }
   });
@@ -325,7 +397,7 @@ describe("opaque continuation tool integration", () => {
   it("skips a fast empty filename batch, then resumes from the bounded cursor without a false miss", async () => {
     const factories: Array<(context: any) => any> = [];
     entry.register({
-      pluginConfig: { enabled: true, policy: graphPolicyFixture() },
+      pluginConfig: { enabled: true, policy: unmanagedSearchPolicy() },
       registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : factory.create),
       on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     } as any);
@@ -364,7 +436,7 @@ describe("opaque continuation tool integration", () => {
   it("returns folder paths and rejects changing a scoped continuation before credentials", async () => {
     const factories: Array<(context: any) => any> = [];
     entry.register({
-      pluginConfig: { enabled: true, policy: graphPolicyFixture() },
+      pluginConfig: { enabled: true, policy: unmanagedSearchPolicy() },
       registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : factory.create),
       on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     } as any);
