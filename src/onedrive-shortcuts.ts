@@ -351,12 +351,13 @@ function matches(name: string, search: NormalizedDriveSearch) {
 
 // Treat index paths as hints only. Resolve each named segment strictly below the
 // verified target and never follow a remoteItem supplied by the index.
-function indexPathParts(value: unknown): string[] | undefined {
+function indexPathParts(value: unknown, expectedDrive?: string): string[] | undefined {
   if (typeof value !== "string" || value.length > 4096) return;
-  const match = /^(?:\/drives\/[^/]+)?\/root:(?:\/(.*))?$/.exec(value);
+  const match = /^(?:\/drives\/([^/]+))?\/root:(?:\/(.*))?$/.exec(value);
   if (!match) return;
   try {
-    const parts = match[1] ? match[1].split("/").map(decodeURIComponent) : [];
+    if (expectedDrive !== undefined && match[1] && decodeURIComponent(match[1]) !== expectedDrive) return;
+    const parts = match[2] ? match[2].split("/").map(decodeURIComponent) : [];
     return parts.every(segment) ? parts : undefined;
   } catch { return; }
 }
@@ -404,11 +405,23 @@ async function verifyTargetHit(target: Awaited<ReturnType<typeof resolveOneDrive
 
 // The root index returns projected items after its ID-based containment
 // proof. Bind the path hint to the same item before using it as a route.
+function localIndexFolders(root: AllowedRoot, parent: { id: string | null; path: string | null } | null) {
+  if (!parent?.id) return;
+  const direct = parent.id === root.item_id;
+  if (direct && parent.path === null) return [];
+  // Graph hints start at the drive root; live resolution starts at the pinned item.
+  const parts = indexPathParts(parent.path, root.drive_id);
+  const prefix = root.path === "/" ? [] : root.path.slice(1).split("/");
+  if (!parts || !prefix.every((name, i) => parts[i] === name)) return;
+  if (direct !== (parts.length === prefix.length)) return;
+  return parts.slice(prefix.length);
+}
+
 async function localIndexItems(root: AllowedRoot, page: Awaited<ReturnType<typeof driveSearchScoped>>,
   state: { incomplete: boolean }, token: string, signal: AbortSignal | undefined, fetchFn: typeof fetch) {
   const verified = [];
   for (const item of page.items) {
-    const folders = item.parent?.id === root.item_id ? [] : indexPathParts(item.parent?.path);
+    const folders = localIndexFolders(root, item.parent);
     if (!folders || !segment(item.name)) { state.incomplete = true; continue; }
     const path = [...folders, item.name].join("/");
     if (path.length > 1024 || folders.length >= MAX_DEPTH) { state.incomplete = true; continue; }

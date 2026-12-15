@@ -241,6 +241,70 @@ describe("OneDrive shortcut namespace", () => {
   });
 });
 
+describe("local indexed routes", () => {
+  const projects = { ...root, path: "/Projects", shortcut_bindings: [] };
+  const hint = "/drives/personal/root:/Projects/Sub";
+  function fixture(path = hint, stale = "", paginate = false) {
+    const routes: string[] = [];
+    const sub = { id: "sub", name: "Sub", folder: {}, parentReference: parent("personal", "root") };
+    const file = (id: string) => ({ id, name: id + ".txt", file: {}, parentReference: { ...parent("personal", "sub"), path } });
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      const url = new URL(String(input));
+      const key = url.pathname.replace("/v1.0/drives/personal/items/", "");
+      if (key === "root/search(q='marker')") {
+        if (url.searchParams.has("$skiptoken")) return Response.json({ value: [file("two")] });
+        return Response.json({ value: [file("one")], ...(paginate ? { "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=next" } : {}) });
+      }
+      if (key === "root/children") return Response.json({ value: [] });
+      if (key === "root") return Response.json({ id: "root", name: "Projects", folder: {}, parentReference: parent("personal", "drive-root") });
+      if (key === "sub") return Response.json(sub);
+      if (key === "one" || key === "two") return Response.json(file(key));
+      routes.push(key);
+      if (key === "root:/Sub:") return Response.json(stale === "folder" ? { ...sub, id: "replacement" } : sub);
+      if (key === "sub:/one.txt:" || key === "sub:/two.txt:" || key === "replacement:/one.txt:") {
+        const hit = file(key.includes("two") ? "two" : "one");
+        return Response.json({ ...hit, id: stale === "file" ? "replacement" : hit.id, parentReference: parent("personal", key.split(":")[0]) });
+      }
+      return new Response(null, { status: 404 });
+    });
+    return { fetchFn, routes };
+  }
+
+  for (const mode of ["full_text", "provider"] as const) {
+    it.each([false, true])("resolves " + mode + " below the selected root on both pages (pinned=%s)", async pinned => {
+      const selected = { ...projects, shortcut_bindings: pinned ? [{ path: "Shared", alias_drive_id: "personal",
+        alias_item_id: "shortcut", drive_id: "library", item_id: "library-folder" }] : [] };
+      const { fetchFn, routes } = fixture(pinned ? "/root:/Pro%6Aects/Sub" : hint, "", true);
+      const run = (state?: Record<string, unknown>) => searchOneDriveShortcuts(selected, normalizeDriveSearch("marker", mode), "fixture", 1, state, undefined, fetchFn);
+      let page = await run();
+      expect(page.items).toMatchObject([{ relative_path: "Sub/one.txt" }]);
+      for (let i = 0; i < 3 && page.continuationState; i++) {
+        page = await run(page.continuationState);
+        if (page.items.length) break;
+      }
+      expect(page.items).toMatchObject([{ relative_path: "Sub/two.txt" }]);
+      expect(routes).toEqual(["root:/Sub:", "sub:/one.txt:", "root:/Sub:", "sub:/two.txt:"]);
+    });
+  }
+
+  it.each(["/root:/ProjectsOther/Sub", "/root:/Elsewhere/Sub", "/drives/foreign/root:/Projects/Sub",
+    "/root:/Projects/%2e%2e", "/root:/Projects/Sub%2FMore", "/root:/Projects/%ZZ", "/root:/Projects//Sub"])(
+    "rejects %s before route lookup", async path => {
+      const { fetchFn, routes } = fixture(path);
+      const page = await searchOneDriveShortcuts(projects, normalizeDriveSearch("marker", "full_text"), "fixture", 1, undefined, undefined, fetchFn);
+      expect(page.items).toEqual([]);
+      expect(routes).toEqual([]);
+      expect(page.scan_complete).toBe(false);
+    });
+
+  it.each(["file", "folder"])("rejects a replaced %s after live resolution", async stale => {
+    const { fetchFn, routes } = fixture(hint, stale);
+    const page = await searchOneDriveShortcuts(projects, normalizeDriveSearch("marker", "provider"), "fixture", 1, undefined, undefined, fetchFn);
+    expect(page.items).toEqual([]);
+    expect(routes).toEqual(["root:/Sub:", (stale === "folder" ? "replacement" : "sub") + ":/one.txt:"]);
+  });
+});
+
 describe("indexed shortcut search", () => {
   it.each([
     { denied: false, sibling: false },
