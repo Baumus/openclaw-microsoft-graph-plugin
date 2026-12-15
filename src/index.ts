@@ -785,7 +785,7 @@ async function preflightLogicalRead(config: RuntimeConfig, context: OneDriveAgen
   params: Record<string, unknown> & { rootLabel: string }, signal?: AbortSignal) {
   if (config.enabled !== true) throw new Error("connector_disabled");
   const root = authorizeRoot(validatePolicy(config.policy), context.agentId, params.rootLabel, "read");
-  if (followsOneDriveShortcuts(root) || (tool === "onedrive_search" && params.location !== undefined) || (tool === "onedrive_read" && params.mode === "metadata"))
+  if (followsOneDriveShortcuts(root) || (tool === "onedrive_search" && (params.location !== undefined || root.agents_instructions === "trusted")) || (tool === "onedrive_read" && params.mode === "metadata"))
     await enforceOneDriveInstructionExecution(config, context, tool, params, signal);
 }
 
@@ -2314,11 +2314,17 @@ const plugin = defineToolPlugin({
           };
           if (!current()) throw Error("access_denied");
           if (enumerate && (!searchState || searchState.catalog)) {
+            const rootPin = root.agents_instructions === "trusted" ? instructionRootPin(root) : undefined;
             const cached = await catalogSearch(api, {
               account, agent, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey,
               root, token, signal: bounded, path, query: search.query, mode: ranked ? mode : search.mode,
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
               current, discovery, exhaustive: search.exhaustive,
+              instructionReady: directory => !!rootPin && !!agent && !!toolContext.sessionId &&
+                oneDriveAgentsSessionCache.cachedAcknowledgement({
+                  sessionId: toolContext.sessionId, agentId: agent, rootPin,
+                  relativeDirectories: [directory],
+                }) === "ready",
             });
             if (cached) return { ok: true, operation: "search", root_label: rootLabel,
               ...searchPage(cached), ...accountScopedParams({ location }) };
@@ -2326,7 +2332,9 @@ const plugin = defineToolPlugin({
               items: [], truncated: false, scan_complete: false, match_satisfied: searchState.catalog.offset > 0,
               coverage: { status: "partial", terminal_reason: "catalog_changed" } };
           }
-          if (pathQuery) return { ok: true, operation: "search", root_label: rootLabel,
+          // Never turn a blocked managed catalog into an ungated recursive walk.
+          if (pathQuery || (root.agents_instructions === "trusted" && (discovery || ranked) && !search.exhaustive))
+            return { ok: true, operation: "search", root_label: rootLabel,
             items: [], truncated: false, scan_complete: false, match_satisfied: false, ranking_available: false,
             coverage: { status: "partial", terminal_reason: "catalog_unavailable" } };
           const readBatch = (state: unknown) => enumerate || path || root.shortcut_bindings !== undefined

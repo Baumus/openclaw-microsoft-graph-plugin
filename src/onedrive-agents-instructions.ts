@@ -206,8 +206,9 @@ export class OneDriveAgentsSessionCache {
     if (!root || root.closed || now - root.lastAccess >= this.limits.ttlMs || (root.firstContentLoadAt !== undefined && now - root.firstContentLoadAt >= ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS)) return "discover";
     const paths = candidatePathsForDirectories([...new Set(params.relativeDirectories)]);
     const entries = paths.map((path) => root.entries.get(path));
+    // discoverMany stops at a confirmed absent root and never loads descendants.
+    if (entries[0]?.present === false) return "ready";
     if (entries.some((entry) => !entry)) return "discover";
-    if (!entries[0]!.present) return "ready";
     const chain = entries.flatMap((entry) => entry!.present ? [{ relativePath: entry!.relativePath, bytes: entry!.bytes, sha256: entry!.sha256 }] : []);
     if (params.acknowledgement !== undefined) {
       const chainHash = createHash("sha256").update(JSON.stringify(chain)).digest("hex");

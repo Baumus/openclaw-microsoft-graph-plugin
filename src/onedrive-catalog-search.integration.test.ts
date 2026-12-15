@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import entry, { bindOneDriveCatalogSearch, manageOneDriveCatalog } from "./index.js";
 import { tokenForAuthorizedOperation } from "./credential.js";
+import { normalizedCriteria } from "./continuation.js";
+import { oneDriveAgentsSessionCache as instructions, ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS } from "./onedrive-agents-instructions.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 
 vi.mock("./credential.js", async actual => ({
@@ -20,6 +22,7 @@ vi.mock("./onedrive-semantic.js", async actual => {
 });
 const dirs: string[] = [];
 afterEach(() => {
+  instructions.clear();
   encode.mockReset();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -102,7 +105,7 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
     ...(legacy ? { rootLabel: root.label } : { location: "Documents" }),
     query: "MU\u0308LLER-007.txt", findAll: true, ...params,
   })).details;
-  return { run, calls, deltaQueries, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
+  return { run, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
 
 it("scopes default discovery before inference and bypasses it for deterministic modes", async () => {
@@ -271,6 +274,164 @@ it("rejects stale semantic continuation without inference", async () => {
 });
 
 const ranked = { mode: "filename_ranked", findAll: false, limit: 1 };
+
+function managedFixture() {
+  const fixtureState = fixture(true, true, true, true);
+  const { root, context } = fixtureState;
+  root.agents_instructions = "trusted";
+  const discover = async (directory: string, acknowledge = true) => {
+    const params = {
+      ...context, rootLabel: root.label, relativeDirectory: directory,
+      rootPin: normalizedCriteria(["A", "a", "work", root.shortcut_bindings]),
+      load: async (path: string) => path.includes("/") && path !== "Local/AGENTS.md" ? null : Buffer.from("synthetic"),
+    };
+    const result = await instructions.discover(params);
+    if (acknowledge && result.acknowledgement)
+      await instructions.discover({ ...params, acknowledgement: result.acknowledgement });
+  };
+  return { ...fixtureState, discover };
+}
+
+it("serves a pinned folder only with fresh confirmed root absence", async () => {
+  const f = managedFixture();
+  const scope = { ...f.context, rootPin: normalizedCriteria(["A", "a", "work", f.root.shortcut_bindings]) };
+  const cached = (now = Date.now()) => instructions.cachedAcknowledgement({
+    ...scope, relativeDirectories: ["Shared"], now,
+  });
+  const params = { ...scope, rootLabel: f.root.label, relativeDirectory: "Shared" };
+  expect(cached()).toBe("discover");
+  await expect(instructions.discover({ ...params, load: async () => { throw Error("unavailable"); } }))
+    .rejects.toThrow("unavailable");
+  expect(cached()).toBe("discover");
+  const load = vi.fn(async (_path: string) => null);
+  expect(await instructions.discover({ ...params, load })).toMatchObject({ managed: false });
+  expect(load.mock.calls.map(([path]) => path)).toEqual(["AGENTS.md"]);
+  const search = { ...ranked, relativePath: "Shared" };
+  expect(await f.run(search)).toMatchObject({
+    freshness: "catalog_snapshot", items: [{ relative_path: "Shared/Müller-007.txt" }],
+  });
+  expect(cached()).toBe("ready");
+  const expired = Date.now() + ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS + 1;
+  expect(cached(expired)).toBe("discover");
+  vi.spyOn(Date, "now").mockReturnValue(expired);
+  f.calls.length = 0;
+  expect(await f.run(search)).toMatchObject({ ok: false });
+  expect(f.calls.some(path => path.endsWith("/children"))).toBe(false);
+  expect(encode).not.toHaveBeenCalled();
+});
+
+it("requires execution acknowledgement even for ranked rootLabel without location", async () => {
+  const { discover, run, calls, root } = managedFixture();
+  await discover("", false);
+  const params = { ...ranked, location: undefined, rootLabel: root.label, accountId: "work" };
+  expect(JSON.stringify(await run(params))).toContain("onedrive_agents_instructions_required");
+  expect(calls).toEqual([]);
+  expect(encode).not.toHaveBeenCalled();
+});
+
+it("checks both logical aliases before shared children sync or inference, even with confirmed feeds", async () => {
+  const f = managedFixture();
+  provision(f, ["A", "B"]);
+  await f.discover("Shared");
+  const params = { findAll: false, relativePath: "Shared", limit: 1 };
+  expect(await f.run(params)).toMatchObject({ items: [], scan_complete: false,
+    coverage: { terminal_reason: "catalog_unavailable" } });
+  expect(f.calls).toEqual([]);
+  expect(encode).not.toHaveBeenCalled();
+  await f.discover("Mirror");
+  expect(await f.run(params)).toMatchObject({ freshness: "catalog_snapshot", semantic_available: true });
+  expect(f.calls.filter(p => p === "/drives/B/items/b/children")).toHaveLength(1);
+  expect(f.deltaQueries).toEqual([]);
+  expect(await f.run({ ...ranked, relativePath: "Mirror" })).toMatchObject({
+    freshness: "catalog_snapshot", items: [{ relative_path: "Mirror/Müller-007.txt" }] });
+});
+
+it("blocks a nested folder missing on the second alias before listing it or embedding", async () => {
+  const f = managedFixture();
+  await f.discover("Shared/Nested");
+  await f.discover("Mirror");
+  Object.assign(f.files[0], { file: undefined, folder: {}, name: "Nested" });
+  expect(await f.run({ findAll: false })).toMatchObject({ items: [], scan_complete: false });
+  expect(f.calls).toContain("/drives/B/items/b/children");
+  expect(f.calls.some(p => p.includes("Nested") || p.includes("/f0/children"))).toBe(false);
+  expect(encode).not.toHaveBeenCalled();
+});
+
+it("rechecks alias chains on continuation after session cache loss", async () => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  const page = await f.run(ranked);
+  expect(page.continuation).toBeTruthy();
+  instructions.clearSession(f.context.sessionId);
+  await f.discover("Shared");
+  expect(await f.run({ ...ranked, continuation: page.continuation })).toMatchObject({
+    items: [], coverage: { terminal_reason: "catalog_changed" } });
+  expect(encode).not.toHaveBeenCalled();
+});
+
+it("blocks stale instructions before inference and disclosure", async () => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS + 1);
+  expect(await f.run({ findAll: false })).toMatchObject({ ok: false });
+  expect(f.calls.some(p => p.endsWith("/children"))).toBe(false);
+  expect(encode).not.toHaveBeenCalled();
+});
+
+it("does not treat root acknowledgement as acceptance of a local nested instruction", async () => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  await f.discover("Local", false);
+  const local = { ...f.edges[0], id: "local", name: "Local" };
+  Reflect.deleteProperty(local, "remoteItem");
+  f.edges.push(local);
+  expect(await f.run({ findAll: false })).toMatchObject({ items: [], scan_complete: false });
+  expect(f.calls).toContain("/drives/A/items/a/children");
+  expect(f.calls.some(p => p.includes("Local") || p.includes("/local/children"))).toBe(false);
+  expect(encode).not.toHaveBeenCalled();
+});
+
+it("stops before query inference when the document batch loses instruction readiness", async () => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  encode.mockImplementationOnce(async texts => {
+    instructions.clearSession(f.context.sessionId);
+    return texts.map(() => vector());
+  });
+  expect(await f.run({ findAll: false })).toMatchObject({ items: [], scan_complete: false });
+  expect(encode).toHaveBeenCalledTimes(1);
+});
+
+it("discards the first result and cursor if readiness expires on lookahead", async () => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  const fetchFixture = fetch;
+  let hits = 0;
+  vi.stubGlobal("fetch", async (input: string) => {
+    const response = await fetchFixture(input);
+    if (decodeURIComponent(input).includes("/drives/B/items/b:/") && ++hits === 2)
+      instructions.clearSession(f.context.sessionId);
+    return response;
+  });
+  const result = await f.run(ranked);
+  expect(hits).toBe(2);
+  expect(result).toMatchObject({ items: [], scan_complete: false });
+  expect(result.continuation).toBeUndefined();
+});
+
+it("stops after policy revocation on a trusted alias", async () => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  f.revokeOnHit();
+  expect(await f.run({ findAll: false })).toMatchObject({ ok: false });
+  expect(encode).not.toHaveBeenCalled();
+});
 
 function provision({ binding }: ReturnType<typeof fixture>, drives: string[],
   signedAs: Partial<Record<"account" | "root" | "agent" | "anchorDrive" | "anchorItem", string>> = {}) {
