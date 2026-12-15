@@ -84,13 +84,16 @@ export function filenameIndex(items: Item[]) {
           (filters.modifiedAfter && item.modifiedAt < Date.parse(filters.modifiedAfter)) ||
           (filters.modifiedBefore && item.modifiedAt >= Date.parse(filters.modifiedBefore)) ||
           (mode === "filename_contains" && !name.includes(q))) continue;
-      const score = mode === "filename_ranked" ? rank(name, q) : name === q ? 0 : 1;
-      if (!Number.isFinite(score)) continue;
       const key = JSON.stringify([item.identity.drive, item.identity.item]);
+      const ranked = mode === "filename_ranked" || mode === "filename_candidates";
+      const base = ranked ? rank(name, q) : name === q ? 0 : 1;
       for (const alias of item.aliases) {
         if (!alias.startsWith(prefix) || (filters.directOnly && alias.slice(prefix.length).includes("/"))) continue;
         const prior = hits.get(key);
-        if (!prior || alias < prior.path) hits.set(key, { item, path: alias, score, key });
+        // Compare data only. Never resolve a path derived from the query.
+        const score = ranked && q.includes("/") && fold(alias) === q ? -1 : base;
+        if (prior && (prior.score < score || (prior.score === score && alias >= prior.path))) continue;
+        if (Number.isFinite(score) || mode === "filename_candidates") hits.set(key, { item, path: alias, score, key });
       }
     }
     const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;

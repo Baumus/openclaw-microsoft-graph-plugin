@@ -138,8 +138,14 @@ Synthetic `onedrive_search` calls:
 
 Location searches without a mode match a filename-shaped query exactly or
 otherwise look for a literal substring of the filename (Unicode NFC,
-case-insensitive). They do not rank suggestions or search bodies. A file named
-`Readiness.xlsx` is not a match for “launch checklist”. Filters also work without
+case-insensitive) by default. With [optional offline semantic discovery](docs/ARCHITECTURE.md#offline-semantic-discovery),
+catalog searches can also rank approximate filenames and suggest related files
+(`match_type: semantic_suggestion`). For example, `Readiness.xlsx` could be a
+suggestion for “launch checklist”, not a literal match. Ranked queries also
+recognize exact root-relative logical paths. Discovery caches encrypted
+document vectors in the reviewed catalog, not queries or bodies. Initial
+searches may rank lexically while the scoped vector set is being prepared.
+Use `findAll: true` for deterministic matches only. Filters also work without
 a subfolder; modification bounds are inclusive then exclusive. Use verified
 logical paths only. No library fan-out or provider paging is needed.
 

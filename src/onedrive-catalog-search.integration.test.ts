@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync, readdirSync, chmodSync, mkdirSync, symlinkSync, writeFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -11,14 +12,21 @@ vi.mock("./credential.js", async actual => ({
   ...await actual<typeof import("./credential.js")>(),
   tokenForAuthorizedOperation: vi.fn(async () => "test-only"),
 }));
+const vector = (index = 0) => Array.from({ length: 384 }, (_, i) => Number(i === index));
+const encode = vi.hoisted(() => vi.fn(async (texts: string[]) => texts.map(() => vector())));
+vi.mock("./onedrive-semantic.js", async actual => {
+  const local = await actual<typeof import("./onedrive-semantic.js")>();
+  return { ...local, embedLocal: encode };
+});
 const dirs: string[] = [];
 afterEach(() => {
+  encode.mockReset();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
 });
 
-function fixture(enabled = true, aliases = false, installed = false) {
+function fixture(enabled = true, aliases = false, installed = false, semantic = false) {
   const policy = graphPolicyFixture();
   const root = policy.services.onedrive.allowed_roots[0];
   delete root.agents_instructions;
@@ -49,11 +57,12 @@ function fixture(enabled = true, aliases = false, installed = false) {
     }));
   const edges = paths.map(name => ({ ...stamp, id: name, name, folder: {}, remoteItem: folder("B"),
     parentReference: { driveId: "A", id: "a" } }));
-  let moved = false, failDelta = false, revoke = false;
+  let moved = false, failDelta = false, revoke = false, delay = 0;
   vi.stubGlobal("fetch", async (input: string) => {
     const url = new URL(input);
     const path = decodeURIComponent(url.pathname.slice("/v1.0".length));
     calls.push(path);
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     if (revoke && path.includes(":/")) root.agents["fixture-reader"].permissions.read = false;
     for (const drive of ["A", "B"]) {
       const base = "/drives/" + drive + "/items/" + drive.toLowerCase();
@@ -71,7 +80,7 @@ function fixture(enabled = true, aliases = false, installed = false) {
   const context = { agentId: binding.agent, sessionId: binding.sessionId, sessionKey: "fixture-key" };
   const api = {
     ...(installed ? { runtime: { state: { resolveStateDir: () => stateDir } } } : {}),
-    pluginConfig: { enabled: true, accounts: { work: policy } },
+    pluginConfig: { enabled: true, oneDriveSemanticSearch: semantic, accounts: { work: policy } },
     registerTool(factory: any) {
       const t = (typeof factory === "function" ? factory : factory.create)(context);
       if (t.name === "onedrive_search") tool = t;
@@ -83,8 +92,156 @@ function fixture(enabled = true, aliases = false, installed = false) {
   const run = async (params: object = {}) => (await tool.execute("search", {
     location: "Documents", query: "MU\u0308LLER-007.txt", findAll: true, ...params,
   })).details;
-  return { run, calls, root, binding, files, context, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
+  return { run, calls, root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
+
+it("scopes default discovery before inference and bypasses it for deterministic modes", async () => {
+  const { run } = fixture(true, true, true, true);
+  const params = { findAll: false, query: "travel", relativePath: "Shared", fileExtension: "csv" };
+  expect(await run(params)).toMatchObject({ semantic_available: true, scan_complete: false,
+    items: [{ id: "f6", match_type: "semantic_suggestion" }] });
+  expect(encode.mock.calls.map(([texts]) => texts)).toEqual([["Müller 007 Shared"], ["travel"]]);
+  await run({ ...params, findAll: true });
+  await run({ ...params, mode: "filename_ranked" });
+  expect(encode).toHaveBeenCalledTimes(2);
+});
+
+it("discards moved hits and rechecks access after inference", async () => {
+  const { run, move, root } = fixture(true, false, true, true);
+  const params = { findAll: false, query: "travel" };
+  expect((await run(params)).semantic_available).toBe(true);
+  move();
+  expect((await run(params)).items).toEqual([]);
+  expect(encode).toHaveBeenCalledTimes(3);
+  const next = fixture(true, false, true, true);
+  encode.mockImplementationOnce(async texts => {
+    next.root.agents["fixture-reader"].permissions.read = false;
+    return texts.map(() => vector());
+  });
+  expect(await next.run(params)).toMatchObject({ ok: false });
+  expect(encode).toHaveBeenCalledTimes(4);
+});
+
+it("resumes a semantic cursor without any further inference", async () => {
+  const { run } = fixture(true, false, true, true);
+  const params = { findAll: false, limit: 1 };
+  const page = await run(params);
+  expect(page.items[0].match_type).toBe("exact");
+  expect(page.continuation).toBeTruthy();
+  encode.mockRejectedValueOnce(Error("offline"));
+  expect(await run({ ...params, continuation: page.continuation })).toMatchObject({
+    semantic_available: true, items: [{ id: expect.any(String) }] });
+  expect(encode).toHaveBeenCalledTimes(2);
+});
+
+it.each([96, 97, 1000])("finds late semantic hits in %i nested files with bounded Graph cost", async count => {
+  const { files, run, calls, slow } = fixture(true, true, true, true);
+  const sample = files[0];
+  files.length = 0;
+  for (let i = 0; i < count; i++) files.push({ ...sample, id: "doc" + i, name: "record" + String(i).padStart(4, "0") + ".pdf" });
+  const last = files[count - 1].name.slice(0, -4);
+  encode.mockImplementation(async texts => texts.map(t => vector(t === "summer" || t.startsWith(last) ? 0 : 1)));
+  const params = { findAll: false, relativePath: "Shared", query: "summer", limit: 1 };
+  slow();
+  const start = performance.now();
+  expect(await run(params)).toMatchObject({ semantic_available: true,
+    items: [{ id: "doc" + (count - 1), match_type: "semantic_suggestion" }] });
+  expect(performance.now() - start).toBeLessThan(4000);
+  expect(calls.length).toBeLessThanOrEqual(32);
+  expect(encode.mock.calls.flatMap(([texts]) => texts)).toHaveLength(count + 1);
+  calls.length = 0;
+  encode.mockClear();
+  expect((await run(params)).semantic_available).toBe(true);
+  expect(encode.mock.calls.map(([texts]) => texts)).toEqual([["summer"]]);
+  expect(calls.length).toBeLessThanOrEqual(20);
+}, 10000);
+
+it("uses the matching alias when offline and never resolves the raw query", async () => {
+  const { run, calls } = fixture(true, true, true, true);
+  const params = { findAll: false, query: "SHARED/MÜLLER-007.txt", limit: 1 };
+  encode.mockRejectedValueOnce(Error("busy"));
+  expect(await run(params)).toMatchObject({ semantic_available: false,
+    items: [{ relative_path: "Shared/Müller-007.txt", match_type: "exact" }] });
+  expect(await run({ ...params, mode: "filename_ranked" })).toMatchObject({
+    items: [{ relative_path: "Shared/Müller-007.txt" }] });
+  expect(calls.some(p => p.includes("SHARED"))).toBe(false);
+});
+
+it.each(["purge", "rebuild"] as const)("rejects an in-flight vector batch after %s", async operation => {
+  const { run, binding } = fixture(true, false, true, true);
+  encode.mockImplementationOnce(async texts => {
+    manageOneDriveCatalog(binding, operation);
+    return texts.map(() => vector());
+  });
+  expect((await run({ findAll: false, query: "summer" })).semantic_available).not.toBe(true);
+  expect(encode).toHaveBeenCalledTimes(1);
+});
+
+it("seals only document vectors, rejects tampering and removes them on rebuild", async () => {
+  const { run, binding, files } = fixture(true, false, true, true);
+  const params = { findAll: false, query: "private synthetic query" };
+  expect((await run(params)).semantic_available).toBe(true);
+  const file = join(binding.directory, readdirSync(binding.directory).find(f => f.endsWith(".sqlite"))!);
+  const bytes = readFileSync(file);
+  expect(bytes.includes(params.query)).toBe(false);
+  expect(bytes.includes(files[0].name)).toBe(false);
+  const db = new DatabaseSync(file);
+  try {
+    const count = () => db.prepare("SELECT count(*) AS n FROM semantic_rows").get()?.n;
+    expect(count()).toBe(files.length);
+    db.exec("UPDATE semantic_rows SET payload=zeroblob(1564)");
+    expect((await run(params)).semantic_available).toBe(false);
+    expect(manageOneDriveCatalog(binding, "rebuild")).toBe("enabled");
+    expect(count()).toBe(0);
+  } finally { db.close(); }
+});
+
+it("does not publish partial vectors and resumes only the missing batch", async () => {
+  const { run, files } = fixture(true, false, true, true);
+  for (let i = files.length; i < 97; i++) files.push({ ...files[0], id: "n" + i, name: "note" + i + ".txt" });
+  encode.mockImplementationOnce(async texts => texts.map(() => vector())).mockRejectedValueOnce(Error("busy"));
+  const params = { findAll: false, query: "summer" };
+  expect(await run(params)).toMatchObject({ semantic_available: false, items: [] });
+  encode.mockClear();
+  expect((await run(params)).semantic_available).toBe(true);
+  expect(encode.mock.calls.map(([texts]) => texts.length)).toEqual([1, 1]);
+});
+
+it("discards the entire semantic page when the live lookahead changes", async () => {
+  const { run, files } = fixture(true, false, true, true);
+  const params = { findAll: false, query: "summer", limit: 1 };
+  const page = await run(params);
+  const second = await run({ ...params, continuation: page.continuation });
+  files.find(f => f.id === second.items[0].id)!.eTag = "changed";
+  const result = await run(params);
+  expect(result.items).toEqual([]);
+  expect(result.continuation).toBeUndefined();
+  expect(result.semantic_available).not.toBe(true);
+});
+
+it("does not reuse vectors across session grants, credentials or rebuilt snapshots", async () => {
+  const { run, context, binding } = fixture(true, false, true, true);
+  const params = { findAll: false, query: "summer" };
+  for (const change of [() => {}, () => { context.sessionKey = "other-session"; },
+    () => { vi.mocked(tokenForAuthorizedOperation).mockResolvedValueOnce("other-token"); },
+    () => { manageOneDriveCatalog(binding, "rebuild"); }]) {
+    change();
+    encode.mockClear();
+    expect((await run(params)).semantic_available).toBe(true);
+    expect(encode.mock.calls.map(([texts]) => texts.length)).toEqual([8, 1]);
+  }
+});
+
+it("rejects stale semantic continuation without inference", async () => {
+  const { run } = fixture(true, false, true, true);
+  const params = { findAll: false, query: "summer", limit: 1 };
+  const page = await run(params);
+  expect(page.continuation).toBeTruthy();
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301000);
+  const next = await run({ ...params, continuation: page.continuation });
+  expect(next.items ?? []).toEqual([]);
+  expect(encode).toHaveBeenCalledTimes(2);
+});
 
 const ranked = { mode: "filename_ranked", findAll: false, limit: 1 };
 
