@@ -8,6 +8,7 @@ import { readTodoAggregate } from "./todo-aggregate.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AccountSelector, AccountsSchema, SessionAccountsSchema, routedAccountId, accountStateDir, selectAccount, type AccountConfig } from "./accounts.js";
 import { describeParameters } from "./agent-parameter-guidance.js";
+import { searchSlice, type SearchProgress } from "./search-progress.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { Type } from "typebox";
@@ -2202,28 +2203,31 @@ const plugin = defineToolPlugin({
             [...fileName].some(c => c === "/" || c === "\\" || c.charCodeAt(0) < 32))) throw new Error("invalid_search");
         const filters = { ...(fileName === undefined ? {} : { fileName: fileName.normalize("NFC").toLowerCase() }), ...(directOnly ? { directOnly: true } : {}), fileExtension: fileExtension?.toLowerCase(), modifiedAfter, modifiedBefore };
         const max = boundedLimit(limit, 5);
-        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ rootLabel, relativePath, query, mode, exhaustive, limit, directOnly, fileName, fileExtension, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: search.mode, exhaustive: search.exhaustive, limit: max }));
-        const verified = continuation ? continuationStore.verify(continuation, binding) : undefined;
-        let searchState: unknown;
+        const policyDigest = createHash("sha256").update(normalizedCriteria(config.policy)).digest("hex");
+        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, relativePath, query, mode, exhaustive, limit, directOnly, fileName, fileExtension, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: search.mode, exhaustive: search.exhaustive, limit: max }));
+        if (continuation) continuationStore.verify(continuation, binding);
+        let searchState: SearchProgress | undefined;
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
           const expectedPath = driveSearchPath(root, search.query);
           const readBatch = (state: unknown) => path || root.shortcut_bindings !== undefined
             ? searchOneDriveFolder(root, path, search, filters, token, max, state as Record<string, unknown> | undefined, bounded)
             : followsOneDriveShortcuts(root)
             ? searchOneDriveShortcuts(root, search, token, max, state as Record<string, unknown> | undefined, bounded)
-            : driveSearchScoped(root, search.query, token, max, state, bounded, undefined, {}, search.mode, search.exhaustive);
+            : driveSearchScoped(root, search.query, token, max, state, bounded, undefined, { revalidateResume: true }, search.mode, search.exhaustive);
           // Allow one extra bounded batch for a fast, empty partial result.
           // Keep the original operation signal and mint only the final cursor.
           const advanceBefore = performance.now() + 2_000;
-          let page = await readBatch(searchState);
+          const advance = (saved?: SearchProgress) => searchSlice(readBatch, saved, bounded,
+            search.mode === "provider" || search.mode === "full_text", max);
+          let page = await advance(searchState);
           if (!page.items.length && page.scan_complete === false && page.truncated &&
               page.continuationState && performance.now() < advanceBefore &&
-              !("continuation_reason" in page && page.continuation_reason === "provider_throttled")) {
+              !bounded.aborted && page.continuation_reason !== "deadline" && page.continuation_reason !== "provider_throttled") {
             bounded?.throwIfAborted();
-            page = await readBatch(page.continuationState);
+            page = await advance(page.continuationState);
           }
           return { ok: true, operation: "search", root_label: rootLabel, ...publicStatePage(page, binding, expectedPath) };
-        }, (root) => { if (path && !root.include_descendants) throw new Error("access_denied"); if (verified) searchState = continuationStore.continuationState(verified, driveSearchPath(root, search.query)); });
+        }, (root) => { if (path && !root.include_descendants) throw new Error("access_denied"); if (continuation) searchState = continuationStore.consumeState(continuation, binding, driveSearchPath(root, search.query)) as SearchProgress; });
       }) }),
       accountTool({ name: "onedrive_list", label: "OneDrive List", optional: true, description: "List direct children to discover an exact folder path for onedrive_search. Continue only as needed.", parameters: listSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_list", listSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath = "", limit, continuation }, signal) => {
         const path = normalizeRelativePath(relativePath);

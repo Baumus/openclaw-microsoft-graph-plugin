@@ -1,0 +1,192 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { driveSearchScoped, graphOperationSignal, normalizeDriveSearch } from "./graph.js";
+import { searchOneDriveFolder } from "./onedrive-shortcuts.js";
+import { searchSlice, type SearchProgress } from "./search-progress.js";
+
+const root = { label: "fixture", drive_id: "d", item_id: "root", path: "/", shortcut_bindings: [],
+  include_descendants: true, permissions: { read: true, write: false, delete: false }, agents: {} };
+const folder = (id: string, parent: string) => ({ id, name: id, folder: {}, parentReference: { driveId: "d", id: parent } });
+const file = (id: string, parent: string) => ({ ...folder(id, parent), folder: undefined, file: {}, name: id + "-goal.txt" });
+const query = normalizeDriveSearch("goal.txt", "filename_contains", true);
+function run(fetchFn: typeof fetch, state?: SearchProgress, signal = new AbortController().signal) {
+  return searchSlice(batch => searchOneDriveFolder(root, "", query, {}, "fixture", 1,
+    batch as Record<string, unknown>, signal, fetchFn), state, signal, false, 1);
+}
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+it("preserves the checkpoint on expiry before entry and prioritizes caller cancellation", async () => {
+  const deadline = new AbortController();
+  const caller = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+  const signal = graphOperationSignal(caller.signal, 100, 50);
+  deadline.abort(new DOMException("deadline", "TimeoutError"));
+  const read = vi.fn();
+  const saved = { matched: true, slices: 2, batch: { offset: 7 } };
+  expect(await searchSlice(read, saved, signal, false, 1)).toMatchObject({
+    continuation_reason: "deadline", continuationState: { ...saved, stalls: 1 }, match_satisfied: true,
+  });
+  caller.abort();
+  await expect(searchSlice(read, saved, signal, false, 1)).rejects.toBeDefined();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("bounds repeated internal throttles without advertising a terminal cursor", async () => {
+  vi.useFakeTimers();
+  const read = async () => ({ items: [], truncated: true, match_satisfied: false, scan_complete: false,
+    continuationState: {}, continuation_reason: "provider_throttled", retry_after_ms: 5000 });
+  const signal = new AbortController().signal;
+  let page = await searchSlice(read, undefined, signal, true, 1);
+  for (let i = 0; i < 3; i++) {
+    await vi.advanceTimersByTimeAsync(5000);
+    page = await searchSlice(read, page.continuationState, signal, true, 1);
+  }
+  expect(page).toMatchObject({ truncated: false, scan_complete: false, coverage: { terminal_reason: "throttle_limit" } });
+  expect(page.continuation_reason).toBeUndefined();
+  expect(page.continuationState).toBeUndefined();
+});
+
+it("retains a validated empty-page next link through a 429 and resumes there", async () => {
+  vi.useFakeTimers();
+  const signal = new AbortController().signal;
+  const fetchFn = vi.fn<typeof fetch>(async input => {
+    const url = new URL(String(input));
+    if (!url.searchParams.has("cursor")) return Response.json({ value: [], "@odata.nextLink": url.origin + url.pathname + "?cursor=2" });
+    if (fetchFn.mock.calls.length === 2) return new Response(null, { status: 429, headers: { "Retry-After": "30" } });
+    return Response.json({ value: [file("found", "root")] });
+  });
+  const read = (state: unknown) => driveSearchScoped(root, query.query, "fixture", 1, state, signal, fetchFn, {}, query.mode, true);
+  const first = await searchSlice(read, undefined, signal, false, 1);
+  const delayed = await searchSlice(read, first.continuationState, signal, false, 1);
+  expect(delayed).toMatchObject({ continuation_reason: "provider_throttled", retry_after_ms: 30000 });
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(await searchSlice(read, delayed.continuationState, signal, false, 1)).toMatchObject({
+    items: [{ id: "found" }], coverage: { exhausted: "enumeration" },
+  });
+  expect(fetchFn).toHaveBeenCalledTimes(3);
+});
+
+it("rejects moved buffered results and queued folders before exposing their contents", async () => {
+  const fetchFn = vi.fn<typeof fetch>(async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/root/children")) return Response.json({ value: [
+      file("visible", "root"), file("gone", "root"), folder("moved", "root"),
+    ] });
+    return Response.json({ id: url.pathname.split("/").at(-1), parentReference: { driveId: "foreign", id: "other" } });
+  });
+  const read = (state?: unknown) => driveSearchScoped(root, query.query, "fixture", 1,
+    state, undefined, fetchFn, { revalidateResume: true }, query.mode, true);
+  const first = await read();
+  expect(first.items.map(item => item.id)).toEqual(["visible"]);
+  const last = await read(first.continuationState);
+  expect(last).toMatchObject({ items: [], truncated: false, scan_complete: false, coverage: { terminal_reason: "coverage_gap" } });
+  expect(JSON.stringify(last)).not.toMatch(/gone|moved/);
+  expect(fetchFn.mock.calls.some(([input]) => String(input).includes("/moved/children"))).toBe(false);
+});
+
+it("ends oversized progress explicitly and never publishes partial state", async () => {
+  const page = await searchSlice(async () => ({ items: [], match_satisfied: false, scan_complete: false,
+    truncated: true, continuationState: { data: "x".repeat(4 * 1024 * 1024) } }), undefined, new AbortController().signal, false, 1);
+  expect(page).toMatchObject({ truncated: false, scan_complete: false, coverage: { terminal_reason: "state_limit" } });
+  expect(page.continuationState).toBeUndefined();
+});
+
+it("bounds transient retries and cancels a sleeping retry without another GET", async () => {
+  vi.useFakeTimers();
+  const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 503 }));
+  const failed = expect(run(fetchFn)).rejects.toThrow();
+  await vi.advanceTimersByTimeAsync(500);
+  await failed;
+  expect(fetchFn).toHaveBeenCalledTimes(3);
+  const controller = new AbortController();
+  const cancelled = expect(run(fetchFn, undefined, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+  await vi.advanceTimersByTimeAsync(10);
+  controller.abort();
+  await cancelled;
+  await vi.advanceTimersByTimeAsync(500);
+  expect(fetchFn).toHaveBeenCalledTimes(4);
+});
+
+it("drains 301 siblings across empty pages, result offsets and slices without increasing queue capacity", async () => {
+  const fetchFn: typeof fetch = async input => {
+    const url = new URL(String(input));
+    const [parent, name] = url.pathname.split("/items/")[1].split(/:?\//);
+    if (!name) return Response.json(folder("root", "drive"));
+    if (name !== "children") return Response.json(folder(name.slice(0, -1), parent));
+    if (parent !== "root") return Response.json({ value: parent === "f300" ? [file("a", parent), file("b", parent)] : [] });
+    const n = Number(url.searchParams.get("p"));
+    const value = n === 0 ? [] : Array.from({ length: n === 7 ? 1 : 50 }, (_, i) => folder("f" + ((n - 1) * 50 + i), "root"));
+    return Response.json({ value, ...(n < 7 ? { "@odata.nextLink": url.origin + url.pathname + "?p=" + (n + 1) } : {}) });
+  };
+  const ids = [];
+  let page = await run(fetchFn);
+  for (let n = 0; n < 60; n++) {
+    ids.push(...page.items.map((item: any) => item.id));
+    if (!("continuationState" in page) || !page.continuationState) break;
+    page = await run(fetchFn, page.continuationState);
+  }
+  expect(ids).toEqual(["a", "b"]);
+  expect(page).toMatchObject({ scan_complete: true, coverage: { exhausted: "enumeration" } });
+});
+
+it("reserves room for the next page when expanding a wide frontier", async () => {
+  const fetchFn: typeof fetch = async input => {
+    const url = new URL(String(input));
+    const [parent, name] = url.pathname.split("/items/")[1].split(/:?\//);
+    if (!name) return Response.json(folder("root", "drive"));
+    if (name !== "children") return Response.json(folder(name.slice(0, -1), parent));
+    if (parent === "root") return Response.json({ value: Array.from({ length: 6 }, (_, i) => folder("p" + i, parent)) });
+    if (parent.startsWith("p") && !url.searchParams.has("p")) return Response.json({
+      value: Array.from({ length: 50 }, (_, i) => folder("f" + parent + i, parent)),
+      "@odata.nextLink": url.origin + url.pathname + "?p=2",
+    });
+    return Response.json({ value: [] });
+  };
+  let page = await run(fetchFn);
+  for (let n = 0; n < 40 && page.continuationState; n++) {
+    expect((page.continuationState.batch as { queue: unknown[] }).queue.length).toBeLessThanOrEqual(256);
+    page = await run(fetchFn, page.continuationState);
+  }
+  expect(page).toMatchObject({ scan_complete: false, truncated: false, coverage: { terminal_reason: "queue_limit" } });
+});
+
+it("reports the existing depth boundary instead of losing a short 50-level path", async () => {
+  const fetchFn: typeof fetch = async input => {
+    const [parent, name] = new URL(String(input)).pathname.split("/items/")[1].split(/:?\//);
+    if (!name) return Response.json(folder("root", "drive"));
+    if (name !== "children") return Response.json(folder(name.slice(0, -1), parent));
+    const depth = parent === "root" ? 0 : Number(parent);
+    return Response.json({ value: [depth === 50 ? file("end", parent) : folder(String(depth + 1), parent)] });
+  };
+  let page = await run(fetchFn);
+  for (let n = 0; n < 10 && "continuationState" in page && page.continuationState; n++)
+    page = await run(fetchFn, page.continuationState);
+  expect(page).toMatchObject({ scan_complete: false, truncated: false, coverage: { terminal_reason: "depth_limit" } });
+});
+
+it("stops a looping empty page without exposing the link", async () => {
+  const fetchFn = vi.fn<typeof fetch>(async input => {
+    const url = new URL(String(input));
+    return Response.json(url.pathname.endsWith("/children") ?
+      { value: [], "@odata.nextLink": url.origin + url.pathname + "?private=cursor" } : folder("root", "drive"));
+  });
+  const result = await run(fetchFn);
+  expect(result).toMatchObject({ scan_complete: false, truncated: false, coverage: { terminal_reason: "provider_page_loop" } });
+  expect(JSON.stringify(result)).not.toContain("private");
+  expect(fetchFn).toHaveBeenCalledTimes(5);
+});
+
+it("does not contact Graph during Retry-After or after caller cancellation", async () => {
+  vi.useFakeTimers();
+  const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 429, headers: { "Retry-After": "30" } }));
+  const first = await run(fetchFn);
+  expect(first).toMatchObject({ retry_after_ms: 30000, scan_complete: false });
+  if (!("continuationState" in first)) throw Error("missing retry");
+  await vi.advanceTimersByTimeAsync(29000);
+  expect(await run(fetchFn, first.continuationState)).toMatchObject({ retry_after_ms: 1000 });
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1000);
+  await run(fetchFn, first.continuationState);
+  expect(fetchFn).toHaveBeenCalledTimes(2);
+  await expect(run(fetchFn, undefined, AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
+  expect(fetchFn).toHaveBeenCalledTimes(2);
+});

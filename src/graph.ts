@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { advanceLink, type PageTrail } from "./search-page-trail.js";
 import type { AllowedRoot } from "./policy.js";
 
 export const GRAPH = "https://graph.microsoft.com/v1.0";
@@ -677,7 +678,11 @@ async function graphContinuationRequest(token: string, continuation: unknown, pa
     if (signal?.aborted) throw signal.reason;
     throw new Error("provider_unavailable");
   }
-  if (!response.ok) throw providerStatusError(response.status, response);
+  if (!response.ok) {
+    const error = providerStatusError(response.status, response);
+    graphHttpErrorStatuses.set(error, response.status);
+    throw error;
+  }
   let bytes: Uint8Array;
   try { bytes = await readBytes(response, MAX_JSON_BYTES); }
   catch (error) { throwPreferredAbort(signal); throw error; }
@@ -708,6 +713,7 @@ export type DriveSearchBudgets = {
   ancestryDepth?: number;
   ancestryRequests?: number;
   excludeRemoteItems?: boolean;
+  revalidateResume?: boolean;
 };
 
 type DriveAncestryNode = { parentId: string | null; driveMatches: boolean };
@@ -822,8 +828,8 @@ async function driveSearchPage(
   fetchFn: typeof fetch,
   excludeRemoteItems = false,
 ) {
-  if (excludeRemoteItems && !Array.isArray(payload?.value)) throw new Error("invalid_provider_response");
-  const values = Array.isArray(payload?.value) ? payload.value : [];
+  if (!Array.isArray(payload?.value)) throw new Error("invalid_provider_response");
+  const values = payload.value;
   if (values.length > limit) throw new Error("invalid_provider_response");
   const contained: any[] = [];
   for (const item of values) if ((!excludeRemoteItems || (item?.remoteItem == null &&
@@ -864,8 +870,8 @@ export async function driveSearchContinuation(root: AllowedRoot, query: string, 
 }
 
 export type DriveSearchContinuationState =
-  | { kind: "provider"; nextLink: string; returnedIds: string[] }
-  | { kind: "exact_fallback"; current: { folderId: string; nextLink?: string } | null; queue: string[]; seenFolderIds: string[]; seenItemIds: string[]; pendingItems?: ReturnType<typeof safeDriveItem>[]; scanIncomplete?: true };
+  | ({ kind: "provider"; nextLink: string; returnedIds: string[] } & PageTrail)
+  | { kind: "exact_fallback"; current: ({ folderId: string; nextLink?: string } & PageTrail) | null; queue: string[]; seenFolderIds: string[]; seenItemIds: string[]; pendingItems?: ReturnType<typeof safeDriveItem>[]; scanIncomplete?: true };
 
 type FilenameSearchMode = "filename_exact" | "filename_stem" | "filename_contains";
 export type DriveSearchMode = "provider" | "full_text" | FilenameSearchMode;
@@ -956,7 +962,8 @@ function directDriveChild(root: AllowedRoot, folderId: string, item: any): boole
 
 function skippableExactDescendantError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return error.message === "invalid_provider_response"
+  return error.message === "invalid_provider_response" || error.message === "item_not_found"
+    || error.message === "provider_unavailable" || (graphHttpErrorStatus(error) ?? 0) >= 500
     || (error.message === "provider_access_denied" && (error as Error & { providerStatus?: number }).providerStatus === 403);
 }
 
@@ -987,9 +994,22 @@ async function exactFilenameFallback(
   const seenFolders = new Set(state.seenFolderIds);
   const seenItems = new Set(state.seenItemIds);
   const items: ReturnType<typeof safeDriveItem>[] = [];
-  items.push(...state.pendingItems.splice(0, limit));
+  const resumed = budgets.revalidateResume && inputState?.kind === "exact_fallback";
+  const carried = new Set(resumed ? [state.current?.folderId, ...state.queue] : []);
+  const proof = ancestryProof(budgets);
+  for (const item of state.pendingItems.splice(0, limit)) {
+    signal?.throwIfAborted();
+    try {
+      if (!resumed || await searchItemInsideRoot(root, item, token, proof, signal, fetchFn)) items.push(item);
+      else state.scanIncomplete = true;
+    } catch (error) {
+      if (signal?.aborted || !skippableExactDescendantError(error)) throw error;
+      state.scanIncomplete = true;
+    }
+  }
   let pages = 0;
   let scanned = 0;
+  let timedOut = false;
   while (state.current && pages < maxPages && scanned < maxItems && items.length < limit) {
     const folderId = state.current.folderId;
     const prefix = childrenByIdPath(root, folderId);
@@ -1001,6 +1021,10 @@ async function exactFilenameFallback(
     let values: any[];
     let providerNextLink: string | undefined;
     try {
+      // IDs carried across a public resume may have moved outside the grant.
+      if (folderId !== root.item_id && carried.has(folderId) &&
+          !await searchItemInsideRoot(root, { id: folderId }, token, proof, signal, fetchFn))
+        throw new Error("invalid_provider_response");
       const payload = state.current.nextLink
         ? await graphContinuationRequest(token, state.current.nextLink, prefix, signal, fetchFn)
         : await graphRequest(token, `${prefix}?$top=${pageTop}&$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
@@ -1010,7 +1034,10 @@ async function exactFilenameFallback(
       providerNextLink = rawNext === undefined ? undefined : providerContinuationUrl(rawNext, prefix, "invalid_provider_response");
     } catch (error) {
       if (signal?.aborted && !graphOperationDeadlineReached(signal)) throwPreferredAbort(signal);
-      if (graphOperationDeadlineReached(signal) || (error instanceof DOMException && error.name === "TimeoutError")) break;
+      if (graphOperationDeadlineReached(signal) || (error instanceof DOMException && error.name === "TimeoutError")) {
+        timedOut = true;
+        break;
+      }
       if (folderId === root.item_id || !skippableExactDescendantError(error)) throw error;
       // Continue with reachable siblings, but retain that this traversal can no
       // longer prove whole-root completeness. The flag must survive opaque
@@ -1035,10 +1062,12 @@ async function exactFilenameFallback(
         else state.pendingItems.push(safeItem);
         if (!search.exhaustive) {
           const scanComplete = state.scanIncomplete !== true && providerNextLink === undefined && index === values.length - 1 && state.queue.length === 0;
-          return { items, truncated: false, scan_complete: scanComplete, match_satisfied: true, fallback: true, scanned };
+          return { items, truncated: false, scan_complete: scanComplete, match_satisfied: true, fallback: true, scanned,
+            ...(!scanComplete ? { coverage: { terminal_reason: state.scanIncomplete ? "coverage_gap" : "first_match" } } : {}) };
         }
       }
     }
+    advanceLink(state.current, providerNextLink);
     if (providerNextLink !== undefined) state.current.nextLink = providerNextLink;
     else state.current = state.queue.length ? { folderId: state.queue.shift()! } : null;
     state.seenFolderIds = [...seenFolders];
@@ -1056,7 +1085,9 @@ async function exactFilenameFallback(
     items,
     truncated: continuationState !== undefined,
     scan_complete: continuationState === undefined && state.scanIncomplete !== true,
+    ...(state.scanIncomplete && !continuationState ? { coverage: { terminal_reason: "coverage_gap" } } : {}),
     match_satisfied: seenItems.size > 0,
+    ...(timedOut ? { continuation_reason: "deadline" } : {}),
     ...(continuationState ? { continuationState } : {}),
     fallback: true,
     scanned,
@@ -1090,6 +1121,7 @@ export async function driveSearchScoped(
   const maxProviderPages = boundedBudget(budgets.providerPages, DRIVE_SEARCH_PROVIDER_PAGES, 1, 16);
   let nextLink = state?.kind === "provider" ? state.nextLink : undefined;
   let page: Awaited<ReturnType<typeof driveSearchPage>>;
+  const lane: PageTrail = { trail: state?.kind === "provider" ? state.trail : undefined };
   let providerPages = 0;
   do {
     const payload = nextLink
@@ -1098,6 +1130,7 @@ export async function driveSearchScoped(
     page = await driveSearchPage(root, payload, limit, pathname, token, proof, signal, fetchFn, budgets.excludeRemoteItems);
     providerPages += 1;
     nextLink = page.providerNextLink;
+    advanceLink(lane, nextLink);
   } while (!page.items.length && nextLink && providerPages < maxProviderPages);
 
   const { providerNextLink, ...result } = page;
@@ -1106,7 +1139,7 @@ export async function driveSearchScoped(
     ...page.items.map((item: any) => item?.id).filter(validStateId),
   ])];
   if (returnedIds.length > maxStateIds) throw new Error("search_budget_exhausted");
-  const continuationState = providerNextLink ? { kind: "provider" as const, nextLink: providerNextLink, returnedIds } : undefined;
+  const continuationState = providerNextLink ? { kind: "provider" as const, nextLink: providerNextLink, returnedIds, trail: lane.trail } : undefined;
   return {
     ...result,
     ...(search.mode === "full_text" ? { match_basis: "provider_index" as const } : {}),

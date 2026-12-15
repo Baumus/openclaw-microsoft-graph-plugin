@@ -198,6 +198,7 @@ describe("opaque continuation tool integration", () => {
       if (mode) expect(first.details).toMatchObject({ match_basis: "provider_index", scan_complete: false });
       const attacks = [
         [factories[0]({ agentId: "other-agent" }), { ...params, continuation: first.details.continuation }],
+        [factories[0]({ agentId: "fixture-reader", sessionId: "another" }), { ...params, continuation: first.details.continuation }],
         [factories[1]({ agentId: "fixture-reader" }), { rootLabel: "synthetic_documents", relativePath: "", limit: 1, continuation: first.details.continuation }],
         [tool, { ...params, rootLabel: "other_root", continuation: first.details.continuation }],
         [tool, { ...params, query: "different", continuation: first.details.continuation }],
@@ -211,6 +212,10 @@ describe("opaque continuation tool integration", () => {
       expect(second.details).toMatchObject({ ok: true, items: [expect.objectContaining({ id: "second" })], truncated: false });
       expect(fetchSpy.mock.calls.some(([input]) => String(input) === next)).toBe(true);
       expect(JSON.stringify(second.details)).not.toContain("graph.microsoft.com");
+      const calls = fetchSpy.mock.calls.length;
+      expect((await tool.execute("replay", { ...params, continuation: first.details.continuation })).details)
+        .toMatchObject({ ok: false, error: "invalid_continuation" });
+      expect(fetchSpy).toHaveBeenCalledTimes(calls);
       expect(logger.info.mock.calls.flat().join(" ")).not.toMatch(/mgc1_|graph\.microsoft\.com|\$skiptoken/);
     } finally {
       fetchSpy.mockRestore();
