@@ -4817,5 +4817,6 @@ plugin.register = (api) => {
 };
 
 export default plugin;
+export { syncOneDriveCatalog, inspectOneDriveCatalog } from "./onedrive-sync.js";
 export { manageOneDriveCatalog, readOneDriveCatalog, replaceOneDriveCatalog } from "./onedrive-catalog.js";
 export { authorizeOperation, authorizeRoot, normalizeRelativePath, validatePolicy } from "./policy.js";
