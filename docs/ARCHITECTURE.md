@@ -214,7 +214,13 @@ only (four metadata pages per invocation, plus live folder and hit checks).
 Until a round finishes, literal live fallback applies; a later fresh search
 can advance the round. Completed children rounds still report partial
 coverage (`children_snapshot` on the last page), never definitive absence.
-Exact, stem, substring and exhaustive requests stay live on standard installs.
+For non-exhaustive logical searches (`location` or `findAll: false`),
+exact, stem and substring lookup page through all filtered indexed files.
+Each page and its lookahead are verified live. Even the last page is partial
+(`children_snapshot` or, for Delta-only targets, `filename_snapshot`).
+On ordinary roots a first-page miss or unverified hint falls back to scoped
+live traversal. Exhaustive requests and plain legacy deterministic
+`rootLabel` calls stay live on standard installs.
 Pinned paths require exact segment case; failed strict lookup falls back
 to existing live path semantics. The plugin isolates snapshots by session,
 policy and keyed fingerprint of the current opaque delegated token. Even a
@@ -285,7 +291,7 @@ chain outside the drive slot. Inside it, require current session/agent/root-pin
 cache readiness for every logical directory, including each alias of a shared
 target, before accepting progress, indexing, embedding, returning hits or
 resuming. Instruction sources remain local; no receipts enter storage.
-Managed non-exhaustive ranked/discovery misses end partial rather than
+Managed non-exhaustive catalog failures (including deterministic misses) end partial rather than
 falling through to recursive live traversal. Legacy policy-only roots can use installed
 catalogs with separate offline provisioning; embedding host bindings remain
 named-account only. Cold or stale rounds attempt
