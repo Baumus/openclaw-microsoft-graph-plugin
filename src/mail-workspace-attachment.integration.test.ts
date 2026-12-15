@@ -7,6 +7,7 @@ vi.mock("./credential.js", () => ({
   readCredential: vi.fn(), selectScope: vi.fn(), exchangeRefreshToken: vi.fn(),
 }));
 import { tokenForAuthorizedOperation, readCredential } from "./credential.js";
+import { workspaceStagingStore } from "./stage-workspace-file.js";
 import entry from "./index.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 let dir: string;
@@ -22,6 +23,8 @@ async function stagedFiles(stateDir: string): Promise<string[]> {
   return entries.filter(entry => entry.isFile() && !entry.name.startsWith(".")).map(entry => join(entry.parentPath, entry.name));
 }
 async function setup(warnings = true) {
+  // Keep the recurring recovery writer out of this disposable attachment fixture.
+  vi.spyOn(workspaceStagingStore, "startReconciliation").mockImplementation(() => {});
   dir = await mkdtemp(join(tmpdir(), "mg-mail-workspace-"));
   const workspaceDir = join(dir, "workspace"), stateDir = join(dir, "state");
   await mkdir(workspaceDir); await mkdir(stateDir);
