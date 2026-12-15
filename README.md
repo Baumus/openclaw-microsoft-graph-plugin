@@ -149,7 +149,7 @@ Use `findAll: true` for deterministic matches only. Filters also work without
 a subfolder; modification bounds are inclusive then exclusive. Use verified
 logical paths only. No library fan-out or provider paging is needed.
 
-See [OneDrive search operations](docs/SEARCH_OPERATIONS.md) for setup, freshness, fallback and purging stored metadata and vectors.
+See [OneDrive search operations](https://github.com/Baumus/openclaw-microsoft-graph-plugin/blob/main/docs/SEARCH_OPERATIONS.md) for setup, freshness, fallback and purging stored metadata and vectors.
 
 Keep all pages for `findAll`; repeat identical criteria with the newest opaque
 `continuation` while available. A bounded call may return a partial empty page;
