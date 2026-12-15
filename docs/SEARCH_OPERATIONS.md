@@ -1,0 +1,152 @@
+# OneDrive search operations
+
+Start with live search. Neither a catalog nor a model is required. Both are
+off by default. A shortcut is not a grant: keep the current caller, account,
+delegated OneDrive read access, allowed root, shortcut policy and folder
+instruction checks. Never widen access to recover a missing result.
+
+## Search and verify
+
+Use one location from capabilities and one query for the first page:
+
+```json
+{"location":"Example Workspace","query":"launch checklist"}
+```
+
+For deterministic filename matches within a known folder:
+
+```json
+{"location":"Example Workspace","relativePath":"Releases","query":"launch","fileExtension":"xlsx","findAll":true,"limit":5}
+```
+
+- Without an explicit mode, location search normally matches a filename-shaped
+  query exactly and other text as a literal filename substring. Optional hybrid
+  discovery can add approximate matches. A `semantic_suggestion` is not proof
+  of an exact match or document contents. Use `filename_exact` for a known
+  name, `filename_stem` without the final extension, or `filename_contains`
+  for a fragment. Use `findAll: true` for deterministic collection, not ranking.
+- **Compatibility:** existing `rootLabel` and optional `accountId` calls still
+  work; use them instead of `location`, not alongside it. Omitting both
+  `location` and `findAll` preserves legacy automatic routing, which can use
+  provider search. Keep existing explicit modes and filename `exhaustive`
+  requests; if both flags are supplied, `findAll` and `exhaustive` must agree.
+  Explicit `provider` and `full_text` bypass the catalog and model. Microsoft
+  index lag is unknown; even a complete scan cannot establish a body match
+  or absence. No document downloads or body indexing are added for discovery.
+- Check `match_satisfied` separately from `scan_complete`, `coverage`,
+  `freshness` and `match_rule` where present. Stop at a verified hit if one
+  suffices. For read-back use `onedrive_read` with `mode: "metadata"`,
+  `root_label` as `rootLabel`, returned `accountId` if present and
+  `items[].relative_path` as `relativePath`. Do not resolve physical targets.
+- Search defaults to five results. Keep earlier pages and repeat identical
+  criteria (including limit) in the same session with only the newest opaque
+  `continuation`. Never advance Graph pages yourself. An empty partial page
+  is not absence. Honor `retry_after_ms`; live traversal can end at 1,024
+  slices, after repeated stalls or at a state budget. Without a cursor, check
+  `coverage.terminal_reason`; narrow to a verified folder and start over.
+  A live scan observes changes during traversal, not a point-in-time snapshot.
+
+## Optional setup
+
+1. Obtain privacy review per account/root before storing names, relationships,
+   versions, sync positions or derived vectors. Use private encrypted local
+   storage, protected swap and no core dumps. Exclude state and keys from
+   workspaces, backups, logs, sync and diagnostics. Do not retain queries,
+   tokens, bodies or provider responses in the catalog.
+2. Stop the Gateway and all consumers. As the service owner follow the
+   [standard installation script](ARCHITECTURE.md#optional-registered-filename-search-220)
+   for each named account, exact allowed root and agent. It derives the
+   directory from that tuple under the canonical runtime state directory
+   (both 0700), creates a separate random 32-byte sibling key (0600) and
+   calls `manageOneDriveCatalog` with `enable`. Never overwrite keys or supply
+   them in plugin config or tool arguments. Check ownership, modes, no links
+   and keyed `status` = `enabled` before restarting. This verifies storage,
+   not authorization or freshness. No automatic migration or background sync.
+3. **Optional installed subtree Delta:** while offline, follow the exact-item
+   example in the installation guide after successful enable. Independently
+   verify provider support and delegated feed permission for each exact
+   physical folder (anchor and/or explicit shortcut pins), once per target
+   regardless of aliases. Never infer support from children access, another
+   target, a shortcut or drive-wide Delta. Never probe.
+
+   Create `directory + ".subtree-v1"` beside the directory like the key
+   (0600, service-owned, regular, single link, exclusive creation). Store only
+   1–256 distinct LF-terminated lowercase HMAC-SHA256 hex records bound to
+   the tuple, anchor and target using the catalog key. This file grants no
+   access. Missing, unsafe, malformed, duplicate or unmatched records select
+   children for the whole binding. With a valid file, only confirmed targets
+   use item Delta; others walk children. Feed failure never broadens scope.
+4. On standard installations use `mode: "filename_ranked"` without exhaustive
+   collection to exercise the catalog. A runtime session ID and session key
+   are required. Nonrecursive roots, roots with folder instructions, unpinned
+   dynamic drive roots and legacy accounts are not catalog routes. Standard
+   deterministic searches remain live. A trusted embedding host may instead
+   [bind reviewed sessions](ARCHITECTURE.md#optional-registered-filename-search-220)
+   before registration with independently authorized subtree Delta feeds for
+   the anchor and pins. Never probe a broader feed to test support.
+5. For optional suggestions, separately approve vector storage. With consumers
+   stopped, follow the [pinned worker and artifact checks](ARCHITECTURE.md#offline-semantic-discovery)
+   on a trusted Linux x86-64 AVX2 host. Set `MS_GRAPH_SEMANTIC_PYTHON` and
+   `MS_GRAPH_SEMANTIC_MODEL` to the absolute interpreter and model directory
+   paths, deny interpreter network access, set plugin option
+   `oneDriveSemanticSearch: true` and restart. Use a location with no mode
+   and neither exhaustive flag set true. No automatic model installation,
+   external inference or additional Microsoft permissions.
+
+## Freshness and recovery
+
+A new eligible search can advance a cold or stale round by up to four metadata
+pages (4 MiB/page, 15 seconds/request, no automatic sync retries), plus live
+checks. A continuation is not a refresh command. Serving requires a finished
+round less than five minutes old **from round start**. A warm search still
+checks access, resolves returned paths and verifies one lookahead when present;
+it does not recheck every file. Session, policy, binding or delegated token
+changes can invalidate reuse. Treat complete catalog coverage as relative to
+the authorized snapshot and matching rule only.
+
+| Observation | Meaning and action |
+| --- | --- |
+| `catalog_snapshot`, terminal `children_snapshot` | At least one installed target used children. Moves can race the walk, so even the final page is partial. |
+| `catalog_snapshot`, terminal `ranked_discovery` | Installed results remain partial even if every target used confirmed Delta. Discovery is also partial on embedded hosts. For deterministic live traversal on standard installs use `findAll: true`. |
+| Cold, unavailable or unverifiable catalog; unsupported feed | New ordinary queries can fall back to live search. Explicit ranked fallback is partial literal containment with `ranking_available: false`. A ranked slash-separated path is comparison data only; `catalog_unavailable` means no live path traversal. Try a verified folder and filename instead. |
+| `semantic_available: false` on a discovery snapshot | Lexical ranking only. Check local provisioning or narrow the scope. A later new search can prepare more vectors. Hybrid discovery remains partial even when inference succeeds. |
+| `catalog_changed`, expired or rejected cursor | Discard the cursor and start a new result set. Do not splice generations or assume a live resume. |
+| Denial, throttling or outage | Stop on denial. Respect retry delays; sync records a retry time on 429 and resets affected progress on 410. If verification or live access fails, report uncertainty, not a miss. Never serve stale hits to bypass an outage. |
+
+Semantic preparation covers at most 25,000 scoped physical files, up to
+12 batches of 96 documents per initial request within 12 seconds and the
+operation deadline. Completed chunks can survive interruption; incomplete
+sets do not score semantically. The encrypted cache is capped at 50,000 rows
+per root database; pruning on access after 24 hours is not scheduled erasure.
+These are implementation bounds, not production throughput guarantees.
+
+## Disable, rebuild or purge
+
+Stop all consumers and serialize maintenance. Use the trusted local
+[operator API](ARCHITECTURE.md#local-operator-runbook), never an agent tool.
+
+- **Model off:** remove the option and both environment variables; retire
+  dedicated artifacts if unused. This alone does not delete vectors.
+- **Withdraw or change installed confirmations:** remove the `.subtree-v1`
+  sibling, then run keyed `rebuild` with the original protected key. Verify
+  `enabled` before optionally recreating the file and restarting. Leave it
+  absent for children only. A changed effective feed set invalidates the
+  session snapshot, checkpoints and cursors together on use; offline rebuild
+  clears dormant sessions too.
+- **Reset while retaining opt-in:** keyed `rebuild` discards snapshots,
+  checkpoints and vectors in that store. Require `enabled`; a new authorized
+  sync is needed. This is not a way to enable a disabled store.
+- **Live only:** remove any host binding and **remove the `.subtree-v1` sibling
+  if present before running either disable or purge**. Both operations are
+  destructive: they remove the database and rollback journal without needing
+  the key. Require `disabled` before disposing of the separate key and removing
+  the empty dedicated directory. Repeat for every affected store before
+  rotation, account/root removal or downgrade. File deletion is not secure
+  erasure. On interruption inspect offline and retry remaining cleanup; on
+  `unavailable` or `migration_required` stop and review, never loosen access.
+  Restart without semantic configuration and use a new location query without
+  a cursor; expect `live_not_snapshot` for successful live filename traversal.
+
+See [offline qualification](SEARCH_QUALIFICATION.md) and the
+[synthetic oracle](SEARCH_ORACLE.md).
+Fixture measurements are not live service guarantees.

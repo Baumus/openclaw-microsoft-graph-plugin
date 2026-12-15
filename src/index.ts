@@ -2254,7 +2254,18 @@ const plugin = defineToolPlugin({
         // request path. Keep deterministic filename validation unchanged.
         const pathQuery = (discovery || (ranked && !(findAll ?? exhaustive))) &&
           typeof query === "string" && query.includes("/");
-        const search = pathQuery ? normalizeDriveSearch(query) : normalizeDriveSearch(query, selectedMode, findAll ?? exhaustive);
+        // A terminal question mark in automatic location prose is literal, not
+        // a filename wildcard. Validate the rest, retaining the full query for
+        // matching, embeddings and continuation binding.
+        const question = automatic && location !== undefined && !(findAll ?? exhaustive) &&
+          !pathQuery && selectedMode === "filename_contains" && typeof query === "string" &&
+          query.trim().endsWith("?") && /[\p{L}\p{N}]\s+\S/u.test(query) && /[\p{L}\p{N}]\?$/u.test(query.trim());
+        const search = pathQuery ? normalizeDriveSearch(query) : normalizeDriveSearch(
+          question ? query.trim().slice(0, -1) : query, selectedMode, findAll ?? exhaustive);
+        if (question) {
+          if (search.query.length >= 255) throw Error("invalid_search");
+          search.query += "?";
+        }
         if (pathQuery) {
           if (search.query.length > 4096) throw Error("invalid_search");
           // Ignore one root marker only; any remaining empty segment is invalid.

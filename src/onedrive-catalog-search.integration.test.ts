@@ -264,10 +264,12 @@ it("rejects stale semantic continuation without inference", async () => {
 
 const ranked = { mode: "filename_ranked", findAll: false, limit: 1 };
 
-function provision({ binding }: ReturnType<typeof fixture>, drives: string[]) {
+function provision({ binding }: ReturnType<typeof fixture>, drives: string[],
+  signedAs: Partial<Record<"account" | "root" | "agent" | "anchorDrive" | "anchorItem", string>> = {}) {
+  const { account, root, agent, anchorDrive, anchorItem } = { ...binding, anchorDrive: "A", anchorItem: "a", ...signedAs };
   const path = binding.directory + ".subtree-v1";
   const lines = drives.map(drive => createHmac("sha256", binding.key).update(JSON.stringify([
-    "subtree-v1", binding.account, binding.root, binding.agent, "A", "a", drive, drive.toLowerCase(),
+    "subtree-v1", account, root, agent, anchorDrive, anchorItem, drive, drive.toLowerCase(),
   ])).digest("hex") + "\n");
   writeFileSync(path, lines.join(""), { mode: 0o600 });
   return path;
@@ -287,6 +289,30 @@ it.each(["A", "B"])("resumes only the confirmed %s item feed across installed re
   expect(pages()).toEqual([...expected, ...expected]);
   expect(f.deltaQueries).toEqual([expect.stringContaining("$select"), "?token=done"]);
   expect(f.calls.every(p => /^\/drives\/(A\/items\/a|B\/items\/b)($|:|\/)/.test(p))).toBe(true);
+});
+
+it.each(["account", "root", "agent", "anchorDrive", "anchorItem"] as const)(
+  "rejects a linked feed confirmation replayed after changing %s", async field => {
+    const f = fixture(true, true, true);
+    // Keep the installed key, destination and linked target identical; only the signed scope differs.
+    provision(f, ["B"], { [field]: "previous" });
+    expect(await f.run(ranked)).toMatchObject({ freshness: "catalog_snapshot", items: [{ id: "f0" }] });
+    expect(f.calls.filter(p => p.endsWith("/children"))).toEqual([
+      "/drives/A/items/a/children", "/drives/B/items/b/children",
+    ]);
+    expect(f.deltaQueries).toEqual([]);
+  });
+
+it("shares one confirmed physical feed across aliases while preserving both logical paths", async () => {
+  const f = fixture(true, true, true);
+  provision(f, ["B"]);
+  for (const relativePath of ["Shared", "Mirror"]) {
+    expect(await f.run({ ...ranked, relativePath })).toMatchObject({ freshness: "catalog_snapshot",
+      items: [{ id: "f0", relative_path: relativePath + "/Müller-007.txt" }] });
+  }
+  expect(f.calls.filter(p => /\/(children|delta)$/.test(p))).toEqual([
+    "/drives/A/items/a/children", "/drives/B/items/b/delta",
+  ]);
 });
 
 it.each(["unknown", "duplicate", "url", "mode", "link", "wrong key"])("ignores %s installed feed provisioning", async fault => {

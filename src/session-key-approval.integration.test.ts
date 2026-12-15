@@ -12,7 +12,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   if (originalStateDir === undefined) delete process.env.OPENCLAW_STATE_DIR;
   else process.env.OPENCLAW_STATE_DIR = originalStateDir;
-  if (directory) await rm(directory, { recursive: true, force: true });
+  if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
   directory = undefined;
 });
 

@@ -1,0 +1,534 @@
+import { createHash, randomBytes } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import entry, { bindOneDriveCatalogSearch, manageOneDriveCatalog } from "./index.js";
+import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
+import { embedLocal } from "./onedrive-semantic.js";
+
+vi.mock("./credential.js", async actual => ({
+  ...await actual<typeof import("./credential.js")>(),
+  tokenForAuthorizedOperation: vi.fn(async () => "synthetic-token"),
+}));
+vi.mock("./onedrive-semantic.js", async actual => ({
+  ...await actual<typeof import("./onedrive-semantic.js")>(),
+  embedLocal: vi.fn(),
+}));
+
+const dirs: string[] = [];
+const encode = vi.mocked(embedLocal);
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  encode.mockReset();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
+});
+
+// #213 v1: independent identity -> allowed logical paths, not derived from
+// provider output. Search may choose either verified alias, never both.
+const seed = 21301;
+const name = (i: number) => "Atlas-" + (seed + 7 * i) % 20 + ".txt";
+const oracle = new Map<string, string[]>();
+for (const [drive, ...aliases] of [
+  ["home", "Local"], ["site", "Shared", "Mirror"], ["deep", "Shared/Nested", "Mirror/Nested"],
+  ["hidden", "Hidden"], ["facet", "Facet"], ["filtered", "Filtered"],
+]) {
+  const count = ["home", "site", "deep"].includes(drive) ? 20 : 1;
+  for (let i = 0; i < count; i++) oracle.set(drive + "-" + i, aliases.map(a => a + "/" + name(i)));
+}
+
+type Anchor = { drive: string; item: string };
+type Candidate = { id: string; filename: string; path: string; access: string };
+type Mode = "live" | "catalog" | "semantic" | "disabled";
+const base = (a: Anchor) => "/drives/" + a.drive + "/items/" + a.item;
+const stamp = { eTag: "v1", lastModifiedDateTime: "2026-03-01T00:00:00Z" };
+const parent = (a: Anchor) => ({ driveId: a.drive, id: a.item });
+
+function graph(candidates?: Candidate[]) {
+  const metadata = new Map<string, any>();
+  const pages = new Map<string, any[][]>();
+  const feeds = new Map<string, any[]>();
+  const anchors: Anchor[] = [];
+  const pins: Array<{ path: string; alias_drive_id: string; alias_item_id: string; drive_id: string; item_id: string }> = [];
+  function folder(drive: string, item: string, label: string, parentFolder?: Anchor) {
+    const a = { drive, item };
+    const row = { ...stamp, id: item, name: label, folder: {}, parentReference: parent(parentFolder ?? { drive, item: "parent" }) };
+    metadata.set(base(a), row);
+    pages.set(base(a) + "/children", [[]]);
+    if (parentFolder) {
+      metadata.set(base(parentFolder) + ":/" + label + ":", row);
+      feeds.get(drive)!.push(row);
+      pages.get(base(parentFolder) + "/children")![0].push(row);
+    } else {
+      anchors.push(a);
+      feeds.set(drive, []);
+    }
+    return a;
+  }
+  function file(a: Anchor, id: string, filename: string) {
+    const row = { ...stamp, id, name: filename, file: { mimeType: "text/plain" }, size: 1, parentReference: parent(a) };
+    metadata.set(base(a) + ":/" + filename + ":", row);
+    feeds.get(a.drive)!.push(row);
+    pages.get(base(a) + "/children")![0].push(row);
+  }
+  function edge(a: Anchor, label: string, target: Anchor, paths: string[]) {
+    const row = { ...stamp, id: "alias-" + label, name: label, folder: {}, parentReference: parent(a),
+      remoteItem: metadata.get(base(target)) ?? { id: target.item, folder: {}, parentReference: parent(target) } };
+    if (paths.length) {
+      metadata.set(base(a) + ":/" + label + ":", row);
+      // The capable subtree feed includes complete approved edges, unlike
+      // the lossy children projection; unbound links appear only in children.
+      feeds.get(a.drive)!.push(row);
+      for (const path of paths) pins.push({ path, alias_drive_id: a.drive, alias_item_id: row.id,
+        drive_id: target.drive, item_id: target.item });
+    }
+    return row;
+  }
+  const root = folder("home", "root", "Root");
+  const sibling = { drive: "outside", item: "sibling" };
+  const top = pages.get(base(root) + "/children")!;
+  if (candidates) {
+    const folders = new Map<string, Anchor>();
+    for (const c of candidates) {
+      const label = c.path.split("/")[1];
+      if (c.access !== "allowed") {
+        top[0].push(edge(root, label, sibling, []));
+        continue;
+      }
+      if (!folders.has(label)) folders.set(label, folder("home", "folder-" + folders.size, label, root));
+      file(folders.get(label)!, c.id, c.filename);
+    }
+  } else {
+    const local = folder("home", "local", "Local", root);
+    const site = folder("site", "library", "Library");
+    const deep = folder("deep", "release", "Release");
+    for (const target of [local, site, deep]) for (let i = 0; i < 20; i++) file(target, target.drive + "-" + i, name(i));
+    const single = (label: string, item: string) => {
+      const a = folder(label.toLowerCase(), item, label);
+      file(a, a.drive + "-0", name(0));
+      return edge(root, label, a, [label]);
+    };
+    single("Hidden", "h");
+    const facet = single("Facet", "f"), filtered = single("Filtered", "p");
+    top[0].push(edge(root, "Shared", site, ["Shared"]));
+    top.push([], [edge(root, "Mirror", site, ["Mirror"]), { ...facet, remoteItem: undefined },
+      { ...filtered, parentReference: undefined }, edge(root, "Sibling", sibling, [])]);
+    pages.get(base(site) + "/children")![0].push(edge(site, "Nested", deep, ["Shared/Nested", "Mirror/Nested"]));
+    pages.get(base(deep) + "/children")![0].push(edge(deep, "Back", root, []));
+  }
+  const requests: string[] = [];
+  const rejected: string[] = [];
+  const fault = { delta: 0, outage: false, moved: false, delay: 0 };
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const path = decodeURIComponent(url.pathname.slice("/v1.0".length));
+    requests.push(path);
+    const anchor = anchors.find(a => path === base(a) + "/delta");
+    const sequence = pages.get(path);
+    const n = Number(url.searchParams.get("$skiptoken") ?? 0);
+    if (url.origin !== "https://graph.microsoft.com" || !url.pathname.startsWith("/v1.0/") ||
+        (init?.method ?? "GET") !== "GET" || init?.body != null || requests.length > 5000 ||
+        (!anchor && !sequence?.[n] && !metadata.has(path))) {
+      rejected.push(path);
+      throw Error("unexpected synthetic transport");
+    }
+    if (fault.delay) await new Promise(resolve => setTimeout(resolve, fault.delay));
+    if (fault.outage) return new Response(null, { status: 429, headers: { "Retry-After": "30" } });
+    if (anchor) {
+      if (fault.delta) return Response.json({}, { status: fault.delta });
+      return Response.json({ value: url.searchParams.has("token") ? [] : feeds.get(anchor.drive),
+        "@odata.deltaLink": url.origin + url.pathname + "?token=done" });
+    }
+    if (sequence) {
+      url.searchParams.set("$skiptoken", String(n + 1));
+      return Response.json({ value: sequence[n].filter(row => !fault.moved || row.id !== "deep-0"),
+        ...(sequence[n + 1] ? { "@odata.nextLink": url.href } : {}) });
+    }
+    const row = metadata.get(path);
+    return Response.json(fault.moved && row.id === "deep-0" ? { ...row, parentReference: { driveId: "deep", id: "outside" } } : row);
+  };
+  return { anchors, pins, fetcher, requests, rejected, fault, pages };
+}
+
+function fixture(mode: Mode, candidates?: Candidate[], installed?: Pick<typeof import("./index.js"), "default" | "manageOneDriveCatalog">) {
+  const mock = graph(candidates);
+  vi.stubGlobal("fetch", mock.fetcher);
+  const policy = graphPolicyFixture();
+  const root = policy.services.onedrive.allowed_roots[0];
+  Object.assign(root, { drive_id: "home", item_id: "root", shortcut_bindings: mock.pins.length ? mock.pins : undefined });
+  delete root.agents_instructions;
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "search-222-")));
+  dirs.push(directory);
+  const context = { agentId: "fixture-reader", sessionId: "fixture-session", sessionKey: "fixture-key" };
+  const binding = { account: "work", agent: context.agentId, sessionId: context.sessionId, principal: "fixture",
+    root: root.label, sessionGrant: "epoch", key: randomBytes(32), directory, subtreeFeeds: mock.anchors };
+  let before: any, search: any, read: any, seq = 0;
+  const api = {
+    ...(installed ? { runtime: { state: { resolveStateDir: () => directory } } } : {}),
+    pluginConfig: { enabled: true, oneDriveSemanticSearch: mode === "semantic", accounts: { work: policy } },
+    registerTool(factory: any) {
+      const tool = (typeof factory === "function" ? factory : factory.create)(context);
+      if (tool.name === "onedrive_search") search = tool;
+      if (tool.name === "onedrive_read") read = tool;
+    },
+    on(event: string, handler: any) { if (event === "before_tool_call") before = handler; },
+    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  };
+  if (installed) {
+    const hash = createHash("sha256").update(JSON.stringify([binding.account, binding.root, binding.agent])).digest("hex");
+    binding.directory = join(directory, "onedrive-catalog-" + hash);
+    mkdirSync(binding.directory, { mode: 0o700 });
+    writeFileSync(binding.directory + ".key", binding.key, { mode: 0o600, flag: "wx" });
+    expect(installed.manageOneDriveCatalog(binding, "enable")).toBe("enabled");
+  } else if (mode !== "live") {
+    bindOneDriveCatalogSearch(api, [binding]);
+    if (mode !== "disabled") expect(manageOneDriveCatalog(binding, "enable")).toBe("enabled");
+  }
+  (installed?.default ?? entry).register(api as any);
+  async function call(params: object, deny: boolean | "invalid_search" | "invalid_continuation" = false, tool = search) {
+    const toolCallId = "benchmark-" + ++seq;
+    const input = { ...(tool === read ? {} : { location: "Documents" }), ...params };
+    const gate = await before({ toolName: tool.name, toolCallId, params: input }, context);
+    if (deny === true) expect(gate).toMatchObject({ block: true });
+    else expect(gate?.block || gate?.requireApproval, gate?.blockReason).toBeFalsy();
+    const response = await tool.execute(toolCallId, gate?.params ?? input);
+    expect(mock.rejected).toEqual([]);
+    expect(JSON.stringify(response)).not.toMatch(/Sibling|outside|Restricted|Gesperrt|skiptoken|continuationState|providerNextLink/);
+    if (typeof deny === "string") expect(response.details.error).toBe(deny);
+    expect(response.details.ok, response.details.error + ":" + seq).toBe(!deny);
+    return response.details;
+  }
+  const metadata = (page: { accountId: string; root_label: string }, relativePath: string) =>
+    call({ accountId: page.accountId, rootLabel: page.root_label, relativePath, mode: "metadata" }, false, read);
+  return { ...mock, call, metadata, directory, root };
+}
+
+type Fixture = ReturnType<typeof fixture>;
+type Hit = { id: string; relative_path: string; match_type?: string };
+async function replay(f: Fixture, params: object, wanted?: Map<string, string[]>) {
+  const start = performance.now(), offset = f.requests.length;
+  const hits: Hit[] = [];
+  let page: any, calls = 0, firstHit = 0, firstDeep19 = 0;
+  do {
+    expect(++calls).toBeLessThanOrEqual(32);
+    page = await f.call({ ...params, ...(page ? { continuation: page.continuation } : {}) });
+    hits.push(...page.items);
+    if (hits.length && !firstHit) firstHit = calls;
+    if (!firstDeep19 && page.items.some((h: Hit) => h.id === "deep-19" &&
+        oracle.get(h.id)?.includes(h.relative_path))) firstDeep19 = calls;
+    expect(new Set(hits.map(h => h.id)).size).toBe(hits.length);
+    if (wanted) {
+      for (const hit of page.items) expect(wanted.get(hit.id)).toContain(hit.relative_path);
+      if (page.scan_complete || page.noResults) expect(hits.length).toBe(wanted.size);
+    }
+    if (!page.scan_complete) expect(page.noResults).not.toBe(true);
+  } while (page.continuation);
+  if (wanted) {
+    expect(page.scan_complete).toBe(true);
+    expect(hits.length).toBe(wanted.size);
+  }
+  const traffic = f.requests.slice(offset);
+  return { hits, page, calls, firstHit, firstDeep19, graph: traffic.length, delta: traffic.filter(p => p.endsWith("/delta")).length,
+    ms: performance.now() - start };
+}
+
+// Root synchronization can revalidate all authorized shortcut anchors. Only
+// the selected branch may be enumerated live or supply file verification.
+function assertNested(f: Fixture, traffic: string[], catalog: boolean, refresh: boolean) {
+  const branch = ["/drives/home/items/root:/Shared:", "/drives/site/items/library",
+    "/drives/site/items/library:/Nested:", "/drives/deep/items/release"];
+  const allowed = new Set(branch);
+  if (catalog) {
+    for (const anchor of f.anchors) allowed.add(base(anchor));
+    for (const pin of f.pins) {
+      const source = f.anchors.find(a => a.drive === pin.alias_drive_id)!;
+      allowed.add(base(source) + ":/" + pin.path.split("/").at(-1) + ":");
+    }
+  }
+  const deltas = refresh ? [branch[1] + "/delta", branch[3] + "/delta"] : [];
+  expect(traffic.filter(p => p.endsWith("/delta")).sort()).toEqual(deltas.sort());
+  for (const path of deltas) allowed.add(path);
+  const verification = branch[3] + (catalog ? ":/" + name(0) + ":" : "/children");
+  expect(traffic).toContain(verification);
+  allowed.add(verification);
+  expect(traffic.filter(p => !allowed.has(p))).toEqual([]);
+}
+
+const exact = { query: name(0), findAll: true, limit: 10 };
+const nested = { ...exact, relativePath: "Shared/Nested" };
+const wantedExact = new Map([...oracle].filter(([, paths]) => paths[0].endsWith("/" + name(0))));
+const wantedDeep = new Map([["deep-0", ["Shared/Nested/" + name(0)]]]);
+const vector = (n: number) => Array.from({ length: 384 }, (_, i) => Number(i === n));
+
+it.each(["live", "catalog", "semantic", "disabled"] as const)("replays the frozen oracle: %s", async mode => {
+  const f = fixture(mode);
+  const catalog = mode === "catalog" || mode === "semantic";
+  encode.mockImplementation(async texts => texts.map(() => vector(0)));
+  expect(oracle.size).toBe(63);
+  expect([...oracle.values()].flat()).toHaveLength(103);
+  const cold = await replay(f, exact, wantedExact);
+  expect(cold.page.freshness).toBe("live_not_snapshot");
+  expect(cold.delta).toBe(catalog ? 4 : 0);
+  const refreshStart = f.requests.length;
+  const deep = await replay(f, nested, wantedDeep);
+  const warmStart = f.requests.length;
+  await replay(f, nested, wantedDeep);
+  assertNested(f, f.requests.slice(refreshStart, warmStart), catalog, catalog);
+  assertNested(f, f.requests.slice(warmStart), catalog, false);
+  const returned = deep.hits[0];
+  expect((await f.metadata(deep.page, returned.relative_path)).item).toMatchObject({ id: returned.id, relative_path: returned.relative_path });
+  expect(deep.delta).toBe(catalog ? 2 : 0);
+  const warm = await replay(f, exact, wantedExact);
+  expect(warm.delta).toBe(0);
+  expect(warm.page.freshness).toBe(catalog ? "catalog_snapshot" : "live_not_snapshot");
+  const root = await replay(f, { query: "Atlas", limit: 10, findAll: true }, oracle);
+  expect(root.calls).toBeGreaterThan(1);
+  const scoped = new Map([...oracle].filter(([, paths]) => paths[0].startsWith("Shared/"))
+    .map(([id, paths]): [string, string[]] => [id, [paths[0]]]));
+  expect((await replay(f, { query: "Atlas", limit: 10, relativePath: "Shared", findAll: true }, scoped)).hits).toHaveLength(40);
+  expect(encode).not.toHaveBeenCalled();
+  const first = await f.call({ query: "Atlas" });
+  expect(first.items).toHaveLength(5);
+  expect(first.match_satisfied).toBe(true);
+  if (mode === "semantic") expect(first).toMatchObject({ semantic_available: true, scan_complete: false });
+  else expect(encode).not.toHaveBeenCalled();
+}, 30000);
+
+it("falls back on unsupported subtree Delta without probing a broader feed", async () => {
+  const f = fixture("catalog");
+  f.fault.delta = 400;
+  const result = await replay(f, exact, wantedExact);
+  expect(result.delta).toBe(1);
+  expect(result.page.freshness).toBe("live_not_snapshot");
+});
+
+it("fails closed on denial, churn and throttling; model failure never proves absence", async () => {
+  const f = fixture("semantic");
+  await replay(f, exact, wantedExact);
+  await replay(f, nested, wantedDeep);
+  encode.mockRejectedValue(Error("unavailable"));
+  expect(await f.call({ query: "unrelated" })).toMatchObject({ semantic_available: false, items: [],
+    noResults: false, scan_complete: false, freshness: "catalog_snapshot" });
+  f.fault.moved = true;
+  expect(await f.call(nested)).toMatchObject({ items: [], freshness: "live_not_snapshot" });
+  f.fault.outage = true;
+  expect(await f.call(exact)).toMatchObject({ items: [], noResults: false, scan_complete: false });
+  const start = f.requests.length;
+  f.root.agents["fixture-reader"].permissions.read = false;
+  expect(await f.call(exact, true)).toEqual({ ok: false, error: "access_denied" });
+  expect(f.requests).toHaveLength(start);
+});
+
+it.each(["catalog", "semantic"] as const)("keeps automatic questions literal: %s", async mode => {
+  const f = fixture(mode);
+  await replay(f, exact, wantedExact);
+  const query = "Wo ist der Bericht?";
+  encode.mockImplementation(async texts => texts.map(() => vector(0)));
+  const page = await f.call({ query });
+  if (mode === "semantic") {
+    expect(page.semantic_available).toBe(true);
+    expect(encode.mock.calls.at(-1)?.[0]).toEqual([query]);
+  } else {
+    expect(page.items).toEqual([]);
+    expect(encode).not.toHaveBeenCalled();
+  }
+  const count = f.requests.length;
+  for (const explicit of ["filename_exact", "filename_stem", "filename_contains", "filename_ranked"])
+    await f.call({ query, mode: explicit }, "invalid_search");
+  await f.call({ query: "" }, true);
+  for (const invalid of ["?", "??", "Atlas?", "What? now?", "Where * now?", "Where is/this?", "Where is this??"])
+    await f.call({ query: invalid }, "invalid_search");
+  await f.call({ query, findAll: true }, "invalid_search");
+  expect(f.requests).toHaveLength(count);
+});
+
+it("binds automatic question continuations to terminal punctuation", async () => {
+  const f = fixture("semantic");
+  await replay(f, exact, wantedExact);
+  encode.mockImplementation(async texts => texts.map(() => vector(0)));
+  const params = { query: "Where is the report?", limit: 1 };
+  const first = await f.call(params);
+  expect(first.semantic_available).toBe(true);
+  expect(first.items).toHaveLength(1);
+  expect(first.continuation).toBeTruthy();
+  const next = { ...params, continuation: first.continuation };
+  const offset = f.requests.length;
+  await f.call({ ...next, query: params.query.slice(0, -1) }, "invalid_continuation");
+  expect(f.requests).toHaveLength(offset);
+  const second = await f.call(next);
+  expect(second.items).toHaveLength(1);
+  expect(second.items[0].id).not.toBe(first.items[0].id);
+});
+
+it.each(["live", "catalog", "semantic"] as const)("keeps counts and rankings invariant to denied siblings: %s", async mode => {
+  const { candidates }: { candidates: Candidate[] } = JSON.parse(readFileSync("scripts/semantic-eval/heldout.json", "utf8"));
+  const allowed = candidates.filter(c => c.path.startsWith("/Travel/") && c.access === "allowed");
+  const denied = candidates.filter(c => c.access === "denied");
+  expect(denied).toHaveLength(2);
+  encode.mockImplementation(async texts => texts.map(() => vector(0)));
+  async function observe(rows: Candidate[]) {
+    // Children enumeration actually sees the unbound edges, unlike a prefiltered Delta feed.
+    const f = fixture(mode, rows, mode === "live" ? undefined : { default: entry, manageOneDriveCatalog });
+    f.root.shortcut_bindings = [];
+    const params = { query: "Rail", limit: 1, ...(mode === "catalog" ? { mode: "filename_ranked" } : {}) };
+    const pages = [];
+    let continuation: string | undefined;
+    do {
+      expect(pages.length).toBeLessThan(8);
+      const page = await f.call({ ...params, ...(continuation ? { continuation } : {}) });
+      if (mode === "semantic") expect(page.semantic_available).toBe(true);
+      if (mode === "catalog") expect(page.ranking_available).toBe(true);
+      continuation = page.continuation;
+      pages.push({ ...page, continuation: !!continuation });
+    } while (continuation);
+    expect(f.requests).toContain("/drives/home/items/root/children");
+    expect(pages.flatMap(p => p.items.map((h: Hit) => h.id)).sort()).toEqual(allowed.map(c => c.id).sort());
+    return pages;
+  }
+  const absent = await observe(allowed);
+  expect(await observe([...denied, ...allowed])).toEqual(absent);
+});
+
+it("labels synthetic nonliteral suggestions and embeds only the selected branch", async () => {
+  const f = fixture("semantic");
+  await replay(f, exact, wantedExact);
+  encode.mockImplementation(async texts => texts.map(t => vector(t === "summer" || t.startsWith("Atlas 1 ") ? 0 : 1)));
+  const offset = f.requests.length;
+  const result = await f.call({ query: "summer", relativePath: "Shared/Nested" });
+  assertNested(f, f.requests.slice(offset), true, true);
+  expect(result).toMatchObject({ semantic_available: true, scan_complete: false,
+    items: [{ id: "deep-0", match_type: "semantic_suggestion" }] });
+  expect(encode.mock.calls[0][0]).toHaveLength(20);
+  expect(encode.mock.calls[0][0].every(t => t.endsWith("Nested Shared"))).toBe(true);
+});
+
+it.runIf(process.env.SEARCH_222_REAL === "1")("gates real offline public hybrid against public lexical", async () => {
+  const scorer = "scripts/semantic-eval/score.mjs";
+  const score = (arg: string) => spawnSync(process.execPath, [scorer, arg], { encoding: "utf8" });
+  expect(score("--verify").status).toBe(0);
+  const raw = readFileSync("scripts/semantic-eval/heldout.json");
+  const { candidates, queries }: { candidates: Candidate[]; queries: { id: string; query: string }[] } = JSON.parse(raw.toString());
+  const local = await vi.importActual<typeof import("./onedrive-semantic.js")>("./onedrive-semantic.js");
+  // Exercise automatic ranked lexical fallback without relaxing explicit filename modes.
+  encode.mockRejectedValue(Error("semantic_unavailable"));
+  const f = fixture("semantic", candidates);
+  const hybridMs: number[] = [];
+  async function produce(hybrid: boolean) {
+    const rows = [];
+    for (const { id, query } of queries) {
+      const result = await replay(f, { query, limit: 10 });
+      if (hybrid) hybridMs.push(result.ms);
+      expect(result.page.freshness).toBe("catalog_snapshot");
+      expect(result.page).toMatchObject({ semantic_available: hybrid, scan_complete: false });
+      for (const hit of result.hits) expect(candidates.find(c => c.id === hit.id)).toMatchObject({
+        access: "allowed", path: "/" + hit.relative_path });
+      rows.push({ id, hits: result.hits.map(h => h.id) });
+    }
+    return rows;
+  }
+  const lexical = await produce(false);
+  expect(encode).toHaveBeenCalledTimes(queries.length);
+  encode.mockReset().mockImplementation(local.embedLocal);
+  const hybrid = await produce(true);
+  // First query builds document vectors. Each subsequent query embeds only its own text.
+  expect(encode.mock.calls.slice(1).map(([texts]) => texts)).toEqual(queries.map(q => [q.query]));
+  console.log(JSON.stringify({ firstHybridMs: +hybridMs[0].toFixed(2), warmQueries: hybridMs.length - 1,
+    warmHybridMs: distribution(hybridMs.slice(1)) }));
+  expect(encode.mock.calls[0][0]).toHaveLength(20);
+  expect(encode.mock.calls[0][0].join(" ")).not.toMatch(/Restricted|Gesperrt/);
+  const output = join(f.directory, "scores.json");
+  writeFileSync(output, JSON.stringify({ sha256: createHash("sha256").update(raw).digest("hex"), lexical, hybrid }),
+    { flag: "wx", mode: 0o600 });
+  const result = score(output);
+  console.log(result.stdout);
+  expect(result.status).toBe(0);
+}, 180000);
+
+it.runIf(process.env.SEARCH_222_REAL === "1")("runs real installed children discovery fresh and warm", async () => {
+  // Reload the entry without the suite's inference mock. The credential mock remains active.
+  vi.resetModules();
+  vi.doUnmock("./onedrive-semantic.js");
+  const installed = await import("./index.js");
+  expect(vi.isMockFunction((await import("./onedrive-semantic.js")).embedLocal)).toBe(false);
+  const { candidates }: { candidates: Candidate[] } = JSON.parse(readFileSync("scripts/semantic-eval/heldout.json", "utf8"));
+  const sample = candidates.filter(c => c.access === "denied" || c.path.startsWith("/Travel/"));
+  expect(sample.filter(c => c.access === "denied")).toHaveLength(2);
+  const f = fixture("semantic", sample, installed);
+  const metrics = [];
+  for (const query of ["How do I claim money back for a cancelled train?", "/Restricted/Travel/Rail_Refund_Form.pdf"]) {
+    const start = f.requests.length;
+    const result = await replay(f, { query, limit: 10 });
+    expect(result.page).toMatchObject({ freshness: "catalog_snapshot", semantic_available: true,
+      scan_complete: false, coverage: { terminal_reason: "children_snapshot" } });
+    expect(result.delta).toBe(0);
+    for (const hit of result.hits) expect(sample.find(c => c.id === hit.id)).toMatchObject({
+      access: "allowed", path: "/" + hit.relative_path });
+    const children = f.requests.slice(start).filter(p => p.endsWith("/children")).length;
+    if (!start) {
+      expect(result.hits).toContainEqual(expect.objectContaining({ id: "c1", match_type: "semantic_suggestion" }));
+      expect(children).toBeGreaterThan(0);
+    } else expect(children).toBe(0);
+    metrics.push({ children, graph: result.graph, ms: +result.ms.toFixed(2), hits: result.hits.length });
+  }
+  console.log(JSON.stringify({ installedFresh: metrics[0], installedWarm: metrics[1] }));
+}, 60000);
+
+function distribution(values: number[]) {
+  values.sort((a, b) => a - b);
+  const at = (p: number) => +values[Math.ceil(values.length * p) - 1].toFixed(2);
+  return { p50: at(0.5), p95: at(0.95) };
+}
+
+// Replay identical frozen root queries through the last page, including a
+// nested physical hit. Warm-up calls are measured separately, never subtracted.
+// RSS high water includes the Node test worker and previous stages. Group
+// live runs first to measure a baseline before allocating any catalog.
+it("compares public deep-hit cost against live traversal", async () => {
+  const repeats = process.env.SEARCH_222_BENCH === "1" ? 20 : 2;
+  const delay = 1;
+  const samples = new Map<string, Array<Record<string, number>>>();
+  const query = name(19);
+  const wanted = new Map([...oracle].filter(([, paths]) => paths[0].endsWith("/" + query)));
+  encode.mockImplementation(async texts => texts.map(t => vector(t === query ? 0 : 1)));
+  const modes = ["live", "catalog", "semantic"] as const;
+  const filter = process.env.SEARCH_222_MODE;
+  if (filter !== undefined) expect(modes).toContain(filter);
+  for (const mode of modes) {
+    if (filter !== undefined && filter !== mode) continue;
+    for (let i = 0; i < repeats; i++) {
+      const f = fixture(mode);
+      f.fault.delay = delay;
+      const stages = mode === "live" ? ["live"] : ["cold", "refresh", "warm"];
+      for (const stage of stages) {
+        const semantic = mode === "semantic" && stage !== "cold";
+        const r = await replay(f, { query }, semantic ? undefined : wanted);
+        expect(r.page.freshness).toBe(stage === "live" || stage === "cold" ? "live_not_snapshot" : "catalog_snapshot");
+        if (semantic) {
+          expect(r.page).toMatchObject({ semantic_available: true, scan_complete: false });
+          for (const hit of r.hits) expect(oracle.get(hit.id)).toContain(hit.relative_path);
+          expect(r.hits.filter(h => h.match_type === "exact").map(h => h.id).sort()).toEqual([...wanted.keys()].sort());
+        }
+        expect(r.firstDeep19).toBeGreaterThanOrEqual(1);
+        expect(r.firstDeep19).toBeLessThanOrEqual(r.calls);
+        expect(r.firstHit).toBe(1);
+        expect(r.delta).toBe(stage === "cold" ? 4 : stage === "refresh" ? 2 : 0);
+        const label = mode === "semantic" ? "mockHybrid-" + stage : stage;
+        const rows = samples.get(label) ?? [];
+        rows.push({ ms: r.ms, calls: r.calls, firstHit: r.firstHit, firstDeep19: r.firstDeep19, graph: r.graph, delta: r.delta,
+          bytes: readdirSync(f.directory).reduce((sum, p) => sum + statSync(join(f.directory, p)).size, 0),
+          peakRssKiB: process.resourceUsage().maxRSS });
+        samples.set(label, rows);
+      }
+    }
+  }
+  for (const [label, rows] of samples) {
+    const metrics = Object.fromEntries(Object.keys(rows[0]).map(k => [k, distribution(rows.map(row => row[k]))]));
+    console.log(JSON.stringify({ seed, repeats, delay, mode: filter ?? "combined", label, metrics }));
+  }
+  if (filter !== undefined) return;
+  for (const label of ["warm", "mockHybrid-warm"]) {
+    samples.get(label)!.forEach((row, i) => expect(row.graph).toBeLessThan(samples.get("live")![i].graph));
+  }
+}, 120000);
