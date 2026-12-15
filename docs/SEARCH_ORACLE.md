@@ -6,6 +6,8 @@ After `npm ci`, run from the repository root (no provider or network needed):
 node_modules/.bin/vitest run src/onedrive-search-oracle.test.ts
 ```
 
+## Historical #213 results (before reconciliation)
+
 Fixture v1, seed 21301, production base `1ea88bdd812a2c7fd0994c725a544937f92e2220`, Node 26.14.0. The independent
 manifest enumerates authorized logical paths, not Graph responses or search
 output. Each synthetic file ID encodes its drive; never infer identity from the
@@ -57,3 +59,39 @@ local tool and comparison overhead and vary; they are not latency targets.
   Fault tests inject those and remove a branch or alias. This is not a ranking
   evaluation or a diagnosis of any live provider. Roll back by reverting the
   test and this document; there is no runtime state to migrate.
+
+## #214 reconciliation compared with #213
+
+Same seed and command, based on `6563f95`. The assertions now require the
+verified paths, not the historical omissions. Timings are one local sample.
+
+| Scenario | Rows | IDs | Missing paths at stop | Calls (resumes) | Graph | ms |
+| --- | --- | --- | ---: | --- | --- | --- |
+| root-list | 2→6 | 2→5 | 0 | 1→3 (2) | 4→16 | 32.45→43.46 |
+| root-exact | 5→8 | 4→6 | 0 | 1→2 (1) | 21→35 | 11.6→19.45 |
+| scoped | 10→40 | 10→40 | 0 | 1→4 (3) | 5→24 | 3.7→14.07 |
+| root | 10→103 | 10→63 | 0 | 1→11 (10) | 9→72 | 8.26→50.35 |
+
+Root listing now includes Hidden and Filtered. Both root filename queries
+reach Hidden, Facet and Filtered, adding three identities without duplicating
+aliases. The nested metadata lookup still costs one tool call and five GETs.
+A stale full-text index still yields zero hits before refresh and one after:
+`scan_complete` describes index traversal only. A pinned empty index result
+reports unknown completeness, not confirmed absence.
+
+Only immediate policy bindings are independent candidates. The provider
+cursor carries forward which policy paths were already considered. The last
+page schedules missing bindings; list overflow is verified on demand, not
+replayed from a cache. Search queues paths, not authorized results. Missing
+ordinary ancestors, changing provider snapshots and unknown legacy aliases
+cannot be reconstructed from pins. Existing depth, queue and time limits
+still apply. No new discovery endpoint or content retrieval is involved.
+
+For synthetic diagnostics set `NODE_DEBUG=openclaw-onedrive-shortcuts` on
+the focused command. The explicit discovery stage separates local rows,
+binding candidates, terminal omissions, missing facets, parent mismatches
+and identity conflicts. The policy label identifies the exclusion rule, not
+the presence or number of excluded links. Projection and branch resolution
+report failures without paths or identifiers. Run the shortcut unit and
+pinned integration suites for denial, paging and index cases. Revert the
+#214 commit to restore #213 behavior; no persistent state or policy migration.

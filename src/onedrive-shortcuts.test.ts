@@ -26,7 +26,7 @@ function graph(options: { changed?: boolean; denied?: boolean; cycle?: boolean }
     if (path === "/drives/personal/items/root/children") return Response.json({ value: [alias()] });
     if (path === "/drives/personal/items/root:/Shared:") return Response.json(alias(target));
     if (path === "/drives/library/items/" + target) return options.denied ? new Response(null, { status: 403 }) : Response.json({
-      id: target, folder: {}, ...(options.cycle ? { remoteItem: remote("personal", "root") } : {}),
+      id: target, folder: {}, parentReference: parent("library", "parent"), ...(options.cycle ? { remoteItem: remote("personal", "root") } : {}),
     });
     if (path === "/drives/library/items/library-folder/children") return Response.json({
       value: [manual, { ...manual, id: "outside", name: "Outside.txt", parentReference: parent("library", "sibling") }],
@@ -75,7 +75,8 @@ describe("OneDrive shortcut diagnostics", () => {
   });
 
   it("counts facets before parent and name filters without logging item data", async () => {
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+    const { fetchFn } = graph();
+    fetchFn.mockResolvedValueOnce(Response.json({
       value: [alias(), { ...alias(), parentReference: parent("private-drive", "private-parent") }, { ...alias(), name: "private/path" }],
     }));
     const page = await listOneDriveShortcuts(root, "", "private-token", 10, undefined, undefined, fetchFn);
@@ -90,6 +91,118 @@ describe("OneDrive shortcut diagnostics", () => {
     });
     await expect(listOneDriveShortcuts(root, "Shared", "private-token", 10, undefined, undefined, fetchFn)).rejects.toThrow();
     expect(debug).not.toHaveBeenCalled();
+  });
+});
+
+describe("authorized shortcut discovery", () => {
+  const pin = { path: "Shared", alias_drive_id: "personal", alias_item_id: "shortcut", drive_id: "library", item_id: "library-folder" };
+  const pinned = { ...root, shortcut_bindings: [pin] };
+  const target = { ...remote("library", "library-folder"), name: "Physical" };
+  function fixture(rows: unknown[], direct: unknown = alias(), original: unknown = target) {
+    const calls: string[] = [];
+    const fetchFn: typeof fetch = async input => {
+      const url = new URL(String(input));
+      const path = url.pathname.slice("/v1.0".length);
+      calls.push(path);
+      switch (path) {
+        case "/drives/personal/items/root": return Response.json(remote("personal", "root"));
+        case "/drives/personal/items/root/children": return Response.json({ value: rows });
+        case "/drives/personal/items/root:/Shared:": return Response.json(direct);
+        case "/drives/library/items/library-folder": return original === null ? new Response(null, { status: 404 }) : Response.json(original);
+        case "/drives/library/items/library-folder/children": return Response.json({ value: [manual] });
+        default: throw new Error("unexpected request");
+      }
+    };
+    return { calls, fetchFn };
+  }
+  const list = (fetchFn: typeof fetch, grant: AllowedRoot = pinned) =>
+    listOneDriveShortcuts(grant, "", "fixture", 10, undefined, undefined, fetchFn);
+  const search = (fetchFn: typeof fetch, grant: AllowedRoot = pinned) =>
+    searchOneDriveFolder(grant, "", normalizeDriveSearch("Manual.txt", "filename_exact"), {}, "fixture", 10, undefined, undefined, fetchFn);
+
+  it.each([
+    { kind: "omitted", rows: [], counts: [1, 0, 0] },
+    { kind: "remote-only folder", rows: [alias()], counts: [0, 0, 0] },
+    { kind: "missing facet", rows: [{ ...alias(), remoteItem: null }], counts: [0, 1, 0] },
+    { kind: "missing parent", rows: [{ ...alias(), parentReference: null }], counts: [0, 0, 1] },
+    { kind: "wrong parent", rows: [{ ...alias(), parentReference: parent("personal", "other") }], counts: [0, 0, 1] },
+  ])("uses fresh metadata, not the $kind child, for list and search", async ({ rows, counts }) => {
+    const { fetchFn } = fixture(rows);
+    expect(await list(fetchFn)).toMatchObject({ completeness: "complete", items: [
+      { id: "library-folder", name: "Shared", relative_path: "Shared", is_folder: true },
+    ] });
+    expect(await search(fetchFn)).toMatchObject({ scan_complete: true, items: [{ id: "manual", relative_path: "Shared/Manual.txt" }] });
+    expect(debug.mock.calls[0]).toEqual([expect.stringContaining("stage=discovery"), 0, 1, ...counts, 0]);
+    expect(JSON.stringify(debug.mock.calls)).not.toMatch(/Shared|Physical|library|fixture|https:|manual/i);
+  });
+
+  it.each([
+    { kind: "retargeted", direct: alias("elsewhere") },
+    { kind: "replaced", direct: { ...alias(), id: "replacement" } },
+    { kind: "unproven alias parent", direct: { ...alias(), parentReference: null } },
+    { kind: "missing target drive", original: { ...target, parentReference: null } },
+    { kind: "wrong drive", original: remote("other", "library-folder") },
+    { kind: "wrong item", original: remote("library", "other") },
+    { kind: "disconnected", original: null },
+  ])("does not fabricate a $kind binding", async ({ direct, original }) => {
+    const { fetchFn, calls } = fixture([], direct, original);
+    expect(await list(fetchFn)).toMatchObject({ completeness: "partial", items: [] });
+    expect(await search(fetchFn)).toMatchObject({ scan_complete: false, items: [], coverage: { terminal_reason: "coverage_gap" } });
+    expect(calls.some(p => p.includes("elsewhere") || p.endsWith("library-folder/children"))).toBe(false);
+    expect(debug.mock.calls).toContainEqual([expect.stringContaining("stage=list_projection"), 0, 1]);
+  });
+
+  it("does not override conflicting children with an older binding", async () => {
+    const { fetchFn, calls } = fixture([alias(), alias("different")]);
+    expect(await list(fetchFn)).toMatchObject({ items: [], completeness: "partial" });
+    expect(await search(fetchFn)).toMatchObject({ items: [], scan_complete: false });
+    expect(calls.every(path => path.endsWith("/root") || path.endsWith("/root/children"))).toBe(true);
+  });
+
+  it("does not probe excluded targets or expose their presence through counts", async () => {
+    const grant = { ...root, shortcut_bindings: [] };
+    const { fetchFn, calls } = fixture([alias()]);
+    const empty = fixture([]);
+    expect(await list(fetchFn, grant)).toEqual(await list(empty.fetchFn, grant));
+    expect(await search(fetchFn, grant)).toEqual(await search(empty.fetchFn, grant));
+    expect(calls).toEqual(empty.calls);
+    expect(calls.every(path => path.endsWith("/root") || path.endsWith("/root/children"))).toBe(true);
+  });
+
+  it("keeps legacy omissions uncertain and rejects a changed observed edge", async () => {
+    const omitted = fixture([]);
+    expect(await list(omitted.fetchFn, root)).toMatchObject({ items: [], completeness: "partial" });
+    expect(omitted.calls).toHaveLength(1);
+    const changed = fixture([alias()], alias("elsewhere"));
+    expect(await list(changed.fetchFn, root)).toMatchObject({ items: [], completeness: "partial" });
+    expect(changed.calls.some(p => p.includes("elsewhere"))).toBe(false);
+  });
+
+  it("deduplicates across pages, honors limit, and rechecks overflow after revocation", async () => {
+    const extra = { ...pin, path: "Second", alias_item_id: "second" };
+    const grant = { ...root, shortcut_bindings: [pin, extra] };
+    const { fetchFn } = fixture([]);
+    let changed = false;
+    const paged: typeof fetch = async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/children")) return Response.json({ value: [alias()],
+        ...(!url.searchParams.has("$skiptoken") ? { "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=last" } : {}) });
+      if (url.pathname.endsWith(":/Second:")) return Response.json({ ...alias(), name: "Second", id: changed ? "changed" : "second" });
+      return fetchFn(input);
+    };
+    const page = (state?: Record<string, unknown>) => listOneDriveShortcuts(grant, "", "fixture", 1, state, undefined, paged);
+    const first = await page();
+    expect(first.items.map(i => i.relative_path)).toEqual(["Shared"]);
+    const last = await page(first.continuationState);
+    expect(last.items.map(i => i.relative_path)).toEqual(["Second"]);
+    expect(last.continuationState).toBeUndefined();
+    const full: typeof fetch = async input => new URL(String(input)).pathname.endsWith("/children")
+      ? Response.json({ value: [alias()] }) : paged(input);
+    const overflow = await listOneDriveShortcuts(grant, "", "fixture", 1, undefined, undefined, full);
+    expect(overflow.items.map(i => i.relative_path)).toEqual(["Shared"]);
+    expect(overflow.continuationState).toBeDefined();
+    changed = true;
+    expect(await page(overflow.continuationState)).toMatchObject({ items: [], completeness: "partial" });
   });
 });
 
