@@ -171,6 +171,7 @@ it("measures discovery, path lookup and search through the registered read tools
       const { details } = await registry.get(toolName).execute(toolCallId, gate?.params ?? input);
       expect(graph.rejected).toEqual([]);
       expect(details).toMatchObject({ ok: true });
+      if (label === "delayed") expect(details).toMatchObject({ noResults: false, phase: "partial" });
       expect(JSON.stringify(details)).not.toMatch(/Sibling|outside-/);
       if (metadata) {
         expect(details.item).toMatchObject({ name: name(0), is_folder: false });
@@ -194,6 +195,7 @@ it("measures discovery, path lookup and search through the registered read tools
     { id: "local", path: "Local" }, { id: "library", path: "Shared" }, { id: "library", path: "Mirror" },
     { id: "h", path: "Hidden" }, { id: "f", path: "Facet" }, { id: "p", path: "Filtered" },
   ]);
+  expect(listing.last).toMatchObject({ rows: 6, identities: 5, missingPaths: 0 });
   expect(listing.snapshots[1]).toMatchObject({ more: true, rows: listing.first.rows });
   expect(listing.rows).toContainEqual({ id: "library", path: "Mirror" });
   for (const relativePath of ["Hidden", "Facet", "Filtered"]) {
@@ -214,17 +216,19 @@ it("measures discovery, path lookup and search through the registered read tools
   ]);
   expect((await measure("exact", { ...exact, ...nested }, one)).last.missingIds).toBe(0);
   const rootExact = await measure("root-exact", exact, matches);
-  expect(rootExact.rows).toEqual(expect.arrayContaining(one));
+  expect(rootExact.rows).toEqual(expect.arrayContaining(matches));
+  expect(rootExact.last).toMatchObject({ missingPaths: 0, complete: true });
   const broad = { query: "Atlas", mode: "filename_contains", exhaustive: true };
   const scoped = await measure("scoped", { ...broad, relativePath: "Shared" }, expected.filter(r => r.path.startsWith("Shared/")));
   expect(scoped.last.missingPaths).toBe(0);
   const all = await measure("root", broad, expected);
-  expect(all.rows).toEqual(expect.arrayContaining(expected.filter(r => /^(Local|Shared|Mirror)\//.test(r.path))));
+  expect(all.rows).toEqual(expect.arrayContaining(expected));
+  expect(all.last).toMatchObject({ rows: 103, identities: 63, missingPaths: 0, complete: true });
   expect(all.first.more).toBe(true);
   expect(all.last.identities).toBeGreaterThan(all.first.identities);
   expect(all.last.graph).toBeGreaterThan(all.first.graph);
   const indexed = { ...nested, mode: "full_text" };
-  await measure("delayed", indexed, one);
+  expect((await measure("delayed", indexed, one)).last.rows).toBe(0);
   graph.refresh();
   expect((await measure("refreshed", indexed, one)).last.missingIds).toBe(0);
 });

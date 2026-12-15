@@ -121,7 +121,7 @@ Correct invalid paths; denied access (403) is not absence. A 404 or concealed bi
 
 Call `onedrive_search` with the exact authorized `rootLabel`, `mode: "full_text"`, and a `query` to search the Microsoft Graph DriveItem index. This opts into indexed search even for filename-shaped queries and uses the existing delegated OneDrive read permission. On roots already eligible for shortcut traversal, the plugin also searches Graph-discovered folder shortcuts with that same read credential, where Microsoft supports indexing the target. It verifies hits inside the linked folder and returns their OneDrive alias paths. It never searches unlinked sibling folders or downloads files to inspect them.
 
-To search one exact folder, add the root-relative `relativePath` returned by `onedrive_list`. The plugin searches that folder and its descendants, including when that folder is an eligible OneDrive shortcut. Set `directOnly: true` to return only direct children of that folder. It does not follow further shortcuts inside the selected tree or fall back to the wider root. You can optionally filter by `fileExtension` (without a dot), `modifiedAfter` (inclusive), and `modifiedBefore` (exclusive, both ISO 8601 with timezone). Scoped filename modes inspect filenames directly; indexed modes return `match_basis: "provider_index"`, not a body excerpt or proof. With scoped `full_text`, set `fileName` only if you know the exact filename, including extension (case-insensitive, Unicode-normalized). Leave `query` as the Microsoft index search term. The plugin applies the filename filter to verified hits and continues past nonmatching pages within its existing budget. If you only know the file type, use `fileExtension` instead. For recursive searches the plugin can also search indexes of verified physical subfolders. Follow `nextAction`: continue with identical criteria and the opaque cursor only when needed; an incomplete response is not a confirmed miss. Without a cursor, check `coverage.terminal_reason` rather than retrying unchanged.
+To search one exact folder, add the root-relative `relativePath` returned by `onedrive_list`. The plugin searches that folder and its descendants, including when that folder is an eligible OneDrive shortcut. Set `directOnly: true` to return only direct children of that folder. It follows only explicitly approved folder shortcuts inside the selected tree and never falls back to the wider root. You can optionally filter by `fileExtension` (without a dot), `modifiedAfter` (inclusive), and `modifiedBefore` (exclusive, both ISO 8601 with timezone). Scoped filename modes inspect filenames directly; indexed modes return `match_basis: "provider_index"`, not a body excerpt or proof. With scoped `full_text`, set `fileName` only if you know the exact filename, including extension (case-insensitive, Unicode-normalized). Leave `query` as the Microsoft index search term. The plugin applies the filename filter to verified hits and continues past nonmatching pages within its existing budget. If you only know the file type, use `fileExtension` instead. For recursive searches the plugin can also search indexes of verified physical subfolders. Follow `nextAction`: continue with identical criteria and the opaque cursor only when needed; an incomplete response is not a confirmed miss. Without a cursor, check `coverage.terminal_reason` rather than retrying unchanged.
 
 Scoped results include reusable `items[].relative_path` values and `coverage`. Repeat the same account, root, folder, and search criteria with the opaque `continuation` if you need more results. A filtered page can be empty before the search ends. `scan_complete: true` in indexed modes means available index results were exhausted, not that every file was indexed. Partial coverage can remain even when there is no continuation.
 
@@ -705,3 +705,19 @@ Removing a binding disables that path, including any bindings below it. New
 Control UI grants start with an empty explicit list. Existing grants are not
 migrated; the legacy whole-drive read behavior remains until an administrator
 explicitly switches that grant to a pinned list.
+
+**Discovery and coverage.** Listing and recursive search compare paged children
+with the selected folder’s direct bindings. A missing row, missing remote facet
+or missing parent is not evidence of access. The plugin checks the alias at its
+exact path and the original folder by drive and item ID before listing or
+traversing it. Conflicting identities, disconnected targets or missing local
+ancestors can leave partial results. A binding is not a fallback result.
+Continue with unchanged arguments while a cursor is present, even after an
+empty page. A partial response without a cursor does not prove absence.
+
+An empty explicit list authorizes no shortcuts. A legacy whole-drive grant
+has no independent inventory: Microsoft may omit unknown aliases. Root
+listing and search report partial discovery even when the available pages
+are exhausted. No site enumeration, guessed links or cached target grants
+are used. Index exhaustion does not establish freshness. See
+`docs/SEARCH_ORACLE.md` in the source repository for reproduction and limits.

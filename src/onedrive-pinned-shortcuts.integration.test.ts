@@ -129,6 +129,18 @@ it("lists, searches and reads both deep local and original SharePoint children u
   });
 });
 
+it("reconciles an omitted nested alias in listing and root index discovery without widening scope", async () => {
+  const { call, items, requests } = setup({ readOnly: true });
+  items.set("/drives/one/items/local/children", { value: [] });
+  expect(await call("onedrive_list", { relativePath: "Local" })).toMatchObject({
+    ok: true, items: [{ id: "library", relative_path: "Local/Shared" }],
+  });
+  expect(await call("onedrive_search", { query: "needle", mode: "full_text" })).toMatchObject({
+    ok: true, items: [{ id: "report", relative_path: logical }],
+  });
+  expect(requests.every(r => r.method === "GET" && !r.path.endsWith("/content"))).toBe(true);
+});
+
 it("uses the original IDs for write and critical, ETag-bound delete", async () => {
   const { call, requests } = setup();
   expect(await call("onedrive_create_folder", { parentRelativePath: "Local/Shared/Deep", name: "New" })).toMatchObject({ ok: true });
