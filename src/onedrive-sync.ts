@@ -1,0 +1,280 @@
+import { GRAPH, graphHttpErrorStatus, graphRequest, safeId } from "./graph.js";
+import { normalizeRelativePath } from "./policy.js";
+import { advanceLink } from "./search-page-trail.js";
+import {
+  catalogFreshMs, forgetCatalogProgress, loadCatalogProgress, manageOneDriveCatalog, saveCatalogProgress,
+  routesAllowed, type SyncAccess, type CatalogRoute as Route, type CatalogSnapshot, type CatalogUnit,
+} from "./onedrive-catalog.js";
+
+type Ref = CatalogUnit["identity"];
+type Row = CatalogUnit["rows"][number];
+type State = NonNullable<CatalogSnapshot["sync"]>;
+export type { SyncAccess } from "./onedrive-catalog.js";
+type Options = { token: string; fetchFn?: typeof fetch; signal?: AbortSignal;
+  pages?: number; maintenance?: boolean; allowMaintenance?: boolean };
+
+function check(condition: unknown): asserts condition {
+  if (!condition) throw Error("sync_unavailable");
+}
+function segment(id: string) {
+  check(id !== "." && id !== ".." && !id.includes("%"));
+  return safeId(id);
+}
+function key({ drive, item }: Ref) {
+  segment(drive); segment(item);
+  return JSON.stringify([drive, item]);
+}
+const fields = "id,name,parentReference,folder,file,remoteItem,eTag,lastModifiedDateTime";
+function endpoint(unit: CatalogUnit) {
+  const base = "/drives/" + segment(unit.identity.drive);
+  if (unit.mode === "root") return base + "/root/delta";
+  const children = unit.mode === "children";
+  return base + "/items/" + segment(children ? unit.folders[0] : unit.identity.item)
+    + (children ? "/children" : "/delta");
+}
+
+// Reject even normalized-equivalent paths, extra query switches, fragments,
+// duplicate tokens and alternate origins. Never fetch a provider URL directly.
+function cursor(link: unknown, path: string, delta: boolean) {
+  const prefix = GRAPH + path;
+  check(typeof link === "string" && link.startsWith(prefix));
+  const tail = link.slice(prefix.length);
+  const formats = [
+    ["skip", "?$skiptoken=", ""], ["query", "?token=", ""],
+    ["function", "(token=", ")"], ["quoted", "(token='", "')"], ["wrapped", "?(token='", "')"],
+  ] as const;
+  for (const [style, start, end] of formats) {
+    if (!tail.startsWith(start) || !tail.endsWith(end)) continue;
+    if (style === "skip" ? delta : path.endsWith("/children")) continue;
+    const token = tail.slice(start.length, tail.length - end.length);
+    if (/^[a-zA-Z0-9._~+%=-]{1,16384}$/.test(token) && !/%(?![\da-f]{2})/i.test(token)) return { style, token };
+  }
+  throw Error("invalid_cursor");
+}
+
+function suffix(unit: CatalogUnit) {
+  const token = unit.next ?? unit.delta;
+  if (!token) return "?$select=" + fields + (unit.mode === "children" ? "&$top=200" : ",deleted");
+  switch (unit.next ? unit.nextStyle : unit.deltaStyle) {
+    case "skip": return "?$skiptoken=" + token;
+    case "query": return "?token=" + token;
+    case "function": return "(token=" + token + ")";
+    case "quoted": return "(token='" + token + "')";
+    case "wrapped": return "?(token='" + token + "')";
+    default: throw Error("invalid_cursor");
+  }
+}
+
+function applyPage(unit: CatalogUnit, payload: any, path: string) {
+  check(Array.isArray(payload?.value));
+  const children = unit.mode === "children";
+  const next = payload["@odata.nextLink"];
+  const delta = payload["@odata.deltaLink"];
+  check((children || next !== undefined) ? delta === undefined : delta !== undefined);
+  const pending = next === undefined ? undefined : cursor(next, path, false);
+  advanceLink(unit, pending?.token);
+  const rows = new Map(unit.rows.map(row => [row.item, row]));
+  for (const raw of payload.value) {
+    segment(raw.id);
+    check(raw.parentReference?.driveId === undefined || raw.parentReference.driveId === unit.identity.drive);
+    if (raw.id === unit.identity.item) {
+      check(!children && !raw.deleted && raw.folder && !raw.remoteItem);
+      continue;
+    }
+    if (raw.deleted) {
+      check(!children);
+      rows.delete(raw.id);
+      continue;
+    }
+    const parent = raw.parentReference.id;
+    segment(parent);
+    check(!children || parent === unit.folders[0]);
+    check(typeof raw.name === "string" && raw.name.length <= 255 && !raw.name.includes("/")
+      && normalizeRelativePath(raw.name) === raw.name && raw.name);
+    const remote = raw.remoteItem ? { drive: raw.remoteItem.parentReference.driveId, item: raw.remoteItem.id } : undefined;
+    if (remote) key(remote);
+    const facet = raw.remoteItem ?? raw;
+    check(!!facet.folder !== !!facet.file);
+    const folder = !!facet.folder;
+    const modifiedAt = Date.parse(raw.lastModifiedDateTime);
+    check(Number.isSafeInteger(modifiedAt) && typeof raw.eTag === "string" && raw.eTag);
+    if (children && folder && !remote && !rows.has(raw.id)) unit.folders.push(raw.id);
+    rows.set(raw.id, { parent, item: raw.id, name: raw.name, folder, version: raw.eTag, modifiedAt, remote });
+  }
+  unit.rows = [...rows.values()];
+  unit.next = pending?.token;
+  unit.nextStyle = pending?.style;
+  if (pending) return;
+  unit.trail = [];
+  if (children) unit.folders.shift();
+  else {
+    const checkpoint = cursor(delta, path, true);
+    unit.delta = checkpoint.token;
+    unit.deltaStyle = checkpoint.style;
+  }
+  if (!unit.folders.length) unit.phase = "done";
+}
+
+function start(identity: Ref, mode: CatalogUnit["mode"]): CatalogUnit {
+  return { identity, mode, phase: "pending", routes: [], folders: [], rows: [], observedAt: 0 };
+}
+
+// Rebuild logical paths from physical parent edges, never from provider path
+// strings. Resolve only finished parents; disconnected old links cannot run.
+function plan(access: SyncAccess, state: State) {
+  const items = new Map<string, CatalogSnapshot["items"][number]>();
+  const live = new Set<CatalogUnit>();
+  let work: { unit: CatalogUnit; route: Route } | undefined;
+  let visits = 0;
+  function visit(route: Route, ancestors: Set<string>) {
+    const id = key(route.target);
+    if (ancestors.has(id)) return;
+    const mode = access.grant(route);
+    if (!mode && route.source) return;
+    check(mode === "root" || mode === "subtree" || mode === "children");
+    let unit = state.units.find(entry => key(entry.identity) === id);
+    if (!unit) {
+      check(state.units.length < 256);
+      unit = start(route.target, mode);
+      state.units.push(unit);
+    }
+    check(unit.mode === mode);
+    if (!live.has(unit)) unit.routes = [];
+    unit.routes.push({ path: route.path, source: route.source });
+    live.add(unit);
+    if (unit.phase !== "done") {
+      work ??= { unit, route };
+      return;
+    }
+    const children = new Map<string, Row[]>();
+    for (const row of unit.rows) {
+      const group = children.get(row.parent) ?? [];
+      group.push(row);
+      children.set(row.parent, group);
+    }
+    const reached = new Set<string>();
+    const drive = route.target.drive;
+    function walk(parent: string, path: string, seen: Set<string>) {
+      check(seen.size <= 48);
+      for (const row of children.get(parent) ?? []) {
+        check(++visits <= 100_000);
+        reached.add(row.item);
+        const identity = { drive, item: row.item };
+        const alias = path ? path + "/" + row.name : row.name;
+        check(alias.length <= 4096);
+        if (row.remote) {
+          if (row.folder) visit({ target: row.remote, source: identity, path: alias }, seen);
+          continue;
+        }
+        const itemId = key(identity);
+        if (seen.has(itemId)) continue;
+        const item = items.get(itemId) ?? {
+          identity, parent: { drive, item: parent }, aliases: [] as string[],
+          name: row.name, kind: row.folder ? "folder" : "file", version: row.version, modifiedAt: row.modifiedAt,
+        };
+        check(item.name === row.name && item.version === row.version && item.parent?.item === parent);
+        if (!item.aliases.includes(alias)) item.aliases.push(alias);
+        items.set(itemId, item);
+        if (row.folder) walk(row.item, alias, new Set(seen).add(itemId));
+      }
+    }
+    walk(route.target.item, route.path, new Set(ancestors).add(id));
+    // A folder tombstone can precede moves out of it. Prune only after
+    // receiving the terminal deltaLink, not at a page boundary.
+    unit.rows = unit.rows.filter(row => reached.has(row.item));
+  }
+  visit({ target: access.anchor, path: "" }, new Set());
+  if (!work) state.units = [...live];
+  return { work, items: [...items.values()] };
+}
+
+export function inspectOneDriveCatalog(scope: SyncAccess) {
+  const status = manageOneDriveCatalog(scope, "status");
+  if (status !== "enabled") return { status };
+  const state = loadCatalogProgress(scope)?.sync;
+  if (!state || !routesAllowed(scope, state.units)) return { status: "missing" };
+  const now = Date.now();
+  const fresh = (at: number) => at <= now && now - at < catalogFreshMs;
+  return {
+    status: state.running ? "rebuilding" : fresh(state.started) ? "fresh" : "stale",
+    units: state.units.map(unit => ({
+      identity: unit.identity, mode: unit.mode,
+      status: unit.phase === "running" ? "rebuilding" : !unit.observedAt ? "missing"
+        : fresh(unit.observedAt) ? "fresh" : "stale",
+    })),
+  };
+}
+
+export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
+  if (options.maintenance && options.allowMaintenance !== true) return { status: "disabled" };
+  try {
+    const status = manageOneDriveCatalog(scope, "status");
+    if (status !== "enabled") return { status };
+    const now = Date.now();
+    const previous = loadCatalogProgress(scope)?.sync;
+    if (previous?.retryAt && previous.retryAt > now) return { status: "throttled", retryAt: previous.retryAt };
+    if (options.maintenance && previous && routesAllowed(scope, previous.units) && !previous.running && previous.started <= now
+      && now - previous.started < catalogFreshMs) return { status: "fresh" };
+    const state: State = previous ?? { started: now, running: true, units: [] };
+    if (!state.running) {
+      state.started = now;
+      state.running = true;
+      for (const unit of state.units) unit.phase = "pending";
+    }
+    const persist = (items: CatalogSnapshot["items"] = []) => check(saveCatalogProgress(scope, {
+      sync: state, items, targets: state.units.map(unit => ({
+        identity: unit.identity, observedAt: unit.observedAt, checkpoint: unit.delta,
+        coverage: unit.mode !== "children" && unit.phase === "done" ? "complete" : "partial",
+      })),
+    }));
+    const budget = options.pages ?? 4;
+    check(Number.isInteger(budget) && budget > 0 && budget <= 32);
+    persist();
+    for (let page = 0; page < budget; page++) {
+      const { work } = plan(scope, state);
+      check(work);
+      const { unit, route } = work;
+      if (unit.phase === "pending") {
+        unit.phase = "running";
+        unit.observedAt = Date.now();
+        if (unit.mode === "children") {
+          unit.rows = [];
+          unit.folders = [unit.identity.item];
+        }
+      }
+      persist();
+      const path = endpoint(unit);
+      const query = suffix(unit);
+      const permitted = () => scope.authorized() === true && scope.grant(route) === unit.mode &&
+        (unit.mode !== "children" || scope.contains(route, { drive: unit.identity.drive, item: unit.folders[0] }) === true);
+      check(permitted());
+      let payload;
+      try {
+        payload = await graphRequest(options.token, path + query, {
+          redirect: "error", readRetries: 0, signal: options.signal, requestTimeoutMs: 15_000, maxBytes: 4_194_304,
+        }, options.fetchFn);
+      } catch (error) {
+        const code = graphHttpErrorStatus(error);
+        if (code === 429) {
+          state.retryAt = Date.now() + Math.max(1000, (error as { retryAfterMs?: number }).retryAfterMs ?? 1000);
+          persist();
+          return { status: "throttled", retryAt: state.retryAt };
+        }
+        if (code === 410) {
+          state.units[state.units.indexOf(unit)] = { ...start(unit.identity, unit.mode), routes: unit.routes };
+          persist();
+          return { status: "rebuilding" };
+        }
+        if (code === 401 || code === 403 || code === 404) forgetCatalogProgress(scope);
+        throw error;
+      }
+      check(permitted());
+      applyPage(unit, payload, path);
+      const result = plan(scope, state);
+      state.running = !!result.work;
+      persist(state.running ? [] : result.items);
+      if (!state.running) return inspectOneDriveCatalog(scope);
+    }
+    return { status: "rebuilding" };
+  } catch { return { status: "unavailable" }; }
+}

@@ -60,8 +60,8 @@ Discovered instruction content has a one-hour absolute freshness limit, independ
 ### OneDrive metadata catalog (issue #218; disabled by default)
 
 This is a local storage API, not a tool, grant, background worker, search mode
-or automatic migration. Live authorized search never depends on it. This stage
-does not synchronize Graph, populate an index or change search results.
+or automatic migration. Live authorized search never depends on it. Only a separate trusted
+sync invocation can populate it from Graph. Search results are unchanged.
 
 **Require privacy review before enabling persistence**, separately for each
 named account and allowed root. Treat names, path segments, relationships,
@@ -110,6 +110,57 @@ journal contain no plaintext payloads; SQLite temporary tables stay in memory.
 No standalone index, vector or cursor files. Use encrypted swap and disable
 core dumps. GCM does not defend against replay of an old valid volume image.
 Use fresh grant epochs after recovery and never restore stale snapshots.
+
+#### Scoped synchronization (#219)
+
+After privacy review and local enablement, a trusted caller can invoke the
+package export `await syncOneDriveCatalog(scope, { token, pages: 4, signal })`
+for on-demand refresh. No worker starts automatically. For a maintenance tick
+use both `maintenance: true` and `allowMaintenance: true`; otherwise maintenance
+is disabled. Each tick skips fresh snapshots, attempts 1–32 metadata pages
+(default 4, 4 MiB/page, 15 s/request, no automatic retries), and returns.
+Serialize writers and administration per account/root, including across host
+processes. Resume rebuilding with the same grant and revision. Never supply
+tool input as credentials, scopes, physical IDs or policy evidence.
+
+Use the descriptor below with the same delegated token and these additional
+trusted fields:
+
+- `anchor: { drive, item }` is the independently verified physical folder.
+- `grant({ target, source?, path })` must independently verify current access
+  under the exact account, caller, session, root, delegated rights, shortcut
+  and instruction policies. Check the source shortcut drive/item, full logical
+  route and destination binding, including every ancestor. Deny unknown
+  routes (undefined). Return `"root"` only for an actual drive root with a
+  whole-drive grant, `"subtree"` only with affirmative provider support for
+  Delta on **that exact item** and permission for its feed, otherwise
+  `"children"` for an authorized subtree. Never infer support from a link,
+  or test it with a broader feed. Change bindingRevision on capability changes.
+- `contains(route, { drive, item })` must verify live physical folder containment
+  before each children request, including resumed pages. The synchronous
+  `authorized` predicate must also cover sync units, staged metadata and
+  routes, not just projected items. Refresh independent evidence outside
+  transactions; fail closed if it cannot be obtained. Do not log callback data.
+
+Each physical target has a separate encrypted cursor and parent map, shared
+only by independently admitted aliases. Delta applies last occurrence by ID,
+then rebuilds paths after the terminal page. Children starts empty each round;
+it is partial even at the end because concurrent moves can race the walk.
+No status establishes global completeness. Only exact Graph v1.0 collection
+links and recognized opaque token forms are accepted; unsupported forms,
+malformed metadata, loops, exceeded bounds and authority failures require
+live fallback. A 410 discards that unit's progress without following Location;
+429 returns a persisted retryAt (epoch ms). A failed page is not published.
+The transaction seals rows and cursor together; interrupted rounds hide hits.
+
+`inspectOneDriveCatalog(scope)` is for the trusted host only: missing,
+rebuilding, stale or fresh plus per-unit status when authorized. Five minutes
+from round start is the maximum serving age, including time spent paging.
+Use the same scope with `readOneDriveCatalog`; old, incomplete or unverifiable
+sync rounds yield no snapshot. This is not a search endpoint: revalidate
+candidate access and instructions live before any disclosure. No content,
+inference, permission expansion or search-mode changes. To roll back, stop
+invocations, disable/purge as above and retain live search.
 
 #### Trusted integration contract
 

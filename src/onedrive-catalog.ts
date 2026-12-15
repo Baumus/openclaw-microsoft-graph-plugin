@@ -9,7 +9,34 @@ const id = Type.String({ minLength: 1, maxLength: 1024 });
 const time = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const strict = { additionalProperties: false };
 const physical = Type.Object({ drive: id, item: id }, strict);
+const token = Type.String({ minLength: 1, maxLength: 16384, pattern: "^[A-Za-z0-9._~+%=-]+$" });
+const style = Type.Union([Type.Literal("skip"), Type.Literal("query"), Type.Literal("function"),
+  Type.Literal("quoted"), Type.Literal("wrapped")]);
+const unit = Type.Object({
+  identity: physical,
+  mode: Type.Union([Type.Literal("root"), Type.Literal("subtree"), Type.Literal("children")]),
+  phase: Type.Union([Type.Literal("pending"), Type.Literal("running"), Type.Literal("done")]),
+  routes: Type.Array(Type.Object({
+    path: Type.String({ maxLength: 4096 }), source: Type.Optional(physical),
+  }, strict)),
+  observedAt: time,
+  delta: Type.Optional(token), next: Type.Optional(token),
+  nextStyle: Type.Optional(style), deltaStyle: Type.Optional(style),
+  trail: Type.Optional(Type.Array(id, { maxItems: 512 })),
+  folders: Type.Array(id),
+  rows: Type.Array(Type.Object({
+    item: id, parent: id, name: id, folder: Type.Boolean(), remote: Type.Optional(physical),
+    version: id, modifiedAt: time,
+  }, strict)),
+}, strict);
+export type CatalogUnit = Static<typeof unit>;
+export const catalogFreshMs = 300_000;
+
 const snapshot = Type.Object({
+  sync: Type.Optional(Type.Object({
+    started: time, running: Type.Boolean(), units: Type.Array(unit, { maxItems: 256 }),
+    retryAt: Type.Optional(time),
+  }, strict)),
   items: Type.Array(Type.Object({
     identity: physical, parent: Type.Union([physical, Type.Null()]),
     name: id, kind: Type.Union([Type.Literal("file"), Type.Literal("folder")]),
@@ -21,7 +48,7 @@ const snapshot = Type.Object({
     identity: physical, observedAt: time,
     coverage: Type.Union([Type.Literal("partial"), Type.Literal("complete")]),
     // Store only the opaque token, never a provider continuation URL.
-    checkpoint: Type.Optional(Type.String({ minLength: 1, maxLength: 16384, pattern: "^[A-Za-z0-9._~+%=-]+$" })),
+    checkpoint: Type.Optional(token),
   }, strict)),
 }, strict);
 export type CatalogSnapshot = Static<typeof snapshot>;
@@ -130,6 +157,22 @@ export type CatalogAccess = Storage & Context & {
   authorized: (snapshot?: CatalogSnapshot) => boolean;
 };
 
+export type CatalogRoute = { target: CatalogUnit["identity"]; path: string; source?: CatalogUnit["identity"] };
+export type SyncAccess = CatalogAccess & {
+  anchor: CatalogUnit["identity"];
+  grant(route: CatalogRoute): CatalogUnit["mode"] | undefined;
+  contains(route: CatalogRoute, folder: CatalogUnit["identity"]): boolean;
+};
+
+export function routesAllowed(scope: CatalogAccess, units: CatalogUnit[]) {
+  const access = scope as Partial<SyncAccess>;
+  try {
+    return !!access.anchor && units.every(unit => unit.routes.length > 0 && unit.routes.every(route =>
+      (route.source || (access.anchor?.drive === unit.identity.drive && access.anchor.item === unit.identity.item))
+      && access.grant?.({ ...route, target: unit.identity }) === unit.mode));
+  } catch { return false; }
+}
+
 function decode(bytes: Buffer): CatalogSnapshot {
   requireSafe(bytes.length <= maxBytes);
   const data = JSON.parse(bytes.toString("utf8"));
@@ -186,11 +229,28 @@ function access(scope: CatalogAccess, update?: CatalogSnapshot) {
   } catch { return undefined; }
 }
 
-export function readOneDriveCatalog(scope: CatalogAccess): CatalogSnapshot | undefined {
+export function loadCatalogProgress(scope: CatalogAccess): CatalogSnapshot | undefined {
   const value = access(scope);
   if (value && value !== true) return value;
 }
 
+export function readOneDriveCatalog(scope: CatalogAccess): CatalogSnapshot | undefined {
+  const data = loadCatalogProgress(scope);
+  if (!data?.sync) return data;
+  const now = Date.now();
+  if (!routesAllowed(scope, data.sync.units) || data.sync.running || data.sync.started > now || now - data.sync.started >= catalogFreshMs) return;
+  return { items: data.items, targets: data.targets };
+}
+
+export function forgetCatalogProgress(scope: CatalogAccess) {
+  // Use the same transactional slot invalidation as a revoked local grant.
+  access({ ...scope, authorized: () => false });
+}
+
+export function saveCatalogProgress(scope: CatalogAccess, data: CatalogSnapshot) {
+  return access(scope, data) === true;
+}
+
 export function replaceOneDriveCatalog(scope: CatalogAccess, data: CatalogSnapshot): boolean {
-  return data !== undefined && access(scope, data) === true;
+  return data !== undefined && data?.sync === undefined && access(scope, data) === true;
 }
