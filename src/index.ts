@@ -670,9 +670,11 @@ async function oneDriveAgentsInstructionsForDirectories(config: RuntimeConfig, c
       // Never fetch the inspected entry as an automatic instruction, even on a cache miss.
       if (params.inspection?.toLowerCase() === relativePath.toLowerCase()) throw new Error("onedrive_agents_instructions_required");
       const accessToken = await token(loadSignal);
-      if (root.shortcut_bindings !== undefined && !dependencies.candidateReader) {
+      if (followsOneDriveShortcuts(root) && !dependencies.candidateReader) {
         try {
-          const target = await resolveOneDriveShortcutPath(root, relativePath, accessToken, providerBounded);
+          // Trusted instructions are local even on legacy whole-drive roots.
+          const localOnly = { ...root, shortcut_bindings: [] };
+          const target = await resolveOneDriveShortcutPath(localOnly, relativePath, accessToken, providerBounded);
           if (!target.metadata?.file) return null;
           return driveReadInstructionsCandidate(root, relativePath, accessToken, ONEDRIVE_AGENTS_MAX_FILE_BYTES, providerBounded, fetch, target.pathname);
         } catch (error) { if (error instanceof Error && error.message === "item_not_found") return null; throw error; }
@@ -770,6 +772,17 @@ export async function enforceOneDriveInstructionPreflight(
     };
   }
   return undefined;
+}
+
+// Repeat the host preflight at execution for logical routes. Run before
+// withDrive: instruction discovery takes its own concurrency slots.
+async function preflightLogicalRead(config: RuntimeConfig, context: OneDriveAgentsRuntimeContext,
+  tool: "onedrive_search" | "onedrive_list" | "onedrive_read" | "onedrive_download",
+  params: Record<string, unknown> & { rootLabel: string }, signal?: AbortSignal) {
+  if (config.enabled !== true) throw new Error("connector_disabled");
+  const root = authorizeRoot(validatePolicy(config.policy), context.agentId, params.rootLabel, "read");
+  if (followsOneDriveShortcuts(root) || (tool === "onedrive_read" && params.mode === "metadata"))
+    await enforceOneDriveInstructionExecution(config, context, tool, params, signal);
 }
 
 export async function enforceOneDriveInstructionExecution(
@@ -2191,7 +2204,7 @@ const plugin = defineToolPlugin({
       });
     };
     const definitions = [
-      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: TOOL_GUIDANCE.onedrive_search, parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, query, mode, exhaustive, limit, continuation, directOnly, fileName, fileExtension, modifiedAfter, modifiedBefore }, signal) => {
+      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: TOOL_GUIDANCE.onedrive_search, parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, query, mode, exhaustive, limit, continuation, directOnly, fileName, fileExtension, modifiedAfter, modifiedBefore, agentsInstructionAck }, signal) => {
         const path = normalizeRelativePath(relativePath);
         const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
         if ((!path && (directOnly || fileExtension || modifiedAfter || modifiedBefore)) ||
@@ -2206,6 +2219,7 @@ const plugin = defineToolPlugin({
         const policyDigest = createHash("sha256").update(normalizedCriteria(config.policy)).digest("hex");
         const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, relativePath, query, mode, exhaustive, limit, directOnly, fileName, fileExtension, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: search.mode, exhaustive: search.exhaustive, limit: max }));
         if (continuation) continuationStore.verify(continuation, binding);
+        await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel, relativePath: path, agentsInstructionAck: agentsInstructionAck }, signal);
         let searchState: SearchProgress | undefined;
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
           const expectedPath = driveSearchPath(root, search.query);
@@ -2229,13 +2243,14 @@ const plugin = defineToolPlugin({
           return { ok: true, operation: "search", root_label: rootLabel, ...publicStatePage(page, binding, expectedPath) };
         }, (root) => { if (path && !root.include_descendants) throw new Error("access_denied"); if (continuation) searchState = continuationStore.consumeState(continuation, binding, driveSearchPath(root, search.query)) as SearchProgress; });
       }) }),
-      accountTool({ name: "onedrive_list", label: "OneDrive List", optional: true, description: "List direct children to discover an exact folder path for onedrive_search. Continue only as needed.", parameters: listSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_list", listSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath = "", limit, continuation }, signal) => {
+      accountTool({ name: "onedrive_list", label: "OneDrive List", optional: true, description: "List direct children to discover an exact folder path for onedrive_search. Continue only as needed.", parameters: listSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_list", listSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath = "", limit, continuation, agentsInstructionAck }, signal) => {
         const path = normalizeRelativePath(relativePath);
         const max = boundedLimit(limit);
         const trace = oneDriveRequestTrace(event => api.logger.info(event), "list", accountContext.getStore(), rootLabel, path);
         const binding = continuationBinding(toolContext.agentId, "onedrive", "list", rootLabel, criteriaFor({ rootLabel, relativePath, limit }, { relativePath: path, limit: max }));
         const verified = continuation ? continuationStore.verify(continuation, binding) : undefined;
         let providerPath: string | undefined;
+        await preflightLogicalRead(config, toolContext, "onedrive_list", { rootLabel, relativePath: path, agentsInstructionAck }, signal);
         let shortcutState: Record<string, unknown> | undefined;
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
           const expectedPath = drivePath(root, path, "/children");
@@ -2253,7 +2268,7 @@ const plugin = defineToolPlugin({
       }) }),
       accountTool({ name: "onedrive_read", label: "OneDrive Read", optional: true, description: TOOL_GUIDANCE.onedrive_read, parameters: readSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_read", readSchema, toolContext.agentId, toolContext.sessionId, api.logger, async (params, signal) => {
         const { rootLabel, relativePath, mode } = params;
-        if (mode === "metadata") await enforceOneDriveInstructionExecution(config, toolContext, "onedrive_read", params, signal);
+        await preflightLogicalRead(config, toolContext, "onedrive_read", params, signal);
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
           const path = normalizeRelativePath(relativePath);
           const target = path && followsOneDriveShortcuts(root) ? await resolveOneDriveShortcutPath(root, path, token, bounded,
@@ -2261,14 +2276,18 @@ const plugin = defineToolPlugin({
           return driveRead(root, path, token, mode, mode === "digest" ? config.maxReadBytes ?? ONEDRIVE_READ_MAX_BYTES : config.maxReadOutputBytes ?? DEFAULT_READ_OUTPUT_BYTES, bounded, fetch, target);
         });
       }) }),
-      accountTool({ name: "onedrive_download", label: "OneDrive Download", optional: true, description: "Stream any file type from a read-authorized OneDrive root into OpenClaw's private media store without exposing bytes or host paths. Opaque transfer only: no content parsing, rendering, or execution; content-reading restrictions remain separate.", parameters: downloadSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_download", downloadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, sandboxCopy, bindVersion, agentsInstructionAck }, signal) => withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
+      accountTool({ name: "onedrive_download", label: "OneDrive Download", optional: true, description: "Stream any file type from a read-authorized OneDrive root into OpenClaw's private media store without exposing bytes or host paths. Opaque transfer only: no content parsing, rendering, or execution; content-reading restrictions remain separate.", parameters: downloadSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_download", downloadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async (params, signal) => {
+        await preflightLogicalRead(config, toolContext, "onedrive_download", params, signal);
+        const { rootLabel, relativePath, sandboxCopy, bindVersion, agentsInstructionAck } = params;
+        return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
         const path=normalizeRelativePath(relativePath);
         const pin=bindVersion?await version(root,path,token,bounded,agentsInstructionAck):undefined;
         const downloaded = await downloadOneDriveFile({ root, relativePath:path, token, signal: bounded });
         if(pin && (downloaded.item.id!==pin.id || !(await verifyBytes(root,pin,token,bounded,downloaded.sha256))))
           throw new Error("document_version_conflict");
         return { ok: true, operation: "download", ...downloaded, ...admitDownload(config, toolContext, accountContext.getStore(), downloaded.artifact, downloaded.sha256,pin), ...await stageDownloadedCopy(toolContext, sandboxCopy, downloaded.artifact, downloaded.sha256, bounded) };
-      }, undefined, config.oneDriveTransferTimeoutMs ?? DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS)) }),
+      }, undefined, config.oneDriveTransferTimeoutMs ?? DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS);
+      }) }),
       accountTool({ name: "onedrive_upload", label: "OneDrive Upload", optional: true, description: "Create one file without overwrite from a workspace-relative sourceWorkspacePath or existing media://inbound/... sourceMediaUri; supply exactly one. The plugin computes SHA-256 and size before native approval and rechecks them before transfer. Optional fingerprint fields are assertions, not prerequisites. A blocked preflight means no approval was requested; chat confirmation tokens cannot authorize the action. Uses a Graph upload session above 250 MB.", parameters: createSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("onedrive_upload", createSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, routineId, sourceMediaUri, sourceSha256, sourceByteSize, contentType = "application/octet-stream", chatConfirmed, chatConfirmationToken, agentsInstructionAck }, signal, approvedShortcut) => {
         void chatConfirmed; void chatConfirmationToken;
         const path = normalizeRelativePath(relativePath);

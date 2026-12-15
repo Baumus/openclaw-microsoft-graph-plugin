@@ -203,7 +203,9 @@ it("measures discovery, path lookup and search through the registered read tools
     expect(direct.last.missingIds).toBe(0);
   }
   const exact = { mode: "filename_exact", query: name(0), exhaustive: true };
-  const matches = expected.filter(row => row.path.endsWith("/" + name(0)));
+  // Both aliases are addressable; search emits the first verified route only.
+  const canonical = expected.filter(row => !row.path.startsWith("Mirror/"));
+  const matches = canonical.filter(row => row.path.endsWith("/" + name(0)));
   const nested = { relativePath: "Shared/Nested", query: name(0) };
   const one = files("deep", "Shared/Nested", 1);
   const start = graph.traffic.length;
@@ -221,9 +223,9 @@ it("measures discovery, path lookup and search through the registered read tools
   const broad = { query: "Atlas", mode: "filename_contains", exhaustive: true };
   const scoped = await measure("scoped", { ...broad, relativePath: "Shared" }, expected.filter(r => r.path.startsWith("Shared/")));
   expect(scoped.last.missingPaths).toBe(0);
-  const all = await measure("root", broad, expected);
-  expect(all.rows).toEqual(expect.arrayContaining(expected));
-  expect(all.last).toMatchObject({ rows: 103, identities: 63, missingPaths: 0, complete: true });
+  const all = await measure("root", broad, canonical);
+  expect(all.rows).toEqual(expect.arrayContaining(canonical));
+  expect(all.last).toMatchObject({ rows: 63, identities: 63, missingPaths: 0, complete: true });
   expect(all.first.more).toBe(true);
   expect(all.last.identities).toBeGreaterThan(all.first.identities);
   expect(all.last.graph).toBeGreaterThan(all.first.graph);
