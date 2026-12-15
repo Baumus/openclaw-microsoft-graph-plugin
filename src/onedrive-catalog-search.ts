@@ -37,30 +37,55 @@ export function attachCatalogHost(api: object, proxy: object, stateDir?: () => s
 export type CatalogCursor = { generation: string; offset: number; order?: string; positions?: number[] };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+function protectedBytes(path: string, max: number) {
+  const stat = lstatSync(path);
+  if (!process.getuid || !stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid() ||
+      !stat.size || stat.size > max || (stat.mode & 0o7777) !== 0o600) return;
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const bytes = Buffer.alloc(stat.size);
+    if (readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length) return;
+    const opened = fstatSync(fd);
+    if (opened.dev === stat.dev && opened.ino === stat.ino && opened.ctimeMs === stat.ctimeMs) return bytes;
+  } finally { closeSync(fd); }
+}
+
+// Only policy supplies identities. An offline confirmation cannot name a new route.
+function confirmedFeeds(directory: string, key: Buffer, account: string, root: AllowedRoot, agent: string): Binding["subtreeFeeds"] {
+  try {
+    const bytes = protectedBytes(directory + ".subtree-v1", 65 * 256);
+    if (!bytes) return [];
+    const lines = bytes.toString("latin1").split("\n");
+    if (lines.pop() !== "" || lines.some(line => !/^[0-9a-f]{64}$/.test(line))) return [];
+    const pending = new Set(lines);
+    if (pending.size !== lines.length) return [];
+    const targets = [root, ...(root.shortcut_bindings ?? [])];
+    const feeds = [];
+    for (const { drive_id: drive, item_id: item } of targets) {
+      const mac = createHmac("sha256", key).update(JSON.stringify([
+        "subtree-v1", account, root.label, agent, root.drive_id, root.item_id, drive, item,
+      ])).digest("hex");
+      if (pending.delete(mac)) feeds.push({ drive, item });
+    }
+    return pending.size ? [] : feeds;
+  } catch { return []; }
+}
+
 // Fixed location; never interpret operator bytes as paths or routing instructions.
-function localBinding(host: Host, account: string, root: string, agent: string, sessionId: string): Binding | undefined {
+function localBinding(host: Host, account: string, root: AllowedRoot, agent: string, sessionId: string): Binding | undefined {
   try {
     const base = host.stateDir?.();
     if (!base || !isAbsolute(base) || !process.getuid) return;
-    const directory = join(base, "onedrive-catalog-" + digest([account, root, agent]));
+    const directory = join(base, "onedrive-catalog-" + digest([account, root.label, agent]));
     for (const dir of [base, directory]) {
       const stat = lstatSync(dir);
       if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o7777) !== 0o700 ||
           realpathSync(dir) !== dir) return;
     }
-    const path = directory + ".key";
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid() ||
-        stat.size !== 32 || (stat.mode & 0o7777) !== 0o600) return;
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const opened = fstatSync(fd);
-      const key = Buffer.alloc(32);
-      if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.ctimeMs !== stat.ctimeMs ||
-          readSync(fd, key, 0, 32, 0) !== 32) return;
-      return { account, root, agent, sessionId, directory, key, principal: "installed",
-        sessionGrant: "children-v1", subtreeFeeds: [] };
-    } finally { closeSync(fd); }
+    const key = protectedBytes(directory + ".key", 32);
+    if (key?.length !== 32) return;
+    return { account, root: root.label, agent, sessionId, directory, key, principal: "installed",
+      sessionGrant: "children-v1", subtreeFeeds: confirmedFeeds(directory, key, account, root, agent) };
   } catch { return; }
 }
 
@@ -76,16 +101,17 @@ export async function catalogSearch(api: object, request: {
       (root.path === "/" && !root.shortcut_bindings)) return;
   const bindings = host.bindings.filter(b => b.account === account && b.agent === agent &&
     b.sessionId === sessionId && b.root === root.label);
-  const children = !!host.stateDir;
+  const installed = !!host.stateDir;
   const discovery = request.discovery && !request.exhaustive;
-  if (children && ((!discovery && request.mode !== "filename_ranked") || request.exhaustive || !request.sessionKey?.trim())) return;
-  const local = () => localBinding(host, account, root.label, agent, sessionId);
-  const binding = children ? local() : bindings.length === 1 ? bindings[0] : undefined;
+  if (installed && ((!discovery && request.mode !== "filename_ranked") || request.exhaustive || !request.sessionKey?.trim())) return;
+  const local = () => localBinding(host, account, root, agent, sessionId);
+  const binding = installed ? local() : bindings.length === 1 ? bindings[0] : undefined;
   if (!binding || !token) return;
   const currentBinding = () => {
-    if (!children) return host.bindings.includes(binding);
+    if (!installed) return host.bindings.includes(binding);
     const live = local();
-    return live?.directory === binding.directory && live.key.equals(binding.key);
+    return live?.directory === binding.directory && live.key.equals(binding.key) &&
+      digest(live.subtreeFeeds) === digest(binding.subtreeFeeds);
   };
   const lock = JSON.stringify([account, root.label]);
   if (host.busy.has(lock)) return;
@@ -93,8 +119,8 @@ export async function catalogSearch(api: object, request: {
   try {
     const anchor = { drive: root.drive_id, item: root.item_id };
     const pins = root.shortcut_bindings ?? [];
-    const capable = (drive: string, item: string) => children || binding.subtreeFeeds.some(f => f.drive === drive && f.item === item);
-    if (!capable(anchor.drive, anchor.item) || pins.some(p => !capable(p.drive_id, p.item_id)) ||
+    const capable = (drive: string, item: string) => binding.subtreeFeeds.some(f => f.drive === drive && f.item === item);
+    if ((!installed && (!capable(anchor.drive, anchor.item) || pins.some(p => !capable(p.drive_id, p.item_id)))) ||
         manageOneDriveCatalog(binding, "status") !== "enabled") return;
     if (!binding.sessionGrant?.trim() || !binding.principal?.trim()) return;
     const authorized = () => !signal.aborted && currentBinding() && request.current();
@@ -142,13 +168,13 @@ export async function catalogSearch(api: object, request: {
         }));
       },
       async contains(_route, folder, relative) {
-        if (!children || !authorized()) return false;
+        if (!installed || !authorized()) return false;
         const { ref, metadata } = await resolve(relative);
         return authorized() && !!metadata.folder && ref.drive === folder.drive && ref.id === folder.item;
       },
       grant({ target, source, path }) {
-        if (!authorized() || !capable(target.drive, target.item)) return;
-        const feed = children ? "children" : "subtree";
+        if (!authorized()) return;
+        const feed = capable(target.drive, target.item) ? "subtree" : installed ? "children" : undefined;
         if (!source) return !path && target.drive === anchor.drive && target.item === anchor.item ? feed : undefined;
         if (pins.some(p => p.path === path && p.alias_drive_id === source.drive && p.alias_item_id === source.item &&
             p.drive_id === target.drive && p.item_id === target.item)) return feed;
@@ -161,7 +187,7 @@ export async function catalogSearch(api: object, request: {
     }
     const data = readOneDriveCatalog(scope);
     const fresh = () => data && data.targets.length && data.targets.every(t =>
-      (children || t.coverage === "complete") && t.observedAt <= Date.now() && Date.now() - t.observedAt < catalogFreshMs);
+      (installed || t.coverage === "complete") && t.observedAt <= Date.now() && Date.now() - t.observedAt < catalogFreshMs);
     if (!data || !fresh() || !authorized()) return;
     if (path && !pins.some(pin => pin.path === path) && !data.items.some(item =>
       item.kind === "folder" && item.aliases.includes(path) &&
@@ -232,7 +258,8 @@ export async function catalogSearch(api: object, request: {
     if (!current()) return;
     const next = offset + items.length;
     const more = next < hits.length;
-    const partial = children || discovery;
+    const partial = installed || discovery;
+    const hasChildren = installed && data.targets.some(({ identity }) => !capable(identity.drive, identity.item));
     return {
       items, scan_complete: !partial && !more, truncated: more, match_satisfied: next > 0,
       ...(request.mode === "filename_ranked" ? { ranking_available: true } : {}),
@@ -241,7 +268,7 @@ export async function catalogSearch(api: object, request: {
         : { match_basis: "filename", match_rule: request.mode }), freshness: "catalog_snapshot",
       coverage: { relative_path: path, includes_descendants: !request.filters.directOnly,
         status: partial || more ? "partial" : "complete", scope: "catalog_snapshot",
-        ...(partial && !more ? { terminal_reason: children ? "children_snapshot" : "ranked_discovery" } : {}) },
+        ...(partial && !more ? { terminal_reason: hasChildren ? "children_snapshot" : "ranked_discovery" } : {}) },
       ...(more ? { continuationState: { catalog: { generation, offset: next, order, positions } } } : {}),
     };
   } catch {
