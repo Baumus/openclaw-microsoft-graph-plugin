@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.53.0-rc.2
+
+- Isolate account catalogs, enforce folder instructions across aliases and continuations, and verify scoped filename results before returning them. See docs/SEARCH_QUALIFICATION.md for synthetic benchmarks and limits.
+
 ## 3.53.0-rc.1
 
 - Search OneDrive by authorized location, follow eligible nested shortcuts and resume partial searches with the same criteria. Reuse verified paths for reads without widening access.
