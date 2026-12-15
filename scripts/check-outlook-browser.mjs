@@ -26,6 +26,10 @@ export async function checkExamples(installed, manifest, description) {
           ui: { registerPage(value) { definition = value; return () => {}; }, registerNavigation: () => () => {} },
           async request(method) {
             window.calls.push(method);
+            // Model a settled configuration so status polling cannot replace the focused panel.
+            if (method === "microsoft-graph.configuration.validate") return { requiredScopes: [], policyHash: "a".repeat(64) };
+            if (method === "microsoft-graph.configuration.applicationStatus") return { activePolicyHash: "a".repeat(64) };
+            if (method === "microsoft-graph.configuration.activation") return null;
             if (method === "config.get") return { hash: "fixture", config: { plugins: { entries: { "microsoft-graph": { enabled: true, config: {} } } } } };
             if (method === "microsoft-graph.updateStatus") return { updateAvailable: false };
             if (method === "microsoft-graph.credentials.status") return { ok: true, value: { credential: { result: "missing" } } };
