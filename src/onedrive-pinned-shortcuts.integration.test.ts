@@ -4,7 +4,15 @@ const token = vi.hoisted(() => vi.fn(async () => "synthetic-token"));
 vi.mock("./credential.js", async (actual) => ({
   ...await actual<typeof import("./credential.js")>(), tokenForAuthorizedOperation: token,
 }));
-import entry from "./index.js";
+vi.mock("./transfer-cleanup.js", async actual => ({
+  ...await actual<typeof import("./transfer-cleanup.js")>(),
+  withTransfer: async (_kind: string, run: Function) => run(async (stream: AsyncIterable<Uint8Array>) => {
+    let size = 0;
+    for await (const chunk of stream) size += chunk.length;
+    return { id: "synthetic.txt", size };
+  }),
+}));
+import entry, { oneDriveAgentsInstructions } from "./index.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 import { validatePolicy } from "./policy.js";
 
@@ -90,6 +98,51 @@ function setup(options: { readOnly?: boolean; mount?: "changed" | "cycle" | "rep
   }
   return { call, requests, root, policy, items };
 }
+
+it.each([true, false])("does not import instructions across a linked folder (explicit: %s)", async explicit => {
+  const { root, requests, policy } = setup({ readOnly: true });
+  root.agents_instructions = "trusted";
+  if (!explicit) { root.path = "/"; delete root.shortcut_bindings; }
+  const result = await oneDriveAgentsInstructions({ enabled: true, policy },
+    { agentId: "main", sessionId: "instructions-" + explicit },
+    { rootLabel: root.label, relativeDirectory: "Local/Shared/Deep" });
+  expect(result.instructionsIncluded).toBe(false);
+  expect(requests.some(r => r.path.includes("AGENTS.md"))).toBe(true);
+  expect(requests.every(r => !r.path.includes("/drives/sp/") && !r.path.includes("/content"))).toBe(true);
+});
+
+it("round-trips an authorized nested search result and denies stale or foreign routes before transfer", async () => {
+  const { call, requests, root, items } = setup({ readOnly: true });
+  root.shortcut_bindings!.push({ path: "Local/Shared/Deep", alias_drive_id: "sp", alias_item_id: "deep", drive_id: "third", item_id: "target" });
+  const deep = { id: "deep", name: "Deep", folder: {}, parentReference: { driveId: "sp", id: "library" },
+    remoteItem: { id: "target", parentReference: { driveId: "third" } } };
+  const report = { id: "report", name: "Report.txt", size: 5, file: { mimeType: "text/plain" }, parentReference: { driveId: "third", id: "target" } };
+  items.set("/drives/sp/items/library/children", { value: [deep] });
+  items.set("/drives/sp/items/library:/Deep:", deep);
+  items.set("/drives/third/items/target", { id: "target", name: "Physical", folder: {}, parentReference: { driveId: "third" } });
+  items.set("/drives/third/items/target/children", { value: [report] });
+  items.set("/drives/third/items/target:/Report.txt:", report);
+  const search = { relativePath: "Local/Shared", query: "Report.txt", mode: "filename_exact", exhaustive: true };
+  expect(await call("onedrive_search", { ...search, directOnly: true })).toMatchObject({ items: [] });
+  expect(requests.some(r => r.path.includes("third"))).toBe(false);
+  const found = await call("onedrive_search", search);
+  expect(found).toMatchObject({ items: [{ relative_path: logical, id: "report" }] });
+  const relativePath = found.items[0].relative_path;
+  expect(await call("onedrive_list", { relativePath: "Local/Shared/Deep" })).toMatchObject({ items: [{ relative_path: relativePath }] });
+  expect(await call("onedrive_read", { relativePath, mode: "metadata" })).toMatchObject({ ok: true, item: { relative_path: relativePath, id: "report" } });
+  expect(await call("onedrive_download", { relativePath })).toMatchObject({ ok: true, bytes: 5, item: { relative_path: relativePath } });
+  expect(requests.at(-1)?.path).toBe("/drives/third/items/report/content");
+  requests.length = 0;
+  token.mockClear();
+  expect(await call("onedrive_download", { relativePath, accountId: "foreign" })).toMatchObject({ ok: false });
+  expect(token).not.toHaveBeenCalled();
+  expect(requests).toEqual([]);
+  deep.remoteItem.id = "sibling";
+  expect(await call("onedrive_download", { relativePath })).toMatchObject({ ok: false });
+  items.delete("/drives/one/items/local:/Shared:");
+  expect(await call("onedrive_read", { relativePath, mode: "metadata" })).toMatchObject({ ok: false });
+  expect(requests.every(r => !/content|third|sibling/.test(r.path))).toBe(true);
+});
 
 it("inspects nested pinned aliases once, preserving only logical names and verified IDs", async () => {
   const { call, requests, root, items } = setup({ readOnly: true });

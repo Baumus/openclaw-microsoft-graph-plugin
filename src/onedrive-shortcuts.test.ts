@@ -241,6 +241,70 @@ describe("OneDrive shortcut namespace", () => {
   });
 });
 
+describe("local indexed routes", () => {
+  const projects = { ...root, path: "/Projects", shortcut_bindings: [] };
+  const hint = "/drives/personal/root:/Projects/Sub";
+  function fixture(path = hint, stale = "", paginate = false) {
+    const routes: string[] = [];
+    const sub = { id: "sub", name: "Sub", folder: {}, parentReference: parent("personal", "root") };
+    const file = (id: string) => ({ id, name: id + ".txt", file: {}, parentReference: { ...parent("personal", "sub"), path } });
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      const url = new URL(String(input));
+      const key = url.pathname.replace("/v1.0/drives/personal/items/", "");
+      if (key === "root/search(q='marker')") {
+        if (url.searchParams.has("$skiptoken")) return Response.json({ value: [file("two")] });
+        return Response.json({ value: [file("one")], ...(paginate ? { "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=next" } : {}) });
+      }
+      if (key === "root/children") return Response.json({ value: [] });
+      if (key === "root") return Response.json({ id: "root", name: "Projects", folder: {}, parentReference: parent("personal", "drive-root") });
+      if (key === "sub") return Response.json(sub);
+      if (key === "one" || key === "two") return Response.json(file(key));
+      routes.push(key);
+      if (key === "root:/Sub:") return Response.json(stale === "folder" ? { ...sub, id: "replacement" } : sub);
+      if (key === "sub:/one.txt:" || key === "sub:/two.txt:" || key === "replacement:/one.txt:") {
+        const hit = file(key.includes("two") ? "two" : "one");
+        return Response.json({ ...hit, id: stale === "file" ? "replacement" : hit.id, parentReference: parent("personal", key.split(":")[0]) });
+      }
+      return new Response(null, { status: 404 });
+    });
+    return { fetchFn, routes };
+  }
+
+  for (const mode of ["full_text", "provider"] as const) {
+    it.each([false, true])("resolves " + mode + " below the selected root on both pages (pinned=%s)", async pinned => {
+      const selected = { ...projects, shortcut_bindings: pinned ? [{ path: "Shared", alias_drive_id: "personal",
+        alias_item_id: "shortcut", drive_id: "library", item_id: "library-folder" }] : [] };
+      const { fetchFn, routes } = fixture(pinned ? "/root:/Pro%6Aects/Sub" : hint, "", true);
+      const run = (state?: Record<string, unknown>) => searchOneDriveShortcuts(selected, normalizeDriveSearch("marker", mode), "fixture", 1, state, undefined, fetchFn);
+      let page = await run();
+      expect(page.items).toMatchObject([{ relative_path: "Sub/one.txt" }]);
+      for (let i = 0; i < 3 && page.continuationState; i++) {
+        page = await run(page.continuationState);
+        if (page.items.length) break;
+      }
+      expect(page.items).toMatchObject([{ relative_path: "Sub/two.txt" }]);
+      expect(routes).toEqual(["root:/Sub:", "sub:/one.txt:", "root:/Sub:", "sub:/two.txt:"]);
+    });
+  }
+
+  it.each(["/root:/ProjectsOther/Sub", "/root:/Elsewhere/Sub", "/drives/foreign/root:/Projects/Sub",
+    "/root:/Projects/%2e%2e", "/root:/Projects/Sub%2FMore", "/root:/Projects/%ZZ", "/root:/Projects//Sub"])(
+    "rejects %s before route lookup", async path => {
+      const { fetchFn, routes } = fixture(path);
+      const page = await searchOneDriveShortcuts(projects, normalizeDriveSearch("marker", "full_text"), "fixture", 1, undefined, undefined, fetchFn);
+      expect(page.items).toEqual([]);
+      expect(routes).toEqual([]);
+      expect(page.scan_complete).toBe(false);
+    });
+
+  it.each(["file", "folder"])("rejects a replaced %s after live resolution", async stale => {
+    const { fetchFn, routes } = fixture(hint, stale);
+    const page = await searchOneDriveShortcuts(projects, normalizeDriveSearch("marker", "provider"), "fixture", 1, undefined, undefined, fetchFn);
+    expect(page.items).toEqual([]);
+    expect(routes).toEqual(["root:/Sub:", (stale === "folder" ? "replacement" : "sub") + ":/one.txt:"]);
+  });
+});
+
 describe("indexed shortcut search", () => {
   it.each([
     { denied: false, sibling: false },
@@ -271,6 +335,7 @@ describe("indexed shortcut search", () => {
       });
       if (path === local) return Response.json({ id: "root" });
       if (path === "/drives/personal/items/local") return Response.json({ id: "local", parentReference: parent("personal", "root") });
+      if (path === local + ":/Local.txt:") return Response.json(direct("personal", "root", "local", "Local.txt"));
       if (path === local + "/children") return Response.json({ value: [alias(), { ...alias(), id: "shortcut2", name: "Other", parentReference: parent("personal", "root") }, direct("personal", "root", "name-only", "body-marker.txt")] });
       if (path === local + ":/Shared:") return Response.json(alias());
       if (path === local + ":/Other:") return Response.json({ ...alias(), id: "shortcut2", name: "Other" });
@@ -288,7 +353,7 @@ describe("indexed shortcut search", () => {
       throw new Error("unexpected fixture request: " + path);
     });
     let result = await searchOneDriveShortcuts(root, query, "fixture", 1, undefined, undefined, fetchFn);
-    expect(result.items.map(item => item.id)).toEqual(["local"]);
+    expect(result.items).toMatchObject([{ id: "local", relative_path: "Local.txt", parent: null }]);
     const found = [...result.items];
     for (let pages = 0; result.continuationState && pages < 12; pages++) {
       result = await searchOneDriveShortcuts(root, query, "fixture", 1, result.continuationState, undefined, fetchFn);
@@ -318,6 +383,51 @@ describe("indexed shortcut search", () => {
     expect(fetchFn.mock.calls.some(([input]) => /sibling|outside/i.test(String(input)))).toBe(false);
     expect(fetchFn.mock.calls.filter(([input]) => new URL(String(input)).pathname.endsWith(target + q))).toHaveLength(denied ? 2 : 3);
   });
+});
+
+it.each(["filename_exact", "full_text"] as const)("walks legacy nested links by route, not globally visited target (%s)", async mode => {
+  const base = graph();
+  const link = (name: string, driveId = "second", id = "target") => ({
+    id: name, name, remoteItem: remote(driveId, id), parentReference: parent("library", "library-folder"),
+  });
+  const links = [link("Denied"), link("Good"), link("Mirror"), link("Cycle", "personal", "root")];
+  const other = { ...manual, parentReference: parent("second", "target") };
+  const calls: string[] = [];
+  const fetchFn: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname.slice(5);
+    calls.push(path);
+    if (path === "/drives/library/items/library-folder/children") return Response.json({ value: [manual, ...links] });
+    if (path.endsWith(":/Denied:")) return new Response(null, { status: 403 });
+    const alias = links.find(x => path.endsWith(":/" + x.name + ":"));
+    if (alias) return Response.json(alias);
+    if (path === "/drives/second/items/target") return Response.json({ id: "target", folder: {}, parentReference: parent("second", "outside") });
+    if (path === "/drives/second/items/target/children") return Response.json({ value: [other] });
+    if (path === "/drives/second/items/target:/Manual.txt:") return Response.json(other);
+    if (path.includes("/search(")) return Response.json({ value: [path.includes("/second/") ? other : manual] });
+    return base.fetchFn(input, init);
+  };
+  const run = (state?: Record<string, unknown>) => searchOneDriveFolder(root, "Shared", normalizeDriveSearch("Manual.txt", mode),
+    {}, "fixture", 1, state, undefined, fetchFn);
+  let page = await run();
+  const rows = [...page.items];
+  for (let i = 0; i < 10 && page.continuationState; i++) {
+    page = await run(page.continuationState);
+    rows.push(...page.items);
+  }
+  expect(page).toMatchObject({ scan_complete: false, truncated: false, match_satisfied: true });
+  expect(rows.map(row => row.relative_path)).toEqual(["Shared/Manual.txt", "Shared/Good/Manual.txt"]);
+  expect(calls.some(path => path.includes("/root/children") || path.includes("outside"))).toBe(false);
+});
+
+it("rejects replacement of a legacy alias on resume even when the final target is unchanged", async () => {
+  const base = graph();
+  const search = normalizeDriveSearch("Manual.txt", "filename_exact");
+  const first = await searchOneDriveFolder(root, "Shared", search, {}, "fixture", 1, undefined, undefined, base.fetchFn);
+  expect(first.continuationState).toBeDefined();
+  const replacement: typeof fetch = async input => new URL(String(input)).pathname.endsWith(":/Shared:")
+    ? Response.json({ ...alias(), id: "replacement" }) : base.fetchFn(input);
+  await expect(searchOneDriveFolder(root, "Shared", search, {}, "fixture", 1, first.continuationState, undefined, replacement))
+    .rejects.toThrow("invalid_continuation");
 });
 
 describe("explicit folder search", () => {
