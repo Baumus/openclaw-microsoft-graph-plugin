@@ -273,6 +273,12 @@ export async function catalogSearch(api: object, request: {
           return embedLocal(texts, deadline);
         };
         ({ hits, available } = await hybridRank(request.query, candidates, signal, embed, { ...cache, current }));
+        // A known filename already has a scoped answer. Keep every lexical
+        // hit, but don't page and live-check unrelated vector neighbors.
+        // Freeze that selection in the continuation, not just the first page.
+        if (request.mode === "filename_exact" && hits.some(hit => hit.score === 0)) {
+          hits = hits.filter(hit => !hit.semantic);
+        }
         if (available) {
           const indices = new Map(candidates.map((hit, i) => [hit.key, i]));
           positions = hits.map(hit => indices.get(hit.key)!);
