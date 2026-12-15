@@ -607,6 +607,58 @@ it("does not restart a blocked nested deterministic round as live recursion", as
   expect(f.calls.some(p => p.includes("Nested") || p.includes("/f0/children"))).toBe(false);
 });
 
+it.each([false, true])("discards a deterministic page on changed lookahead (resume=%s)", async resume => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  const params = { findAll: false, mode: "filename_contains", query: "Müller-", relativePath: "Shared",
+    fileExtension: "txt", limit: 1 };
+  // Sorted matches: 007.txt, 008.txt, 7.txt. Change only the next unseen file.
+  const first = await f.run(params);
+  expect(first).toMatchObject({ freshness: "catalog_snapshot", items: [{ id: "f0" }] });
+  expect(first.continuation).toBeTruthy();
+  const next = resume ? f.files[5] : f.files[7];
+  next.eTag = "changed";
+  f.calls.length = 0;
+  const page = await f.run(resume ? { ...params, continuation: first.continuation } : params);
+  expect(f.calls.filter(p => p.startsWith("/drives/B/items/b:/"))).toEqual([
+    "/drives/B/items/b:/" + f.files[resume ? 7 : 0].name + ":",
+    "/drives/B/items/b:/" + next.name + ":",
+  ]);
+  expect(page).toMatchObject({ items: [], truncated: false, scan_complete: false, match_satisfied: resume,
+    coverage: { terminal_reason: resume ? "catalog_changed" : "catalog_unavailable" } });
+  expect(page.continuation).toBeUndefined();
+  expect(f.calls.some(p => p.endsWith("/children"))).toBe(false);
+});
+
+it("blocks a concurrent managed literal search without recursive fallback and releases the lock", async () => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  const params = { findAll: false, mode: "filename_exact", relativePath: "Shared" };
+  const original = fetch;
+  const contenders: unknown[] = [];
+  const duringLock: string[] = [];
+  let entered = false;
+  // Hold the owner inside live verification until the competing alias finishes.
+  vi.stubGlobal("fetch", async (input: string) => {
+    if (!entered && decodeURIComponent(input).includes("/drives/B/items/b:/")) {
+      entered = true;
+      const start = f.calls.length;
+      contenders.push(await f.run({ ...params, relativePath: "Mirror" }));
+      duringLock.push(...f.calls.slice(start));
+    }
+    return original(input);
+  });
+  expect(await f.run(params)).toMatchObject({ freshness: "catalog_snapshot", items: [{ id: "f0" }] });
+  expect(contenders).toMatchObject([{ items: [], truncated: false, scan_complete: false,
+    match_satisfied: false, coverage: { terminal_reason: "catalog_unavailable" } }]);
+  expect(contenders[0]).not.toHaveProperty("continuation");
+  expect(duringLock).toEqual([]);
+  expect(await f.run({ ...params, relativePath: "Mirror" })).toMatchObject({
+    freshness: "catalog_snapshot", items: [{ relative_path: "Mirror/Müller-007.txt" }] });
+});
+
 it("requires both managed aliases for deterministic lookup and resume", async () => {
   const f = managedFixture();
   const params = { findAll: false, mode: "filename_stem", query: "Müller-007", relativePath: "Shared", limit: 1 };
