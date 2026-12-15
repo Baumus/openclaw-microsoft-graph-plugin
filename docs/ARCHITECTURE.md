@@ -208,7 +208,7 @@ destructive; follow the disposal guidance above. Repeat for each reviewed
 tuple. Missing, unsafe or mismatched state never enables the catalog.
 
 With a runtime session ID and key, use `mode: "filename_ranked"` without
-`findAll: true` or `exhaustive: true`. The plugin walks authorized children
+`findAll: true` or `exhaustive: true`. By default the plugin walks authorized children
 only (four metadata pages per invocation, plus live folder and hit checks).
 Until a round finishes, literal live fallback applies; a later fresh search
 can advance the round. Completed children rounds still report partial
@@ -219,6 +219,41 @@ to existing live path semantics. The plugin isolates snapshots by session,
 policy and keyed fingerprint of the current opaque delegated token. Even a
 normal token refresh can force rebuilding and invalidate search cursors;
 restart without the cursor. No token claims are decoded or tokens persisted.
+
+**Optional installed exact-item Delta.** Only after independently verifying
+provider support and delegated authorization for each exact folder subtree,
+add the following inside the offline enable branch after successful enable.
+Do not infer capability from children access, a shortcut, another target or
+drive-wide Delta. Never probe. Use the reviewed physical anchor and only
+verified physical targets (anchor and/or explicit shortcut pins). Multiple
+aliases of one physical target need one confirmation.
+
+```js
+const { createHmac } = await import("node:crypto");
+const anchor = ["A", "a"]; // allowed root drive_id, item_id
+const confirmed = [["B", "b"]]; // only this pinned target supports item Delta
+const records = confirmed.map(([drive, item]) =>
+  createHmac("sha256", key).update(JSON.stringify([
+    "subtree-v1", account, root, agent, ...anchor, drive, item,
+  ])).digest("hex") + "\n");
+writeFileSync(directory + ".subtree-v1", records.join(""), { flag: "wx", mode: 0o600 });
+```
+
+Protect this sibling like the key. It contains only 1–256 distinct lowercase
+hex HMAC-SHA256 lines with LF endings, not identifiers, URLs or access grants.
+Missing, unsafe, malformed, duplicate or unmatched records select children
+for the entire binding. Otherwise each unconfirmed target still uses children.
+Only current policy supplies routes; the plugin rechecks the local binding,
+delegated access, pin resolution and returned hits. The same page budget and
+installed partial-result rules apply. Feed failure never widens scope.
+
+To withdraw or change confirmations, stop all consumers, remove the sibling
+(also before disable/purge) and run `manageOneDriveCatalog({ ...storage, key }, "rebuild")`
+with the original protected key; verify `"enabled"` before optionally recreating
+the sibling and restarting. Leave it absent for children-only rollback.
+A changed effective feed set invalidates the session snapshot, checkpoints
+and cursors together on use; offline rebuild also clears dormant sessions
+before any prior confirmation is restored.
 
 **Optional embedding alternative.** After enabling the exact named account/root pair, a trusted embedding host
 can call the package export before registering the plugin on the same API object:

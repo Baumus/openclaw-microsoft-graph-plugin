@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync, chmodSync, mkdirSync, symlinkSync, writeFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,6 +48,7 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
   }
   if (enabled) expect(manageOneDriveCatalog(binding, "enable")).toBe("enabled");
   const calls: string[] = [];
+  const deltaQueries: string[] = [];
   const stamp = { eTag: "v1", lastModifiedDateTime: "2026-03-01T00:00:00Z" };
   const folder = (driveId: string) => ({ id: driveId.toLowerCase(), folder: {}, name: "Library",
     parentReference: { driveId, id: "parent" }, ...stamp });
@@ -62,6 +63,7 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
     const url = new URL(input);
     const path = decodeURIComponent(url.pathname.slice("/v1.0".length));
     calls.push(path);
+    if (path.endsWith("/delta")) deltaQueries.push(url.search);
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     if (revoke && path.includes(":/")) root.agents["fixture-reader"].permissions.read = false;
     for (const drive of ["A", "B"]) {
@@ -92,7 +94,7 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
   const run = async (params: object = {}) => (await tool.execute("search", {
     location: "Documents", query: "MU\u0308LLER-007.txt", findAll: true, ...params,
   })).details;
-  return { run, calls, root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
+  return { run, calls, deltaQueries, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
 
 it("scopes default discovery before inference and bypasses it for deterministic modes", async () => {
@@ -261,6 +263,75 @@ it("rejects stale semantic continuation without inference", async () => {
 });
 
 const ranked = { mode: "filename_ranked", findAll: false, limit: 1 };
+
+function provision({ binding }: ReturnType<typeof fixture>, drives: string[]) {
+  const path = binding.directory + ".subtree-v1";
+  const lines = drives.map(drive => createHmac("sha256", binding.key).update(JSON.stringify([
+    "subtree-v1", binding.account, binding.root, binding.agent, "A", "a", drive, drive.toLowerCase(),
+  ])).digest("hex") + "\n");
+  writeFileSync(path, lines.join(""), { mode: 0o600 });
+  return path;
+}
+
+it.each(["A", "B"])("resumes only the confirmed %s item feed across installed restart", async drive => {
+  const f = fixture(true, true, true);
+  provision(f, [drive]);
+  const pages = () => f.calls.filter(p => /\/(children|delta)$/.test(p));
+  const expected = drive === "A" ? ["/drives/A/items/a/delta", "/drives/B/items/b/children"]
+    : ["/drives/A/items/a/children", "/drives/B/items/b/delta"];
+  expect(await f.run(ranked)).toMatchObject({ freshness: "catalog_snapshot", items: [{ id: "f0" }] });
+  expect(pages()).toEqual(expected);
+  f.restart();
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301000);
+  expect(await f.run(ranked)).toMatchObject({ freshness: "catalog_snapshot" });
+  expect(pages()).toEqual([...expected, ...expected]);
+  expect(f.deltaQueries).toEqual([expect.stringContaining("$select"), "?token=done"]);
+  expect(f.calls.every(p => /^\/drives\/(A\/items\/a|B\/items\/b)($|:|\/)/.test(p))).toBe(true);
+});
+
+it.each(["unknown", "duplicate", "url", "mode", "link", "wrong key"])("ignores %s installed feed provisioning", async fault => {
+  const f = fixture(true, false, true);
+  const path = provision(f, fault === "unknown" ? ["A", "X"] : fault === "duplicate" ? ["A", "A"] : ["A"]);
+  if (fault === "url") writeFileSync(path, "https://example.invalid/root/delta\n", { flag: "a" });
+  if (fault === "mode") chmodSync(path, 0o640);
+  if (fault === "link") {
+    writeFileSync(path + ".other", readFileSync(path), { mode: 0o600 });
+    rmSync(path);
+    symlinkSync(path + ".other", path);
+  }
+  if (fault === "wrong key") provision({ ...f, binding: { ...f.binding, key: randomBytes(32) } }, ["A"]);
+  expect(await f.run(ranked)).toMatchObject({ freshness: "catalog_snapshot" });
+  expect(f.calls.filter(p => p.endsWith("/children"))).toEqual(["/drives/A/items/a/children"]);
+  expect(f.deltaQueries).toEqual([]);
+});
+
+it("stops a mixed refresh if confirmation disappears before the linked feed", async () => {
+  const f = fixture(true, true, true);
+  const path = provision(f, ["B"]);
+  const original = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    if (new URL(input).pathname.endsWith("/a/children") && !f.calls.some(p => p.endsWith("/children"))) rmSync(path);
+    return original(input, init);
+  });
+  expect((await f.run(ranked)).freshness).not.toBe("catalog_snapshot");
+  expect(f.deltaQueries).toEqual([]);
+});
+
+it("drops installed checkpoints and cursors when confirmations are withdrawn", async () => {
+  const f = fixture(true, false, true);
+  const path = provision(f, ["A"]);
+  const page = await f.run(ranked);
+  expect(page.continuation).toBeTruthy();
+  rmSync(path);
+  expect((await f.run({ ...ranked, continuation: page.continuation })).items ?? []).toEqual([]);
+  expect(await f.run(ranked)).toMatchObject({ freshness: "catalog_snapshot" });
+  expect(f.calls).toContain("/drives/A/items/a/children");
+  provision(f, ["A"]);
+  expect(await f.run(ranked)).toMatchObject({ freshness: "catalog_snapshot" });
+  expect(f.deltaQueries).toEqual([expect.stringContaining("$select"), expect.stringContaining("$select")]);
+  f.revokeOnHit();
+  expect(await f.run(ranked)).toMatchObject({ ok: false });
+});
 
 it("uses installed children discovery without Delta and keeps exhaustive lookup live", async () => {
   const { run, calls } = fixture(true, false, true);
