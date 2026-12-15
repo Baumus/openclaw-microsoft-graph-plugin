@@ -1,3 +1,4 @@
+import { advanceLink, type PageTrail } from "./search-page-trail.js";
 import { debuglog } from "node:util";
 import { canonicalProviderContinuation, driveSearchPath, driveSearchScoped, graphHttpErrorStatus, graphRequest, ITEM_METADATA_SELECT, validateMetadataIdentity, safeDriveItem, safeId, type NormalizedDriveSearch } from "./graph.js";
 import { normalizeRelativePath, type AllowedRoot, type ShortcutBinding } from "./policy.js";
@@ -18,8 +19,8 @@ async function shortcutRequest(stage: ShortcutStage, token: string, pathname: st
   }
 }
 type ItemRef = { drive: string; id: string };
-type Cursor = { path: string; observed?: string[]; parent?: string; next?: string; offset?: number; discover?: true; edge?: { id: string; remote?: string } };
-type SearchState = { queue: Cursor[]; incomplete: boolean; providerDone?: boolean; providerState?: unknown; matched?: boolean; providerIds?: string[] };
+type Cursor = PageTrail & { path: string; observed?: string[]; parent?: string; next?: string; offset?: number; discover?: true; edge?: { id: string; remote?: string } };
+type SearchState = { terminal?: string; walkTurn?: boolean; queue: Cursor[]; incomplete: boolean; providerDone?: boolean; providerState?: unknown; matched?: boolean; providerIds?: string[] };
 
 export function followsOneDriveShortcuts(root: AllowedRoot) {
   return root.include_descendants && (root.shortcut_bindings !== undefined || root.path === "/");
@@ -369,13 +370,22 @@ async function verifyTargetHit(target: Awaited<ReturnType<typeof resolveOneDrive
 }
 
 type IndexedState = {
-  kind: "shortcut_index"; queue: Cursor[]; active?: Cursor; incomplete: boolean;
+  terminal?: string; kind: "shortcut_index"; queue: Cursor[]; active?: Cursor; incomplete: boolean;
   localDone?: boolean; localState?: unknown; shortcutTurn?: boolean; seen: string[]; targets: string[];
 };
 const unavailableBranch = (error: unknown) => error instanceof Error && [
   "item_not_found", "not_folder", "provider_access_denied", "invalid_provider_response", "invalid_resource_id",
   "invalid_continuation", "provider_error_400", "provider_error_405", "provider_error_501",
 ].includes(error.message);
+
+function withinBounds(state: { incomplete: boolean; terminal?: string; queue: Cursor[] }, path: string, capacity = 256) {
+  const reason = path.length > 1024 ? "path_limit" : path.split("/").length > MAX_DEPTH ? "depth_limit"
+    : state.queue.length >= capacity ? "queue_limit" : undefined;
+  if (!reason) return true;
+  state.incomplete = true;
+  state.terminal ??= reason;
+  return false;
+}
 
 function disconnectedBranch(error: unknown) {
   const status = graphHttpErrorStatus(error);
@@ -414,7 +424,7 @@ async function searchShortcutIndex(root: AllowedRoot, search: NormalizedDriveSea
           if (!target.metadata?.folder) throw new Error("not_folder");
           if (cursor.parent && cursor.parent !== target.pathname) throw new Error("invalid_continuation");
           if (!current.active && targets.has(target.pathname)) continue;
-          if (!current.active && targets.size >= 256) { current.incomplete = true; continue; }
+          if (!current.active && targets.size >= 256) { current.incomplete = true; current.terminal ??= "target_limit"; continue; }
           debug("stage=target_index_query");
           const prefix = driveSearchPath({ ...root, drive_id: target.ref.drive, item_id: target.ref.id }, search.query);
           // Keep the provider page size fixed across calls; never save raw hits.
@@ -424,6 +434,7 @@ async function searchShortcutIndex(root: AllowedRoot, search: NormalizedDriveSea
           if (!Array.isArray(payload?.value) || payload.value.length > limit) throw new Error("invalid_provider_response");
           const next = payload["@odata.nextLink"] === undefined ? undefined
             : canonicalProviderContinuation(payload["@odata.nextLink"], prefix, "invalid_provider_response");
+          advanceLink(cursor, next);
           targets.add(target.pathname);
           // Start each remote provider page with the entire public result budget.
           let verifiedCount = 0;
@@ -439,16 +450,17 @@ async function searchShortcutIndex(root: AllowedRoot, search: NormalizedDriveSea
             payload.value.length, verifiedCount, payload.value.length - verifiedCount, items.length, Number(!!next));
           current.active = next ? { ...cursor, parent: target.pathname, next } : undefined;
           if (!next && current.queue.length < 256) current.queue.push({ path: cursor.path, edge: cursor.edge, parent: target.pathname + "/children", discover: true });
-          else if (!next) current.incomplete = true;
+          else if (!next) { current.incomplete = true; current.terminal ??= "queue_limit"; }
           break;
         }
         const page = await children(root, cursor, token, 50, signal, fetchFn);
-        if (page.next) current.queue.unshift({ ...cursor, parent: page.prefix, next: page.next });
+        advanceLink(cursor, page.next);
+        if (page.next) current.queue.push({ ...cursor, parent: page.prefix, next: page.next });
         for (const item of page.values) {
           if (!segment(item?.name)) { current.incomplete = true; continue; }
           if (!item.folder && item.remoteItem == null) continue;
           const path = [cursor.path, item.name].filter(Boolean).join("/");
-          if (current.queue.length >= 256 || path.length > 1024 || path.split("/").length > MAX_DEPTH) { current.incomplete = true; continue; }
+          if (!withinBounds(current, path)) continue;
           try {
             id(item.id);
             const remote = item.remoteItem;
@@ -456,7 +468,7 @@ async function searchShortcutIndex(root: AllowedRoot, search: NormalizedDriveSea
           } catch { current.incomplete = true; }
         }
       } catch (error) {
-        if (!cursor.path || signal?.aborted || !unavailableBranch(error)) throw error;
+        if (!cursor.path || signal?.aborted || !disconnectedBranch(error)) throw error;
         current.incomplete = true;
         current.active = undefined;
       }
@@ -466,6 +478,7 @@ async function searchShortcutIndex(root: AllowedRoot, search: NormalizedDriveSea
   current.targets = [...targets];
   const pending = !current.localDone || !!current.active || current.queue.length > 0;
   return { items, completeness: "partial", match_basis: "provider_index" as const, truncated: pending, scan_complete: !pending && !current.incomplete,
+    ...(!pending && current.incomplete ? { coverage: { terminal_reason: current.terminal ?? "coverage_gap" } } : {}),
     match_satisfied: seen.size > 0, ...(pending ? { continuationState: current } : {}) };
 }
 
@@ -476,7 +489,9 @@ export async function searchOneDriveShortcuts(root: AllowedRoot, search: Normali
   const current = state as SearchState | undefined ?? { queue: [{ path: "" }], incomplete: false };
   const { queue } = current;
   let incomplete = current.incomplete;
-  if (search.mode === "provider" && !current.providerDone) {
+  const providerPending = search.mode === "provider" && !current.providerDone;
+  if (providerPending && (!current.walkTurn || !queue.length)) {
+    current.walkTurn = true;
     const provider = await driveSearchScoped(root, search.query, token, limit, current.providerState, signal, fetchFn, {}, "provider");
     const ids = new Set(current.providerIds);
     const items = provider.items.filter(item => !item.id || !ids.has(item.id));
@@ -485,16 +500,20 @@ export async function searchOneDriveShortcuts(root: AllowedRoot, search: Normali
     current.providerState = provider.continuationState;
     current.providerIds = [...ids];
     current.matched ||= items.length > 0;
-    return { items, truncated: true, scan_complete: false, match_satisfied: !!current.matched, continuationState: current };
+    const pending = !current.providerDone || queue.length > 0;
+    return { items, truncated: pending, scan_complete: !pending && !incomplete, match_satisfied: !!current.matched,
+      ...(!pending && incomplete ? { coverage: { terminal_reason: current.terminal ?? "coverage_gap" } } : {}),
+      ...(pending ? { continuationState: current } : {}) };
   }
+  current.walkTurn = false;
   const items = [];
-  for (let pages = 0; pages < 8 && queue.length && items.length < limit && !signal?.aborted; pages++) {
+  for (let pages = 0; pages < 8 && queue.length && items.length < limit; pages++) {
+    signal?.throwIfAborted();
     const cursor = queue.shift()!;
     let page;
     try { page = await children(root, cursor, token, 50, signal, fetchFn); }
     catch (error) {
-      if (!cursor.path || signal?.aborted || !(error instanceof Error) ||
-        !["item_not_found", "not_folder", "provider_access_denied", "invalid_provider_response", "invalid_continuation"].includes(error.message)) throw error;
+      if (!cursor.path || signal?.aborted || !disconnectedBranch(error)) throw error;
       incomplete = true;
       continue;
     }
@@ -502,7 +521,7 @@ export async function searchOneDriveShortcuts(root: AllowedRoot, search: Normali
       const item = page.values[i];
       if (!segment(item?.name)) { incomplete = true; continue; }
       const path = [cursor.path, item.name].filter(Boolean).join("/");
-      if (path.length > 1024) { incomplete = true; continue; }
+      if (!withinBounds(current, path, Infinity)) { incomplete = true; continue; }
       const facet = item.remoteItem ?? item;
       if (item.remoteItem && !facet.file) {
         try {
@@ -513,38 +532,46 @@ export async function searchOneDriveShortcuts(root: AllowedRoot, search: Normali
               throw new Error("invalid_provider_response");
             items.push(describe(root, target.metadata, path));
           }
-          if (queue.length < 256 && path.split("/").length <= MAX_DEPTH) queue.push({ path, edge });
+          if (withinBounds(current, path, 255)) queue.push({ path, edge });
           else incomplete = true;
         } catch (error) {
           if (signal?.aborted || !disconnectedBranch(error)) throw error;
           incomplete = true;
         }
       } else if (facet.folder) {
-        if (queue.length < 256 && path.split("/").length <= MAX_DEPTH) queue.push({ path });
+        if (withinBounds(current, path, 255)) queue.push({ path });
         else incomplete = true;
       }
       if ((!item.remoteItem || facet.file) && matches(item.name, search) && (item.remoteItem || !current.providerIds?.includes(item.id))) {
         items.push(describe(root, { ...facet, name: item.name, id: item.id }, path));
+        if (providerPending && !item.remoteItem) (current.providerIds ??= []).push(item.id);
       }
       if (items.length >= limit) {
         if (i + 1 < page.values.length) queue.unshift({ ...cursor, parent: page.prefix, offset: i + 1 });
-        else if (page.next) queue.unshift({ ...cursor, parent: page.prefix, next: page.next, offset: 0 });
+        else if (page.next) {
+          advanceLink(cursor, page.next);
+          queue.push({ ...cursor, parent: page.prefix, next: page.next, offset: 0 });
+        }
         break;
       }
     }
-    if (items.length < limit && page.next) queue.unshift({ ...cursor, parent: page.prefix, next: page.next, offset: 0 });
+    if (items.length < limit && page.next) {
+      advanceLink(cursor, page.next);
+      queue.push({ ...cursor, parent: page.prefix, next: page.next, offset: 0 });
+    }
   }
   current.incomplete = incomplete;
   current.matched ||= items.length > 0;
   return {
-    items, completeness: "partial", truncated: queue.length > 0, scan_complete: !incomplete && queue.length === 0,
+    items, completeness: "partial", truncated: providerPending || queue.length > 0, scan_complete: !providerPending && !incomplete && queue.length === 0,
+    ...(!providerPending && !queue.length && incomplete ? { coverage: { terminal_reason: current.terminal ?? "coverage_gap" } } : {}),
     match_satisfied: !!current.matched,
-    ...(queue.length ? { continuationState: current } : {}),
+    ...(providerPending || queue.length ? { continuationState: current } : {}),
   };
 }
 
 type FolderSearchFilters = { directOnly?: boolean; fileName?: string; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
-type FolderState = { target: string; bindings?: string; next?: string; seen: string[]; incomplete: boolean; queue: Cursor[]; fallbackPages?: number; indexDone?: boolean; childTurns?: number };
+type FolderState = PageTrail & { terminal?: string; target: string; bindings?: string; next?: string; seen: string[]; incomplete: boolean; queue: Cursor[]; fallbackPages?: number; indexDone?: boolean; childTurns?: number };
 const MAX_FOLDER_INDEX_FALLBACK_PAGES = 192;
 const MAX_FOLDER_INDEX_STEPS_PER_CALL = 64;
 const FOLDER_INDEX_SOFT_MS = 12_000;
@@ -589,6 +616,11 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
     // verification or reuse path evidence across calls or authorization checks.
     const folderMemo = new Map<string, any>();
     const stopAt = performance.now() + FOLDER_INDEX_SOFT_MS;
+    let retryAfterMs: number | undefined;
+    const throttle = (error: unknown) => {
+      retryAfterMs = Math.max(retryAfterMs ?? 0, (error as { retryAfterMs?: number }).retryAfterMs ?? 1000);
+      stopReason = "provider_throttled";
+    };
     let stopReason: "work_budget" | "provider_throttled" | "results_returned" = "results_returned";
     // A pre-upgrade fallback-only cursor had already exhausted the parent index.
     current.indexDone ??= current.fallbackPages !== undefined;
@@ -607,7 +639,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
       return item.remoteItem != null ? !!pin : !pin;
     };
     const branchFailed = (cursor: Cursor, error: unknown) => {
-      if (!cursor.edge?.remote) return unavailableBranch(error);
+      if (!cursor.edge?.remote) return disconnectedBranch(error);
       if (!disconnectedBranch(error)) return false;
       debug("stage=discovery resolution_failure=%d", 1);
       return true;
@@ -615,7 +647,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
     const enqueuePins = (pins: ShortcutBinding[]) => {
       if (filters.directOnly) return;
       for (const pin of pins) {
-        if (current.queue.length >= 254) { current.incomplete = true; continue; }
+        if (!withinBounds(current, pin.path, 254)) continue;
         current.queue.push({ path: path ? pin.path.slice(path.length + 1) : pin.path, edge: pinEdge(pin) });
       }
     };
@@ -680,9 +712,10 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
         if (!current.indexDone && (!canSearchChild || (current.childTurns ?? 0) >= 2)) {
           try {
             current.next = commitPage(await indexPage(target, path, "parent_index", current.next));
+            advanceLink(current, current.next);
           } catch (error) {
             if (signal?.aborted || graphHttpErrorStatus(error) !== 429) throw error;
-            stopReason = "provider_throttled";
+            throttle(error);
             break;
           }
           current.indexDone = !current.next;
@@ -712,24 +745,27 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
           }));
           signal?.throwIfAborted();
           steps++; // Charge speculative work even when its cursor is retained.
+          // Honor both delays, even when the first child stops sequential consumption.
+          for (const result of results) {
+            if (result.status === "rejected" && graphHttpErrorStatus(result.reason) === 429) throttle(result.reason);
+          }
           for (const [i, result] of results.entries()) {
-            if (result.status === "rejected" && graphHttpErrorStatus(result.reason) === 429) {
-              stopReason = "provider_throttled";
-              break;
-            }
+            if (result.status === "rejected" && graphHttpErrorStatus(result.reason) === 429) break;
             if (items.length) break; // Preserve baseline page boundary and limit.
             const cursor = batch[i]!;
             if (result.status === "rejected" && !branchFailed(cursor, result.reason)) throw result.reason;
             current.queue.shift();
             if (result.status === "fulfilled") {
               const next = commitPage(result.value);
-              if (!cursor.next) current.queue.push({ path: cursor.path, edge: cursor.edge, discover: true });
+              advanceLink(cursor, next);
+              if (!cursor.next && withinBounds(current, cursor.path, next ? 255 : 256))
+                current.queue.push({ path: cursor.path, edge: cursor.edge, discover: true });
               if (next) current.queue.push({ ...cursor, next });
             } else current.incomplete = true;
             current.fallbackPages!++;
             current.childTurns = (current.childTurns ?? 0) + 1;
           }
-          if (stopReason === "provider_throttled") break;
+          if (retryAfterMs !== undefined) break;
           continue;
         }
         const cursor = current.queue.shift()!;
@@ -748,12 +784,10 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
               }
               if (!item.folder && !item.remoteItem) continue;
               const qualified = qualify(relative);
-              if (qualified.length > 1024 || qualified.split("/").length > MAX_DEPTH || current.queue.length >= 254) {
-                current.incomplete = true;
-                continue;
-              }
+              if (!withinBounds(current, qualified, 254)) continue;
               current.queue.push({ path: relative, edge: { id: item.id } });
             }
+            advanceLink(cursor, page.next);
             if (page.next) current.queue.push({ ...cursor, observed: discovery.observed, parent: page.prefix, next: page.next });
           } else {
             const scope = await walkResolve(cursor);
@@ -761,14 +795,16 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
             // A failed or paginated index request must not suppress discovery.
             scheduleDiscovery = !cursor.next;
             const next = commitPage(await indexPage(scope, qualify(cursor.path), "child_index", cursor.next));
-            if (scheduleDiscovery) current.queue.push({ path: cursor.path, edge: cursor.edge, discover: true });
+            advanceLink(cursor, next);
+            if (scheduleDiscovery && withinBounds(current, cursor.path, next ? 255 : 256))
+              current.queue.push({ path: cursor.path, edge: cursor.edge, discover: true });
             if (next) current.queue.push({ ...cursor, next });
           }
         } catch (error) {
           if (signal?.aborted) throw error;
           if (graphHttpErrorStatus(error) === 429) {
             current.queue.unshift(cursor);
-            stopReason = "provider_throttled";
+            throttle(error);
             break;
           }
           if (!branchFailed(cursor, error)) throw error;
@@ -797,17 +833,17 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
           const relative = [cursor.path, item?.name].filter(Boolean).join("/");
           if (!permitted(item, relative)) { current.incomplete = true; continue; }
           const qualified = qualify(relative);
-          if (qualified.length > 1024 || qualified.split("/").length > MAX_DEPTH) { current.incomplete = true; continue; }
+          if (!withinBounds(current, qualified, Infinity)) continue;
           if ((item.folder || item.remoteItem) && !filters.directOnly) {
-            if (current.queue.length < 256) current.queue.push({ path: relative, edge: { id: item.id } });
-            else current.incomplete = true;
+            if (withinBounds(current, qualified, 255)) current.queue.push({ path: relative, edge: { id: item.id } });
           }
           if (matches(item.name, search)) accept(item, qualified, pinned ? qualified : item.id);
         }
         if (i < discovery.values.length) current.queue.unshift({ ...cursor, parent: page.prefix, offset: i });
         else {
           enqueuePins(discovery.pins);
-          if (page.next) current.queue.unshift({ ...cursor, observed: discovery.observed, parent: page.prefix, next: page.next, offset: 0 });
+          advanceLink(cursor, page.next);
+          if (page.next) current.queue.push({ ...cursor, observed: discovery.observed, parent: page.prefix, next: page.next, offset: 0 });
         }
       }
     }
@@ -819,7 +855,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
     const terminalReason = pending && seen.size >= 5000 ? "result_tracking_limit"
       : pending ? undefined
       : fallbackLimited ? "fallback_step_limit"
-      : current.incomplete ? "coverage_gap"
+      : current.incomplete ? current.terminal ?? "coverage_gap"
       : undefined;
     const resumable = pending && !terminalReason;
     const complete = !resumable && !terminalReason;
@@ -828,6 +864,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
       truncated: resumable, scan_complete: complete, match_satisfied: seen.size > 0,
       coverage: { relative_path: path, includes_descendants: !filters.directOnly, status: complete ? "complete" : "partial",
         ...(terminalReason ? { terminal_reason: terminalReason } : {}) },
+      ...(retryAfterMs !== undefined ? { retry_after_ms: retryAfterMs } : {}),
       ...(resumable ? { continuationState: current, ...(indexed ? { continuation_reason: stopReason } : {}) } : {}) };
   }
 }

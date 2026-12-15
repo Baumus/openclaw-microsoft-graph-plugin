@@ -128,6 +128,13 @@ export class ContinuationStore {
     return record;
   }
 
+  /** Claim only after authorization and binding checks, before any async work. */
+  consumeState(handle: string, binding: ContinuationBinding, expectedPath: string): ContinuationState {
+    const state = this.continuationState(this.verify(handle, binding), expectedPath);
+    this.#delete(handle);
+    return state;
+  }
+
   providerPath(record: VerifiedContinuation, expectedPath: string): string {
     if (record.expectedPath !== expectedPath) throw new Error("invalid_continuation");
     if (record.providerNextLink === undefined) throw new Error("invalid_continuation");

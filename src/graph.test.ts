@@ -803,7 +803,7 @@ describe("pinned OneDrive addressing", () => {
     });
     const first = await driveSearchScoped(root, "quarterly", "token", 5, undefined, undefined, fetchFn as typeof fetch);
     expect(first).toMatchObject({ scan_complete: false, match_satisfied: true });
-    expect(first.continuationState).toEqual({ kind: "provider", nextLink: next, returnedIds: ["one"] });
+    expect(first.continuationState).toEqual({ kind: "provider", nextLink: next, returnedIds: ["one"], trail: [expect.stringMatching(/^[\w-]{43}$/)] });
     const second = await driveSearchScoped(root, "quarterly", "token", 5, first.continuationState, undefined, fetchFn as typeof fetch);
     expect(fetchFn.mock.calls.some(([input]) => String(input) === next)).toBe(true);
     expect(second.items).toEqual([expect.objectContaining({ id: "two" })]);
