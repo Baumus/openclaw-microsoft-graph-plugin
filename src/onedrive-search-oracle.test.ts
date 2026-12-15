@@ -1,10 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import entry from "./index.js";
+import { tokenForAuthorizedOperation } from "./credential.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 
 vi.mock("./credential.js", async (actual) => ({
   ...await actual<typeof import("./credential.js")>(),
-  tokenForAuthorizedOperation: async () => "synthetic-token",
+  tokenForAuthorizedOperation: vi.fn(async () => "synthetic-token"),
 }));
 afterEach(() => vi.unstubAllGlobals());
 
@@ -65,7 +66,7 @@ function provider() {
     const item = { id, name: label, folder: {}, parentReference: { driveId: drive, id: "parent", path: "/drives/" + drive + "/root:" } };
     metadata.set(path, item);
     const children = Array.from({ length: count }, (_, i) => {
-      const file = { id: drive + "-" + i, name: name(i), file: { mimeType: "text/plain" }, size: 1,
+      const file = { lastModifiedDateTime: "2026-03-01T00:00:00Z", id: drive + "-" + i, name: name(i), file: { mimeType: "text/plain" }, size: 1,
         parentReference: { driveId: drive, id, path: "/drives/" + drive + "/root:/" + label } };
       metadata.set(path + ":/" + file.name + ":", file);
       return file;
@@ -135,18 +136,22 @@ it("rejects foreign transport, unknown routes, content and writes", async () => 
     fetcher(url + "/content"), fetcher(url, { method: "POST" })]) await expect(request).rejects.toThrow();
 });
 
-it("measures discovery, path lookup and search through the registered read tools", async () => {
+function registered(named = false, duplicate = false, bound = false, pinned = true) {
   const graph = provider();
   vi.stubGlobal("fetch", graph.fetcher);
   const policy = graphPolicyFixture();
   const root = policy.services.onedrive.allowed_roots[0]!;
   Object.assign(root, { drive_id: "home", item_id: "root", shortcut_bindings: graph.pins });
+  if (!pinned) delete root.shortcut_bindings;
   delete root.agents_instructions;
-  const context = { agentId: "fixture-reader", sessionId: "synthetic-search-oracle" };
+  const context = { agentId: "fixture-reader", sessionId: "synthetic-search-oracle", sessionKey: "synthetic-key" };
   const registry = new Map<string, any>();
   let before: any;
   entry.register({
-    pluginConfig: { enabled: true, policy },
+    pluginConfig: { enabled: true, ...(named ? {
+      accounts: { work: policy, ...(duplicate ? { other: policy } : {}) },
+      ...(bound ? { sessionAccounts: [{ agentId: context.agentId, sessionKey: context.sessionKey, accountId: "work" }] } : {}),
+    } : { policy }) },
     registerTool(factory: any) {
       const tool = (typeof factory === "function" ? factory : factory.create)(context);
       registry.set(tool.name, tool);
@@ -154,6 +159,81 @@ it("measures discovery, path lookup and search through the registered read tools
     on(event: string, handler: any) { if (event === "before_tool_call") before = handler; },
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   } as any);
+  return { registry, graph, context, before, root };
+}
+
+it("rejects unknown, ambiguous and conflicting aliases before instructions or credentials", async () => {
+  for (const [duplicate, selectors] of [
+    [true, { location: "Documents", accountId: "work" }],
+    [false, { location: "documents" }],
+    [false, { location: "Documents", accountId: "other" }],
+    [false, { location: "Documents", rootLabel: "other" }],
+  ] as const) {
+    const { registry, graph, before, context, root } = registered(true, duplicate);
+    root.agents_instructions = "trusted";
+    vi.mocked(tokenForAuthorizedOperation).mockClear();
+    const params = { ...selectors, query: "Atlas" };
+    expect(await before({ toolName: "onedrive_search", params }, context)).toEqual({ block: true, blockReason: "access_denied" });
+    expect((await registry.get("onedrive_search").execute("invalid", params)).details)
+      .toEqual({ ok: false, error: "access_denied" });
+    expect(tokenForAuthorizedOperation).not.toHaveBeenCalled();
+    expect(graph.traffic).toEqual([]);
+  }
+});
+
+it("resolves only the session-visible location and reads the returned nested path", async () => {
+  const { registry, before, context, graph, root } = registered(true, true, true);
+  const capabilities = (await registry.get("microsoft_graph_capabilities").execute("caps", {})).details;
+  expect(capabilities).toMatchObject({ accountId: "work", locations: [{ location: "Documents", rootLabel: root.label }] });
+  expect(JSON.stringify(capabilities)).not.toContain("other");
+  const params = { location: "Documents", query: name(0), relativePath: "Shared/Nested",
+    fileExtension: "TXT", modifiedAfter: "2026-03-01T00:00:00Z", modifiedBefore: "2026-04-01T00:00:00Z" };
+  expect((await before({ toolName: "onedrive_search", params }, context))?.block).toBeFalsy();
+  const search = registry.get("onedrive_search");
+  const { details } = await search.execute("nested", params);
+  expect(details).toMatchObject({ accountId: "work", root_label: root.label, match_rule: "filename_exact",
+    items: [{ relative_path: "Shared/Nested/" + name(0) }] });
+  const result = await registry.get("onedrive_read").execute("reuse", {
+    accountId: details.accountId, rootLabel: details.root_label, relativePath: details.items[0].relative_path, mode: "metadata",
+  });
+  expect(result.details.item.id).toBe("deep-0");
+  expect((await search.execute("excluded", { ...params, modifiedAfter: undefined, modifiedBefore: params.modifiedAfter })).details)
+    .toMatchObject({ scan_complete: true, items: [], noResults: true });
+  expect(graph.rejected).toEqual([]);
+});
+
+it("returns a first page from location + query alone on an ordinary unpinned grant", async () => {
+  const { registry, graph } = registered(false, false, false, false);
+  const search = registry.get("onedrive_search");
+  const params = { location: "Documents", query: "Atlas" };
+  const { details } = await search.execute("first", params);
+  expect(details).toMatchObject({ ok: true, match_satisfied: true, match_basis: "filename",
+    match_rule: "filename_contains", freshness: "live_not_snapshot" });
+  expect(details.items).toHaveLength(5);
+  expect(details.items.every((item: any) => item.relative_path.startsWith("Local/"))).toBe(true);
+  expect(graph.traffic.every(path => path.startsWith("/drives/home/"))).toBe(true);
+  const count = graph.traffic.length;
+  expect((await search.execute("changed", { ...params, findAll: true, continuation: details.continuation })).details)
+    .toMatchObject({ ok: false, error: "invalid_continuation" });
+  expect(graph.traffic).toHaveLength(count);
+});
+
+it("separates a throttled empty location from a complete miss", async () => {
+  const { registry, graph } = registered(true);
+  const search = registry.get("onedrive_search");
+  const params = { location: "Documents", query: "absent" };
+  vi.stubGlobal("fetch", async () => new Response(null, { status: 429, headers: { "Retry-After": "30" } }));
+  expect((await search.execute("slow", params)).details).toMatchObject({
+    items: [], scan_complete: false, noResults: false, nextAction: expect.stringMatching(/wait/i),
+  });
+  vi.stubGlobal("fetch", graph.fetcher);
+  expect((await search.execute("miss", params)).details).toMatchObject({
+    accountId: "work", items: [], scan_complete: true, noResults: true, coverage: { exhausted: "enumeration" },
+  });
+});
+
+it("measures discovery, path lookup and search through the registered read tools", async () => {
+  const { registry, graph, context, before, root } = registered();
   let sequence = 0;
   async function measure(label: string, params: Record<string, unknown>, wanted: Row[]) {
     const metadata = params.mode === "metadata";
@@ -165,12 +245,17 @@ it("measures discovery, path lookup and search through the registered read tools
     do {
       expect(snapshots.length).toBeLessThan(32);
       const toolCallId = "oracle-" + ++sequence;
-      const input = { rootLabel: root.label, ...(metadata ? {} : { limit: 10 }), ...params, ...(continuation ? { continuation } : {}) };
+      const input = { ...("location" in params ? {} : { rootLabel: root.label }), ...(metadata ? {} : { limit: 10 }), ...params, ...(continuation ? { continuation } : {}) };
       const gate = await before({ toolName, toolCallId, params: input }, context);
       expect(gate?.block || gate?.requireApproval, gate?.blockReason).toBeFalsy();
       const { details } = await registry.get(toolName).execute(toolCallId, gate?.params ?? input);
       expect(graph.rejected).toEqual([]);
       expect(details).toMatchObject({ ok: true });
+      if (params.location) {
+        expect(details).toMatchObject({ root_label: root.label, match_basis: "filename",
+          freshness: "live_not_snapshot", match_rule: "filename_contains" });
+        expect(JSON.stringify(details)).not.toMatch(/skiptoken|continuationState|providerNextLink/);
+      }
       if (label === "delayed") expect(details).toMatchObject({ noResults: false, phase: "partial" });
       expect(JSON.stringify(details)).not.toMatch(/Sibling|outside-/);
       if (metadata) {
@@ -223,6 +308,9 @@ it("measures discovery, path lookup and search through the registered read tools
   const broad = { query: "Atlas", mode: "filename_contains", exhaustive: true };
   const scoped = await measure("scoped", { ...broad, relativePath: "Shared" }, expected.filter(r => r.path.startsWith("Shared/")));
   expect(scoped.last.missingPaths).toBe(0);
+  const logical = await measure("location", { location: "Documents", query: "Atlas", fileExtension: "txt", findAll: true }, canonical);
+  expect(logical.first).toMatchObject({ rows: 10, more: true, calls: 1 });
+  expect(logical.last).toMatchObject({ rows: 63, complete: true, missingPaths: 0 });
   const all = await measure("root", broad, canonical);
   expect(all.rows).toEqual(expect.arrayContaining(canonical));
   expect(all.last).toMatchObject({ rows: 63, identities: 63, missingPaths: 0, complete: true });
