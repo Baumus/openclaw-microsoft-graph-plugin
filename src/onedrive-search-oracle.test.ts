@@ -1,0 +1,230 @@
+import { afterEach, expect, it, vi } from "vitest";
+import entry from "./index.js";
+import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
+
+vi.mock("./credential.js", async (actual) => ({
+  ...await actual<typeof import("./credential.js")>(),
+  tokenForAuthorizedOperation: async () => "synthetic-token",
+}));
+afterEach(() => vi.unstubAllGlobals());
+
+// Versioned deterministic permutation. IDs encode drive because tool projections
+// drop parentReference. Never derive an observed drive from its logical path.
+const seed = 21301;
+const name = (i: number) => `Atlas-${(seed + 7 * i) % 20}.txt`;
+type Row = { id: string; path: string };
+const key = (row: Row) => JSON.stringify([row.id, row.path]);
+
+// Authored logical manifest, not a walk of provider responses or policy pins.
+function files(drive: string, prefix: string, count = 20): Row[] {
+  return Array.from({ length: count }, (_, i) => ({ id: drive + "-" + i, path: prefix + "/" + name(i) }));
+}
+const expected = [
+  ...files("home", "Local"), ...files("site", "Shared"), ...files("site", "Mirror"),
+  ...files("deep", "Shared/Nested"), ...files("deep", "Mirror/Nested"),
+  ...files("hidden", "Hidden", 1), ...files("facet", "Facet", 1), ...files("filtered", "Filtered", 1),
+];
+function compare(wanted: Row[], actual: Row[]) {
+  const valid = new Set(wanted.map(key));
+  const ids = new Set(wanted.map(r => r.id));
+  const seen = new Set<string>();
+  const found = new Set<string>();
+  let duplicate = 0, extra = 0, wrongPath = 0;
+  for (const row of actual) {
+    const pair = key(row);
+    if (seen.has(pair)) duplicate++;
+    if (valid.has(pair)) found.add(row.id);
+    else if (ids.has(row.id)) wrongPath++;
+    else extra++;
+    seen.add(pair);
+  }
+  return { rows: actual.length, identities: found.size, missingIds: ids.size - found.size,
+    missingPaths: wanted.filter(row => !seen.has(key(row))).length, duplicate, extra, wrongPath };
+}
+
+it("distinguishes physical omissions, missing aliases, wrong paths, unauthorized rows and raw repeats", () => {
+  expect(compare(expected, expected)).toEqual({ rows: 103, identities: 63, missingIds: 0,
+    missingPaths: 0, duplicate: 0, extra: 0, wrongPath: 0 });
+  expect(compare(expected, expected.filter(r => !r.path.includes("/Nested/"))))
+    .toMatchObject({ missingIds: 20, missingPaths: 40 });
+  expect(compare(expected, expected.filter(r => !r.path.startsWith("Mirror/"))))
+    .toMatchObject({ missingIds: 0, missingPaths: 40 });
+  expect(compare(expected, [...expected, ...files("outside", "Sibling", 1)])).toMatchObject({ extra: 1 });
+  expect(compare(expected, [...expected, expected[0]!])).toMatchObject({ duplicate: 1 });
+  expect(compare(expected, [{ ...expected[0]!, path: "Shared/" + name(0) }, ...expected.slice(1)]))
+    .toMatchObject({ wrongPath: 1, missingPaths: 1 });
+});
+
+function provider() {
+  const base = (drive: string, id: string) => "/drives/" + drive + "/items/" + id;
+  const metadata = new Map<string, object>();
+  const pages = new Map<string, object[][]>();
+  const pins: Array<{ path: string; alias_drive_id: string; alias_item_id: string; drive_id: string; item_id: string }> = [];
+  function folder(drive: string, id: string, label: string, count: number) {
+    const path = base(drive, id);
+    const item = { id, name: label, folder: {}, parentReference: { driveId: drive, id: "parent", path: "/drives/" + drive + "/root:" } };
+    metadata.set(path, item);
+    const children = Array.from({ length: count }, (_, i) => {
+      const file = { id: drive + "-" + i, name: name(i), file: { mimeType: "text/plain" }, size: 1,
+        parentReference: { driveId: drive, id, path: "/drives/" + drive + "/root:/" + label } };
+      metadata.set(path + ":/" + file.name + ":", file);
+      return file;
+    });
+    pages.set(path + "/children", [children]);
+    return { path, item, children };
+  }
+  const root = folder("home", "root", "Root", 0);
+  const local = folder("home", "local", "Local", 20);
+  const site = folder("site", "library", "Library", 20);
+  const deep = folder("deep", "release", "Release", 20);
+  const outside = folder("outside", "sibling", "Sibling", 1);
+  function edge(parent: typeof root, label: string, target: typeof root, paths: string[]) {
+    const alias_drive_id = parent.item.parentReference.driveId;
+    const alias_item_id = "alias-" + label;
+    const alias = { id: alias_item_id, name: label, folder: {}, remoteItem: target.item,
+      parentReference: { driveId: alias_drive_id, id: parent.item.id } };
+    metadata.set(parent.path + ":/" + label + ":", alias);
+    for (const path of paths) pins.push({ path, alias_drive_id, alias_item_id,
+      drive_id: target.item.parentReference.driveId, item_id: target.item.id });
+    return alias;
+  }
+  const localEntry = { ...local.item, parentReference: { driveId: "home", id: "root" } };
+  metadata.set(root.path + ":/Local:", localEntry);
+  edge(root, "Hidden", folder("hidden", "h", "Hidden", 1), ["Hidden"]); // direct only
+  const facet = edge(root, "Facet", folder("facet", "f", "Facet", 1), ["Facet"]);
+  const filtered = edge(root, "Filtered", folder("filtered", "p", "Filtered", 1), ["Filtered"]);
+  pages.set(root.path + "/children", [
+    [localEntry, edge(root, "Shared", site, ["Shared"])],
+    [],
+    [edge(root, "Mirror", site, ["Mirror"]), { ...facet, remoteItem: undefined },
+      { ...filtered, parentReference: undefined }, edge(root, "Sibling", outside, [])],
+  ]);
+  pages.set(site.path + "/children", [[...site.children,
+    edge(site, "Nested", deep, ["Shared/Nested", "Mirror/Nested"])]]);
+  pages.set(deep.path + "/children", [[...deep.children, edge(deep, "Back", root, [])]]);
+
+  const traffic: string[] = [];
+  const rejected: string[] = [];
+  let fresh = false;
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const path = decodeURIComponent(url.pathname.slice("/v1.0".length));
+    traffic.push(path);
+    if (url.origin === "https://graph.microsoft.com" && url.pathname.startsWith("/v1.0/") &&
+        (init?.method ?? "GET") === "GET" && init?.body == null && !path.startsWith("/drives/outside/") && traffic.length < 2000) {
+      if (metadata.has(path)) return Response.json(metadata.get(path));
+      const sequence = pages.get(path);
+      const n = Number(url.searchParams.get("$skiptoken") ?? 0);
+      if (sequence?.[n]) {
+        url.searchParams.set("$skiptoken", String(n + 1));
+        return Response.json({ value: sequence[n], ...(sequence[n + 1] ? { "@odata.nextLink": url.href } : {}) });
+      }
+      if (path === deep.path + "/search(q='" + name(0) + "')")
+        return Response.json({ value: fresh ? [deep.children[0]] : [] });
+    }
+    rejected.push(path);
+    throw new Error("unexpected synthetic transport");
+  };
+  return { fetcher, traffic, rejected, pins, refresh: () => { fresh = true; } };
+}
+
+it("rejects foreign transport, unknown routes, content and writes", async () => {
+  const { fetcher } = provider();
+  const url = "https://graph.microsoft.com/v1.0/drives/home/items/root";
+  for (const request of [fetcher(url.replace("graph.microsoft.com", "example.invalid")), fetcher(url + "/unknown"),
+    fetcher(url + "/content"), fetcher(url, { method: "POST" })]) await expect(request).rejects.toThrow();
+});
+
+it("measures discovery, path lookup and search through the registered read tools", async () => {
+  const graph = provider();
+  vi.stubGlobal("fetch", graph.fetcher);
+  const policy = graphPolicyFixture();
+  const root = policy.services.onedrive.allowed_roots[0]!;
+  Object.assign(root, { drive_id: "home", item_id: "root", shortcut_bindings: graph.pins });
+  delete root.agents_instructions;
+  const context = { agentId: "fixture-reader", sessionId: "synthetic-search-oracle" };
+  const registry = new Map<string, any>();
+  let before: any;
+  entry.register({
+    pluginConfig: { enabled: true, policy },
+    registerTool(factory: any) {
+      const tool = (typeof factory === "function" ? factory : factory.create)(context);
+      registry.set(tool.name, tool);
+    },
+    on(event: string, handler: any) { if (event === "before_tool_call") before = handler; },
+    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  } as any);
+  let sequence = 0;
+  async function measure(label: string, params: Record<string, unknown>, wanted: Row[]) {
+    const metadata = params.mode === "metadata";
+    const toolName = metadata ? "onedrive_read" : "query" in params ? "onedrive_search" : "onedrive_list";
+    const start = performance.now(), offset = graph.traffic.length;
+    const rows: Row[] = [];
+    const snapshots = [];
+    let continuation: string | undefined;
+    do {
+      expect(snapshots.length).toBeLessThan(32);
+      const toolCallId = "oracle-" + ++sequence;
+      const input = { rootLabel: root.label, ...(metadata ? {} : { limit: 10 }), ...params, ...(continuation ? { continuation } : {}) };
+      const gate = await before({ toolName, toolCallId, params: input }, context);
+      expect(gate?.block || gate?.requireApproval, gate?.blockReason).toBeFalsy();
+      const { details } = await registry.get(toolName).execute(toolCallId, gate?.params ?? input);
+      expect(graph.rejected).toEqual([]);
+      expect(details).toMatchObject({ ok: true });
+      expect(JSON.stringify(details)).not.toMatch(/Sibling|outside-/);
+      if (metadata) {
+        expect(details.item).toMatchObject({ name: name(0), is_folder: false });
+        expect(details.continuation).toBeUndefined();
+      }
+      for (const item of metadata ? [details.item] : details.items) rows.push({ id: item.id, path: item.relative_path });
+      continuation = details.continuation;
+      const score = compare(wanted, rows);
+      if (params.mode !== "full_text" && details.scan_complete) expect(score.missingPaths).toBe(0);
+      expect(score).toMatchObject({ extra: 0, wrongPath: 0, duplicate: 0 });
+      snapshots.push({ ...score, calls: snapshots.length + 1, resumes: snapshots.length,
+        graph: graph.traffic.length - offset, ms: +(performance.now() - start).toFixed(2),
+        more: !!continuation, complete: details.scan_complete, matched: details.match_satisfied });
+    } while (continuation);
+    const first = snapshots[0]!, last = snapshots.at(-1)!;
+    console.log(JSON.stringify({ seed, label, first, last }));
+    return { first, last, rows, snapshots };
+  }
+
+  const listing = await measure("root-list", {}, [
+    { id: "local", path: "Local" }, { id: "library", path: "Shared" }, { id: "library", path: "Mirror" },
+    { id: "h", path: "Hidden" }, { id: "f", path: "Facet" }, { id: "p", path: "Filtered" },
+  ]);
+  expect(listing.snapshots[1]).toMatchObject({ more: true, rows: listing.first.rows });
+  expect(listing.rows).toContainEqual({ id: "library", path: "Mirror" });
+  for (const relativePath of ["Hidden", "Facet", "Filtered"]) {
+    const direct = await measure("direct-" + relativePath, { relativePath }, files(relativePath.toLowerCase(), relativePath, 1));
+    expect(direct.last.missingIds).toBe(0);
+  }
+  const exact = { mode: "filename_exact", query: name(0), exhaustive: true };
+  const matches = expected.filter(row => row.path.endsWith("/" + name(0)));
+  const nested = { relativePath: "Shared/Nested", query: name(0) };
+  const one = files("deep", "Shared/Nested", 1);
+  const start = graph.traffic.length;
+  const lookup = await measure("metadata", { mode: "metadata", relativePath: "Shared/Nested/" + name(0) }, one);
+  expect(lookup.rows).toEqual(one);
+  expect(graph.traffic.slice(start)).toEqual([
+    "/drives/home/items/root:/Shared:", "/drives/site/items/library",
+    "/drives/site/items/library:/Nested:", "/drives/deep/items/release",
+    "/drives/deep/items/release:/" + name(0) + ":",
+  ]);
+  expect((await measure("exact", { ...exact, ...nested }, one)).last.missingIds).toBe(0);
+  const rootExact = await measure("root-exact", exact, matches);
+  expect(rootExact.rows).toEqual(expect.arrayContaining(one));
+  const broad = { query: "Atlas", mode: "filename_contains", exhaustive: true };
+  const scoped = await measure("scoped", { ...broad, relativePath: "Shared" }, expected.filter(r => r.path.startsWith("Shared/")));
+  expect(scoped.last.missingPaths).toBe(0);
+  const all = await measure("root", broad, expected);
+  expect(all.rows).toEqual(expect.arrayContaining(expected.filter(r => /^(Local|Shared|Mirror)\//.test(r.path))));
+  expect(all.first.more).toBe(true);
+  expect(all.last.identities).toBeGreaterThan(all.first.identities);
+  expect(all.last.graph).toBeGreaterThan(all.first.graph);
+  const indexed = { ...nested, mode: "full_text" };
+  await measure("delayed", indexed, one);
+  graph.refresh();
+  expect((await measure("refreshed", indexed, one)).last.missingIds).toBe(0);
+});
