@@ -95,13 +95,16 @@ export async function catalogSearch(api: object, request: {
   root: AllowedRoot; path: string; query: string; mode: string; filters: Parameters<ReturnType<typeof filenameIndex>>[3];
   discovery?: boolean; limit: number; exhaustive: boolean; cursor?: CatalogCursor; token: string; signal: AbortSignal;
 }) {
-  const { agent, account, sessionId, root, path, token, signal, cursor } = request;
+  const { agent, account: routedAccount, sessionId, root, path, token, signal, cursor } = request;
   const host = hosts.get(api);
-  if (!host || !agent || !account || !sessionId || !root.include_descendants || root.agents_instructions ||
+  if (!host || !agent || !sessionId || !root.include_descendants || root.agents_instructions ||
       (root.path === "/" && !root.shortcut_bindings)) return;
+  const installed = !!host.stateDir;
+  if (!installed && routedAccount === undefined) return;
+  // This storage-only namespace is outside the named account ID grammar.
+  const account = routedAccount ?? "@legacy";
   const bindings = host.bindings.filter(b => b.account === account && b.agent === agent &&
     b.sessionId === sessionId && b.root === root.label);
-  const installed = !!host.stateDir;
   const discovery = request.discovery && !request.exhaustive;
   if (installed && ((!discovery && request.mode !== "filename_ranked") || request.exhaustive || !request.sessionKey?.trim())) return;
   const local = () => localBinding(host, account, root, agent, sessionId);

@@ -169,8 +169,9 @@ invocations, disable/purge as above and retain live search.
 the privacy review above, stop the Gateway and all catalog consumers. As the
 service owner, use an offline Node ESM script where the installed package is
 resolvable (or import its absolute `dist/index.js`). Set the four values below
-to the trusted canonical runtime state directory, named account ID, exact
-allowed root label and agent ID. This enables discovery for that agent's
+to the trusted canonical runtime state directory, named account ID (or the
+storage-only value `@legacy` for a policy-only account), exact allowed root
+label and agent ID. Never pass `@legacy` as a tool account ID. This enables discovery for that agent's
 authorized sessions, not other agents. Use only a trusted encrypted local
 volume with private ancestors; exclude both files and directory from backups.
 Never put the key in config, workspace, arguments, tool input or logs.
@@ -278,7 +279,9 @@ authorization. It verifies the root, requested folder and pins live, uses only
 scoped children or explicitly confirmed item feeds, and re-resolves returned paths plus any continuation lookahead
 against live Graph metadata. No broad root Delta probes. Dynamic unpinned
 drive-root shortcuts, trusted folder instruction roots, nonrecursive grants,
-legacy accounts and unsupported feeds stay live. Cold or stale rounds attempt
+and unsupported feeds stay live. Legacy policy-only roots can use installed
+catalogs with separate offline provisioning; embedding host bindings remain
+named-account only. Cold or stale rounds attempt
 the bounded sync above. Incomplete, unavailable or unverifiable data falls
 back to live search; an invalidated catalog cursor ends partial instead of
 mixing sources. Restart without that cursor. Complete catalog coverage means

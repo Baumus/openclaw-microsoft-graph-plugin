@@ -26,7 +26,8 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
 });
 
-function fixture(enabled = true, aliases = false, installed = false, semantic = false) {
+function fixture(enabled = true, aliases = false, installed = false, semantic = false,
+  legacy?: { label: string; storageAccount?: string; unpinned?: boolean }) {
   const policy = graphPolicyFixture();
   const root = policy.services.onedrive.allowed_roots[0];
   delete root.agents_instructions;
@@ -34,9 +35,14 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
   Object.assign(root, { drive_id: "A", item_id: "a", shortcut_bindings: paths.map(path => ({
     path, alias_drive_id: "A", alias_item_id: path, drive_id: "B", item_id: "b",
   })) });
+  if (legacy) root.label = legacy.label;
+  if (legacy?.unpinned) {
+    root.path = "/";
+    delete root.shortcut_bindings;
+  }
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "catalog-search-")));
   dirs.push(directory);
-  const binding = { account: "work", agent: "fixture-reader", sessionId: "test-session",
+  const binding = { account: legacy ? legacy.storageAccount ?? "@legacy" : "work", agent: "fixture-reader", sessionId: "test-session",
     principal: "fixture", root: root.label, sessionGrant: "epoch", key: randomBytes(32), directory,
     subtreeFeeds: [{ drive: "A", item: "a" }, { drive: "B", item: "b" }] };
   const stateDir = directory;
@@ -82,7 +88,8 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
   const context = { agentId: binding.agent, sessionId: binding.sessionId, sessionKey: "fixture-key" };
   const api = {
     ...(installed ? { runtime: { state: { resolveStateDir: () => stateDir } } } : {}),
-    pluginConfig: { enabled: true, oneDriveSemanticSearch: semantic, accounts: { work: policy } },
+    pluginConfig: { enabled: true, oneDriveSemanticSearch: semantic, ...(legacy
+      ? { policy, accounts: { legacy: policy } } : { accounts: { work: policy } }) },
     registerTool(factory: any) {
       const t = (typeof factory === "function" ? factory : factory.create)(context);
       if (t.name === "onedrive_search") tool = t;
@@ -92,7 +99,8 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
   if (!installed) bindOneDriveCatalogSearch(api, [binding]);
   entry.register(api as any);
   const run = async (params: object = {}) => (await tool.execute("search", {
-    location: "Documents", query: "MU\u0308LLER-007.txt", findAll: true, ...params,
+    ...(legacy ? { rootLabel: root.label } : { location: "Documents" }),
+    query: "MU\u0308LLER-007.txt", findAll: true, ...params,
   })).details;
   return { run, calls, deltaQueries, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
@@ -391,6 +399,30 @@ it("isolates installed sessions and keeps legacy rootLabel searches live", async
     accountId: "work", mode: "filename_exact" });
   expect(legacy.ok).toBe(true);
   expect(legacy.freshness).not.toBe("catalog_snapshot");
+});
+
+it.each(["legacy_a", "legacy_b", "legacy_c", "legacy_d", "legacy_e"])(
+  "uses an independently provisioned installed legacy root %s", async label => {
+    const { run } = fixture(true, false, true, false, { label });
+    const first = await run(ranked);
+    expect(first).toMatchObject({ ok: true, freshness: "catalog_snapshot", items: [{ id: "f0" }] });
+    expect(first).not.toHaveProperty("accountId");
+    expect(first.continuation).toBeTruthy();
+    expect(await run({ ...ranked, accountId: "legacy", continuation: first.continuation })).toMatchObject({ ok: false });
+    expect(await run({ ...ranked, continuation: first.continuation })).toMatchObject({ freshness: "catalog_snapshot" });
+    expect(await run({ mode: "filename_exact" })).toMatchObject({ freshness: "live_not_snapshot" });
+  },
+);
+
+it("does not share installed provisioning with a named account called legacy", async () => {
+  const { run } = fixture(true, false, true, false, { label: "legacy_root", storageAccount: "legacy" });
+  expect(await run(ranked)).toMatchObject({ freshness: "live_not_snapshot" });
+  expect(await run({ ...ranked, accountId: "legacy" })).toMatchObject({ freshness: "catalog_snapshot" });
+});
+
+it("keeps a provisioned legacy dynamic drive root out of the catalog", async () => {
+  const { run } = fixture(true, false, true, false, { label: "legacy_root", unpinned: true });
+  expect(await run(ranked)).toMatchObject({ freshness: "live_not_snapshot" });
 });
 
 it("invalidates installed cursors on credential rotation", async () => {

@@ -55,7 +55,8 @@ For deterministic filename matches within a known folder:
    tokens, bodies or provider responses in the catalog.
 2. Stop the Gateway and all consumers. As the service owner follow the
    [standard installation script](ARCHITECTURE.md#optional-registered-filename-search-220)
-   for each named account, exact allowed root and agent. It derives the
+   for each reviewed account, exact allowed root and agent. Provision legacy
+   policy-only roots separately using the storage-only account key `@legacy`. It derives the
    directory from that tuple under the canonical runtime state directory
    (both 0700), creates a separate random 32-byte sibling key (0600) and
    calls `manageOneDriveCatalog` with `enable`. Never overwrite keys or supply
@@ -79,7 +80,7 @@ For deterministic filename matches within a known folder:
 4. On standard installations use `mode: "filename_ranked"` without exhaustive
    collection to exercise the catalog. A runtime session ID and session key
    are required. Nonrecursive roots, roots with folder instructions, unpinned
-   dynamic drive roots and legacy accounts are not catalog routes. Standard
+   dynamic drive roots are not catalog routes. Standard
    deterministic searches remain live. A trusted embedding host may instead
    [bind reviewed sessions](ARCHITECTURE.md#optional-registered-filename-search-220)
    before registration with independently authorized subtree Delta feeds for
