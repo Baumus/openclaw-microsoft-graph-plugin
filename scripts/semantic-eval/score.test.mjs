@@ -64,3 +64,22 @@ test("reject mismatched fixture, incomplete, duplicate or unknown identifiers", 
   run((d) => d.lexical[0].hits.push("c2"), 2);
   run((d) => d.hybrid[0].hits.push("unknown"), 2);
 });
+
+test("frozen exact probes survive production ranking through the scorer", async () => {
+  const { produce } = await import("./produce.mjs");
+  // Equal embeddings exercise precedence, not real-model quality.
+  const data = await produce(async texts => texts.map(() => [1, ...Array(383).fill(0)]));
+  const dir = mkdtempSync(join(tmpdir(), "semantic-exact-"));
+  try {
+    const file = join(dir, "results.json");
+    writeFileSync(file, JSON.stringify(data));
+    const result = spawnSync(process.execPath, [cli, file], { encoding: "utf8" });
+    const report = JSON.parse(result.stdout);
+    for (const ranking of [report.lexical, report.hybrid]) {
+      assert.equal(ranking.exactTop1, 4);
+      assert.equal(ranking.deniedHits, 0);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

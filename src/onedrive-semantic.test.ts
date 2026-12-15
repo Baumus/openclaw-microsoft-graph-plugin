@@ -19,19 +19,19 @@ it("embeds only scoped logical titles and ranks exact before cross-language sugg
   expect(result.hits.map(h => [h.path, h.semantic])).toEqual([["scope/trip.pdf", undefined], ["scope/holiday.pdf", true]]);
 });
 
-it("matches only eligible full logical aliases as data and retains them on worker failure", async () => {
+it.each(["Z/TRIP.pdf", "/Z/TRIP.pdf"])("matches only eligible aliases for %s even on worker failure", async query => {
   const item = candidates[0].item;
   const find = filenameIndex([{ ...item, aliases: ["a/trip.pdf", "z/trip.pdf"] }, candidates[1].item]);
   for (const mode of ["filename_ranked", "filename_candidates"]) {
-    const hits = find(mode, "Z/TRIP.pdf", "", {});
+    const hits = find(mode, query, "", {});
     expect(hits[0]).toMatchObject({ path: "z/trip.pdf", score: -1 });
-    expect(find(mode, "z/trip.pdf", "a", {}).some(h => h.score === -1)).toBe(false);
-    expect(find(mode, "z/trip.pdf", "", { directOnly: true })).toEqual([]);
+    expect(find(mode, query, "a", {}).some(h => h.score === -1)).toBe(false);
+    expect(find(mode, query, "", { directOnly: true })).toEqual([]);
     expect(find(mode, "../z/trip.pdf", "", {}).some(h => h.score === -1)).toBe(false);
     for (const embed of [async (texts: string[]) => texts.map(() => unit(0)), async () => { throw Error("busy"); }])
-      expect((await hybridRank("Z/TRIP.pdf", hits, signal, embed)).hits[0].path).toBe("z/trip.pdf");
+      expect((await hybridRank(query, hits, signal, embed)).hits[0].path).toBe("z/trip.pdf");
   }
-  expect(find("filename_exact", "z/trip.pdf", "", {})).toEqual([]);
+  expect(find("filename_exact", query, "", {})).toEqual([]);
 });
 
 it("has no semantic cutoff and removing a non-disclosed record cannot reorder survivors", async () => {

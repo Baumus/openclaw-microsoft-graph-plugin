@@ -156,15 +156,32 @@ it.each([96, 97, 1000])("finds late semantic hits in %i nested files with bounde
   expect(calls.length).toBeLessThanOrEqual(20);
 }, 10000);
 
-it("uses the matching alias when offline and never resolves the raw query", async () => {
+it.each(["SHARED/MÜLLER-007.txt", "/SHARED/MU\u0308LLER-007.txt"])("compares %s without resolving the raw query", async query => {
   const { run, calls } = fixture(true, true, true, true);
-  const params = { findAll: false, query: "SHARED/MÜLLER-007.txt", limit: 1 };
+  const params = { findAll: false, query, limit: 1 };
   encode.mockRejectedValueOnce(Error("busy"));
   expect(await run(params)).toMatchObject({ semantic_available: false,
     items: [{ relative_path: "Shared/Müller-007.txt", match_type: "exact" }] });
   expect(await run({ ...params, mode: "filename_ranked" })).toMatchObject({
     items: [{ relative_path: "Shared/Müller-007.txt" }] });
-  expect(calls.some(p => p.includes("SHARED"))).toBe(false);
+  expect(await run(params)).toMatchObject({ semantic_available: true,
+    items: [{ relative_path: "Shared/Müller-007.txt", match_type: "exact" }] });
+  expect(calls.some(p => p.includes("SHARED") || p.includes("/search("))).toBe(false);
+});
+
+it("does not use a leading slash to escape the selected folder or bypass filename validation", async () => {
+  const { run, calls } = fixture(true, true, true, true);
+  const params = { findAll: false, query: "/Shared/Müller-007.txt" };
+  for (const query of ["/", "//Shared/file.txt", "/Shared//file.txt", "/Shared/../file.txt", "/Shared/"])
+    expect(await run({ ...params, query })).toMatchObject({ error: "invalid_search" });
+  for (const mode of ["filename_exact", "filename_stem", "filename_contains"])
+    expect(await run({ ...params, mode })).toMatchObject({ error: "invalid_search" });
+  expect(await run({ ...params, findAll: true })).toMatchObject({ error: "invalid_search" });
+  expect(calls).toEqual([]);
+  expect(await run({ ...params, relativePath: "Mirror", mode: "filename_ranked" })).toMatchObject({ items: [] });
+  const result = await run({ ...params, relativePath: "Mirror", limit: 1 });
+  expect(result).toMatchObject({ semantic_available: true,
+    items: [{ relative_path: expect.stringMatching(/^Mirror\//), match_type: "semantic_suggestion" }] });
 });
 
 it.each(["purge", "rebuild"] as const)("rejects an in-flight vector batch after %s", async operation => {

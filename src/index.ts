@@ -2257,7 +2257,8 @@ const plugin = defineToolPlugin({
         const search = pathQuery ? normalizeDriveSearch(query) : normalizeDriveSearch(query, selectedMode, findAll ?? exhaustive);
         if (pathQuery) {
           if (search.query.length > 4096) throw Error("invalid_search");
-          for (const part of search.query.split("/")) {
+          // Ignore one root marker only; any remaining empty segment is invalid.
+          for (const part of search.query.replace(/^\//, "").split("/")) {
             if (part === "." || part === ".." || part.trim() !== part) throw Error("invalid_search");
             normalizeDriveSearch(part, "filename_exact");
           }

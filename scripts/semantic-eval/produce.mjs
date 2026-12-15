@@ -4,10 +4,9 @@ import { isAbsolute } from "node:path";
 import { filenameIndex } from "../../src/onedrive-filename-index.ts";
 import { embedLocal, hybridRank } from "../../src/onedrive-semantic.ts";
 
-async function produce(pythonPath, modelDirectory) {
-  if (!pythonPath || !modelDirectory || !isAbsolute(pythonPath) || !isAbsolute(modelDirectory)) {
-    throw Error("Set absolute MS_GRAPH_SEMANTIC_PYTHON and MS_GRAPH_SEMANTIC_MODEL paths");
-  }
+import { pathToFileURL } from "node:url";
+
+export async function produce(embed) {
   const bytes = readFileSync(new URL("./heldout.json", import.meta.url));
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   if (sha256 !== "463d5c6d352b0c124824eea50d0db877f98d722177af525a50fabbc2563de0be") {
@@ -20,7 +19,6 @@ async function produce(pythonPath, modelDirectory) {
     parent: { drive: "fixture", item: c.path.split("/")[1] },
     name: c.filename, aliases: [c.path.slice(1)], kind: "file", modifiedAt: 1, version: "v1",
   })));
-  const embed = (texts, signal) => embedLocal(texts, signal, pythonPath, modelDirectory);
   const itemId = hit => hit.item.identity.item;
   const lexical = [], hybrid = [];
   for (const { id, query } of queries) {
@@ -33,8 +31,14 @@ async function produce(pythonPath, modelDirectory) {
   return { sha256, lexical, hybrid };
 }
 
-try {
-  const result = await produce(process.env.MS_GRAPH_SEMANTIC_PYTHON, process.env.MS_GRAPH_SEMANTIC_MODEL);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) try {
+  const pythonPath = process.env.MS_GRAPH_SEMANTIC_PYTHON;
+  const modelDirectory = process.env.MS_GRAPH_SEMANTIC_MODEL;
+  if (!pythonPath || !modelDirectory || !isAbsolute(pythonPath) || !isAbsolute(modelDirectory)) {
+    throw Error("Set absolute MS_GRAPH_SEMANTIC_PYTHON and MS_GRAPH_SEMANTIC_MODEL paths");
+  }
+  const embed = (texts, signal) => embedLocal(texts, signal, pythonPath, modelDirectory);
+  const result = await produce(embed);
   if (process.argv[2]) writeFileSync(process.argv[2], JSON.stringify(result), { flag: "wx", mode: 0o600 });
   else console.log(JSON.stringify(result));
 } catch (error) {
