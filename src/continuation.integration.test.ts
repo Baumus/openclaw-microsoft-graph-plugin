@@ -317,7 +317,7 @@ describe("opaque continuation tool integration", () => {
     expect(searchSchema.properties.location).toMatchObject({ type: "string", minLength: 1 });
     expect(searchSchema.properties.findAll.type).toBe("boolean");
     expect(searchTool.description).toContain("location + query");
-    expect(searchSchema.properties.mode.anyOf.map((entry: any) => entry.const)).toEqual(["provider", "full_text", "filename_exact", "filename_stem", "filename_contains"]);
+    expect(searchSchema.properties.mode.anyOf.map((entry: any) => entry.const)).toEqual(["provider", "full_text", "filename_exact", "filename_stem", "filename_contains", "filename_ranked"]);
     expect(searchSchema.properties.exhaustive).toMatchObject({ type: "boolean", default: false, description: expect.stringContaining("Filename modes only") });
     expect(searchTool.description).toContain("scan completion");
   });

@@ -60,8 +60,9 @@ Discovered instruction content has a one-hour absolute freshness limit, independ
 ### OneDrive metadata catalog (issue #218; disabled by default)
 
 This is a local storage API, not a tool, grant, background worker, search mode
-or automatic migration. Live authorized search never depends on it. Only a separate trusted
-sync invocation can populate it from Graph. Search results are unchanged.
+or automatic migration. Live authorized search never depends on it. Only a trusted
+sync invocation can populate it from Graph, including the separately bound
+on-demand search integration below.
 
 **Require privacy review before enabling persistence**, separately for each
 named account and allowed root. Treat names, path segments, relationships,
@@ -136,8 +137,8 @@ trusted fields:
   Delta on **that exact item** and permission for its feed, otherwise
   `"children"` for an authorized subtree. Never infer support from a link,
   or test it with a broader feed. Change bindingRevision on capability changes.
-- `contains(route, { drive, item })` must verify live physical folder containment
-  before each children request, including resumed pages. The synchronous
+- `contains(route, { drive, item }, relativePath)` must verify live physical folder containment
+  before and after each children request, including resumed pages. It may be async. The synchronous
   `authorized` predicate must also cover sync units, staged metadata and
   routes, not just projected items. Refresh independent evidence outside
   transactions; fail closed if it cannot be obtained. Do not log callback data.
@@ -146,7 +147,7 @@ Each physical target has a separate encrypted cursor and parent map, shared
 only by independently admitted aliases. Delta applies last occurrence by ID,
 then rebuilds paths after the terminal page. Children starts empty each round;
 it is partial even at the end because concurrent moves can race the walk.
-No status establishes global completeness. Only exact Graph v1.0 collection
+Omitted remote files, ungranted shortcuts and cycles make the affected target partial even with a terminal Delta link. Freshness is not completeness. Only exact Graph v1.0 collection
 links and recognized opaque token forms are accepted; unsupported forms,
 malformed metadata, loops, exceeded bounds and authority failures require
 live fallback. A 410 discards that unit's progress without following Location;
@@ -161,6 +162,108 @@ sync rounds yield no snapshot. This is not a search endpoint: revalidate
 candidate access and instructions live before any disclosure. No content,
 inference, permission expansion or search-mode changes. To roll back, stop
 invocations, disable/purge as above and retain live search.
+
+#### Optional registered filename search (#220)
+
+**Standard installed plugin (no embedding code).** Disabled by default. After
+the privacy review above, stop the Gateway and all catalog consumers. As the
+service owner, use an offline Node ESM script where the installed package is
+resolvable (or import its absolute `dist/index.js`). Set the four values below
+to the trusted canonical runtime state directory, named account ID, exact
+allowed root label and agent ID. This enables discovery for that agent's
+authorized sessions, not other agents. Use only a trusted encrypted local
+volume with private ancestors; exclude both files and directory from backups.
+Never put the key in config, workspace, arguments, tool input or logs.
+
+```js
+import { createHash, randomBytes } from "node:crypto";
+import { lstatSync, realpathSync, mkdirSync, writeFileSync, unlinkSync, rmdirSync } from "node:fs";
+import { join } from "node:path";
+import { manageOneDriveCatalog } from "@baumus/openclaw-microsoft-graph";
+const base = "/canonical/state", account = "work", root = "Documents", agent = "reader";
+const action = "enable"; // alternatively "disable" or "purge"
+const stat = lstatSync(base);
+if (realpathSync(base) !== base || !stat.isDirectory() ||
+    stat.uid !== process.getuid() || (stat.mode & 0o7777) !== 0o700) throw Error("unsafe state");
+const id = createHash("sha256").update(JSON.stringify([account, root, agent])).digest("hex");
+const directory = join(base, "onedrive-catalog-" + id);
+const storage = { directory, account, root };
+if (action === "enable") {
+  mkdirSync(directory, { mode: 0o700 }); // intentionally refuses existing state
+  const key = randomBytes(32);
+  writeFileSync(directory + ".key", key, { flag: "wx", mode: 0o600 });
+  if (manageOneDriveCatalog({ ...storage, key }, action) !== "enabled")
+    throw Error("enable failed; inspect offline");
+} else if (action === "disable" || action === "purge") {
+  if (manageOneDriveCatalog(storage, action) !== "disabled") throw Error("stop and inspect");
+  unlinkSync(directory + ".key");
+  rmdirSync(directory); // only if empty
+}
+```
+
+Verify owner and exact modes (0700 directories, 0600 single-link regular
+key and database) before restarting. No symlinks. On partial setup failure,
+inspect offline; never overwrite existing keys. Both disable and purge are
+destructive; follow the disposal guidance above. Repeat for each reviewed
+tuple. Missing, unsafe or mismatched state never enables the catalog.
+
+With a runtime session ID and key, use `mode: "filename_ranked"` without
+`findAll: true` or `exhaustive: true`. The plugin walks authorized children
+only (four metadata pages per invocation, plus live folder and hit checks).
+Until a round finishes, literal live fallback applies; a later fresh search
+can advance the round. Completed children rounds still report partial
+coverage (`children_snapshot` on the last page), never definitive absence.
+Exact, stem, substring and exhaustive requests stay live on standard installs.
+Pinned paths require exact segment case; failed strict lookup falls back
+to existing live path semantics. The plugin isolates snapshots by session,
+policy and keyed fingerprint of the current opaque delegated token. Even a
+normal token refresh can force rebuilding and invalidate search cursors;
+restart without the cursor. No token claims are decoded or tokens persisted.
+
+**Optional embedding alternative.** After enabling the exact named account/root pair, a trusted embedding host
+can call the package export before registering the plugin on the same API object:
+
+```js
+bindOneDriveCatalogSearch(api, [{
+  ...storage, agent, sessionId, sessionGrant, principal, subtreeFeeds,
+}]);
+plugin.register(api);
+```
+
+Supply the authenticated principal, trusted agent and session ID, nonempty
+grant epoch, and an array of physical `{ drive, item }` pairs with independently
+confirmed subtree Delta capability and permission for that feed. Bind all
+reviewed sessions in one call. Do not pass keys through plugin configuration
+or tool parameters. Stop and re-register on changes of identity or capability;
+purge revoked pairs. Both integrations require an authenticated enable marker. No new permission, worker or agent control.
+
+The registered tool derives the anchor and permitted shortcut edges from
+the current selected policy after routing, instruction preflight and credential
+authorization. It verifies the root, requested folder and pins live, uses only
+scoped children or explicitly confirmed item feeds, and re-resolves returned paths plus any continuation lookahead
+against live Graph metadata. No broad root Delta probes. Dynamic unpinned
+drive-root shortcuts, trusted folder instruction roots, nonrecursive grants,
+legacy accounts and unsupported feeds stay live. Cold or stale rounds attempt
+the bounded sync above. Incomplete, unavailable or unverifiable data falls
+back to live search; an invalidated catalog cursor ends partial instead of
+mixing sources. Restart without that cursor. Complete catalog coverage means
+only the authorized snapshot (at most five minutes old), not proof of present
+absence. No content requests or body indexing.
+
+Exact, final-extension stem and literal substring use NFC and en-US lowercase.
+The transient index uses name/stem postings and verified substring candidates.
+One decrypted index per host may remain in memory until the snapshot expires
+(up to five minutes); the encrypted snapshot and grant are checked on each use.
+Only explicit `filename_ranked` additionally considers separator, accent,
+limited Latin transliteration, token order and one edit in a token of four
+or more characters. Numeric runs including leading zeros must agree. Exact
+names sort first, then match quality, logical path and physical identity.
+Folder, direct-child, extension and time filters precede physical deduplication;
+the first eligible logical path wins. Follow the opaque continuation with
+unchanged criteria; there is no top-K cutoff. Without a usable catalog,
+ranked search reports partial literal results, never a complete ranked miss.
+Provider and full-text modes do not use this index. Roll back by stopping
+the host, removing the binding, and disabling/purging as above.
 
 #### Trusted integration contract
 

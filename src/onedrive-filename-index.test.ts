@@ -1,0 +1,138 @@
+import { describe, expect, it } from "vitest";
+import { filenameIndex } from "./onedrive-filename-index.js";
+
+type Item = Parameters<typeof filenameIndex>[0][number];
+const start = "2026-03-01T00:00:00Z";
+const end = "2026-03-02T00:00:00Z";
+function file(item: string, name: string, dirs = [""], drive = "home", modifiedAt = Date.parse(start)): Item {
+  return { identity: { drive, item }, name, kind: "file", parent: { drive, item: "parent" },
+    version: "v1", modifiedAt, aliases: dirs.map(dir => dir ? dir + "/" + name : name) };
+}
+
+function search(rows: Item[]) {
+  const find = filenameIndex(rows);
+  return (mode: string, query: string) => find(mode, query, "", {}).map(hit => hit.item.identity.item);
+}
+
+describe("literal filename modes", () => {
+  // Hand-authored expectations for the live matcher's NFC + en-US lowercase rules.
+  const find = search([
+    file("alternate", "CAFÉ [a+b].v2.csv", ["A"]),
+    file("exact", "Cafe\u0301 [A+B].v2.TXT", ["Z"]),
+    file("unaccented", "Cafe [A+B].v2.txt"),
+    file("other", "Café [A-B].v2.txt"),
+    file("dot", ".env"),
+    file("dotSuffix", ".env.local"),
+    file("short", "😀"),
+    file("repeated", "😀aaaaa.txt"),
+    file("collision", "😀aaab.txt"),
+    file("sharp", "Straße.pdf"),
+    file("dotted", "İzmir.doc"),
+  ]);
+
+  it("preserves punctuation, accents and case-fold distinctions", () => {
+    expect(find("filename_exact", "CAFÉ [a+b].V2.txt")).toEqual(["exact"]);
+    expect(find("filename_exact", "STRASSE.pdf")).toEqual([]);
+    expect(find("filename_exact", "izmir.doc")).toEqual([]);
+    expect(find("filename_exact", "i\u0307zmir.doc")).toEqual(["dotted"]);
+    expect(find("filename_contains", "fe\u0301 [a+")).toEqual(["alternate", "exact"]);
+  });
+
+  it("strips only the last non-leading dot suffix on both sides, preferring exact names", () => {
+    expect(find("filename_stem", "café [a+b].v2.txt")).toEqual(["exact", "alternate"]);
+    expect(find("filename_stem", "café [a+b].v2.pdf")).toEqual(["alternate", "exact"]);
+    expect(find("filename_stem", ".env")).toEqual(["dot", "dotSuffix"]);
+    expect(find("filename_stem", ".other")).toEqual([]);
+  });
+
+  it("verifies the entire fragment after shared or repeated trigrams and handles short queries", () => {
+    expect(find("filename_contains", "😀")).toEqual(["short", "repeated", "collision"]);
+    expect(find("filename_contains", "😀aaaa")).toEqual(["repeated"]);
+    expect(find("filename_contains", "aaaa")).toEqual(["repeated"]);
+    expect(find("filename_contains", "+")).toEqual(["alternate", "unaccented", "exact"]);
+    expect(find("filename_contains", "zzzz")).toEqual([]);
+  });
+});
+
+it("keeps literal numeric fragments but requires identical ranked runs without integer conversion", () => {
+  const serial = "980719925474099312345678901234567890";
+  const find = search([
+    file("near", "Ref-007-980719925474099312345678901234567891.txt", ["B"]),
+    file("merged", "Ref-007" + serial + ".txt", ["C"]),
+    file("plain", "Ref-7-" + serial + ".txt", ["D"]),
+    file("exact", "Ref-007-" + serial + ".txt", ["Z"]),
+    file("extra", "Ref-007-" + serial + "-2.txt", ["E"]),
+    file("arabic", "Ref-٠٠٧-" + serial + ".txt", ["F"]),
+    file("extraZero", "Ref-0007-" + serial + ".txt", ["G"]),
+  ]);
+  const q = "ref-007-" + serial;
+  expect(find("filename_exact", q + ".txt")).toEqual(["exact"]);
+  expect(find("filename_stem", q)).toEqual(["exact"]);
+  expect(find("filename_contains", "007")).toEqual(["near", "merged", "extra", "extraZero", "exact"]);
+  expect(find("filename_contains", q)).toEqual(["extra", "exact"]);
+  expect(find("filename_ranked", q)).toEqual(["exact"]);
+  expect(find("filename_ranked", "ref-٠٠٧-" + serial)).toEqual(["arabic"]);
+});
+
+it("filters aliases before physical deduplication and orders ties independently of insertion order", () => {
+  const name = "Log.PDF";
+  const rows: Item[] = [
+    file("shared", name, ["Docs/Z", "Archive", "Docs/A", "Docs"], "site"),
+    file("shared", name, ["Docs"], "home", Date.parse(end) - 1),
+    file("nested", name, ["Docs/B"]),
+    file("sibling", name, ["Docs2"]),
+    file("early", name, ["Docs"], "home", Date.parse(start) - 1),
+    file("late", name, ["Docs"], "home", Date.parse(end)),
+    file("suffix", "Log.PDF.bak", ["Docs"]),
+    { ...file("folder", name, ["Docs"]), kind: "folder" },
+  ];
+  for (const input of [rows, [...rows].reverse()]) {
+    const find = filenameIndex(input);
+    const run = (path: string, directOnly: boolean) => find("filename_contains", "log", path,
+      { directOnly, fileExtension: "pdf", modifiedAfter: start, modifiedBefore: end })
+      .map(({ item: { identity }, path }) => [identity.drive, identity.item, path]);
+    expect(run("Docs", false)).toEqual([
+      ["site", "shared", "Docs/A/Log.PDF"], ["home", "nested", "Docs/B/Log.PDF"],
+      ["home", "shared", "Docs/Log.PDF"],
+    ]);
+    expect(run("Docs", true)).toEqual([
+      ["home", "shared", "Docs/Log.PDF"], ["site", "shared", "Docs/Log.PDF"],
+    ]);
+    expect(run("", true)).toEqual([]);
+    expect(run("Archive", true)).toEqual([["site", "shared", "Archive/Log.PDF"]]);
+  }
+});
+
+describe("ranked filename quality", () => {
+  it("orders exact, stem, substring, normalized, reordered and one-edit matches before path", () => {
+    const find = search([
+      file("swap", "Müller Prjoect.txt", ["A"]),
+      file("reordered", "Project Müller.txt", ["B"]),
+      file("ascii", "Mueller_Project.txt", ["C"]),
+      file("accent", "Muller-Project.txt", ["D"]),
+      file("substring", "Old Müller Project.txt", ["E"]),
+      file("stem", "Müller Project.txt", ["F"]),
+      file("exact", "Müller Project", ["Z"]),
+      file("two", "Müller Prjct.txt"),
+    ]);
+    expect(find("filename_ranked", "müller project")).toEqual([
+      "exact", "stem", "substring", "ascii", "accent", "reordered", "swap",
+    ]);
+  });
+
+  it("accepts one insertion, deletion or substitution but not edits to short tokens", () => {
+    const find = search([
+      file("insert", "Atlaxs map.pdf", ["B"]),
+      file("delete", "Atls map.pdf", ["A"]),
+      file("replace", "Atlus map.pdf", ["C"]),
+      file("short", "Atlas mop.pdf"),
+      file("both", "Atlus mop.pdf"),
+    ]);
+    expect(find("filename_ranked", "Atlas map")).toEqual(["delete", "insert", "replace"]);
+  });
+
+  it("recognizes a substitution even if the edited token sorts past an unchanged token", () => {
+    const find = search([file("one", "Dravo Delta.txt"), file("two", "Dravo Della.txt")]);
+    expect(find("filename_ranked", "Bravo Delta")).toEqual(["one"]);
+  });
+});
