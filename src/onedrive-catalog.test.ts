@@ -69,7 +69,42 @@ it.each(["principal", "policyRevision", "bindingRevision"])("invalidates old %s"
   expect(read(scope)).toBeUndefined();
 });
 
-it("rejects revoked grants and individual aliases without returning partial information", () => {
+function expectEmptyCatalog(file: string) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    expect(db.prepare("SELECT count(*) AS n FROM snapshots").get()?.n).toBe(0);
+  } finally {
+    db.close();
+  }
+}
+
+it.each(["target", "parent", "alias"])("invalidates the entire slot on %s denial", field => {
+  const file = populate();
+  const authorized = vi.fn((data?: CatalogSnapshot) => {
+    if (!data) return true;
+    if (field === "target") {
+      return !data.targets.some(({ identity }) => identity.drive === "drive-a" && identity.item === "item-a");
+    }
+    if (field === "parent") {
+      return !data.items.some(({ parent }) => parent?.drive === "drive-b" && parent.item === "parent");
+    }
+    return !data.items.some(item => item.aliases.includes("Other/Synthetic.xlsx"));
+  });
+  const restricted = { ...scope, authorized };
+  expect(read(restricted)).toBeUndefined();
+  expectEmptyCatalog(file);
+  expect(authorized).toHaveBeenCalledWith(fixture);
+  expect(read(scope)).toBeUndefined();
+
+  expect(save(scope, fixture)).toBe(true);
+  authorized.mockClear();
+  expect(save(restricted, fixture)).toBe(false);
+  expectEmptyCatalog(file);
+  expect(authorized).toHaveBeenCalledWith(fixture);
+  expect(read(scope)).toBeUndefined();
+});
+
+it("rejects revoked grants and snapshot-wide denial", () => {
   populate();
   expect(read({ ...scope, authorized: data => !data })).toBeUndefined();
   expect(read(scope)).toBeUndefined();
@@ -115,16 +150,79 @@ it("detects tampering and permits offline keyless purge of corrupt state", () =>
   expect(readdirSync(scope.directory)).toEqual([]);
 });
 
-it("recovers a hot journal after a writer exits before commit", () => {
+it("prunes expired slots when reading a still-valid grant", () => {
+  const start = Date.UTC(2026, 0, 1);
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
   const file = populate();
+  const other = { ...scope, sessionGrant: "grant-b" };
+  vi.setSystemTime(start + 43_200_000);
+  expect(save(other, fixture)).toBe(true);
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT written FROM snapshots ORDER BY written");
+    expect(rows.all()).toEqual([{ written: start }, { written: start + 43_200_000 }]);
+    vi.setSystemTime(start + 86_400_000 - 1);
+    expect(read(scope)).toEqual(fixture);
+    vi.setSystemTime(start + 86_400_000);
+    expect(read(other)).toEqual(fixture);
+    expect(rows.all()).toEqual([{ written: start + 43_200_000 }]);
+    expect(read(scope)).toBeUndefined();
+    expect(read(other)).toEqual(fixture);
+  } finally {
+    db.close();
+  }
+});
+
+it("deletes a snapshot written even one millisecond in the future after clock rollback", () => {
+  const start = Date.UTC(2026, 0, 1);
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const file = populate();
+  vi.setSystemTime(start - 1);
+  expect(read(scope)).toBeUndefined();
+  expectEmptyCatalog(file);
+  vi.setSystemTime(start);
+  expect(read(scope)).toBeUndefined();
+});
+
+it("fails closed under a concurrent writer lock without losing committed data", () => {
+  const db = new DatabaseSync(populate());
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    expect(read(scope)).toBeUndefined();
+    expect(save(scope, { items: [], targets: [] })).toBe(false);
+  } finally {
+    db.exec("ROLLBACK");
+    db.close();
+  }
+  expect(read(scope)).toEqual(fixture);
+});
+
+it("protects the hot rollback journal and recovers after a writer exits before commit", () => {
+  const file = populate();
+  const db = new DatabaseSync(file, { readOnly: true });
+  const payload = db.prepare("SELECT payload FROM snapshots").get()?.payload;
+  db.close();
+  if (!(payload instanceof Uint8Array) || !payload.length) throw new Error("Missing stored payload");
   const result = spawnSync(process.execPath, ["-e", `
     const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]);
     db.exec("PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE snapshots SET payload=zeroblob(100000)");
     process.exit(17);
   `, file], { env: {} });
   expect(result.status).toBe(17);
+  const journal = readFileSync(file + "-journal");
   expect(statSync(file + "-journal").mode & 0o777).toBe(0o600);
+  // Check SQLite's synced journal magic and the actual before-image before reopening.
+  expect(journal.subarray(0, 8).toString("hex")).toBe("d9d505f920a163d7");
+  expect(journal.readUInt32BE(8)).toBeGreaterThan(0);
+  expect(journal.includes(payload)).toBe(true);
+  for (const text of ["Synthetic.xlsx", ...fixture.items[0].aliases, "drive-a", "item-a",
+    "drive-b", "parent", "synthetic-cursor"]) {
+    expect(journal.includes(text)).toBe(false);
+  }
   expect(read(scope)).toEqual(fixture);
+  expect(statSync(file + "-journal", { throwIfNoEntry: false })).toBeUndefined();
 });
 
 it("rolls back failed migration, drops undated rows on success and refuses unknown versions", () => {
