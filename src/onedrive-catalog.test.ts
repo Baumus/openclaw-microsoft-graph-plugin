@@ -1,0 +1,253 @@
+import { randomBytes } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  manageOneDriveCatalog as manage, readOneDriveCatalog as read, replaceOneDriveCatalog as save,
+  type CatalogAccess, type CatalogSnapshot,
+} from "./onedrive-catalog.js";
+
+let scope: CatalogAccess;
+const identity = { drive: "drive-a", item: "item-a" };
+const fixture: CatalogSnapshot = {
+  items: [{
+    identity, parent: { drive: "drive-b", item: "parent" }, name: "Synthetic.xlsx", kind: "file",
+    aliases: ["Example/Synthetic.xlsx", "Other/Synthetic.xlsx"], version: "v1", modifiedAt: 123, vector: [1, 0],
+  }],
+  targets: [{ identity, observedAt: 234, coverage: "partial", checkpoint: "synthetic-cursor" }],
+};
+beforeEach(() => {
+  scope = {
+    directory: realpathSync(mkdtempSync(join(tmpdir(), "catalog-test-"))),
+    key: randomBytes(32), account: "example", root: "root", agent: "agent-a",
+    principal: "person-a", policyRevision: "p1", bindingRevision: "b1", sessionGrant: "grant-a",
+    authorized: () => true,
+  };
+});
+afterEach(() => {
+  vi.useRealTimers();
+  rmSync(scope.directory, { recursive: true, force: true });
+});
+
+function populate() {
+  expect(manage(scope, "enable")).toBe("enabled");
+  expect(save(scope, fixture)).toBe(true);
+  expect(read(scope)).toEqual(fixture);
+  return join(scope.directory, readdirSync(scope.directory)[0]);
+}
+
+it("does not create storage by default or on rebuild of a disabled root", () => {
+  expect(manage(scope, "status")).toBe("disabled");
+  expect(manage(scope, "rebuild")).toBe("unavailable");
+  expect(read(scope)).toBeUndefined();
+  expect(save(scope, fixture)).toBe(false);
+  expect(readdirSync(scope.directory)).toEqual([]);
+});
+
+it("isolates accounts, roots, agents and session grants, even with a shared key", () => {
+  const file = populate();
+  for (const field of ["account", "root", "agent", "sessionGrant"]) {
+    const other = { ...scope, [field]: "other" };
+    expect(read(other)).toBeUndefined();
+    expect(manage(other, "enable")).toBe("enabled");
+    expect(save(other, { items: [], targets: [] })).toBe(true);
+    expect(read(scope)).toEqual(fixture);
+  }
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  for (const text of ["Synthetic.xlsx", "synthetic-cursor", "agent-a", "drive-a"]) {
+    expect(readFileSync(file).includes(text)).toBe(false);
+  }
+  expect(read({ ...scope, key: randomBytes(32) })).toBeUndefined();
+});
+
+it.each(["principal", "policyRevision", "bindingRevision"])("invalidates old %s", field => {
+  populate();
+  expect(read({ ...scope, [field]: "changed" })).toBeUndefined();
+  expect(read(scope)).toBeUndefined();
+});
+
+function expectEmptyCatalog(file: string) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    expect(db.prepare("SELECT count(*) AS n FROM snapshots").get()?.n).toBe(0);
+  } finally {
+    db.close();
+  }
+}
+
+it.each(["target", "parent", "alias"])("invalidates the entire slot on %s denial", field => {
+  const file = populate();
+  const authorized = vi.fn((data?: CatalogSnapshot) => {
+    if (!data) return true;
+    if (field === "target") {
+      return !data.targets.some(({ identity }) => identity.drive === "drive-a" && identity.item === "item-a");
+    }
+    if (field === "parent") {
+      return !data.items.some(({ parent }) => parent?.drive === "drive-b" && parent.item === "parent");
+    }
+    return !data.items.some(item => item.aliases.includes("Other/Synthetic.xlsx"));
+  });
+  const restricted = { ...scope, authorized };
+  expect(read(restricted)).toBeUndefined();
+  expectEmptyCatalog(file);
+  expect(authorized).toHaveBeenCalledWith(fixture);
+  expect(read(scope)).toBeUndefined();
+
+  expect(save(scope, fixture)).toBe(true);
+  authorized.mockClear();
+  expect(save(restricted, fixture)).toBe(false);
+  expectEmptyCatalog(file);
+  expect(authorized).toHaveBeenCalledWith(fixture);
+  expect(read(scope)).toBeUndefined();
+});
+
+it("rejects revoked grants and snapshot-wide denial", () => {
+  populate();
+  expect(read({ ...scope, authorized: data => !data })).toBeUndefined();
+  expect(read(scope)).toBeUndefined();
+  expect(save({ ...scope, authorized: () => false }, fixture)).toBe(false);
+  expect(read(scope)).toBeUndefined();
+});
+
+it("rejects extra fields, duplicate physical keys and expired snapshots", () => {
+  populate();
+  expect(save(scope, { ...fixture, query: "example" } as CatalogSnapshot)).toBe(false);
+  expect(save(scope, { ...fixture, items: [...fixture.items, ...fixture.items] })).toBe(false);
+  expect(save(scope, { ...fixture, targets: [
+    { ...fixture.targets[0], checkpoint: "https://example.invalid/next" },
+  ] })).toBe(false);
+  expect(read(scope)).toEqual(fixture);
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.now() + 86_400_000);
+  expect(read(scope)).toBeUndefined();
+});
+
+it("refuses unavailable, permissive or linked storage and never repairs permissions", () => {
+  expect(manage({ ...scope, directory: join(scope.directory, "missing") }, "enable")).toBe("unavailable");
+  const file = populate();
+  chmodSync(file, 0o644);
+  expect(read(scope)).toBeUndefined();
+  expect(manage(scope, "status")).toBe("unavailable");
+  chmodSync(file, 0o600);
+  symlinkSync(file, file + "-journal");
+  expect(save(scope, fixture)).toBe(false);
+  expect(manage(scope, "purge")).toBe("unavailable");
+});
+
+it("detects tampering and permits offline keyless purge of corrupt state", () => {
+  const file = populate();
+  const db = new DatabaseSync(file);
+  db.exec("UPDATE snapshots SET payload=zeroblob(length(payload))");
+  db.close();
+  expect(read(scope)).toBeUndefined();
+  writeFileSync(file, "invalid SQLite format");
+  expect(read(scope)).toBeUndefined();
+  expect(manage(scope, "status")).toBe("unavailable");
+  expect(manage({ ...scope, key: undefined }, "purge")).toBe("disabled");
+  expect(readdirSync(scope.directory)).toEqual([]);
+});
+
+it("prunes expired slots when reading a still-valid grant", () => {
+  const start = Date.UTC(2026, 0, 1);
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const file = populate();
+  const other = { ...scope, sessionGrant: "grant-b" };
+  vi.setSystemTime(start + 43_200_000);
+  expect(save(other, fixture)).toBe(true);
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT written FROM snapshots ORDER BY written");
+    expect(rows.all()).toEqual([{ written: start }, { written: start + 43_200_000 }]);
+    vi.setSystemTime(start + 86_400_000 - 1);
+    expect(read(scope)).toEqual(fixture);
+    vi.setSystemTime(start + 86_400_000);
+    expect(read(other)).toEqual(fixture);
+    expect(rows.all()).toEqual([{ written: start + 43_200_000 }]);
+    expect(read(scope)).toBeUndefined();
+    expect(read(other)).toEqual(fixture);
+  } finally {
+    db.close();
+  }
+});
+
+it("deletes a snapshot written even one millisecond in the future after clock rollback", () => {
+  const start = Date.UTC(2026, 0, 1);
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const file = populate();
+  vi.setSystemTime(start - 1);
+  expect(read(scope)).toBeUndefined();
+  expectEmptyCatalog(file);
+  vi.setSystemTime(start);
+  expect(read(scope)).toBeUndefined();
+});
+
+it("fails closed under a concurrent writer lock without losing committed data", () => {
+  const db = new DatabaseSync(populate());
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    expect(read(scope)).toBeUndefined();
+    expect(save(scope, { items: [], targets: [] })).toBe(false);
+  } finally {
+    db.exec("ROLLBACK");
+    db.close();
+  }
+  expect(read(scope)).toEqual(fixture);
+});
+
+it("protects the hot rollback journal and recovers after a writer exits before commit", () => {
+  const file = populate();
+  const db = new DatabaseSync(file, { readOnly: true });
+  const payload = db.prepare("SELECT payload FROM snapshots").get()?.payload;
+  db.close();
+  if (!(payload instanceof Uint8Array) || !payload.length) throw new Error("Missing stored payload");
+  const result = spawnSync(process.execPath, ["-e", `
+    const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]);
+    db.exec("PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE snapshots SET payload=zeroblob(100000)");
+    process.exit(17);
+  `, file], { env: {} });
+  expect(result.status).toBe(17);
+  const journal = readFileSync(file + "-journal");
+  expect(statSync(file + "-journal").mode & 0o777).toBe(0o600);
+  // Check SQLite's synced journal magic and the actual before-image before reopening.
+  expect(journal.subarray(0, 8).toString("hex")).toBe("d9d505f920a163d7");
+  expect(journal.readUInt32BE(8)).toBeGreaterThan(0);
+  expect(journal.includes(payload)).toBe(true);
+  for (const text of ["Synthetic.xlsx", ...fixture.items[0].aliases, "drive-a", "item-a",
+    "drive-b", "parent", "synthetic-cursor"]) {
+    expect(journal.includes(text)).toBe(false);
+  }
+  expect(read(scope)).toEqual(fixture);
+  expect(statSync(file + "-journal", { throwIfNoEntry: false })).toBeUndefined();
+});
+
+it("rolls back failed migration, drops undated rows on success and refuses unknown versions", () => {
+  const file = populate();
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA user_version=1");
+  expect(manage(scope, "status")).toBe("migration_required");
+  expect(read(scope)).toBeUndefined();
+  expect(db.prepare("SELECT count(*) AS n FROM snapshots").get()?.n).toBe(1);
+  db.exec("ALTER TABLE snapshots DROP COLUMN written");
+  expect(read(scope)).toBeUndefined();
+  expect(manage(scope, "status")).toBe("enabled");
+  expect(save(scope, fixture)).toBe(true);
+  db.exec("PRAGMA user_version=99");
+  expect(read(scope)).toBeUndefined();
+  expect(manage(scope, "enable")).toBe("unavailable");
+  db.close();
+});
+
+it("rebuild clears derived data and disable purges all slots and checkpoints", () => {
+  populate();
+  expect(manage(scope, "rebuild")).toBe("enabled");
+  expect(read(scope)).toBeUndefined();
+  expect(save(scope, fixture)).toBe(true);
+  expect(manage(scope, "disable")).toBe("disabled");
+  expect(save(scope, fixture)).toBe(false);
+  expect(readdirSync(scope.directory)).toEqual([]);
+});

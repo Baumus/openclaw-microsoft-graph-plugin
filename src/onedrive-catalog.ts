@@ -1,0 +1,196 @@
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
+import { closeSync, lstatSync, openSync, realpathSync, unlinkSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { Type, type Static } from "typebox";
+import { Compile } from "typebox/compile";
+
+const id = Type.String({ minLength: 1, maxLength: 1024 });
+const time = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+const strict = { additionalProperties: false };
+const physical = Type.Object({ drive: id, item: id }, strict);
+const snapshot = Type.Object({
+  items: Type.Array(Type.Object({
+    identity: physical, parent: Type.Union([physical, Type.Null()]),
+    name: id, kind: Type.Union([Type.Literal("file"), Type.Literal("folder")]),
+    version: id, modifiedAt: time,
+    aliases: Type.Array(Type.String({ minLength: 1, maxLength: 4096 })),
+    vector: Type.Optional(Type.Array(Type.Number(), { maxItems: 4096 })),
+  }, strict)),
+  targets: Type.Array(Type.Object({
+    identity: physical, observedAt: time,
+    coverage: Type.Union([Type.Literal("partial"), Type.Literal("complete")]),
+    // Store only the opaque token, never a provider continuation URL.
+    checkpoint: Type.Optional(Type.String({ minLength: 1, maxLength: 16384, pattern: "^[A-Za-z0-9._~+%=-]+$" })),
+  }, strict)),
+}, strict);
+export type CatalogSnapshot = Static<typeof snapshot>;
+const valid = Compile(snapshot);
+const day = 86_400_000;
+const maxBytes = 16 * 1024 * 1024;
+
+type Root = { directory: string; account: string; root: string };
+type Storage = Root & { key: Buffer };
+type Context = {
+  agent: string; principal: string; policyRevision: string; bindingRevision: string;
+  sessionGrant: string;
+};
+type Operation = "status" | "enable" | "rebuild" | "disable" | "purge";
+
+function requireSafe(value: unknown): asserts value {
+  if (!value) throw Error("catalog_unavailable");
+}
+
+function exists(path: string, directory = false) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return false;
+  requireSafe(stat.uid === process.getuid?.() &&
+    (directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1) &&
+    (stat.mode & 0o7777) === (directory ? 0o700 : 0o600));
+  return true;
+}
+
+function location({ directory, account, root }: Root) {
+  requireSafe(isAbsolute(directory) && realpathSync(directory) === directory && exists(directory, true));
+  requireSafe(typeof account === "string" && account.trim() && typeof root === "string" && root.trim());
+  const digest = createHash("sha256").update(JSON.stringify([account, root])).digest("hex");
+  const file = join(directory, digest + ".sqlite");
+  // Only DELETE-mode rollback journals are expected. Never follow an injected sidecar.
+  requireSafe(!exists(file + "-wal") && !exists(file + "-shm"));
+  const journal = exists(file + "-journal");
+  return { file, journal, present: exists(file), digest };
+}
+
+function mac(key: Buffer, fields: unknown[]) {
+  requireSafe(Buffer.isBuffer(key) && key.length === 32);
+  return createHmac("sha256", key).update(JSON.stringify(fields)).digest();
+}
+
+function transact<T>(file: string, readonly: boolean, run: (db: DatabaseSync) => T): T {
+  // Avoid loading SQLite during normal plugin registration or live searches.
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
+  const db = new DatabaseSync(file, { readOnly: readonly, timeout: 500, defensive: true });
+  try {
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON");
+    requireSafe(db.prepare("PRAGMA journal_mode").get()?.journal_mode === "delete");
+    db.exec(readonly ? "BEGIN" : "BEGIN IMMEDIATE");
+    const result = run(db);
+    db.exec("COMMIT");
+    return result;
+  } finally { db.close(); } // rolls back an unfinished transaction
+}
+
+function schema(db: DatabaseSync, marker: string, create = false, readonly = false) {
+  if (create) db.exec(`
+    CREATE TABLE control (marker TEXT NOT NULL) STRICT;
+    CREATE TABLE snapshots (slot TEXT PRIMARY KEY, revision TEXT NOT NULL, payload BLOB NOT NULL) STRICT;
+    PRAGMA user_version=1;
+  `);
+  if (create) db.prepare("INSERT INTO control VALUES (?)").run(marker);
+  requireSafe(db.prepare("SELECT marker FROM control").get()?.marker === marker);
+  const version = db.prepare("PRAGMA user_version").get()?.user_version;
+  requireSafe(version === 1 || version === 2);
+  if (version === 1 && !readonly) {
+    // No reliable age for legacy rows: discard rather than extend their lifetime.
+    db.exec("DELETE FROM snapshots; ALTER TABLE snapshots ADD COLUMN written INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=2");
+  }
+  return version;
+}
+
+// Offline local administration only. Removal does not need the key or a readable DB.
+export function manageOneDriveCatalog(storage: Root & { key?: Buffer }, operation: Operation) {
+  try {
+    const { file, present, journal, digest } = location(storage);
+    if (operation === "disable" || operation === "purge") {
+      if (present) unlinkSync(file);
+      if (journal) unlinkSync(file + "-journal");
+      return "disabled";
+    }
+    if (!present && operation === "status" && !journal) return "disabled";
+    requireSafe(storage.key);
+    const marker = mac(storage.key, ["enabled", digest]).toString("hex");
+    const create = operation === "enable" && !present && !journal;
+    requireSafe(create || present);
+    if (create) closeSync(openSync(file, "wx", 0o600));
+    return transact(file, operation === "status", db => {
+      const version = schema(db, marker, create, operation === "status");
+      if (operation === "status") {
+        requireSafe(db.prepare("PRAGMA quick_check").get()?.quick_check === "ok");
+        if (version === 1) return "migration_required";
+      }
+      if (operation === "rebuild") db.exec("DELETE FROM snapshots");
+      return "enabled";
+    });
+  } catch { return "unavailable"; }
+}
+
+// Trusted sync/retrieval boundary only, not a tool. Independently verify the
+// current grant and every physical target and logical path before reuse.
+export type CatalogAccess = Storage & Context & {
+  authorized: (snapshot?: CatalogSnapshot) => boolean;
+};
+
+function decode(bytes: Buffer): CatalogSnapshot {
+  requireSafe(bytes.length <= maxBytes);
+  const data = JSON.parse(bytes.toString("utf8"));
+  requireSafe(valid.Check(data));
+  const seen = new Set<string>();
+  for (const { identity } of data.items) {
+    const key = JSON.stringify([identity.drive, identity.item]);
+    requireSafe(!seen.has(key));
+    seen.add(key);
+  }
+  return data;
+}
+
+function access(scope: CatalogAccess, update?: CatalogSnapshot) {
+  try {
+    const { file, present, digest } = location(scope);
+    if (!present) return;
+    const { key, agent, sessionGrant, principal, policyRevision, bindingRevision } = scope;
+    requireSafe([agent, sessionGrant, principal, policyRevision, bindingRevision]
+      .every(value => typeof value === "string" && value.trim()));
+    const slot = mac(key, ["slot", digest, agent, sessionGrant]).toString("hex");
+    const revision = mac(key, ["revision", slot, principal, policyRevision, bindingRevision]).toString("hex");
+    const secret = mac(key, ["snapshot", revision]);
+    const now = Date.now();
+    return transact(file, false, db => {
+      schema(db, mac(key, ["enabled", digest]).toString("hex"));
+      db.prepare("DELETE FROM snapshots WHERE written <= ? OR written > ? OR (slot = ? AND revision <> ?)")
+        .run(now - day, now, slot, revision);
+      const forget = () => { db.prepare("DELETE FROM snapshots WHERE slot = ?").run(slot); };
+      if (scope.authorized() !== true) return forget();
+      if (update !== undefined) {
+        const bytes = Buffer.from(JSON.stringify(update));
+        if (scope.authorized(decode(bytes)) !== true) return forget();
+        const nonce = randomBytes(12);
+        const cipher = createCipheriv("aes-256-gcm", secret, nonce);
+        cipher.setAAD(Buffer.from(String(now)));
+        const payload = Buffer.concat([nonce, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
+        db.prepare("INSERT OR REPLACE INTO snapshots(slot,revision,payload,written) VALUES(?,?,?,?)")
+          .run(slot, revision, payload, now);
+        return true;
+      }
+      const row = db.prepare("SELECT written,payload FROM snapshots WHERE slot=? AND revision=? AND length(payload)<=?")
+        .get(slot, revision, maxBytes + 28);
+      if (!row) return;
+      requireSafe(row.payload instanceof Uint8Array);
+      const payload = Buffer.from(row.payload);
+      const cipher = createDecipheriv("aes-256-gcm", secret, payload.subarray(0, 12));
+      cipher.setAAD(Buffer.from(String(row.written)));
+      cipher.setAuthTag(payload.subarray(-16));
+      const bytes = Buffer.concat([cipher.update(payload.subarray(12, -16)), cipher.final()]);
+      if (scope.authorized(decode(bytes)) !== true) return forget();
+      return decode(bytes);
+    });
+  } catch { return undefined; }
+}
+
+export function readOneDriveCatalog(scope: CatalogAccess): CatalogSnapshot | undefined {
+  const value = access(scope);
+  if (value && value !== true) return value;
+}
+
+export function replaceOneDriveCatalog(scope: CatalogAccess, data: CatalogSnapshot): boolean {
+  return data !== undefined && access(scope, data) === true;
+}

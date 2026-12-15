@@ -57,6 +57,91 @@ Discovered instruction content has a one-hour absolute freshness limit, independ
 - Uploads accept only canonical private-media URIs and revalidate containment, file identity, size, and links.
 - Continuations are opaque random handles bound to caller, service, action, policy resource, and normalized criteria.
 
+### OneDrive metadata catalog (issue #218; disabled by default)
+
+This is a local storage API, not a tool, grant, background worker, search mode
+or automatic migration. Live authorized search never depends on it. This stage
+does not synchronize Graph, populate an index or change search results.
+
+**Require privacy review before enabling persistence**, separately for each
+named account and allowed root. Treat names, path segments, relationships,
+versions, vectors and opaque sync positions as confidential. Review the
+purpose, scope, host isolation, key custody, expiry and disposal plan. Do not
+put this state in an agent workspace, memory, synced directory, diagnostics or
+backups. Do not persist bodies, extracted text, instructions, queries, tokens,
+credential material or provider request/response objects. No remote inference.
+
+#### Local operator runbook
+
+Use the installed package's named export `manageOneDriveCatalog(storage, action)`
+from a trusted local maintenance process with all catalog users stopped. No
+Gateway RPC or agent surface. Supply canonical absolute `directory` (an existing
+dedicated owner-only 0700 directory on a trusted local encrypted volume under
+trusted ancestors), exact `account` ID, exact `root` label and `key` (independent
+random 32-byte Buffer from an operator-managed key store outside the directory,
+not a Graph/vault credential, command-line argument or config value). Restrict
+access to the service owner; other processes with that UID are trusted.
+For example, with an in-memory operator-supplied storage descriptor:
+
+```js
+import { manageOneDriveCatalog } from "@baumus/openclaw-microsoft-graph";
+const state = manageOneDriveCatalog(storage, "status");
+```
+
+- `status` returns disabled, enabled, migration_required or unavailable. It
+  checks the local store and key, not individual ciphertext, grants or freshness.
+- Only `enable` initializes a missing database. Its authenticated marker is the
+  persistent opt-in for that pair. Never derive enablement from a tool call.
+- `rebuild` discards every agent's snapshot, vectors and checkpoints in that
+  pair atomically, retaining opt-in. Repopulation requires a separate authorized
+  sync. It cannot enable a disabled pair.
+- `disable` and `purge` both remove the database and rollback journal, even
+  without the key. Verify disabled and dispose of the separate key before
+  rotation, account/root removal, downgrade or rollback. Stop on unavailable;
+  inspect ownership, links and volume offline rather than relaxing protections.
+  Retry purge after an interruption. File deletion is not forensic erasure.
+  To roll back, purge all opted-in pairs and restore the prior package.
+
+Each pair has a hashed filename (guessable for known labels). SQLite stores
+keyed slot/revision digests, write times and AES-256-GCM sealed snapshots.
+Sizes, timing and activity are not hidden. Each replacement uses a fresh nonce
+and a key derived from the authorization context. The 0600 database and DELETE
+journal contain no plaintext payloads; SQLite temporary tables stay in memory.
+No standalone index, vector or cursor files. Use encrypted swap and disable
+core dumps. GCM does not defend against replay of an old valid volume image.
+Use fresh grant epochs after recovery and never restore stale snapshots.
+
+#### Trusted integration contract
+
+`replaceOneDriveCatalog` and `readOneDriveCatalog` are internal producer and
+retrieval primitives. Pass the operator descriptor plus a trusted agent ID,
+sessionGrant (non-secret grant epoch, not a session key), authenticated
+principal, policyRevision and bindingRevision covering root physical IDs,
+shortcut pins, session routing and instruction policy. Change these revisions
+on every relevant change. A changed revision invalidates the slot; a new grant
+uses a different slot. Purge on revocation rather than waiting for access.
+The synchronous `authorized` predicate must affirm current authority both
+without arguments and for **all** snapshot targets, parents and aliases, using
+independent verified evidence. Deny unknown, revoked or incomplete evidence;
+never send candidates, counts or diagnostics to an agent before fresh live
+authorization and folder-instruction checks. Do not perform network I/O in
+the transaction. Cached metadata and coverage are not proof of access,
+freshness, relevance or absence.
+
+One transaction replaces a bounded (16 MiB JSON) snapshot: drive/item keys,
+physical parent edges, logical aliases, names, kinds, versions, timestamps,
+optional local vectors and per-target observation, coverage and opaque
+checkpoint (only the token, never a provider URL). Snapshots expire 24 hours after
+replacement; reads never extend expiry. Expired rows are removed on next
+data access. Idle files remain until maintenance: arrange offline purge for
+inactive grants and at the reviewed retention deadline. No automatic timer.
+SQLite FULL commits recover interrupted writes on next writable open.
+Migration v1 → v2 atomically discards undated rows and adds write time.
+Unknown versions, wrong keys, unsafe paths, lock failures, malformed data or
+corruption yield no usable result (undefined read / false replacement).
+Use live authorized traversal, never assume an empty complete result.
+For corruption, stop users, purge and only re-enable after review.
+
 ## Failure and retry behavior
 
 - Reads may retry only narrowly classified throttling, selected 5xx, timeout, and transport failures within fixed budgets.
