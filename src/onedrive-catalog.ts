@@ -161,7 +161,7 @@ export type CatalogRoute = { target: CatalogUnit["identity"]; path: string; sour
 export type SyncAccess = CatalogAccess & {
   anchor: CatalogUnit["identity"];
   grant(route: CatalogRoute): CatalogUnit["mode"] | undefined;
-  contains(route: CatalogRoute, folder: CatalogUnit["identity"]): boolean;
+  contains(route: CatalogRoute, folder: CatalogUnit["identity"], relativePath: string): boolean | Promise<boolean>;
 };
 
 export function routesAllowed(scope: CatalogAccess, units: CatalogUnit[]) {

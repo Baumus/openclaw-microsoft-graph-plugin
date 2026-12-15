@@ -54,6 +54,15 @@ function delta(path: string, value: unknown[]) {
 function children(value: unknown[]) { return Response.json({ value }); }
 function paths() { return attempted.map(url => url.split("?")[0].split("(")[0]); }
 
+it.each(["file", "folder"])("does not claim complete coverage for an omitted remote %s", async kind => {
+  manage(access, "enable");
+  const remoteItem = { [kind]: {}, id: "other", parentReference: { driveId: "D" } };
+  replies.push(delta(root, [{ ...item("alias", "a", "Alias"), remoteItem }]));
+  expect((await sync(access, opts)).status).toBe("fresh");
+  expect(read(access)).toMatchObject({ items: [], targets: [{ coverage: "partial" }] });
+  expect(paths()).toEqual([graph + root]);
+});
+
 it("compares replay with a fresh independent tree walk after each change", async () => {
   manage(access, "enable");
   const tree: Record<string, ReturnType<typeof item>[]> = {

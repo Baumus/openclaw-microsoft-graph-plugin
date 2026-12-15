@@ -124,13 +124,16 @@ function start(identity: Ref, mode: CatalogUnit["mode"]): CatalogUnit {
 function plan(access: SyncAccess, state: State) {
   const items = new Map<string, CatalogSnapshot["items"][number]>();
   const live = new Set<CatalogUnit>();
+  const incomplete = new Set<CatalogUnit>();
   let work: { unit: CatalogUnit; route: Route } | undefined;
   let visits = 0;
-  function visit(route: Route, ancestors: Set<string>) {
+  function visit(route: Route, ancestors: Set<string>, parentUnit?: CatalogUnit) {
     const id = key(route.target);
-    if (ancestors.has(id)) return;
-    const mode = access.grant(route);
-    if (!mode && route.source) return;
+    const mode = ancestors.has(id) ? undefined : access.grant(route);
+    if (!mode && parentUnit) {
+      incomplete.add(parentUnit);
+      return;
+    }
     check(mode === "root" || mode === "subtree" || mode === "children");
     let unit = state.units.find(entry => key(entry.identity) === id);
     if (!unit) {
@@ -152,6 +155,7 @@ function plan(access: SyncAccess, state: State) {
       group.push(row);
       children.set(row.parent, group);
     }
+    const projected = unit;
     const reached = new Set<string>();
     const drive = route.target.drive;
     function walk(parent: string, path: string, seen: Set<string>) {
@@ -163,7 +167,9 @@ function plan(access: SyncAccess, state: State) {
         const alias = path ? path + "/" + row.name : row.name;
         check(alias.length <= 4096);
         if (row.remote) {
-          if (row.folder) visit({ target: row.remote, source: identity, path: alias }, seen);
+          const edge = { target: row.remote, source: identity, path: alias };
+          if (!row.folder) incomplete.add(projected);
+          else visit(edge, seen, projected);
           continue;
         }
         const itemId = key(identity);
@@ -185,7 +191,22 @@ function plan(access: SyncAccess, state: State) {
   }
   visit({ target: access.anchor, path: "" }, new Set());
   if (!work) state.units = [...live];
-  return { work, items: [...items.values()] };
+  return { work, incomplete, items: [...items.values()] };
+}
+
+// Reconstruct the path from the current queue, including after a restart.
+// Never accept a provider path string as evidence of containment.
+function queuedPath(unit: CatalogUnit, route: Route) {
+  const rows = new Map(unit.rows.map(row => [row.item, row]));
+  const parts: string[] = [];
+  let id = unit.folders[0];
+  while (id !== unit.identity.item) {
+    const row = rows.get(id);
+    check(row?.folder && !row.remote && parts.length < 48);
+    parts.unshift(row.name);
+    id = row.parent;
+  }
+  return [route.path, ...parts].filter(Boolean).join("/");
 }
 
 export function inspectOneDriveCatalog(scope: SyncAccess) {
@@ -221,10 +242,10 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       state.running = true;
       for (const unit of state.units) unit.phase = "pending";
     }
-    const persist = (items: CatalogSnapshot["items"] = []) => check(saveCatalogProgress(scope, {
+    const persist = (items: CatalogSnapshot["items"] = [], incomplete = new Set<CatalogUnit>()) => check(saveCatalogProgress(scope, {
       sync: state, items, targets: state.units.map(unit => ({
         identity: unit.identity, observedAt: unit.observedAt, checkpoint: unit.delta,
-        coverage: unit.mode !== "children" && unit.phase === "done" ? "complete" : "partial",
+        coverage: !state.running && !incomplete.has(unit) && unit.mode !== "children" && unit.phase === "done" ? "complete" : "partial",
       })),
     }));
     const budget = options.pages ?? 4;
@@ -245,9 +266,10 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       persist();
       const path = endpoint(unit);
       const query = suffix(unit);
-      const permitted = () => scope.authorized() === true && scope.grant(route) === unit.mode &&
-        (unit.mode !== "children" || scope.contains(route, { drive: unit.identity.drive, item: unit.folders[0] }) === true);
-      check(permitted());
+      const relative = unit.mode === "children" ? queuedPath(unit, route) : "";
+      const permitted = async () => scope.authorized() === true && scope.grant(route) === unit.mode &&
+        (unit.mode !== "children" || await scope.contains(route, { drive: unit.identity.drive, item: unit.folders[0] }, relative) === true);
+      check(await permitted());
       let payload;
       try {
         payload = await graphRequest(options.token, path + query, {
@@ -268,11 +290,11 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
         if (code === 401 || code === 403 || code === 404) forgetCatalogProgress(scope);
         throw error;
       }
-      check(permitted());
+      check(await permitted());
       applyPage(unit, payload, path);
       const result = plan(scope, state);
       state.running = !!result.work;
-      persist(state.running ? [] : result.items);
+      persist(state.running ? [] : result.items, result.incomplete);
       if (!state.running) return inspectOneDriveCatalog(scope);
     }
     return { status: "rebuilding" };
