@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.53.0-rc.1
+
+- Search OneDrive by authorized location, follow eligible nested shortcuts and resume partial searches with the same criteria. Reuse verified paths for reads without widening access.
+- Add an optional encrypted metadata catalog, typo-tolerant filename ranking and offline multilingual suggestions based on filenames and paths. The catalog and semantic discovery are off by default.
+
 ## 3.52.0
 
 - Add fixed, offline Excel reads, edits and table append, Word literal replacement, and PDF page extraction and merge. Use version-bound downloads, separate native verification, preview by default and explicit new-copy approval. Explicit XLSX edits can replace the original after one-time approval, a final identity/version check and conditional PUT, with separate readback status. Concurrent changes between check and save remain possible. No automatic activation or extra permission.
