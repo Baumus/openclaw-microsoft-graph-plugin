@@ -1,7 +1,8 @@
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { workspaceStagingStore } from "./stage-workspace-file.js";
 import entry, { openProtectedMediaUploadSource, readProtectedMediaSource } from "./index.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 
@@ -9,7 +10,13 @@ const resolverKey = Symbol.for("@baumus/openclaw-microsoft-graph/plugin-state-di
 const previousResolver = (globalThis as Record<symbol, unknown>)[resolverKey];
 const temporaryDirectories: string[] = [];
 
+beforeEach(() => {
+  // Resolver tests must not start a recurring writer against disposable roots.
+  vi.spyOn(workspaceStagingStore, "startReconciliation").mockImplementation(() => {});
+});
+
 afterEach(async () => {
+  vi.restoreAllMocks();
   if (previousResolver === undefined) delete (globalThis as Record<symbol, unknown>)[resolverKey];
   else (globalThis as Record<symbol, unknown>)[resolverKey] = previousResolver;
   await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true })));

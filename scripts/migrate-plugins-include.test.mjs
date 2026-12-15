@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,7 +67,9 @@ describe("single plugins include migration", () => {
   it("refuses to trust a pre-existing world-readable backup", async () => {
     const f = await fixture();
     const hash = createHash("sha256").update(f.config).digest("hex").slice(0, 12);
-    await writeFile(`${f.configPath}.before-plugins-include.${hash}.bak`, f.config, { mode: 0o644 });
+    const backup = `${f.configPath}.before-plugins-include.${hash}.bak`;
+    await writeFile(backup, f.config, { flag: "wx" });
+    await chmod(backup, 0o644); // Establish the unsafe fixture even with a restrictive umask.
     await expect(migrate(f.configPath, { apply: true })).rejects.toThrow("not private");
     expect(await readFile(f.configPath, "utf8")).toBe(f.config);
     expect(await readdir(f.dir)).not.toContain("plugins.json");
