@@ -117,6 +117,43 @@ The read receipt contains one `item`: logical `root_label`, `relative_path` and 
 
 Correct invalid paths; denied access (403) is not absence. A 404 or concealed binding failure means unavailable here, not necessarily deleted. Respect Retry-After on throttling. Timeouts, cancellation, provider failures and malformed results leave status unknown; never broaden scope. Use `text` for readable contents, `digest` for SHA-256 (reads content), `onedrive_download` for a private copy, `onedrive_list` or `onedrive_search` for unknown paths, and `onedrive_metadata_update` to rename. Metadata is not a prerequisite for any of these.
 
+## OneDrive location search
+
+Call `microsoft_graph_capabilities({})` first. Use the exact unique `location` in
+`locations` (also under each visible account), not a guessed folder or drive.
+The alias is the last nonempty configured root path component, or the root
+label for `/`. Only readable roots participate. Unknown, duplicate or conflicting
+selectors fail without fallback. If ambiguous, clarify the intended root and
+use the existing `rootLabel` and optional `accountId` **without** a location.
+
+Synthetic `onedrive_search` calls:
+
+```json
+{"location":"Example Workspace","query":"launch checklist"}
+```
+
+```json
+{"location":"Example Workspace","query":"launch","relativePath":"Releases","fileExtension":"xlsx","modifiedAfter":"2026-01-01T00:00:00Z","modifiedBefore":"2027-01-01T00:00:00Z","findAll":true,"limit":10}
+```
+
+Location searches without a mode match a filename-shaped query exactly or
+otherwise look for a literal substring of the filename (Unicode NFC,
+case-insensitive). They do not rank suggestions or search bodies. A file named
+`Readiness.xlsx` is not a match for “launch checklist”. Filters also work without
+a subfolder; modification bounds are inclusive then exclusive. Use verified
+logical paths only. No library fan-out or provider paging is needed.
+
+Keep all pages for `findAll`; repeat identical criteria with the newest opaque
+`continuation` while available. A bounded call may return a partial empty page;
+follow `nextAction`, never infer absence from it. Check `match_basis`, `match_rule`,
+`coverage` and `scan_complete` separately. Exhaustion covers only authorized
+files observed during live traversal (`freshness: live_not_snapshot`), not
+concurrent edits. Explicit indexed results can lag (`index_lag_unknown`), not
+deterministic filename evidence. For read-back pass `root_label` as `rootLabel`,
+the returned `accountId` if present and `items[].relative_path` as `relativePath`
+to `onedrive_read` with `mode: "metadata"`. Existing root-only routing and
+explicit modes remain available.
+
 ## OneDrive indexed full-text search
 
 Call `onedrive_search` with the exact authorized `rootLabel`, `mode: "full_text"`, and a `query` to search the Microsoft Graph DriveItem index. This opts into indexed search even for filename-shaped queries and uses the existing delegated OneDrive read permission. On roots already eligible for shortcut traversal, the plugin also searches Graph-discovered folder shortcuts with that same read credential, where Microsoft supports indexing the target. It verifies hits inside the linked folder and returns their OneDrive alias paths. It never searches unlinked sibling folders or downloads files to inspect them.

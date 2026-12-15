@@ -694,7 +694,9 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
   async function run() {
     if (!root.include_descendants) throw new Error("access_denied");
     const target = await resolveOneDriveShortcutPath(root, path, token, signal, measured("resolve"));
-    if (!target.metadata?.folder) throw new Error("not_folder");
+    // An unpinned grant starts directly at its authorized item ID, as in
+    // children(). Only resolved descendants and pinned roots have metadata.
+    if ((path || root.shortcut_bindings !== undefined) && !target.metadata?.folder) throw new Error("not_folder");
     const saved = state as FolderState | undefined;
     const bindings = root.shortcut_bindings === undefined ? undefined : JSON.stringify(root.shortcut_bindings);
     if (saved && (saved.bindings !== bindings || saved.target !== target.pathname || saved.route !== target.route)) throw new Error("invalid_continuation");
