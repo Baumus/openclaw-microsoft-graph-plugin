@@ -3,8 +3,9 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpat
 import { isAbsolute, join } from "node:path";
 import { safeDriveItem } from "./graph.js";
 import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
-import { manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
+import { catalogVectors, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
 import { syncOneDriveCatalog, inspectOneDriveCatalog } from "./onedrive-sync.js";
+import { embedLocal, hybridRank, semanticRevision, type DiscoveryHit } from "./onedrive-semantic.js";
 import { filenameIndex } from "./onedrive-filename-index.js";
 import type { AllowedRoot } from "./policy.js";
 
@@ -33,7 +34,7 @@ export function attachCatalogHost(api: object, proxy: object, stateDir?: () => s
   hosts.set(proxy, hosts.get(api) ?? { bindings: [], busy: new Set<string>(), stateDir });
 }
 
-export type CatalogCursor = { generation: string; offset: number };
+export type CatalogCursor = { generation: string; offset: number; order?: string; positions?: number[] };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 // Fixed location; never interpret operator bytes as paths or routing instructions.
@@ -67,7 +68,7 @@ export async function catalogSearch(api: object, request: {
   agent?: string; account?: string; sessionId?: string; sessionKey?: string;
   policyDigest: string; current: () => boolean;
   root: AllowedRoot; path: string; query: string; mode: string; filters: Parameters<ReturnType<typeof filenameIndex>>[3];
-  limit: number; exhaustive: boolean; cursor?: CatalogCursor; token: string; signal: AbortSignal;
+  discovery?: boolean; limit: number; exhaustive: boolean; cursor?: CatalogCursor; token: string; signal: AbortSignal;
 }) {
   const { agent, account, sessionId, root, path, token, signal, cursor } = request;
   const host = hosts.get(api);
@@ -76,7 +77,8 @@ export async function catalogSearch(api: object, request: {
   const bindings = host.bindings.filter(b => b.account === account && b.agent === agent &&
     b.sessionId === sessionId && b.root === root.label);
   const children = !!host.stateDir;
-  if (children && (request.mode !== "filename_ranked" || request.exhaustive || !request.sessionKey?.trim())) return;
+  const discovery = request.discovery && !request.exhaustive;
+  if (children && ((!discovery && request.mode !== "filename_ranked") || request.exhaustive || !request.sessionKey?.trim())) return;
   const local = () => localBinding(host, account, root.label, agent, sessionId);
   const binding = children ? local() : bindings.length === 1 ? bindings[0] : undefined;
   if (!binding || !token) return;
@@ -164,8 +166,11 @@ export async function catalogSearch(api: object, request: {
     if (path && !pins.some(pin => pin.path === path) && !data.items.some(item =>
       item.kind === "folder" && item.aliases.includes(path) &&
       item.identity.drive === folderRef?.drive && item.identity.item === folderRef.id)) return;
-    const generation = digest([account, agent, scope.sessionGrant, scope.bindingRevision,
-      scope.policyRevision, scope.principal, data]);
+    const generationOf = (snapshot: CatalogSnapshot) => digest([account, agent, scope.sessionGrant, scope.bindingRevision,
+      scope.policyRevision, scope.principal, snapshot]);
+    const generation = generationOf(data);
+    const matches = (snapshot?: CatalogSnapshot) => !!snapshot && !!fresh() && authorized() && generationOf(snapshot) === generation;
+    const current = () => authorized() && matches(readOneDriveCatalog(scope));
     if (cursor && cursor.generation !== generation) return;
     // Only reuse postings after the encrypted snapshot passed the entire
     // current scope check. Never retain queries, tokens or live hit metadata.
@@ -177,30 +182,67 @@ export async function catalogSearch(api: object, request: {
       const timer = setTimeout(() => { host.cached = undefined; }, remaining).unref();
       host.cached = { generation, find, timer };
     }
-    const hits = host.cached.find(request.mode, request.query, path, request.filters);
-    const offset = cursor?.offset ?? 0;
-    const items = [];
-    // A continuation itself discloses another match. Verify the lookahead too.
-    for (const hit of hits.slice(offset, offset + request.limit + 1)) {
-      if (!authorized()) return;
+    const verify = async (hit: DiscoveryHit) => {
+      if (!authorized() || !fresh()) return;
       const { ref, metadata } = await resolve(hit.path);
       if (ref.drive !== hit.item.identity.drive || ref.id !== hit.item.identity.item ||
           !metadata.file || metadata.folder || metadata.eTag !== hit.item.version ||
           metadata.parentReference.id !== hit.item.parent?.item || metadata.name !== hit.item.name ||
           Date.parse(metadata.lastModifiedDateTime) !== hit.item.modifiedAt) return;
-      if (items.length < request.limit) items.push({ ...safeDriveItem(root, metadata), parent: null, relative_path: hit.path });
+      return authorized() ? metadata : undefined;
+    };
+    const candidates = host.cached.find(discovery ? "filename_candidates" : request.mode, request.query, path, request.filters);
+    let hits: DiscoveryHit[] = candidates;
+    let available = false;
+    let order: string | undefined;
+    let positions = cursor?.positions;
+    if (discovery) {
+      if (cursor) {
+        // Only the private, criteria-bound continuation store owns these indices.
+        available = positions !== undefined;
+        hits = positions ? positions.map(i => {
+          const hit = candidates[i];
+          return Number.isFinite(hit.score) ? hit : { ...hit, semantic: true };
+        }) : candidates.filter(hit => Number.isFinite(hit.score));
+      } else {
+        const cache = catalogVectors(scope, semanticRevision, candidates, matches);
+        ({ hits, available } = await hybridRank(request.query, candidates, signal, embedLocal, { ...cache, current }));
+        if (available) {
+          const indices = new Map(candidates.map((hit, i) => [hit.key, i]));
+          positions = hits.map(hit => indices.get(hit.key)!);
+        }
+        if (!current()) return;
+      }
+      order = digest([semanticRevision, available, hits.map(hit => [hit.key, hit.path, hit.semantic])]);
     }
-    if (!authorized() || !fresh() || manageOneDriveCatalog(binding, "status") !== "enabled") return;
+    if (cursor && cursor.order !== order) return;
+    const offset = cursor?.offset ?? 0;
+    const items = [];
+    // A continuation itself discloses another match. Verify the lookahead too.
+    for (const hit of hits.slice(offset, offset + request.limit + 1)) {
+      const metadata = await verify(hit).catch(() => undefined);
+      if (!metadata) {
+        if (discovery && current()) forgetCatalogProgress(scope);
+        signal.throwIfAborted();
+        return;
+      }
+      if (items.length < request.limit) items.push({ ...safeDriveItem(root, metadata), parent: null, relative_path: hit.path,
+        ...(discovery ? { match_type: hit.semantic ? "semantic_suggestion" : hit.score <= 0 ? "exact" : "lexical" } : {}) });
+    }
+    if (!current()) return;
     const next = offset + items.length;
     const more = next < hits.length;
+    const partial = children || discovery;
     return {
-      items, scan_complete: !children && !more, truncated: more, match_satisfied: next > 0,
+      items, scan_complete: !partial && !more, truncated: more, match_satisfied: next > 0,
       ...(request.mode === "filename_ranked" ? { ranking_available: true } : {}),
-      match_basis: "filename", match_rule: request.mode, freshness: "catalog_snapshot",
+      ...(discovery ? { ranking_available: true, semantic_available: available,
+        match_basis: available ? "filename_and_path" : "filename", match_rule: available ? "hybrid" : "filename_ranked" }
+        : { match_basis: "filename", match_rule: request.mode }), freshness: "catalog_snapshot",
       coverage: { relative_path: path, includes_descendants: !request.filters.directOnly,
-        status: children || more ? "partial" : "complete", scope: "catalog_snapshot",
-        ...(children && !more ? { terminal_reason: "children_snapshot" } : {}) },
-      ...(more ? { continuationState: { catalog: { generation, offset: next } } } : {}),
+        status: partial || more ? "partial" : "complete", scope: "catalog_snapshot",
+        ...(partial && !more ? { terminal_reason: children ? "children_snapshot" : "ranked_discovery" } : {}) },
+      ...(more ? { continuationState: { catalog: { generation, offset: next, order, positions } } } : {}),
     };
   } catch {
     signal.throwIfAborted();

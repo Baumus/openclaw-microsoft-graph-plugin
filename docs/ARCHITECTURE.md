@@ -254,16 +254,95 @@ Exact, final-extension stem and literal substring use NFC and en-US lowercase.
 The transient index uses name/stem postings and verified substring candidates.
 One decrypted index per host may remain in memory until the snapshot expires
 (up to five minutes); the encrypted snapshot and grant are checked on each use.
-Only explicit `filename_ranked` additionally considers separator, accent,
+Explicit `filename_ranked` and optional hybrid discovery additionally consider separator, accent,
 limited Latin transliteration, token order and one edit in a token of four
 or more characters. Numeric runs including leading zeros must agree. Exact
 names sort first, then match quality, logical path and physical identity.
 Folder, direct-child, extension and time filters precede physical deduplication;
-the first eligible logical path wins. Follow the opaque continuation with
+an exact eligible root-relative logical path wins before filename and stem,
+otherwise the first eligible alias wins. Slash-separated ranked queries
+are compared as data only, never resolved as requests. Without a usable
+catalog such a query returns partial coverage rather than live traversal. Follow the opaque continuation with
 unchanged criteria; there is no top-K cutoff. Without a usable catalog,
 ranked search reports partial literal results, never a complete ranked miss.
 Provider and full-text modes do not use this index. Roll back by stopping
 the host, removing the binding, and disabling/purging as above.
+
+#### Offline semantic discovery
+
+Disabled by default. Enable only on a trusted Linux x86-64 AVX2 host with
+the protected catalog above. No Microsoft permission changes. Provision
+manually while the host is stopped; neither package installation nor search
+downloads models or dependencies.
+
+1. Prepare a dedicated operator-controlled Python virtual environment with
+   NumPy 2.5.5, ONNX Runtime CPU 1.32.0 and tokenizers 0.23.3 from reviewed
+   wheels. Set the host environment variable `MS_GRAPH_SEMANTIC_PYTHON` to
+   its absolute Python executable path. The interpreter, packages, environment
+   and their parent directories must not be writable by agents or other
+   untrusted users. Deny network egress for the interpreter.
+2. From [multilingual MiniLM L12 v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/tree/e8f8c211226b894fcb81acc59f3b34ba3efd5f42)
+   (Apache-2.0, revision `e8f8c211226b894fcb81acc59f3b34ba3efd5f42`),
+   stage two regular files in a private read-only directory. Set
+   `MS_GRAPH_SEMANTIC_MODEL` to its absolute path. Verify SHA-256:
+   - `onnx/model_quint8_avx2.onnx` as `model.onnx`: `98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f`
+   - `tokenizer.json`: `2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8`
+3. Set plugin option `oneDriveSemanticSearch: true` and restart. Use a
+   location and query without an explicit mode or exhaustive flag. Explicit
+   modes and deterministic `findAll: true` never use the worker.
+
+Discovery uses the current authorized snapshot (under five minutes old),
+not instantaneous remote revocation knowledge. Check the root, pins and
+requested folder live. Filter aliases before physical deduplication and
+scoring. Re-resolve every returned path and one lookahead live; discard
+the page on any discrepancy. Recheck the grant and snapshot generation
+before disclosure. No full-corpus Graph verification on warm searches.
+
+Enabling this feature authorizes local derived-vector persistence within
+the reviewed catalog boundary. The first scoped search prepares missing
+document vectors on demand, after sync has committed a usable projection.
+An additive SQLite table in the same v2 database stores AES-256-GCM sealed
+384-dimensional Float32 vectors under separate revision-derived keys.
+Only the validated projection defines membership. Reuse requires the same
+grant, credentials, policy, binding, encoder revision, drive/item, parent,
+version, modification time, name and logical alias. Deleting a snapshot
+deletes its derived rows. Old fingerprints cannot score changed documents;
+expired or future rows are pruned on cache access (24-hour retention).
+No incompatible schema migration. No stored query text, query vectors,
+scores or provider responses. A private in-memory cursor binds a criteria
+digest and ordered positions to the generation; no model work on resume.
+
+Limits: 25,000 scoped physical files, 50,000 cached rows per root database
+across grants (about 75 MiB encrypted payload plus SQLite/index/journal
+overhead). Each initial request prepares at most 12 chunks of 96 documents
+within a 12-second inference budget and the operation deadline. Completed
+chunks survive interruption. Unfinished coverage, over-budget scopes or
+unavailable workers give lexical ranking only; a later fresh search can
+resume preparation. No semantic ranking of a partially prepared set.
+Narrow the scope to reduce cold-start cost.
+
+One concurrent child per module, minimal environment, no shell, 5 s wall
+time, 4 CPU seconds, 1536 MiB address space and single-thread CPU execution
+per child. Keep host and child inside the same private boundary; protect
+swap and diagnostics. Verify artifacts in memory. Pass only logical titles
+(filename stem then nearest folders first) or a separate query via stdin.
+At most 512 UTF-16 units and 64 tokens per text. Run each input independently
+to isolate dynamic quantization. Use masked mean pooling and normalization.
+No bodies, tokens, Graph identifiers or service configuration go to the model.
+
+Exact logical path, filename and stem take precedence. Below those tiers,
+add lexical evidence (2 divided by 2 plus the lexical penalty, i.e.
+`2 / (2 + penalty)`) and cosine similarity if at least 0.30. Keep every
+lexical match and every qualifying suggestion, without a relative rank or
+top-K cutoff. Break ties by lexical quality, path and physical identity.
+Label semantic-only hits `match_type: semantic_suggestion`. Scores are not
+probabilities. Coverage is always partial. Unavailable inference reports
+`semantic_available: false`; an invalidated cursor ends partial.
+
+**Rollback:** stop all consumers, remove the option and both environment
+variables, and remove dedicated artifacts if no longer used. Rebuild the
+catalog to discard vectors and metadata, or disable/purge for live-only
+search, before restarting. Disabling inference alone does not erase data.
 
 #### Trusted integration contract
 
