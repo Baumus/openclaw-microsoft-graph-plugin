@@ -4,10 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
+import { workspaceStagingStore } from "./stage-workspace-file.js";
 
 let directory: string | undefined;
 const previousStateDir = process.env.OPENCLAW_STATE_DIR;
 afterEach(async () => {
+  vi.restoreAllMocks();
   if (previousStateDir === undefined) delete process.env.OPENCLAW_STATE_DIR;
   else process.env.OPENCLAW_STATE_DIR = previousStateDir;
   if (directory) await rm(directory, { recursive: true, force: true });
@@ -38,8 +40,11 @@ describe("trusted OneDrive workspace context across native module imports", { ti
     const factories = new Map<string, (context: any) => any>();
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const api = { pluginConfig: config, logger, runtime: { state: { resolveStateDir: () => stateDir } } };
+    // Both imports share the store. Keep its recurring writer out of this disposable state directory.
+    const reconciliation = vi.spyOn(workspaceStagingStore, "startReconciliation").mockImplementation(() => {});
     hookModule.default.register({ ...api, registerTool: vi.fn(), on: (name: string, handler: any) => { hooks[name] = handler; } });
     factoryModule.default.register({ ...api, on: vi.fn(), registerTool: (factory: any, options: any) => factories.set(options.name, typeof factory === "function" ? factory : factory.create) });
+    expect(reconciliation).toHaveBeenCalledTimes(2);
     const context = { agentId: "main", sessionId: directory!, workspaceDir };
     factories.get("onedrive_upload")!(context);
     const hookContext = { agentId: context.agentId, sessionId: context.sessionId };
