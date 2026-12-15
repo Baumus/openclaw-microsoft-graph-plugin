@@ -80,7 +80,11 @@ For deterministic filename matches within a known folder:
 4. On standard installations use `mode: "filename_ranked"` without exhaustive
    collection to exercise the catalog. A runtime session ID and session key
    are required. Nonrecursive and unpinned dynamic drive roots are not catalog
-   routes. Standard deterministic searches remain live.
+   routes. Non-exhaustive logical exact, stem and substring searches can
+   page through live-verified catalog hits. Keep filters and limit unchanged
+   on continuation. Initial misses or failed verification on ordinary roots
+   fall back to scoped live traversal. Use `findAll: true` for live collection.
+   Managed catalog failures and misses never trigger a recursive fallback.
    For a named trusted root with explicit shortcut bindings, use the normal
    instruction discovery and acknowledgement flow for the root, every pin
    and each nested logical directory in the same session before searching.
@@ -114,6 +118,7 @@ the authorized snapshot and matching rule only.
 | Observation | Meaning and action |
 | --- | --- |
 | `catalog_snapshot`, terminal `children_snapshot` | At least one installed target used children. Moves can race the walk, so even the final page is partial. |
+| `catalog_snapshot`, terminal `filename_snapshot` | Last deterministic page from confirmed Delta targets. Partial, not proof of completeness. |
 | `catalog_snapshot`, terminal `ranked_discovery` | Installed results remain partial even if every target used confirmed Delta. Discovery is also partial on embedded hosts. For deterministic live traversal on standard installs use `findAll: true`. |
 | Cold, unavailable or unverifiable catalog; unsupported feed | New ordinary queries can fall back to live search. Explicit ranked fallback is partial literal containment with `ranking_available: false`. A ranked slash-separated path is comparison data only; `catalog_unavailable` means no live path traversal. Try a verified folder and filename instead. |
 | `semantic_available: false` on a discovery snapshot | Lexical ranking only. Check local provisioning or narrow the scope. A later new search can prepare more vectors. Hybrid discovery remains partial even when inference succeeds. |

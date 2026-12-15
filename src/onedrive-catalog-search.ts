@@ -92,6 +92,7 @@ function localBinding(host: Host, account: string, root: AllowedRoot, agent: str
 export async function catalogSearch(api: object, request: {
   agent?: string; account?: string; sessionId?: string; sessionKey?: string;
   policyDigest: string; current: () => boolean;
+  onManagedCatalog?: () => void;
   instructionReady?: (directory: string) => boolean;
   root: AllowedRoot; path: string; query: string; mode: string; filters: Parameters<ReturnType<typeof filenameIndex>>[3];
   discovery?: boolean; limit: number; exhaustive: boolean; cursor?: CatalogCursor; token: string; signal: AbortSignal;
@@ -109,7 +110,10 @@ export async function catalogSearch(api: object, request: {
   const bindings = host.bindings.filter(b => b.account === account && b.agent === agent &&
     b.sessionId === sessionId && b.root === root.label);
   const discovery = request.discovery && !request.exhaustive;
-  if (installed && ((!discovery && request.mode !== "filename_ranked") || request.exhaustive || !request.sessionKey?.trim())) return;
+  const deterministic = installed && !discovery &&
+    ["filename_exact", "filename_stem", "filename_contains"].includes(request.mode);
+  if (installed && (request.exhaustive || !request.sessionKey?.trim() ||
+      (!discovery && !deterministic && request.mode !== "filename_ranked"))) return;
   const local = () => localBinding(host, account, root, agent, sessionId);
   const binding = installed ? local() : bindings.length === 1 ? bindings[0] : undefined;
   if (!binding || !token) return;
@@ -120,7 +124,10 @@ export async function catalogSearch(api: object, request: {
       digest(live.subtreeFeeds) === digest(binding.subtreeFeeds);
   };
   const lock = JSON.stringify([account, root.label]);
-  if (host.busy.has(lock)) return;
+  if (host.busy.has(lock)) {
+    if (managed) request.onManagedCatalog?.();
+    return;
+  }
   host.busy.add(lock);
   try {
     const anchor = { drive: root.drive_id, item: root.item_id };
@@ -129,6 +136,8 @@ export async function catalogSearch(api: object, request: {
     const capable = (drive: string, item: string) => !managed && binding.subtreeFeeds.some(f => f.drive === drive && f.item === item);
     if ((!installed && (!capable(anchor.drive, anchor.item) || pins.some(p => !capable(p.drive_id, p.item_id)))) ||
         manageOneDriveCatalog(binding, "status") !== "enabled") return;
+    // Once enabled, an incomplete managed round must not bypass alias preflight.
+    if (managed) request.onManagedCatalog?.();
     if (!binding.sessionGrant?.trim() || !binding.principal?.trim()) return;
     const directories = new Set(["", path, ...pins.map(pin => pin.path)]);
     let blocked = false;
@@ -242,6 +251,9 @@ export async function catalogSearch(api: object, request: {
       return authorized() ? metadata : undefined;
     };
     const candidates = host.cached.find(discovery ? "filename_candidates" : request.mode, request.query, path, request.filters);
+    // A snapshot miss cannot establish absence. Page positives through the
+    // same live verification (including lookahead) as ranked results.
+    if (deterministic && !candidates.length) return;
     let hits: DiscoveryHit[] = candidates;
     let available = false;
     let order: string | undefined;
@@ -296,7 +308,7 @@ export async function catalogSearch(api: object, request: {
         : { match_basis: "filename", match_rule: request.mode }), freshness: "catalog_snapshot",
       coverage: { relative_path: path, includes_descendants: !request.filters.directOnly,
         status: partial || more ? "partial" : "complete", scope: "catalog_snapshot",
-        ...(partial && !more ? { terminal_reason: hasChildren ? "children_snapshot" : "ranked_discovery" } : {}) },
+        ...(partial && !more ? { terminal_reason: hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}) },
       ...(more ? { continuationState: { catalog: { generation, offset: next, order, positions } } } : {}),
     };
   } catch {

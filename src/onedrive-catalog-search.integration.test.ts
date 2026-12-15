@@ -528,6 +528,127 @@ it("drops installed checkpoints and cursors when confirmations are withdrawn", a
   expect(await f.run(ranked)).toMatchObject({ ok: false });
 });
 
+it.each([
+  ["filename_exact", "MU\u0308LLER-007.txt"],
+  ["filename_stem", "Müller-007"],
+  ["filename_contains", "ller-007"],
+])("uses installed %s only for a verified positive", async (mode, query) => {
+  const { run, calls, move } = fixture(true, false, true, true);
+  const params = { mode, query, findAll: false, fileExtension: "txt", limit: 1 };
+  for (const cold of [true, false]) {
+    calls.length = 0;
+    const page = await run(params);
+    expect(page).toMatchObject({ freshness: "catalog_snapshot", match_rule: mode,
+      items: [{ id: "f0", relative_path: "Müller-007.txt" }], match_satisfied: true,
+      scan_complete: false, truncated: false, coverage: { status: "partial", terminal_reason: "children_snapshot" } });
+    expect(page.continuation).toBeUndefined();
+    expect(calls.filter(p => p.endsWith("/children"))).toHaveLength(Number(cold));
+    expect(calls.filter(p => p.includes(":/"))).toHaveLength(1);
+    expect(calls).toHaveLength(cold ? 5 : 2);
+  }
+  expect(encode).not.toHaveBeenCalled();
+  expect(await run({ ...params, findAll: true })).toMatchObject({ freshness: "live_not_snapshot" });
+  move();
+  expect(await run(params)).toMatchObject({ freshness: "live_not_snapshot", items: [] });
+});
+
+it("finds a post-snapshot addition live and checks the grant again on indexed hits", async () => {
+  const { run, files, revokeOnHit } = fixture(true, false, true);
+  const params = { findAll: false };
+  expect(await run(params)).toMatchObject({ freshness: "catalog_snapshot" });
+  files.push({ ...files[0], id: "new", name: "new.txt" });
+  expect(await run({ ...params, query: "new.txt" })).toMatchObject({
+    freshness: "live_not_snapshot", items: [{ id: "new" }] });
+  revokeOnHit();
+  expect(await run(params)).toMatchObject({ ok: false });
+});
+
+it("pages every filtered literal match and binds the cursor to filters", async () => {
+  const f = fixture(true, true, true);
+  const params = { findAll: false, mode: "filename_contains", query: "Müller-", relativePath: "Shared",
+    fileExtension: "txt", directOnly: true, modifiedAfter: "2026-03-01T00:00:00Z",
+    modifiedBefore: "2026-03-02T00:00:00Z", limit: 1 };
+  let page = await f.run(params);
+  expect(page.continuation).toBeTruthy();
+  expect(await f.run({ ...params, fileExtension: "csv", continuation: page.continuation })).toMatchObject({ ok: false });
+  const ids = [];
+  for (let i = 0; i < 3; i++) {
+    expect(page).toMatchObject({ freshness: "catalog_snapshot", scan_complete: false,
+      items: [{ relative_path: expect.stringMatching(/^Shared\//) }] });
+    ids.push(page.items[0].id);
+    if (!page.continuation) break;
+    page = await f.run({ ...params, continuation: page.continuation });
+  }
+  expect(ids.sort()).toEqual(["f0", "f5", "f7"]);
+  expect(page.continuation).toBeUndefined();
+  expect(await f.run({ ...params, findAll: true, limit: 10 })).toMatchObject({
+    freshness: "live_not_snapshot", scan_complete: true, items: [{ id: "f0" }, { id: "f5" }, { id: "f7" }] });
+});
+
+it("keeps installed exact hits partial on confirmed Delta and live when disabled", async () => {
+  const f = fixture(true, false, true);
+  provision(f, ["A"]);
+  const params = { findAll: false, mode: "filename_exact" };
+  expect(await f.run(params)).toMatchObject({ freshness: "catalog_snapshot", scan_complete: false,
+    coverage: { terminal_reason: "filename_snapshot" }, items: [{ id: "f0" }] });
+  expect(f.deltaQueries).toHaveLength(1);
+  expect(await fixture(false, false, true).run(params)).toMatchObject({
+    freshness: "live_not_snapshot", items: [{ id: "f0" }] });
+});
+
+it("does not restart a blocked nested deterministic round as live recursion", async () => {
+  const f = managedFixture();
+  await f.discover("Shared/Nested");
+  await f.discover("Mirror");
+  Object.assign(f.files[0], { file: undefined, folder: {}, name: "Nested" });
+  expect(await f.run({ findAll: false, mode: "filename_exact" })).toMatchObject({
+    items: [], coverage: { terminal_reason: "catalog_unavailable" } });
+  expect(f.calls.filter(p => p === "/drives/B/items/b/children")).toHaveLength(1);
+  expect(f.calls.some(p => p.includes("Nested") || p.includes("/f0/children"))).toBe(false);
+});
+
+it("requires both managed aliases for deterministic lookup and resume", async () => {
+  const f = managedFixture();
+  const params = { findAll: false, mode: "filename_stem", query: "Müller-007", relativePath: "Shared", limit: 1 };
+  await f.discover("Shared");
+  expect(await f.run(params)).toMatchObject({ items: [], coverage: { terminal_reason: "catalog_unavailable" } });
+  expect(f.calls).toEqual([]);
+  await f.discover("Mirror");
+  const page = await f.run(params);
+  expect(page).toMatchObject({ freshness: "catalog_snapshot", items: [{ id: "f6" }] });
+  expect(page.continuation).toBeTruthy();
+  expect(f.deltaQueries).toEqual([]);
+  expect(encode).not.toHaveBeenCalled();
+  instructions.clearSession(f.context.sessionId);
+  await f.discover("Shared");
+  f.calls.length = 0;
+  expect(await f.run({ ...params, continuation: page.continuation })).toMatchObject({
+    items: [], coverage: { terminal_reason: "catalog_changed" } });
+  expect(f.calls).toEqual([]);
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS + 1);
+  expect(await f.run(params)).toMatchObject({ ok: false });
+  expect(f.calls).toEqual(["/drives/A/items/a:/AGENTS.md:"]);
+});
+
+it("never walks recursively after a managed deterministic miss or loss of readiness", async () => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  const params = { findAll: false, mode: "filename_exact" };
+  expect(await f.run(params)).toMatchObject({ freshness: "catalog_snapshot", items: [{ id: "f0" }] });
+  f.calls.length = 0;
+  const blocked = { items: [], scan_complete: false, coverage: { terminal_reason: "catalog_unavailable" } };
+  expect(await f.run({ ...params, query: "missing.txt" })).toMatchObject(blocked);
+  const original = fetch;
+  vi.stubGlobal("fetch", async (input: string) => {
+    const response = await original(input);
+    if (decodeURIComponent(input).includes("/drives/B/items/b:/")) instructions.clearSession(f.context.sessionId);
+    return response;
+  });
+  expect(await f.run(params)).toMatchObject(blocked);
+  expect(f.calls.some(p => p.endsWith("/children"))).toBe(false);
+});
+
 it("uses installed children discovery without Delta and keeps exhaustive lookup live", async () => {
   const { run, calls } = fixture(true, false, true);
   const first = await run(ranked);
