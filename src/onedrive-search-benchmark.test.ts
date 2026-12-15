@@ -152,7 +152,7 @@ function graph(candidates?: Candidate[]) {
   return { anchors, pins, fetcher, requests, rejected, fault, pages };
 }
 
-function fixture(mode: Mode, candidates?: Candidate[], installed?: Pick<typeof import("./index.js"), "default" | "manageOneDriveCatalog">) {
+function fixture(mode: Mode, candidates?: Candidate[], installed?: Pick<typeof import("./index.js"), "default" | "manageOneDriveCatalog">, historical?: typeof entry) {
   const mock = graph(candidates);
   vi.stubGlobal("fetch", mock.fetcher);
   const policy = graphPolicyFixture();
@@ -167,7 +167,7 @@ function fixture(mode: Mode, candidates?: Candidate[], installed?: Pick<typeof i
   let before: any, search: any, read: any, seq = 0;
   const api = {
     ...(installed ? { runtime: { state: { resolveStateDir: () => directory } } } : {}),
-    pluginConfig: { enabled: true, oneDriveSemanticSearch: mode === "semantic", accounts: { work: policy } },
+    pluginConfig: historical ? { enabled: true, policy } : { enabled: true, oneDriveSemanticSearch: mode === "semantic", accounts: { work: policy } },
     registerTool(factory: any) {
       const tool = (typeof factory === "function" ? factory : factory.create)(context);
       if (tool.name === "onedrive_search") search = tool;
@@ -186,10 +186,10 @@ function fixture(mode: Mode, candidates?: Candidate[], installed?: Pick<typeof i
     bindOneDriveCatalogSearch(api, [binding]);
     if (mode !== "disabled") expect(manageOneDriveCatalog(binding, "enable")).toBe("enabled");
   }
-  (installed?.default ?? entry).register(api as any);
+  (historical ?? installed?.default ?? entry).register(api as any);
   async function call(params: object, deny: boolean | "invalid_search" | "invalid_continuation" = false, tool = search) {
     const toolCallId = "benchmark-" + ++seq;
-    const input = { ...(tool === read ? {} : { location: "Documents" }), ...params };
+    const input = { ...(tool === read ? {} : historical ? { rootLabel: root.label } : { location: "Documents" }), ...params };
     const gate = await before({ toolName: tool.name, toolCallId, params: input }, context);
     if (deny === true) expect(gate).toMatchObject({ block: true });
     else expect(gate?.block || gate?.requireApproval, gate?.blockReason).toBeFalsy();
@@ -210,10 +210,11 @@ type Hit = { id: string; relative_path: string; match_type?: string };
 async function replay(f: Fixture, params: object, wanted?: Map<string, string[]>) {
   const start = performance.now(), offset = f.requests.length;
   const hits: Hit[] = [];
-  let page: any, calls = 0, firstHit = 0, firstDeep19 = 0;
+  let page: any, calls = 0, firstHit = 0, firstDeep19 = 0, firstPageGraph = 0;
   do {
     expect(++calls).toBeLessThanOrEqual(32);
     page = await f.call({ ...params, ...(page ? { continuation: page.continuation } : {}) });
+    if (calls === 1) firstPageGraph = f.requests.length - offset;
     hits.push(...page.items);
     if (hits.length && !firstHit) firstHit = calls;
     if (!firstDeep19 && page.items.some((h: Hit) => h.id === "deep-19" &&
@@ -230,7 +231,7 @@ async function replay(f: Fixture, params: object, wanted?: Map<string, string[]>
     expect(hits.length).toBe(wanted.size);
   }
   const traffic = f.requests.slice(offset);
-  return { hits, page, calls, firstHit, firstDeep19, graph: traffic.length, delta: traffic.filter(p => p.endsWith("/delta")).length,
+  return { hits, page, calls, firstHit, firstDeep19, firstPageGraph, graph: traffic.length, delta: traffic.filter(p => p.endsWith("/delta")).length,
     ms: performance.now() - start };
 }
 
@@ -265,7 +266,11 @@ const vector = (n: number) => Array.from({ length: 384 }, (_, i) => Number(i ===
 it.each(["live", "catalog", "semantic", "disabled"] as const)("replays the frozen oracle: %s", async mode => {
   const f = fixture(mode);
   const catalog = mode === "catalog" || mode === "semantic";
-  encode.mockImplementation(async texts => texts.map(() => vector(0)));
+  const real = mode === "semantic" && process.env.SEARCH_222_REAL === "1";
+  if (real) {
+    const local = await vi.importActual<typeof import("./onedrive-semantic.js")>("./onedrive-semantic.js");
+    encode.mockImplementation(local.embedLocal);
+  } else encode.mockImplementation(async texts => texts.map(() => vector(0)));
   expect(oracle.size).toBe(63);
   expect([...oracle.values()].flat()).toHaveLength(103);
   const cold = await replay(f, exact, wantedExact);
@@ -292,9 +297,27 @@ it.each(["live", "catalog", "semantic", "disabled"] as const)("replays the froze
   const first = await f.call({ query: "Atlas" });
   expect(first.items).toHaveLength(5);
   expect(first.match_satisfied).toBe(true);
-  if (mode === "semantic") expect(first).toMatchObject({ semantic_available: true, scan_complete: false });
-  else expect(encode).not.toHaveBeenCalled();
-}, 30000);
+  if (mode === "semantic") {
+    expect(first).toMatchObject({ semantic_available: true, scan_complete: false });
+    expect(encode.mock.calls[0][0]).toHaveLength(63);
+    encode.mockClear();
+    const params = { query: name(0), relativePath: "Shared/Nested" };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const start = f.requests.length;
+      const result = await replay(f, params);
+      expect(result.page).toMatchObject({ semantic_available: true, scan_complete: false });
+      expect(result.hits.filter(h => h.match_type === "exact").map(h => h.id)).toEqual(["deep-0"]);
+      for (const hit of result.hits) {
+        expect(hit.id).toMatch(/^deep-/);
+        expect(oracle.get(hit.id)?.[0]).toBe(hit.relative_path);
+      }
+      const traffic = f.requests.slice(start);
+      expect(result.hits).toHaveLength(1);
+      assertNested(f, traffic, true, false);
+      expect(encode.mock.calls.at(-1)?.[0]).toEqual([params.query]);
+    }
+  } else expect(encode).not.toHaveBeenCalled();
+}, 90000);
 
 it("falls back on unsupported subtree Delta without probing a broader feed", async () => {
   const f = fixture("catalog");
@@ -342,6 +365,54 @@ it.each(["catalog", "semantic"] as const)("keeps automatic questions literal: %s
     await f.call({ query: invalid }, "invalid_search");
   await f.call({ query, findAll: true }, "invalid_search");
   expect(f.requests).toHaveLength(count);
+});
+
+it("avoids semantic fan-out for exact filenames but expands misses", async () => {
+  const f = fixture("semantic");
+  // Every document clears the similarity threshold, even unrelated filenames.
+  encode.mockImplementation(async texts => texts.map(() => vector(0)));
+  const query = name(19);
+  await replay(f, { query }); // cold live fallback
+  await replay(f, { query }); // refresh
+  encode.mockClear();
+  const ids = ["deep-19", "home-19", "site-19"];
+  for (const params of [{ query }, { query, limit: 1 }]) {
+    const result = await replay(f, params);
+    expect(result.hits.map(hit => hit.id).sort()).toEqual(ids);
+    expect(result.hits.every(hit => hit.match_type === "exact")).toBe(true);
+    expect(result.page).toMatchObject({ semantic_available: true, scan_complete: false,
+      coverage: { status: "partial" } });
+    if ("limit" in params) expect(result.calls).toBe(3);
+    else expect(result.graph).toBeLessThan(31);
+  }
+  expect(encode.mock.calls.map(([texts]) => texts)).toEqual([[query], [query]]);
+  const miss = await replay(f, { query: "unrelated.txt", relativePath: "Shared/Nested" });
+  expect(miss.hits.length).toBeGreaterThan(0);
+  expect(miss.hits.every(hit => hit.match_type === "semantic_suggestion")).toBe(true);
+});
+
+it("limits exact-name suppression to the requested folder across pages", async () => {
+  const f = fixture("semantic", [
+    { id: "other-file", filename: "unique.txt", path: "/Other/unique.txt", access: "allowed" },
+    { id: "inside", filename: "report.txt", path: "/Scope/report.txt", access: "allowed" },
+    { id: "near", filename: "reports.txt", path: "/Scope/reports.txt", access: "allowed" },
+    { id: "extra", filename: "unrelated.txt", path: "/Scope/unrelated.txt", access: "allowed" },
+  ]);
+  encode.mockImplementation(async texts => texts.map(() => vector(0)));
+  const query = "unique.txt";
+  await replay(f, { query });
+  const root = await replay(f, { query });
+  expect(root.hits.map(h => h.id)).toEqual(["other-file"]);
+  const offset = f.requests.length;
+  const scoped = { relativePath: "Scope", limit: 1 };
+  const miss = await replay(f, { ...scoped, query });
+  expect(miss.hits.map(h => h.id).sort()).toEqual(["extra", "inside", "near"]);
+  expect(miss.hits.every(h => h.match_type === "semantic_suggestion")).toBe(true);
+  const exact = await replay(f, { ...scoped, query: "report.txt" });
+  expect(exact.calls).toBeGreaterThan(1);
+  expect(exact.hits.map(h => h.id)).toEqual(["inside", "near"]);
+  expect(exact.hits.every(h => h.match_type !== "semantic_suggestion")).toBe(true);
+  expect(f.requests.slice(offset).some(p => p.includes("unique.txt"))).toBe(false);
 });
 
 it("binds automatic question continuations to terminal punctuation", async () => {
@@ -475,6 +546,57 @@ it.runIf(process.env.SEARCH_222_REAL === "1")("runs real installed children disc
   console.log(JSON.stringify({ installedFresh: metrics[0], installedWarm: metrics[1] }));
 }, 60000);
 
+const historicalRequests = 31; // v1, verified below before use in qualification
+
+// Run the actual pre-reconciliation plugin with the same provider, not
+// copied timing numbers. The old API uses rootLabel and can repeat aliases.
+it.runIf(process.env.SEARCH_222_HISTORY === "1")("measures historical public deep-hit cost", async () => {
+  const revision = "1ea88bdd812a2c7fd0994c725a544937f92e2220";
+  const dir = mkdtempSync(join(process.cwd(), ".history-222-"));
+  dirs.push(dir);
+  const archive = spawnSync("git", ["archive", "--format=tar", revision, "src"], {
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1" }, maxBuffer: 32 << 20,
+  });
+  expect(archive.status).toBe(0);
+  expect(spawnSync("tar", ["-xf", "-", "-C", dir], { input: archive.stdout }).status).toBe(0);
+  const credential = join(dir, "src/credential.ts");
+  vi.doMock(credential, async () => ({
+    ...await vi.importActual<object>(credential), tokenForAuthorizedOperation: async () => "synthetic-token",
+  }));
+  const historical = (await import(/* @vite-ignore */ join(dir, "src/index.ts"))).default;
+  const repeats = process.env.SEARCH_222_BENCH === "1" ? 20 : 2;
+  const delay = 1, query = name(19);
+  const rows: Record<string, number>[] = [];
+  for (let i = 0; i < repeats; i++) {
+    const f = fixture("live", undefined, undefined, historical);
+    f.fault.delay = delay;
+    const start = performance.now();
+    const ids = new Set<string>();
+    let page: any, calls = 0, firstHit = 0, firstDeep19 = 0, firstPageGraph = 0, duplicates = 0;
+    do {
+      expect(++calls).toBeLessThanOrEqual(32);
+      page = await f.call({ query, ...(page ? { continuation: page.continuation } : {}) });
+      if (calls === 1) firstPageGraph = f.requests.length;
+      for (const hit of page.items) {
+        expect(oracle.get(hit.id)).toContain(hit.relative_path);
+        expect(hit.relative_path.endsWith("/" + query)).toBe(true);
+        if (ids.has(hit.id)) duplicates++;
+        ids.add(hit.id);
+        firstHit ||= calls;
+        if (hit.id === "deep-19") firstDeep19 ||= calls;
+      }
+    } while (page.continuation);
+    expect([...ids].sort()).toEqual(["deep-19", "home-19", "site-19"]);
+    expect(firstDeep19).toBeGreaterThan(0);
+    rows.push({ ms: performance.now() - start, calls, firstHit, firstDeep19, firstPageGraph, graph: f.requests.length,
+      delta: f.requests.filter(p => p.endsWith("/delta")).length, bytes: 0,
+      peakRssKiB: process.resourceUsage().maxRSS, distinct: ids.size, duplicates, complete: Number(page.scan_complete) });
+  }
+  const metrics = Object.fromEntries(Object.keys(rows[0]).map(k => [k, distribution(rows.map(row => row[k]))]));
+  console.log(JSON.stringify({ revision, seed, repeats, delay, label: "historical", metrics }));
+  for (const row of rows) expect(row.graph).toBe(historicalRequests);
+}, 120000);
+
 function distribution(values: number[]) {
   values.sort((a, b) => a - b);
   const at = (p: number) => +values[Math.ceil(values.length * p) - 1].toFixed(2);
@@ -491,13 +613,18 @@ it("compares public deep-hit cost against live traversal", async () => {
   const samples = new Map<string, Array<Record<string, number>>>();
   const query = name(19);
   const wanted = new Map([...oracle].filter(([, paths]) => paths[0].endsWith("/" + query)));
-  encode.mockImplementation(async texts => texts.map(t => vector(t === query ? 0 : 1)));
+  const real = process.env.SEARCH_222_REAL === "1";
+  if (real) {
+    const local = await vi.importActual<typeof import("./onedrive-semantic.js")>("./onedrive-semantic.js");
+    encode.mockImplementation(local.embedLocal);
+  } else encode.mockImplementation(async texts => texts.map(t => vector(t === query ? 0 : 1)));
   const modes = ["live", "catalog", "semantic"] as const;
   const filter = process.env.SEARCH_222_MODE;
   if (filter !== undefined) expect(modes).toContain(filter);
   for (const mode of modes) {
-    if (filter !== undefined && filter !== mode) continue;
+    if (filter !== undefined && filter !== mode && mode !== "live") continue;
     for (let i = 0; i < repeats; i++) {
+      encode.mockClear();
       const f = fixture(mode);
       f.fault.delay = delay;
       const stages = mode === "live" ? ["live"] : ["cold", "refresh", "warm"];
@@ -514,9 +641,13 @@ it("compares public deep-hit cost against live traversal", async () => {
         expect(r.firstDeep19).toBeLessThanOrEqual(r.calls);
         expect(r.firstHit).toBe(1);
         expect(r.delta).toBe(stage === "cold" ? 4 : stage === "refresh" ? 2 : 0);
-        const label = mode === "semantic" ? "mockHybrid-" + stage : stage;
+        if (semantic) {
+          expect(encode.mock.calls.map(([texts]) => texts.length)).toEqual(stage === "refresh" ? [63, 1] : [63, 1, 1]);
+          expect(encode.mock.calls.at(-1)?.[0]).toEqual([query]);
+        } else expect(encode).not.toHaveBeenCalled();
+        const label = mode === "semantic" ? (real ? "realHybrid-" : "mockHybrid-") + stage : stage;
         const rows = samples.get(label) ?? [];
-        rows.push({ ms: r.ms, calls: r.calls, firstHit: r.firstHit, firstDeep19: r.firstDeep19, graph: r.graph, delta: r.delta,
+        rows.push({ ms: r.ms, calls: r.calls, firstHit: r.firstHit, firstDeep19: r.firstDeep19, firstPageGraph: r.firstPageGraph, graph: r.graph, delta: r.delta,
           bytes: readdirSync(f.directory).reduce((sum, p) => sum + statSync(join(f.directory, p)).size, 0),
           peakRssKiB: process.resourceUsage().maxRSS });
         samples.set(label, rows);
@@ -527,8 +658,11 @@ it("compares public deep-hit cost against live traversal", async () => {
     const metrics = Object.fromEntries(Object.keys(rows[0]).map(k => [k, distribution(rows.map(row => row[k]))]));
     console.log(JSON.stringify({ seed, repeats, delay, mode: filter ?? "combined", label, metrics }));
   }
-  if (filter !== undefined) return;
-  for (const label of ["warm", "mockHybrid-warm"]) {
+  // Emit every metric before failing; suggestions can cost additional pages.
+  for (const [label, rows] of samples) {
+    if (label.endsWith("warm")) for (const row of rows) expect(row.graph, label).toBeLessThan(historicalRequests);
+  }
+  for (const label of [...samples.keys()].filter(key => key.endsWith("warm"))) {
     samples.get(label)!.forEach((row, i) => expect(row.graph).toBeLessThan(samples.get("live")![i].graph));
   }
-}, 120000);
+}, 600000);

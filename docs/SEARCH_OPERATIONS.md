@@ -21,7 +21,11 @@ For deterministic filename matches within a known folder:
 
 - Without an explicit mode, location search normally matches a filename-shaped
   query exactly and other text as a literal filename substring. Optional hybrid
-  discovery can add approximate matches. A `semantic_suggestion` is not proof
+  discovery can add approximate matches. When a filename-shaped query has an
+  exact match in the filtered catalog, automatic discovery keeps all lexical
+  matches but omits semantic-only suggestions across all pages. Filename misses
+  and ordinary text queries still allow semantic suggestions. This does not
+  make snapshot coverage complete. A `semantic_suggestion` is not proof
   of an exact match or document contents. Use `filename_exact` for a known
   name, `filename_stem` without the final extension, or `filename_contains`
   for a fragment. Use `findAll: true` for deterministic collection, not ranking.
