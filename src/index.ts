@@ -2318,7 +2318,7 @@ const plugin = defineToolPlugin({
             return createHash("sha256").update(normalizedCriteria(selected.policy)).digest("hex") === policyDigest;
           };
           if (!current()) throw Error("access_denied");
-          let managedCatalog = false;
+          let blockLiveFallback = false;
           if (enumerate && (!searchState || searchState.catalog)) {
             const rootPin = root.agents_instructions === "trusted" ? instructionRootPin(root) : undefined;
             const cached = await catalogSearch(api, {
@@ -2326,7 +2326,7 @@ const plugin = defineToolPlugin({
               root, token, signal: bounded, path, query: search.query, mode: ranked ? mode : search.mode,
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
               current, discovery, exhaustive: search.exhaustive,
-              onManagedCatalog: () => { managedCatalog = true; },
+              blockLiveFallback: () => { blockLiveFallback = true; },
               instructionReady: directory => !!rootPin && !!agent && !!toolContext.sessionId &&
                 oneDriveAgentsSessionCache.cachedAcknowledgement({
                   sessionId: toolContext.sessionId, agentId: agent, rootPin,
@@ -2339,8 +2339,8 @@ const plugin = defineToolPlugin({
               items: [], truncated: false, scan_complete: false, match_satisfied: searchState.catalog.offset > 0,
               coverage: { status: "partial", terminal_reason: "catalog_changed" } };
           }
-          // Never turn a blocked managed catalog into an ungated recursive walk.
-          if (managedCatalog || pathQuery || (root.agents_instructions === "trusted" && (discovery || ranked) && !search.exhaustive))
+          // Never bypass a failed preflight or a managed catalog gate.
+          if (blockLiveFallback || pathQuery || (root.agents_instructions === "trusted" && (discovery || ranked) && !search.exhaustive))
             return { ok: true, operation: "search", root_label: rootLabel,
             items: [], truncated: false, scan_complete: false, match_satisfied: false, ranking_available: false,
             coverage: { status: "partial", terminal_reason: "catalog_unavailable" } };
