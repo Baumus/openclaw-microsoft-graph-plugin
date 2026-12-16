@@ -173,7 +173,8 @@ it.each([96, 97, 1000])("finds late semantic hits in %i nested files with bounde
   expect(encode.mock.calls.flatMap(([texts]) => texts)).toHaveLength(count + 1);
   calls.length = 0;
   encode.mockClear();
-  expect((await run(params)).semantic_available).toBe(true);
+  expect(await run(params)).toMatchObject({ semantic_available: true,
+    items: [{ id: "doc" + (count - 1), match_type: "semantic_suggestion" }] });
   expect(encode.mock.calls.map(([texts]) => texts)).toEqual([["summer"]]);
   expect(calls.length).toBeLessThanOrEqual(20);
 }, 10000);

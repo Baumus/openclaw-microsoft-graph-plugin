@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { closeSync, lstatSync, openSync, realpathSync, unlinkSync } from "node:fs";
+import { endianness } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
@@ -278,18 +279,23 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
           BEGIN DELETE FROM semantic_rows WHERE slot=OLD.slot; END;`);
         const now = Date.now();
         db.prepare("DELETE FROM semantic_rows WHERE written<=? OR written>?").run(now - day, now);
+        const littleEndian = endianness() === "LE";
         const get = db.prepare("SELECT written,payload FROM semantic_rows WHERE slot=? AND fingerprint=? AND length(payload)=1564");
         for (const [i, key] of keys.entries()) {
           const row = get.get(slot, key);
           if (!row) continue;
           requireSafe(row.payload instanceof Uint8Array);
-          const bytes = Buffer.from(row.payload);
+          const bytes = row.payload;
           const cipher = createDecipheriv("aes-256-gcm", secret, bytes.subarray(0, 12));
           cipher.setAAD(Buffer.from(key + ":" + row.written));
           cipher.setAuthTag(bytes.subarray(-16));
-          const plain = Buffer.concat([cipher.update(bytes.subarray(12, -16)), cipher.final()]);
+          const plain = cipher.update(bytes.subarray(12, -16));
+          // GCM emits no trailing plaintext. Authenticate before exposing any
+          // vector, then copy the persisted f32le bytes without per-float reads.
+          requireSafe(cipher.final().length === 0 && plain.length === 384 * 4);
+          if (!littleEndian) plain.swap32();
           const vector = new Float32Array(384);
-          for (let j = 0; j < vector.length; j++) vector[j] = plain.readFloatLE(j * 4);
+          new Uint8Array(vector.buffer).set(plain);
           vectors.set(i, vector);
         }
       }));
