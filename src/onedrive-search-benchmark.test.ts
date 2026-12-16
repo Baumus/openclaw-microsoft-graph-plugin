@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import entry, { bindOneDriveCatalogSearch, manageOneDriveCatalog } from "./index.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
-import { embedLocal } from "./onedrive-semantic.js";
+import { embedLocal, type Embed } from "./onedrive-semantic.js";
+import * as setup from "./onedrive-semantic-setup.js";
 
 vi.mock("./credential.js", async actual => ({
   ...await actual<typeof import("./credential.js")>(),
@@ -710,6 +711,50 @@ async function startWarmProfile() {
 
 // #247: source registration with the installed-style children feed. Time
 // through the terminal response, not just the in-memory ranking step.
+const pageCap = 32;
+async function boundedDiscovery(call: Fixture["call"], query: string, snapshot: () => Record<string, number>) {
+  const start = performance.now(), seen = new Set<string>();
+  let continuation: string | undefined, rank: number | null = null;
+  let first!: ReturnType<typeof sample>;
+  function sample(calls: number) {
+    const endToEndMs = performance.now() - start;
+    const costs = snapshot();
+    return { rank, more: !!continuation, metrics: { ...costs, calls, hits: seen.size, endToEndMs,
+      restMs: endToEndMs - costs.embedMs } };
+  }
+  for (let calls = 1; calls <= pageCap; calls++) {
+    const page = await call({ query, ...(continuation ? { continuation } : {}) });
+    expect(page).toMatchObject({ freshness: "catalog_snapshot", semantic_available: true, scan_complete: false });
+    expect(page.noResults).not.toBe(true);
+    for (const hit of page.items as Hit[]) {
+      expect(seen.has(hit.id)).toBe(false);
+      seen.add(hit.id);
+      if (hit.id === "doc-9999") {
+        expect(hit).toMatchObject({ relative_path: "Shelf49/Readiness.xlsx", match_type: "semantic_suggestion" });
+        rank = seen.size;
+      }
+    }
+    continuation = page.continuation;
+    if (calls === 1) first = sample(calls);
+    if (!continuation || calls === pageCap) return { first, replay: calls === 1 ? first : sample(calls) };
+  }
+  throw Error("missing discovery page");
+}
+
+it.each([2, 33])("distinguishes terminal and capped discovery: %i pages", async pages => {
+  let n = 0;
+  const result = await boundedDiscovery(async params => {
+    expect(params).toEqual({ query: "launch checklist", ...(n ? { continuation: String(n) } : {}) });
+    n++;
+    return { freshness: "catalog_snapshot", semantic_available: true, scan_complete: false,
+      items: [n === pages ? { id: "doc-9999", relative_path: "Shelf49/Readiness.xlsx", match_type: "semantic_suggestion" }
+        : { id: "other-" + n }], continuation: n < pages ? String(n) : undefined };
+  }, "launch checklist", () => ({ embedMs: 0, graph: n }));
+  expect(result.first).toMatchObject({ rank: null, more: true, metrics: { graph: 1 } });
+  expect(result.replay).toMatchObject({ rank: pages === 2 ? 2 : null, more: pages > 32,
+    metrics: { graph: Math.min(32, pages), calls: Math.min(32, pages) } });
+});
+
 const managedFixture = process.env.SEARCH_222_MANAGED_FIXTURE;
 const matches = ["exact", "semantic_suggestion"] as const;
 it.runIf(process.env.SEARCH_222_BENCH === "1").each(managedFixture !== undefined ? ["managed"] as const : matches)(
@@ -724,30 +769,43 @@ it.runIf(process.env.SEARCH_222_BENCH === "1").each(managedFixture !== undefined
     return { id: "doc-" + i, filename, path: "/Shelf" + Math.floor(i / 200) + "/" + filename, access: "allowed" };
   });
   const real = !!managedFixture || process.env.SEARCH_222_REAL === "1";
-  let workerFailures = 0;
+  let workerFailures = 0, embedMs = 0;
+  const timed = (embed: Embed): Embed => async (texts, signal) => {
+    const start = performance.now();
+    try { return await embed(texts, signal); }
+    finally { embedMs += performance.now() - start; }
+  };
+  if (managedFixture) {
+    // Time the real factory's returned function, including per-use verification.
+    const managed = setup.managedSemanticEmbed;
+    vi.spyOn(setup, "managedSemanticEmbed").mockImplementation(root => timed(managed(root)));
+  }
   if (real) {
     const local = await vi.importActual<typeof import("./onedrive-semantic.js")>("./onedrive-semantic.js");
+    const infer = managedFixture ? local.embedLocal : timed(local.embedLocal);
     encode.mockImplementation(async (...args) => {
       if (managedFixture && !args[4]) throw Error("unexpected legacy worker");
-      try { return await local.embedLocal(...args); }
+      try { return await infer(...args); }
       catch (error) { workerFailures++; throw error; }
     });
-  } else encode.mockImplementation(async texts => texts.map(t =>
-    vector(t === query || (match === "semantic_suggestion" && t === "Readiness Shelf49") ? 0 : 1)));
+  } else encode.mockImplementation(timed(async texts => texts.map(t =>
+    vector(t === query || (match === "semantic_suggestion" && t === "Readiness Shelf49") ? 0 : 1))));
   const start = performance.now();
   const f = fixture("semantic", candidates, { default: entry, manageOneDriveCatalog }, undefined, managedFixture);
   f.fault.delay = delay;
   // Sum fetch wall times, not nominal delay or a subtraction of percentiles.
   // Includes root and ancestor metadata; excludes local validation and parsing.
-  let metadataMs = 0, metadataCalls = 0, fileCalls = 0, fileMs = 0;
+  let transport: Pick<Fixture, "fetcher" | "requests" | "rejected" | "fault"> = f;
+  let metadataMs = 0, metadataCalls = 0, fileCalls = 0, fileMs = 0, liveFiles = 0;
   vi.stubGlobal("fetch", (async (input, init) => {
     const t = performance.now();
-    const response = await f.fetcher(input, init);
+    const response = await transport.fetcher(input, init);
     const path = decodeURIComponent(new URL(String(input)).pathname);
     if (!path.endsWith("/children") && !path.endsWith("/delta")) {
       const elapsed = performance.now() - t;
       metadataMs += elapsed;
       metadataCalls++;
+      if (/\.(txt|xlsx):$/.test(path)) liveFiles++;
       if (path.endsWith(":/" + target + ":")) {
         fileCalls++;
         fileMs += elapsed;
@@ -766,7 +824,7 @@ it.runIf(process.env.SEARCH_222_BENCH === "1").each(managedFixture !== undefined
       attempts, graph: f.requests.length, freshness: page.freshness, batches: encode.mock.calls.length }));
   }
   const cold = { ms: +(performance.now() - start).toFixed(2), attempts, graph: f.requests.length,
-    workerCalls: encode.mock.calls.length, workerFailures };
+    workerCalls: encode.mock.calls.length, workerFailures, embedMs, restMs: performance.now() - start - embedMs };
   if (managedFixture) {
     console.log(JSON.stringify({ managedPreparation: cold }));
     expect(encode.mock.calls.at(-1)?.[0]).toEqual([query]);
@@ -777,21 +835,51 @@ it.runIf(process.env.SEARCH_222_BENCH === "1").each(managedFixture !== undefined
     const query = match === "exact" ? target : "launch checklist";
     const stop = process.env.SEARCH_222_PROFILE === "1" ? await startWarmProfile() : undefined;
     const rows: Record<string, number>[] = [];
+    const observations: Awaited<ReturnType<typeof boundedDiscovery>>[] = [];
+    const snapshot = () => ({ graph: transport.requests.length, metadataCalls, liveFiles, fileCalls, metadataMs, fileMs, embedMs });
     for (let i = 0; i < repeats; i++) {
       encode.mockClear();
-      metadataMs = metadataCalls = fileCalls = fileMs = 0;
-      const r = await replay(f, { query });
-      expect(r.page).toMatchObject({ freshness: "catalog_snapshot", semantic_available: true });
-      expect(r.hits).toMatchObject([{ id: "doc-9999", relative_path: "Shelf49/" + target, match_type: match }]);
+      metadataMs = metadataCalls = fileCalls = fileMs = liveFiles = embedMs = 0;
+      if (real && match === "semantic_suggestion") {
+        // Independent, identical provider per replay: retain the 5000-request
+        // guard without charging this sample for prior runs or cold prep.
+        transport = graph(candidates);
+        transport.fault.delay = delay;
+        const result = await boundedDiscovery(f.call, query, snapshot);
+        expect(transport.rejected).toEqual([]);
+        expect(metadataCalls).toBe(transport.requests.length);
+        expect(liveFiles).toBeGreaterThanOrEqual(result.replay.metrics.hits);
+        if (result.replay.rank !== null) expect(fileCalls).toBeGreaterThan(0);
+        observations.push(result);
+      } else {
+        const r = await replay(f, { query });
+        expect(r.page).toMatchObject({ freshness: "catalog_snapshot", semantic_available: true });
+        expect(r.hits).toMatchObject([{ id: "doc-9999", relative_path: "Shelf49/" + target, match_type: match }]);
+        expect(fileCalls).toBeGreaterThan(0);
+        expect(metadataCalls).toBe(r.graph);
+        expect(r.calls).toBe(1);
+        rows.push({ ...snapshot(), graph: r.graph, endToEndMs: r.ms, restMs: r.ms - embedMs });
+      }
       expect(encode.mock.calls.map(([texts]) => texts)).toEqual([[query]]);
-      expect(fileCalls).toBeGreaterThan(0);
-      expect(metadataCalls).toBe(r.graph);
-      expect(r.calls).toBe(1);
-      rows.push({ endToEndMs: r.ms, graph: r.graph, metadataCalls, fileCalls, metadataMs, fileMs });
+      if (real) expect(embedMs).toBeGreaterThan(0);
     }
-    const warm = Object.fromEntries(Object.keys(rows[0]).map(k => [k, distribution(rows.map(row => row[k]))]));
-    console.log(JSON.stringify({ match, managed: !!managedFixture, profile: await stop?.(), files: count, repeats, mockGraphDelayMs: delay, realInference: real, cold, warm,
-      targetMs: 1000, belowTarget: warm.endToEndMs.p95 < 1000 }));
+    const summary = (samples: Record<string, number>[]) => Object.fromEntries(
+      Object.keys(samples[0]).map(k => [k, distribution(samples.map(row => row[k]))]));
+    const common = { match, managed: !!managedFixture, profile: await stop?.(), files: count, repeats,
+      mockGraphDelayMs: delay, realInference: real, cold, targetMs: 1000 };
+    if (observations.length) {
+      const stage = (key: "first" | "replay") => {
+        const samples = observations.map(o => o[key]);
+        return { metrics: summary(samples.map(s => s.metrics)), targetRanks: samples.map(s => s.rank),
+          misses: samples.filter(s => s.rank === null).length, continuations: samples.filter(s => s.more).length };
+      };
+      const terminal = observations.filter(o => !o.replay.more);
+      console.log(JSON.stringify({ ...common, pageCap, firstPage: stage("first"), boundedReplay: stage("replay"),
+        terminalCount: terminal.length, terminal: terminal.length ? summary(terminal.map(o => o.replay.metrics)) : null }));
+    } else {
+      const warm = summary(rows);
+      console.log(JSON.stringify({ ...common, warm, belowTarget: warm.endToEndMs.p95 < 1000 }));
+    }
   }
   for (const workload of scenario === "managed" ? matches : [match]) await measure(workload);
 }, managedFixture ? 3600000 : 600000);
