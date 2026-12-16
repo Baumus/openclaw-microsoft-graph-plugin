@@ -71,13 +71,20 @@ OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH to temporary locations):
 
 ```sh
 npm ci --ignore-scripts --offline --no-audit --no-fund
-GRAPH_VERIFY_BENCH=1 flock /tmp/phase251.Fg8ereXh/bench.lock npm test -- src/onedrive-catalog-search.integration.test.ts -t 'measures warm verification'
+GRAPH_VERIFY_BENCH=1 flock /tmp/phase5-bench.lock npm test -- src/onedrive-catalog-search.integration.test.ts -t 'measures warm verification'
 npm test -- src/onedrive-catalog-search.integration.test.ts scripts/semantic-eval/phase5.test.mjs
 ```
 
 The opt-in test records elapsed time through the registered tool on a
 small encrypted fixture with stubbed embeddings. It does not evaluate
-retrieval quality or qualify the installed 10k gate. Full paired elapsed
-measurements, contributor checks and independent review remain required.
-Rollback: revert the runtime + probe commit together; the reference
+retrieval quality or qualify the installed 10k gate.
+
+Measured on Linux, 20 warm samples per profile, p95 milliseconds:
+serial f5a5209 → candidate 2449f5e: 20 ms 404 → 172;
+50 ms 851 → 352; 100 ms 1646 → 648; jitter 895 → 422.
+Observed requests 16 → 11, peak 1 → 6. Candidate suite: 1764 passed,
+32 skipped. Typecheck, build, metadata check, validation, packaging,
+include smoke and inspector passed. Independent integrated review pending.
+
+Rollback: revert 2449f5e (runtime and probe together); the reference
 fixture is inert by default. No migration or catalog purge required.
