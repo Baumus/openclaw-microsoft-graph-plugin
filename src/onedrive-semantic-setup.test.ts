@@ -87,3 +87,16 @@ linux("concurrent scopes verify the winning installation and retain separate can
   expect(scopes[1]!.signal.aborted).toBe(false);
   expect(await readdir(target)).toEqual(["model"]);
 });
+
+it("binds bytes beyond a digest chunk and honors cancellation", async () => {
+  const file = join(root, "large");
+  const data = Buffer.alloc(1024 * 1024 + 1);
+  await writeFile(file, data);
+  const controller = new AbortController();
+  const original = await runtimeDigest(root, controller.signal);
+  data[data.length - 1] = 1;
+  await writeFile(file, data);
+  expect(await runtimeDigest(root, controller.signal)).not.toBe(original);
+  controller.abort();
+  await expect(runtimeDigest(root, controller.signal)).rejects.toThrow();
+});
