@@ -4,12 +4,14 @@ import { readFileSync, readdirSync, chmodSync, mkdirSync, symlinkSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import entry, { bindOneDriveCatalogSearch, manageOneDriveCatalog } from "./index.js";
+import entry, { bindOneDriveCatalogSearch, manageOneDriveCatalog, manageOneDriveSearchStorage as storage } from "./index.js";
 import { tokenForAuthorizedOperation } from "./credential.js";
 import { normalizedCriteria } from "./continuation.js";
 import { oneDriveAgentsSessionCache as instructions, ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS } from "./onedrive-agents-instructions.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 
+const tpm = vi.hoisted(() => vi.fn<(action: string, id: string, input: Buffer) => Buffer | undefined>());
+vi.mock("./onedrive-search-tpm.js", () => ({ tpmCredential: tpm }));
 vi.mock("./credential.js", async actual => ({
   ...await actual<typeof import("./credential.js")>(),
   tokenForAuthorizedOperation: vi.fn(async () => "test-only"),
@@ -23,6 +25,7 @@ vi.mock("./onedrive-semantic.js", async actual => {
 const dirs: string[] = [];
 afterEach(() => {
   instructions.clear();
+  tpm.mockReset();
   encode.mockReset();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -34,6 +37,11 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
   const policy = graphPolicyFixture();
   const root = policy.services.onedrive.allowed_roots[0];
   delete root.agents_instructions;
+  if (installed && !enabled) {
+    for (const service of ["calendar", "mail", "todo"] as const) policy.services[service].agents = {};
+    delete root.agents.main;
+    root.permissions.write = false;
+  }
   const paths = aliases ? ["Shared", "Mirror"] : [];
   Object.assign(root, { drive_id: "A", item_id: "a", shortcut_bindings: paths.map(path => ({
     path, alias_drive_id: "A", alias_item_id: path, drive_id: "B", item_id: "b",
@@ -758,6 +766,75 @@ it("never walks recursively after a managed deterministic miss or loss of readin
   });
   expect(await f.run(params)).toMatchObject(blocked);
   expect(f.calls.some(p => p.endsWith("/children"))).toBe(false);
+});
+
+it("retains the original installed key and refuses unsafe or incomplete state", () => {
+  const { binding } = fixture(true, false, true);
+  const scope = { stateDir: join(binding.directory, ".."), account: binding.account, root: binding.root, agent: binding.agent };
+  const sibling = binding.directory + ".key";
+  expect(storage(scope, "enable")).toEqual({ status: "enabled", protection: "private-key" });
+  chmodSync(sibling, 0o644);
+  expect(storage(scope, "enable")).toEqual({ status: "unavailable" });
+  expect(readFileSync(sibling).equals(binding.key)).toBe(true);
+  chmodSync(sibling, 0o600);
+  rmSync(binding.directory, { recursive: true });
+  expect(storage(scope, "enable")).toEqual({ status: "unavailable" });
+  expect(tpm).not.toHaveBeenCalled();
+  expect(storage(scope, "purge")).toEqual({ status: "disabled" });
+});
+
+it("chooses private protection only on first setup when TPM verification fails", () => {
+  const { binding } = fixture(false, false, true);
+  const scope = { stateDir: binding.directory, account: binding.account, root: binding.root, agent: binding.agent };
+  chmodSync(scope.stateDir, 0o755);
+  expect(storage(scope, "enable")).toEqual({ status: "unavailable" });
+  expect(tpm).not.toHaveBeenCalled();
+  chmodSync(scope.stateDir, 0o700);
+  tpm.mockImplementation(action => Buffer.alloc(action === "encrypt" ? 64 : 32));
+  expect(storage(scope, "enable")).toEqual({ status: "enabled", protection: "private-key" });
+  expect(tpm).toHaveBeenCalledTimes(2);
+  expect(storage(scope, "purge")).toEqual({ status: "disabled" });
+});
+
+it.each(["private-key", "system-bound"])("provisions %s for read-only search and fails closed on loss", async protection => {
+  const { binding, calls, run, restart, root } = fixture(false, false, true, true);
+  const scope = { stateDir: binding.directory, account: binding.account, root: binding.root, agent: binding.agent };
+  let key: Buffer | undefined;
+  if (protection === "system-bound") tpm.mockImplementation((action, _, input) => {
+    if (action === "decrypt") return key;
+    key = input;
+    return Buffer.alloc(64, 9);
+  });
+  const enabled = { status: "enabled", protection };
+  expect(storage(scope, "status")).toEqual({ status: "disabled" });
+  expect(storage(scope, "enable")).toEqual(enabled);
+  expect(storage({ ...scope, agent: "other" }, "status")).toEqual({ status: "disabled" });
+  expect(await run(ranked)).toMatchObject({ freshness: "catalog_snapshot" });
+  calls.length = 0;
+  restart();
+  expect(storage(scope, "enable")).toEqual(enabled);
+  expect(await run(ranked)).toMatchObject({ freshness: "catalog_snapshot" });
+  expect(calls.some(p => p.endsWith("/children"))).toBe(false);
+  root.agents["fixture-reader"].permissions.read = false;
+  expect(await run(ranked)).toMatchObject({ ok: false });
+  root.agents["fixture-reader"].permissions.read = true;
+  const siblings = () => readdirSync(scope.stateDir).filter(name => name.startsWith("onedrive-catalog-"));
+  const raw = () => siblings().find(name => name.endsWith(".key"));
+  if (key) tpm.mockReset();
+  else rmSync(join(scope.stateDir, raw()!));
+  expect(storage(scope, "enable")).toEqual({ status: "unavailable" });
+  expect(await run(ranked)).toMatchObject({ ranking_available: false });
+  expect(raw()).toBeUndefined();
+  if (key) {
+    const wrapped = join(scope.stateDir, siblings().find(name => name.endsWith(".tpm2"))!);
+    rmSync(wrapped);
+    writeFileSync(wrapped.slice(0, -5) + ".key", key, { mode: 0o600 });
+    expect(storage(scope, "enable")).toEqual({ status: "unavailable" });
+    expect(await run(ranked)).toMatchObject({ freshness: "live_not_snapshot" });
+  }
+  expect(storage(scope, "purge")).toEqual({ status: "disabled" });
+  expect(siblings()).toEqual([]);
+  expect(await run()).toMatchObject({ freshness: "live_not_snapshot" });
 });
 
 it("uses installed children discovery without Delta and keeps exhaustive lookup live", async () => {
