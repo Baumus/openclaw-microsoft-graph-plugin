@@ -22,11 +22,19 @@ vi.mock("./onedrive-semantic.js", async actual => {
   const local = await actual<typeof import("./onedrive-semantic.js")>();
   return { ...local, embedLocal: encode };
 });
+const managedEncode = vi.hoisted(() => vi.fn(async (texts: string[]) => texts.map(() => vector())));
+const provisionRuntime = vi.hoisted(() => vi.fn(async () => ({ ready: true, reused: false })));
+vi.mock("./onedrive-semantic-setup.js", () => ({
+  managedSemanticEmbed: () => managedEncode, provisionSemanticRuntime: provisionRuntime,
+}));
+vi.mock("./onedrive-search-tpm.js", () => ({ tpmCredential: () => undefined }));
 const dirs: string[] = [];
 afterEach(() => {
   instructions.clear();
   tpm.mockReset();
   encode.mockReset();
+  managedEncode.mockReset();
+  provisionRuntime.mockReset();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
@@ -51,8 +59,10 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
     root.path = "/";
     delete root.shortcut_bindings;
   }
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), "catalog-search-")));
-  dirs.push(directory);
+  const outer = realpathSync(mkdtempSync(join(process.platform === "linux" ? "/tmp" : tmpdir(), "catalog-search-")));
+  const directory = join(outer, "private");
+  mkdirSync(directory, { mode: 0o700 });
+  dirs.push(outer);
   const binding = { account: legacy ? legacy.storageAccount ?? "@legacy" : "work", agent: "fixture-reader", sessionId: "test-session",
     principal: "fixture", root: root.label, sessionGrant: "epoch", key: randomBytes(32), directory,
     subtreeFeeds: [{ drive: "A", item: "a" }, { drive: "B", item: "b" }] };
@@ -98,7 +108,16 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
   });
   let tool: any;
   const context = { agentId: binding.agent, sessionId: binding.sessionId, sessionKey: "fixture-key" };
+  let setup: any;
+  const rpc = async (action: string, extra = {}) => {
+    const respond = vi.fn();
+    await setup({ params: { action, accountId: binding.account, rootLabel: binding.root, agentId: binding.agent, ...extra }, respond });
+    return respond.mock.calls[0];
+  };
   const api = {
+    registerGatewayMethod(name: string, handler: unknown) {
+      if (name === "microsoft-graph.search.setup") setup = handler;
+    },
     ...(installed ? { runtime: { state: { resolveStateDir: () => stateDir } } } : {}),
     pluginConfig: { enabled: true, oneDriveSemanticSearch: semantic, ...(legacy
       ? { policy, accounts: { legacy: policy } } : { accounts: { work: policy } }) },
@@ -114,8 +133,79 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
     ...(legacy ? { rootLabel: root.label } : { location: "Documents" }),
     query: "MU\u0308LLER-007.txt", findAll: true, ...params,
   })).details;
-  return { run, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
+  return { run, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
+
+it("enables scoped managed search without a config flag and requires live complete coverage", async () => {
+  const f = fixture(true, false, true);
+  provision(f, ["A"]);
+  expect(await f.rpc("status")).toEqual([true, { status: "disabled" }]);
+  expect((await f.rpc("enable", { path: "/synthetic" }))[0]).toBe(false);
+  expect((await f.rpc("enable", { agentId: "other" }))[1].status).toBe("degraded");
+  expect(provisionRuntime).not.toHaveBeenCalled();
+  expect(await f.rpc("enable")).toEqual([true, { status: "preparing", protection: "private-key" }]);
+  expect(provisionRuntime).toHaveBeenCalledWith(join(f.stateDir, "onedrive-semantic-runtime"), true, expect.any(AbortSignal));
+  expect((await f.rpc("status"))[1].status).toBe("degraded");
+  const params = { findAll: false, query: "travel" };
+  expect(await f.run(params)).toMatchObject({ semantic_available: true, items: expect.arrayContaining([
+    expect.objectContaining({ match_type: "semantic_suggestion" }),
+  ]) });
+  expect(encode).not.toHaveBeenCalled();
+  expect(await f.rpc("status")).toEqual([true, { status: "ready", protection: "private-key" }]);
+  managedEncode.mockImplementationOnce(async texts => texts.map(() => vector(1)));
+  expect((await f.rpc("status"))[1].reason).toBe("semantic_unavailable");
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301000);
+  expect((await f.rpc("status"))[1].status).toBe("degraded");
+  expect(provisionRuntime).toHaveBeenCalledTimes(1);
+  f.root.agents["fixture-reader"].permissions.read = false;
+  expect((await f.rpc("status"))[1].status).toBe("degraded");
+  expect(await f.rpc("disable")).toEqual([true, { status: "disabled" }]);
+  f.root.agents["fixture-reader"].permissions.read = true;
+  expect((await f.run(params)).semantic_available).not.toBe(true);
+  expect(await f.rpc("purge")).toEqual([true, { status: "disabled" }]);
+  expect(readdirSync(f.stateDir).some(name => name.startsWith("onedrive-catalog-"))).toBe(false);
+});
+
+it("rejects a writable ancestor before storage creation", async () => {
+  const f = fixture(false, false, true);
+  chmodSync(join(f.stateDir, ".."), 0o770);
+  expect((await f.rpc("enable"))[1].reason).toBe("unsafe_storage");
+  expect(provisionRuntime).not.toHaveBeenCalled();
+});
+
+it("revokes immediately but refuses purge until inference has drained", async () => {
+  const f = fixture(true, false, true);
+  await f.rpc("enable");
+  let purge: unknown;
+  managedEncode.mockImplementationOnce(async texts => {
+    purge = await f.rpc("purge");
+    return texts.map(() => vector());
+  });
+  const result = await f.run({ findAll: false, query: "travel" });
+  expect(purge).toEqual([true, { status: "degraded", reason: "busy" }]);
+  expect(result.items).toBeUndefined();
+  expect(await f.rpc("purge")).toEqual([true, { status: "disabled" }]);
+});
+
+it("refuses a previously pinned store with a raw key and never claims failed cleanup", async () => {
+  const f = fixture(true, false, true);
+  const pin = join(f.binding.directory, "protection");
+  writeFileSync(pin, "tpm2", { mode: 0o600 });
+  expect((await f.rpc("enable"))[1]).toEqual({ status: "degraded", reason: "storage_unavailable" });
+  expect(provisionRuntime).not.toHaveBeenCalled();
+  writeFileSync(join(f.binding.directory, "unexpected"), "synthetic");
+  expect((await f.rpc("purge"))[1]).toEqual({ status: "degraded", reason: "purge_failed" });
+});
+
+it("creates private storage and never treats partial children as complete", async () => {
+  const f = fixture(false, false, true);
+  expect((await f.rpc("enable"))[1].status).toBe("preparing");
+  expect((await f.run({ findAll: false, query: "travel" })).semantic_available).toBe(true);
+  expect((await f.rpc("status"))[1].reason).toBe("catalog_not_ready");
+  f.restart();
+  expect((await f.run({ findAll: false, query: "travel" })).semantic_available).toBe(true);
+  expect(provisionRuntime).toHaveBeenCalledTimes(1);
+});
 
 it("scopes default discovery before inference and bypasses it for deterministic modes", async () => {
   const { run } = fixture(true, true, true, true);
@@ -395,6 +485,24 @@ it("requires execution acknowledgement even for ranked rootLabel without locatio
   expect(JSON.stringify(await run(params))).toContain("onedrive_agents_instructions_required");
   expect(calls).toEqual([]);
   expect(encode).not.toHaveBeenCalled();
+});
+
+it("keeps operator opt-in subordinate to trusted session preflight", async () => {
+  const f = managedFixture();
+  expect((await f.rpc("enable"))[1].status).toBe("preparing");
+  await f.discover("Shared");
+  const params = { findAll: false, relativePath: "Shared", query: "travel" };
+  expect((await f.run(params)).coverage.terminal_reason).toBe("catalog_unavailable");
+  expect(managedEncode).not.toHaveBeenCalled();
+  await f.discover("Mirror");
+  expect((await f.run(params)).semantic_available).toBe(true);
+  instructions.clearSession(f.context.sessionId);
+  f.calls.length = 0;
+  expect((await f.rpc("status"))[1].status).toBe("degraded");
+  expect(f.calls.some(path => path.endsWith("/children"))).toBe(false);
+  managedEncode.mockClear();
+  expect((await f.run(params)).ok).toBe(false);
+  expect(managedEncode).not.toHaveBeenCalled();
 });
 
 it("checks both logical aliases before shared children sync or inference, even with confirmed feeds", async () => {
