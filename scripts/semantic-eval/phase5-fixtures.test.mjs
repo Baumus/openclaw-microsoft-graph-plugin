@@ -75,3 +75,23 @@ test("live fallback lists direct children only, without granting verification or
   row.profile = "failure";
   assert.equal((await get("A/items/a")).status, 403);
 });
+
+test("live children honor page limits without skipping or duplicating entries", async () => {
+  const { corpus } = await import("./phase5-corpus.mjs");
+  const { graph } = corpus([]);
+  const start = "https://graph.microsoft.com/v1.0/drives/A/items/";
+  const root = await (await graph(new URL(start + "a/children"))).json();
+  const folder = root.value.find(x => x.name === "Shelf0");
+  const path = start + folder.id + "/children";
+  let link = path + "?$top=73";
+  const ids = [];
+  for (const n of [73, 73, 54]) {
+    const page = await (await graph(new URL(link))).json();
+    assert.equal(page.value.length, n);
+    ids.push(...page.value.map(x => x.id));
+    link = page["@odata.nextLink"];
+  }
+  assert.equal(link, undefined);
+  assert.deepEqual(ids, Array.from({ length: 200 }, (_, i) => "doc-" + i));
+  assert.equal((await graph(new URL(path + "?$skiptoken=-1"))).status, 400);
+});

@@ -178,3 +178,5 @@ managed files unchanged and return no semantic suggestions. Reopening the
 candidate must reuse the runtime and return a semantic hit. Finally disable,
 purge, verify disabled and check ordinary search on the previous version.
 Only the final, cleaned downgrade is the documented operator procedure.
+
+See the [Phase 5 development baseline](phase5-baseline.md). For CLI checks use a disposable HOME, OPENCLAW_HOME, OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH; never point the pinned CLI at a real profile.

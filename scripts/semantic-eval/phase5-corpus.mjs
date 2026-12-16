@@ -79,7 +79,19 @@ export function corpus(input) {
     }
     // A degraded live traversal must see the same direct children as the feed.
     // Listing a file does not count as a successful individual verification.
-    if (listings.has(path)) return Response.json({ value: listings.get(path) });
+    if (listings.has(path)) {
+      const items = listings.get(path);
+      const top = Number(url.searchParams.get("$top") ?? 100);
+      const offset = Number(url.searchParams.get("$skiptoken") ?? 0);
+      if (!Number.isSafeInteger(top) || top < 1 || top > 1000 ||
+          !Number.isSafeInteger(offset) || offset < 0 || offset > items.length)
+        return Response.json({}, { status: 400 });
+      const end = offset + top;
+      const next = new URL(url);
+      next.searchParams.set("$skiptoken", String(end));
+      return Response.json({ value: items.slice(offset, end),
+        ...(end < items.length ? { "@odata.nextLink": next.href } : {}) });
+    }
     const result = routes.get(path);
     if (!result) return;
     if (row && result.file && !row.verified.includes(result.id)) row.verified.push(result.id);
