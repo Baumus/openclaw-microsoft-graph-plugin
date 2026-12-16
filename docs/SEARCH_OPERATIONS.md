@@ -52,9 +52,15 @@ For deterministic filename matches within a known folder:
 
 ## Optional setup
 
+Volume encryption, protected swap and disabling core dumps are optional
+host defenses, not prerequisites for the catalog or semantic search. The
+plugin does not configure them. Catalog encryption cannot protect against
+an attacker who obtains both the database and its sibling key. Swap and
+crash dumps can contain plaintext metadata or keys.
+
 1. Obtain privacy review per account/root before storing names, relationships,
-   versions, sync positions or derived vectors. Use private encrypted local
-   storage, protected swap and no core dumps. Exclude state and keys from
+   versions, sync positions or derived vectors. Use private local
+   storage. Exclude state and keys from
    workspaces, backups, logs, sync and diagnostics. Do not retain queries,
    tokens, bodies or provider responses in the catalog.
 2. Stop the Gateway and all consumers. As the service owner follow the
