@@ -16,8 +16,9 @@ export function instrument(source) {
     'await ' + clock + '("integrity", () => runtimeDigest(dir, signal))');
   replace(/return (embedLocal\(texts, signal, .*?, packages.*?\));|return (embedLocal\(texts, signal, join\d*\(dir, interpreter\).*?\));/g,
     (_, a, b) => 'return ' + clock + '("embedding", () => ' + (a ?? b) + ');');
-  replace(/await (verify\d*\(hit\))\.catch/g, (_, call) =>
-    'await ' + clock + '("verification", () => ' + call + ').catch');
+  // Time the barrier, not the sum of overlapping per-hit durations.
+  replace(/await (verifyWave\d*\(wave\))/g, (_, call) =>
+    'await ' + clock + '("verification", () => ' + call + ')');
   replace(/const candidates = (host\.cached\.find\(.*?\));/g, (_, call) =>
     'const candidates = ' + clock + '("scoring", () => ' + call + ');');
   for (const pattern of [/\[\.\.\.hits\.values\(\)\]\.sort\(.*?\);/g, /fused\.sort\(.*?\);/g, /missing\d*\.sort\(.*?\);/g])

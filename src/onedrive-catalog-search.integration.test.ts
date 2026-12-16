@@ -128,12 +128,64 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
   };
   if (!installed) bindOneDriveCatalogSearch(api, [binding]);
   entry.register(api as any);
-  const run = async (params: object = {}) => (await tool.execute("search", {
+  const run = async (params: object = {}, signal?: AbortSignal) => (await tool.execute("search", {
     ...(legacy ? { rootLabel: root.label } : { location: "Documents" }),
     query: "MU\u0308LLER-007.txt", findAll: true, ...params,
-  })).details;
+  }, signal)).details;
   return { run, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
+
+// #254: exercise the registered tool and encrypted warm snapshot, not an
+// inferred count from a timing trace. No model or external provider.
+it.skipIf(!process.env.GRAPH_VERIFY_BENCH)("measures warm verification waves", async () => {
+  const f = fixture(true, true, true, true);
+  provision(f, ["A", "B"]);
+  const pin = f.root.shortcut_bindings![0];
+  f.root.shortcut_bindings = [{ ...pin, path: "Links/Shared" }];
+  const link = { ...f.edges[0], parentReference: { driveId: "A", id: "links" } };
+  const links = { ...f.edges[0], id: "links", name: "Links", remoteItem: undefined };
+  const folder = { ...links, id: "cab", name: "Cabinet" };
+  for (const file of f.files) file.parentReference = { driveId: "A", id: folder.id };
+  const original = fetch;
+  let active = 0, peak = 0, requests = 0, profile = 0, sample = 0;
+  vi.stubGlobal("fetch", async (input: string) => {
+    const url = new URL(input);
+    const path = decodeURIComponent(url.pathname.slice(5));
+    const nth = ++requests;
+    peak = Math.max(peak, ++active);
+    try {
+      if (profile) await new Promise(resolve => setTimeout(resolve, profile > 0 ? profile :
+        10 + (sample * 31 + nth * 43) % 81));
+      if (path.endsWith("/delta")) return Response.json({
+        value: path.includes("/A/") ? [links, link, folder, ...f.files] : [],
+        "@odata.deltaLink": url.origin + url.pathname + "?token=done",
+      });
+      if (path.endsWith(":/Links:")) return Response.json(links);
+      if (path.endsWith(":/Shared:")) return Response.json(link);
+      if (path.endsWith(":/Cabinet:")) return Response.json(folder);
+      const file = f.files.find(row => path === "/drives/A/items/cab:/" + row.name + ":");
+      return file ? Response.json(file) : original(input);
+    } finally { active--; }
+  });
+  const params = { findAll: false, query: "summer", limit: 5 };
+  const first = await f.run(params);
+  expect(first).toMatchObject({ freshness: "catalog_snapshot", semantic_available: true, truncated: true });
+  expect(first.items).toHaveLength(5);
+  for (profile of [20, 50, 100, -1]) {
+    const times = [];
+    for (sample = 0; sample < 20; sample++) {
+      requests = peak = 0;
+      const start = performance.now();
+      const page = await f.run(params);
+      times.push(performance.now() - start);
+      expect(page.items).toEqual(first.items);
+      expect(page.continuation).toBeTruthy();
+      expect(active).toBe(0);
+    }
+    console.log(JSON.stringify({ profile, requests, peak, n: times.length,
+      p95: Math.round(times.sort((a, b) => a - b)[18]) }));
+  }
+}, 180_000);
 
 it("enables scoped managed search without a config flag and requires live complete coverage", async () => {
   const f = fixture(true, false, true);
@@ -587,6 +639,135 @@ it("stops before query inference when the document batch loses instruction readi
   });
   expect(await f.run({ findAll: false })).toMatchObject({ items: [], scan_complete: false });
   expect(encode).toHaveBeenCalledTimes(1);
+});
+
+it("joins only in-flight ancestors and restores input order after reversed replies", async () => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  const params = { findAll: false, query: "summer", limit: 5 };
+  const expected = await f.run(params);
+  expect(expected.items).toHaveLength(5);
+  const original = fetch;
+  const releases: (() => void)[] = [];
+  f.calls.length = 0;
+  vi.stubGlobal("fetch", async (input: string) => {
+    const response = await original(input);
+    if (input.includes("/drives/B/items/b:/")) await new Promise<void>(resolve => {
+      releases.push(resolve);
+      if (releases.length === 6) for (const release of [...releases].reverse()) release();
+    });
+    return response;
+  });
+  const result = await f.run(params);
+  expect(result.items).toEqual(expected.items);
+  expect(result.continuation).toBeTruthy();
+  expect(releases).toHaveLength(6);
+  // Two ordered pin preflights plus ONE fresh wave target. Never reuse
+  // a preflight or a previous call's observed target.
+  expect(f.calls.filter(path => path === "/drives/B/items/b")).toHaveLength(3);
+  vi.stubGlobal("fetch", original);
+  expect((await f.run({ ...params, continuation: result.continuation })).items)
+    .toEqual((await f.run({ ...params, continuation: expected.continuation })).items);
+});
+
+it.each(["missing", "duplicate", "malformed", "mixed", "throttle", "retry", "abort", "session", "revoke"])(
+  "drains the wave and fails closed on %s", async fault => {
+    const f = managedFixture();
+    await f.discover("Shared");
+    await f.discover("Mirror");
+    const params = { findAll: false, query: "summer", limit: 7 };
+    const first = await f.run(params);
+    expect(first.items).toHaveLength(7);
+    const original = fetch;
+    const controller = new AbortController();
+    let hits = 0, pending = 0, aborted = false;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (!input.includes("/drives/B/items/b:/")) return original(input, init);
+      const n = ++hits;
+      pending++;
+      try {
+        await new Promise(resolve => setTimeout(resolve, n === 1 ? 8 : 1));
+        if (fault === "mixed") return Response.json({}, { status: [403, 404, 429, 500, 502, 503][n - 1],
+          headers: { "Retry-After": "60" } });
+        if (fault === "retry") return Response.json({}, { status: 429, headers: { "Retry-After": "0" } });
+        if (n === 1) {
+          if (fault === "missing") return new Response(null, { status: 204 });
+          if (fault === "duplicate") return Response.json(f.files.find(row => row.id === first.items[1].id));
+          if (fault === "malformed") return new Response("{");
+          if (fault === "throttle") return Response.json({}, { status: 429, headers: { "Retry-After": "60" } });
+          if (fault === "session") instructions.clearSession(f.context.sessionId);
+          if (fault === "revoke") f.root.agents["fixture-reader"].permissions.read = false;
+          if (fault === "abort") {
+            controller.abort(new DOMException("deadline", "TimeoutError"));
+            aborted = init?.signal?.aborted === true;
+          }
+        }
+        return original(input, init);
+      } finally { pending--; }
+    });
+    const page = await f.run(params, controller.signal);
+    expect(pending).toBe(0);
+    if (fault === "abort") expect(aborted).toBe(true);
+    expect(hits).toBeGreaterThanOrEqual(6);
+    expect(hits).toBeLessThanOrEqual(fault === "retry" ? 18 : 6);
+    expect(page.items ?? []).toEqual([]);
+    expect(page.scan_complete).not.toBe(true);
+    expect(page.continuation).toBeUndefined();
+  });
+
+it("retries only the throttled GET and retains deterministic ranking", async () => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  const expected = await f.run(ranked);
+  const original = fetch;
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", async (input: string) => {
+    if (input.includes("/drives/B/items/b:/") && requests.push(input) === 1)
+      return Response.json({}, { status: 429, headers: { "Retry-After": "0" } });
+    return original(input);
+  });
+  const result = await f.run(ranked);
+  expect(requests).toEqual([expect.any(String), expect.any(String), requests[0]]);
+  expect(requests[0]).not.toBe(requests[1]);
+  expect(result.items).toEqual(expected.items);
+  expect(result.continuation).toBeTruthy();
+});
+
+it("does not bypass failed pin preflight with an unmanaged live walk", async () => {
+  const f = fixture(true, true, true, true);
+  const original = fetch;
+  const paths: string[] = [];
+  vi.stubGlobal("fetch", async (input: string) => {
+    paths.push(new URL(input).pathname);
+    if (paths.length === 2) return Response.json({}, { status: 403 });
+    return original(input);
+  });
+  expect(await f.run(ranked)).toMatchObject({ items: [], scan_complete: false,
+    coverage: { terminal_reason: "catalog_unavailable" } });
+  expect(paths).toHaveLength(2);
+});
+
+it.each(["403", "loss", "revoke"])("halts during pin preflight on %s", async fault => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  const original = fetch;
+  const paths: string[] = [];
+  vi.stubGlobal("fetch", async (input: string) => {
+    paths.push(new URL(input).pathname);
+    if (input.includes(":/Shared:")) {
+      if (fault === "403") return Response.json({}, { status: 403 });
+      if (fault === "loss") instructions.clearSession(f.context.sessionId);
+      if (fault === "revoke") f.root.agents["fixture-reader"].permissions.read = false;
+    }
+    return original(input);
+  });
+  const result = await f.run(ranked);
+  expect(result.scan_complete).not.toBe(true);
+  expect(result.items ?? []).toEqual([]);
+  expect(paths).toEqual(["/v1.0/drives/A/items/a", "/v1.0/drives/A/items/a:/Shared:"]);
 });
 
 it("discards the first result and cursor if readiness expires on lookahead", async () => {

@@ -120,7 +120,7 @@ export async function catalogSearch(api: object, request: {
   agent?: string; account?: string; sessionId?: string; sessionKey?: string;
   policyDigest: string; current: () => boolean;
   probe?: (ready: boolean) => void;
-  onManagedCatalog?: () => void;
+  blockLiveFallback?: () => void;
   instructionReady?: (directory: string) => boolean;
   root: AllowedRoot; path: string; query: string; mode: string; filters: Parameters<ReturnType<typeof filenameIndex>>[3];
   discovery?: boolean; limit: number; exhaustive: boolean; cursor?: CatalogCursor; token: string; signal: AbortSignal;
@@ -159,7 +159,7 @@ export async function catalogSearch(api: object, request: {
   };
   const lock = JSON.stringify([account, root.label]);
   if (host.busy.has(lock)) {
-    if (managed) request.onManagedCatalog?.();
+    if (managed) request.blockLiveFallback?.();
     return;
   }
   host.busy.add(lock);
@@ -171,7 +171,7 @@ export async function catalogSearch(api: object, request: {
     if ((!installed && (!capable(anchor.drive, anchor.item) || pins.some(p => !capable(p.drive_id, p.item_id)))) ||
         manageOneDriveCatalog(binding, "status") !== "enabled") return;
     // Once enabled, an incomplete managed round must not bypass alias preflight.
-    if (managed) request.onManagedCatalog?.();
+    if (managed) request.blockLiveFallback?.();
     if (!binding.sessionGrant?.trim() || !binding.principal?.trim()) return;
     const directories = new Set(["", path, ...pins.map(pin => pin.path)]);
     let blocked = false;
@@ -188,14 +188,26 @@ export async function catalogSearch(api: object, request: {
     if (!authorized()) return;
     // Force strict segment names and reject any unbound shortcut at every depth.
     const strict = { ...root, shortcut_bindings: pins };
-    const resolve = (relative: string) => resolveOneDriveShortcutPath(strict, relative, token, signal,
-      fetch, undefined, undefined, undefined, false, true);
+    // Recheck before each segment and every transport retry. Preserve
+    // the original operation signal and its request/deadline policy.
+    const resolve = (relative: string, pending?: Map<string, Promise<unknown>>, valid = authorized) =>
+      resolveOneDriveShortcutPath(strict, relative, token, signal, (url, init) => {
+        if (!valid()) throw Error("access_denied");
+        return fetch(url, init);
+      }, undefined, undefined, undefined, false, true, undefined, pending);
     let folderRef: { drive: string; id: string } | undefined;
-    for (const relative of new Set(["", ...pins.map(p => p.path), path])) {
-      if (!authorized()) return;
-      const resolved = await resolve(relative);
-      if (!resolved.metadata?.folder) return;
-      if (relative === path) folderRef = resolved.ref;
+    let preflightPassed = false;
+    try {
+      for (const relative of new Set(["", ...pins.map(p => p.path), path])) {
+        if (!authorized()) return;
+        const resolved = await resolve(relative);
+        if (!resolved.metadata?.folder) return;
+        if (relative === path) folderRef = resolved.ref;
+      }
+      preflightPassed = authorized();
+      if (!preflightPassed) return;
+    } finally {
+      if (!preflightPassed) request.blockLiveFallback?.();
     }
     const scope: SyncAccess = {
       account, agent, root: root.label, anchor, directory: binding.directory, key: binding.key,
@@ -280,14 +292,27 @@ export async function catalogSearch(api: object, request: {
       host.cached = { generation, find, timer };
       rememberCatalogRead(reader, host.cached);
     }
-    const verify = async (hit: DiscoveryHit) => {
-      if (!authorized() || !fresh()) return;
-      const { ref, metadata } = await resolve(hit.path);
+    const verifyOne = async (hit: DiscoveryHit, pending: Map<string, Promise<unknown>>, valid: () => boolean) => {
+      if (!valid()) return;
+      const { ref, metadata } = await resolve(hit.path, pending, valid);
       if (ref.drive !== hit.item.identity.drive || ref.id !== hit.item.identity.item ||
           !metadata.file || metadata.folder || metadata.eTag !== hit.item.version ||
           metadata.parentReference.id !== hit.item.parent?.item || metadata.name !== hit.item.name ||
           Date.parse(metadata.lastModifiedDateTime) !== hit.item.modifiedAt) return;
-      return authorized() ? metadata : undefined;
+      return valid() ? metadata : undefined;
+    };
+    const verifyWave = async (wave: DiscoveryHit[]) => {
+      const pending = new Map<string, Promise<unknown>>();
+      let failed = false;
+      const valid = () => !failed && authorized() && !!fresh();
+      // Drain even on failure before releasing the scope lock or falling
+      // back. Do not start another segment, retry or wave after failure.
+      const results = await Promise.all(wave.map(async hit => {
+        const metadata = await verifyOne(hit, pending, valid).catch(() => undefined);
+        if (!metadata) failed = true;
+        return metadata;
+      }));
+      return failed ? undefined : results;
     };
     const candidates = host.cached.find(discovery ? "filename_candidates" : request.mode, request.query, path, request.filters);
     // A snapshot miss cannot establish absence. Page positives through the
@@ -345,15 +370,23 @@ export async function catalogSearch(api: object, request: {
     const offset = cursor?.offset ?? 0;
     const items = [];
     // A continuation itself discloses another match. Verify the lookahead too.
-    for (const hit of hits.slice(offset, offset + request.limit + 1)) {
-      const metadata = await verify(hit).catch(() => undefined);
-      if (!metadata) {
-        if (discovery && current()) forgetCatalogProgress(scope);
+    const page = hits.slice(offset, offset + request.limit + 1);
+    const width = 6;
+    for (let start = 0; start < page.length; start += width) {
+      const wave = page.slice(start, start + width);
+      const verified = await verifyWave(wave);
+      if (!verified) {
+        if (discovery) {
+          request.blockLiveFallback?.();
+          if (current()) forgetCatalogProgress(scope);
+        }
         signal.throwIfAborted();
         return;
       }
-      if (items.length < request.limit) items.push({ ...safeDriveItem(root, metadata), parent: null, relative_path: hit.path,
-        ...(discovery ? { match_type: hit.semantic ? "semantic_suggestion" : hit.score <= 0 ? "exact" : "lexical" } : {}) });
+      for (const [i, hit] of wave.entries()) {
+        if (items.length < request.limit) items.push({ ...safeDriveItem(root, verified[i]), parent: null, relative_path: hit.path,
+          ...(discovery ? { match_type: hit.semantic ? "semantic_suggestion" : hit.score <= 0 ? "exact" : "lexical" } : {}) });
+      }
     }
     if (!current()) return;
     const next = offset + items.length;
