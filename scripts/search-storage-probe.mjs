@@ -1,6 +1,7 @@
 // Synthetic only. A negative control for #246, not a production preflight.
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
@@ -23,10 +24,16 @@ try {
   for (const kind of ["backup", "sync"]) {
     for (const exclude of [true, false]) {
       const copy = join(root, kind + exclude);
-      cpSync(source, copy, { recursive: true, filter: path => !exclude ||
-        !["catalog", "keys"].some(dir => path === join(source, dir)) });
       const restored = copy + "-restore";
-      cpSync(copy, restored, { recursive: true });
+      mkdirSync(restored, { mode: 0o700 });
+      const filters = exclude ? ["--exclude=catalog", "--exclude=keys"] : [];
+      if (kind === "backup") {
+        execFileSync("tar", [...filters, "-cf", copy, "-C", source, "."], { env: { PATH: "/usr/bin:/bin" } });
+        execFileSync("tar", ["-xf", copy, "-C", restored], { env: { PATH: "/usr/bin:/bin" } });
+      } else {
+        execFileSync("rsync", ["-a", ...filters, source + "/", copy + "/"]);
+        execFileSync("rsync", ["-a", copy + "/", restored + "/"]);
+      }
       assert.equal(readFileSync(join(restored, "ordinary/control"), "utf8"), "control");
       for (const name of files) assert.equal(existsSync(join(restored, name)), !exclude);
       if (!exclude) {
