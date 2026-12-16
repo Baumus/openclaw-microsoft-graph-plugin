@@ -1,5 +1,8 @@
 # Offline semantic evaluation
 
+For the development-only installed MiniLM/E5 comparison (#252), see the
+[encoder decision and reproduction steps](model-decision.md).
+
 ## Phase 5 installed benchmark (#251; parent #212)
 
 Use the Linux x64 AVX2, no-TPM, trusted local artifacts and offline dependencies
