@@ -667,20 +667,55 @@ it("compares public deep-hit cost against live traversal", async () => {
   }
 }, 600000);
 
+// Optional V8 samples only during warm replay. Inclusive counts overlap;
+// keep names and counts only, never emit stack traces or host paths.
+async function startWarmProfile() {
+  const { Session } = await import("node:inspector/promises");
+  const session = new Session();
+  session.connect();
+  await session.post("Profiler.enable");
+  await session.post("Profiler.start");
+  return async () => {
+    const { profile } = await session.post("Profiler.stop");
+    session.disconnect();
+    const nodes = new Map(profile.nodes.map(node => [node.id, node]));
+    const inclusive = new Map<string, number>();
+    const self = new Map<string, number>();
+    function visit(id: number, stack: Set<string>) {
+      const node = nodes.get(id)!;
+      const { functionName, url } = node.callFrame;
+      const name = functionName || "(anonymous)";
+      const chain = new Set(stack);
+      if (functionName && /onedrive-.*\.[tj]s$/.test(url)) chain.add(name);
+      const hits = node.hitCount ?? 0;
+      self.set(name, (self.get(name) ?? 0) + hits);
+      for (const frame of chain) inclusive.set(frame, (inclusive.get(frame) ?? 0) + hits);
+      for (const child of node.children ?? []) visit(child, chain);
+    }
+    visit(profile.nodes[0].id, new Set());
+    const top = (counts: Map<string, number>) =>
+      Object.fromEntries([...counts].sort((a, b) => b[1] - a[1]).slice(0, 15));
+    return { samples: profile.samples?.length, inclusive: top(inclusive), self: top(self) };
+  };
+}
+
 // #247: source registration with the installed-style children feed. Time
 // through the terminal response, not just the in-memory ranking step.
-it.runIf(process.env.SEARCH_222_BENCH === "1")("measures 10k warm public hybrid search", async () => {
+it.runIf(process.env.SEARCH_222_BENCH === "1").each(["exact", "semantic_suggestion"] as const)(
+  "measures 10k warm public hybrid search: %s", async match => {
   const count = 10_000, repeats = 20, delay = 1;
-  const query = "Readiness.xlsx";
+  const target = "Readiness.xlsx";
+  const query = match === "exact" ? target : "launch checklist";
   const candidates = Array.from({ length: count }, (_, i) => {
-    const filename = i === count - 1 ? query : "Archive-" + i + ".txt";
+    const filename = i === count - 1 ? target : "Archive-" + i + ".txt";
     return { id: "doc-" + i, filename, path: "/Shelf" + Math.floor(i / 200) + "/" + filename, access: "allowed" };
   });
   const real = process.env.SEARCH_222_REAL === "1";
   if (real) {
     const local = await vi.importActual<typeof import("./onedrive-semantic.js")>("./onedrive-semantic.js");
     encode.mockImplementation(local.embedLocal);
-  } else encode.mockImplementation(async texts => texts.map(t => vector(t === query ? 0 : 1)));
+  } else encode.mockImplementation(async texts => texts.map(t =>
+    vector(t === query || (match === "semantic_suggestion" && t === "Readiness Shelf49") ? 0 : 1)));
   const start = performance.now();
   const f = fixture("semantic", candidates, { default: entry, manageOneDriveCatalog });
   f.fault.delay = delay;
@@ -695,7 +730,7 @@ it.runIf(process.env.SEARCH_222_BENCH === "1")("measures 10k warm public hybrid 
       const elapsed = performance.now() - t;
       metadataMs += elapsed;
       metadataCalls++;
-      if (path.endsWith(":/" + query + ":")) {
+      if (path.endsWith(":/" + target + ":")) {
         fileCalls++;
         fileMs += elapsed;
       }
@@ -712,13 +747,14 @@ it.runIf(process.env.SEARCH_222_BENCH === "1")("measures 10k warm public hybrid 
   }
   const cold = { ms: +(performance.now() - start).toFixed(2), attempts, graph: f.requests.length };
   expect(encode.mock.calls.slice(0, -1).reduce((sum, [texts]) => sum + texts.length, 0)).toBe(count);
+  const stop = process.env.SEARCH_222_PROFILE === "1" ? await startWarmProfile() : undefined;
   const rows: Record<string, number>[] = [];
   for (let i = 0; i < repeats; i++) {
     encode.mockClear();
     metadataMs = metadataCalls = fileCalls = fileMs = 0;
     const r = await replay(f, { query });
     expect(r.page).toMatchObject({ freshness: "catalog_snapshot", semantic_available: true });
-    expect(r.hits).toMatchObject([{ id: "doc-9999", relative_path: "Shelf49/" + query, match_type: "exact" }]);
+    expect(r.hits).toMatchObject([{ id: "doc-9999", relative_path: "Shelf49/" + target, match_type: match }]);
     expect(encode.mock.calls.map(([texts]) => texts)).toEqual([[query]]);
     expect(fileCalls).toBeGreaterThan(0);
     expect(metadataCalls).toBe(r.graph);
@@ -726,6 +762,6 @@ it.runIf(process.env.SEARCH_222_BENCH === "1")("measures 10k warm public hybrid 
     rows.push({ endToEndMs: r.ms, graph: r.graph, metadataCalls, fileCalls, metadataMs, fileMs });
   }
   const warm = Object.fromEntries(Object.keys(rows[0]).map(k => [k, distribution(rows.map(row => row[k]))]));
-  console.log(JSON.stringify({ files: count, repeats, mockGraphDelayMs: delay, realInference: real, cold, warm,
+  console.log(JSON.stringify({ match, profile: await stop?.(), files: count, repeats, mockGraphDelayMs: delay, realInference: real, cold, warm,
     targetMs: 1000, belowTarget: warm.endToEndMs.p95 < 1000 }));
 }, 600000);
