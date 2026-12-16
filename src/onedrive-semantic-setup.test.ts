@@ -9,7 +9,7 @@ import { artifacts } from "./onedrive-semantic-release.js";
 let root: string;
 const request = vi.fn();
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "semantic-"));
+  root = await mkdtemp(join(process.platform === "linux" ? "/tmp" : tmpdir(), "semantic-"));
   vi.stubGlobal("fetch", request.mockReset());
 });
 afterEach(async () => {
