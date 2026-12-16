@@ -1,0 +1,31 @@
+import { expect, test } from "vitest";
+import { breakdown } from "./phase5-breakdown.mjs";
+import { fixture } from "./phase5-installed.mjs";
+import { plan, stages } from "./phase5-score.mjs";
+
+test("aggregate ranks separate late and unverified hits and do not emit labels", () => {
+  const { cases, fixtureSha256, sha256: corpusSha256 } = fixture("dev");
+  const timing = Object.fromEntries(stages.map(k => [k, 1]));
+  const trials = plan(cases).map(c => ({
+    id: c.id, profile: c.profile, mode: "hybrid", status: "ok", semantic: true, catalog: true,
+    hits: c.targets.slice(0, 1), verified: c.targets.slice(0, 1), complete: false,
+    ms: 999, timing, trips: 1, syncs: 0, subrequests: 5,
+  }));
+  const [late, leak, fifth, fallback] = trials.filter(t => t.profile === "warm50" &&
+    cases.some(c => c.kind === "semantic" && c.id === t.id));
+  fallback.semantic = false;
+  late.ms = 1000;
+  leak.verified = [];
+  fifth.hits = fifth.verified = ["a","b","c","d", ...fifth.hits];
+  const parts = [trials.slice(0,1),trials.slice(1)].map(trials => ({ trials, fixtureSha256, corpusSha256 }));
+  const rows = Object.values(breakdown("dev", parts, "hybrid"));
+  const sum = fn => rows.reduce((a,r) => a + fn(r), 0);
+  expect(sum(r => r.joint)).toBe(37);
+  expect(sum(r => r.fastNonJoint)).toBe(1);
+  expect(sum(r => r.late)).toBe(1);
+  expect(sum(r => r.misses)).toBe(1);
+  expect(sum(r => r.ranks[4])).toBe(1);
+  expect(JSON.stringify(rows)).not.toContain(late.id);
+  parts[1].fixtureSha256 = "wrong";
+  expect(() => breakdown("dev", parts, "hybrid")).toThrow();
+});

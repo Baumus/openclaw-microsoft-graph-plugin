@@ -186,3 +186,15 @@ purge, verify disabled and check ordinary search on the previous version.
 Only the final, cleaned downgrade is the documented operator procedure.
 
 See the [Phase 5 development baseline](phase5-baseline.md). For CLI checks use a disposable HOME, OPENCLAW_HOME, OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH; never point the pinned CLI at a real profile.
+
+### Supplemental aggregate report (#255)
+
+Run `node scripts/semantic-eval/phase5-breakdown.mjs dev RAW_JSON ARCHIVE.tgz`
+(or substitute the frozen split after qualification). Use trusted local files.
+The archive digest must match the recorded run. Exit 0 means the original
+gate passed, 1 means a valid nonpassing report (including development), 2
+rejects invalid input. Keep raw trials private. Per warm50 semantic slice,
+ranks count verified hits at positions 1–5. The denominator equals misses
+(including invalid results) + late hits (≥1000 ms) + fastNonJoint (e.g.
+lexical fallback without semantic evidence) + joint successes. The original
+scorer remains authoritative; this view does not change any threshold.
