@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { managedSemanticEmbed, provisionSemanticRuntime } from "./onedrive-semantic-setup.js";
+import { managedSemanticEmbed, provisionSemanticRuntime, publishRuntime } from "./onedrive-semantic-setup.js";
 import { runtimeDigest } from "./onedrive-semantic-integrity.js";
 import { artifacts } from "./onedrive-semantic-release.js";
 
@@ -63,4 +63,27 @@ linux("refuses shared roots before download", async () => {
   expect(await provisionSemanticRuntime(root, true)).toMatchObject({ ready: false,
     reason: expect.stringMatching(/^(unsafe_storage|unsupported_host)$/) });
   expect(request).not.toHaveBeenCalled();
+});
+
+linux("concurrent scopes verify the winning installation and retain separate cancellation", async () => {
+  const target = join(root, "runtime");
+  const verify = vi.fn(async () => [[1]]);
+  const scopes = [new AbortController(), new AbortController()];
+  const dirs = await Promise.all(scopes.map(async () => {
+    const dir = await mkdtemp(join(root, "payload-"));
+    await writeFile(join(dir, "model"), "fixture");
+    return dir;
+  }));
+  const reused = await Promise.all(scopes.map(({ signal }, i) =>
+    publishRuntime(dirs[i]!, target, signal, verify)));
+  expect(reused.sort()).toEqual([false, true]);
+  expect(verify).toHaveBeenCalledTimes(1);
+  expect(verify).toHaveBeenCalledWith(target, ["synthetic readiness check"], expect.any(AbortSignal));
+  const other = await mkdtemp(join(root, "other-"));
+  verify.mockRejectedValueOnce(Error("invalid"));
+  await expect(publishRuntime(other, target, scopes[0]!.signal, verify)).rejects.toThrow("invalid");
+  verify.mockImplementationOnce(async () => { scopes[0]!.abort(); return [[1]]; });
+  await expect(publishRuntime(other, target, scopes[0]!.signal, verify)).rejects.toThrow();
+  expect(scopes[1]!.signal.aborted).toBe(false);
+  expect(await readdir(target)).toEqual(["model"]);
 });

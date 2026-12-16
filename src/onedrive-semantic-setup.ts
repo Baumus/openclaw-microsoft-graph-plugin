@@ -123,8 +123,29 @@ export async function provisionSemanticRuntime(root: string, enable: boolean,
     reason = "verification_failed";
     await verifiedEmbed(dir, ["synthetic readiness check"], signal);
     signal.throwIfAborted();
-    if (!exists) await rename(dir, target);
+    if (!exists) {
+      const reused = await publishRuntime(dir, target, signal, verifiedEmbed);
+      return { ready: true, reused };
+    }
     return { ready: true, reused: !!exists };
   } catch { return { ready: false, reason }; }
   finally { if (stage) await rm(stage, { recursive: true, force: true }).catch(() => {}); }
+}
+
+// Another scope (possibly in another process) may have published first.
+// Never accept its bytes based solely on a directory collision.
+export async function publishRuntime(dir: string, target: string, signal: AbortSignal,
+  verify: typeof verifiedEmbed): Promise<boolean> {
+  signal.throwIfAborted();
+  try {
+    await rename(dir, target);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+    signal.throwIfAborted();
+    await verify(target, ["synthetic readiness check"], signal);
+    signal.throwIfAborted();
+    return true;
+  }
 }
