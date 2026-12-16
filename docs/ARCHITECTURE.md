@@ -77,7 +77,7 @@ credential material or provider request/response objects. No remote inference.
 Use the installed package's named export `manageOneDriveCatalog(storage, action)`
 from a trusted local maintenance process with all catalog users stopped. No
 Gateway RPC or agent surface. Supply canonical absolute `directory` (an existing
-dedicated owner-only 0700 directory on a trusted local encrypted volume under
+dedicated owner-only 0700 directory on a trusted local volume under
 trusted ancestors), exact `account` ID, exact `root` label and `key` (independent
 random 32-byte Buffer from an operator-managed key store outside the directory,
 not a Graph/vault credential, command-line argument or config value). Restrict
@@ -108,8 +108,8 @@ keyed slot/revision digests, write times and AES-256-GCM sealed snapshots.
 Sizes, timing and activity are not hidden. Each replacement uses a fresh nonce
 and a key derived from the authorization context. The 0600 database and DELETE
 journal contain no plaintext payloads; SQLite temporary tables stay in memory.
-No standalone index, vector or cursor files. Use encrypted swap and disable
-core dumps. GCM does not defend against replay of an old valid volume image.
+No standalone index, vector or cursor files. Host hardening is optional (see
+[search operations](SEARCH_OPERATIONS.md#optional-setup)). GCM does not defend against replay of an old valid volume image.
 Use fresh grant epochs after recovery and never restore stale snapshots.
 
 #### Scoped synchronization (#219)
@@ -172,7 +172,7 @@ resolvable (or import its absolute `dist/index.js`). Set the four values below
 to the trusted canonical runtime state directory, named account ID (or the
 storage-only value `@legacy` for a policy-only account), exact allowed root
 label and agent ID. Never pass `@legacy` as a tool account ID. This enables discovery for that agent's
-authorized sessions, not other agents. Use only a trusted encrypted local
+authorized sessions, not other agents. Use only a trusted local
 volume with private ancestors; exclude both files and directory from backups.
 Never put the key in config, workspace, arguments, tool input or logs.
 
@@ -374,8 +374,8 @@ Narrow the scope to reduce cold-start cost.
 
 One concurrent child per module, minimal environment, no shell, 5 s wall
 time, 4 CPU seconds, 1536 MiB address space and single-thread CPU execution
-per child. Keep host and child inside the same private boundary; protect
-swap and diagnostics. Verify artifacts in memory. Pass only logical titles
+per child. Keep host and child inside the same private boundary; keep
+sensitive data out of application diagnostics. Verify artifacts in memory. Pass only logical titles
 (filename stem then nearest folders first) or a separate query via stdin.
 At most 512 UTF-16 units and 64 tokens per text. Run each input independently
 to isolate dynamic quantization. Use masked mean pooling and normalization.
