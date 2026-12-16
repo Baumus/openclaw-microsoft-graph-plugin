@@ -14,6 +14,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 const [, , archive, source, phase] = process.argv;
+const split = process.env.SEARCH_251_SPLIT;
+const mode = process.env.SEARCH_251_MODE;
 const repo = resolve(import.meta.dirname, "../..");
 const pkg = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
 
@@ -25,7 +27,11 @@ if (!phase) {
     const env = { PATH: process.env.PATH, HOME: home, TMPDIR: home, OPENCLAW_HOME: home,
       OPENCLAW_STATE_DIR: join(home, "state"), OPENCLAW_CONFIG_PATH: join(home, "openclaw.json"),
       SEARCH_247_FEED: process.env.SEARCH_247_FEED ?? "children", npm_config_cache: join(home, "cache"), npm_config_update_notifier: "false" };
-    const options = { cwd: home, env, timeout: 240_000, stdio: "inherit" };
+    if (split) {
+      assert(!process.env.SEARCH_247_PREVIOUS && !process.env.SEARCH_247_CLEAN);
+      Object.assign(env, { SEARCH_251_SPLIT: split, SEARCH_251_MODE: mode, SEARCH_247_FEED: "confirmed" });
+    }
+    const options = { cwd: home, env, timeout: split ? 3_600_000 : 240_000, stdio: "inherit" };
     // Same cold-cache installation strategy as check-outlook-package.mjs.
     const clean = process.env.SEARCH_247_CLEAN === "1";
     const overrides = clean ? {} : Object.fromEntries(Object.keys(pkg.dependencies).map(dep =>
@@ -64,6 +70,10 @@ if (!phase) {
       });
       if (saved) assert.deepEqual(snapshot(), saved, "rollback modified managed state");
     }
+    if (split) {
+      const results = ["cold", "warm"].map(name => JSON.parse(readFileSync(join(home, name + ".json"), "utf8")));
+      writeFileSync(process.env.SEARCH_251_OUTPUT, JSON.stringify(results), { flag: "wx", mode: 0o600 });
+    }
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -98,6 +108,8 @@ if (!phase) {
   const files = ["vacation plans.pdf", "inventory.xlsx"].map((name, i) =>
     ({ ...stamp, name, id: "f" + i, file: {}, parentReference: { driveId: "A", id: "a" } }));
   const base = "/v1.0/drives/A/items/a";
+  const entryUrl = pathToFileURL(join(archive, "dist/index.js")).href;
+  const bench = split && (await import("./phase5-installed.mjs")).benchmark(split, mode, root, entryUrl);
   const downloads = [], unexpected = [];
   let scans = 0, graph = 0, verified = 0, launches = 0;
   globalThis.fetch = async (input, init = {}) => {
@@ -116,6 +128,12 @@ if (!phase) {
     if (url.origin === "https://graph.microsoft.com" && (init.method ?? "GET") === "GET") {
       graph++;
       assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture-access");
+      if (bench) {
+        const response = await bench.graph(url);
+        if (response) return response;
+        unexpected.push("unknown Graph route: " + (/\/children$/.test(path) ? "children" : /\/delta$/.test(path) ? "delta" : path.endsWith(":") ? "path" : "item"));
+        throw Error("unrecognized synthetic request");
+      }
       if (path === base) return Response.json(folder);
       if (path === base + "/delta") {
         scans++;
@@ -136,7 +154,8 @@ if (!phase) {
         python.endsWith("/python/bin/python3.12") && flags === "-IBS") launches++;
   }));
 
-  const { default: entry } = await import(pathToFileURL(join(archive, "dist/index.js")));
+  const { default: entry } = await import(entryUrl);
+  if (bench) bench.hook.deregister();
   let setup, tool;
   const noop = () => {};
   entry.register({
@@ -171,7 +190,7 @@ if (!phase) {
     assert(verified > before, "expected live synthetic hit validation");
   };
 
-  if (old) {
+  qualification: if (old) {
     assert.equal(setup, undefined);
     const exact = await search("vacation plans.pdf");
     assert.equal(exact.items?.[0]?.id, "f0");
@@ -191,9 +210,10 @@ if (!phase) {
       if (confirmed) {
         const id = createHash("sha256").update(JSON.stringify([accountId, rootLabel, agentId])).digest("hex");
         const catalog = join(stateDir, "onedrive-catalog-" + id);
-        const proof = createHmac("sha256", readFileSync(catalog + ".key")).update(JSON.stringify([
-          "subtree-v1", accountId, rootLabel, agentId, "A", "a", "A", "a",
-        ])).digest("hex");
+        const proof = [root, ...root.shortcut_bindings].map(target =>
+          createHmac("sha256", readFileSync(catalog + ".key")).update(JSON.stringify([
+            "subtree-v1", accountId, rootLabel, agentId, "A", "a", target.drive_id, target.item_id,
+          ])).digest("hex")).join("\n");
         writeFileSync(catalog + ".subtree-v1", proof + "\n", { mode: 0o600, flag: "wx" });
       }
       const deadline = Date.now() + 190_000;
@@ -204,8 +224,17 @@ if (!phase) {
         status = await rpc("status");
       } while (status.status === "preparing");
       assert.equal(status.reason, "catalog_not_ready", JSON.stringify(status));
-      await checkHit("vacation plans.pdf", "exact");
-      await checkHit("vacaiton plans.pdf", "lexical");
+      if (!bench) {
+        await checkHit("vacation plans.pdf", "exact");
+        await checkHit("vacaiton plans.pdf", "lexical");
+      }
+    }
+    if (bench) {
+      await bench.run({ initial, tool, home, grant: root.agents[agentId].permissions });
+      assert.deepEqual(unexpected, []);
+      assert.deepEqual(downloads.sort(), initial ? artifacts.map(([name]) => name).sort() : []);
+      if (mode === "hybrid") assert(launches > 0);
+      break qualification;
     }
     await checkHit("holiday itinerary", "semantic_suggestion");
     assert(launches > 0, "expected managed local inference in each process");
