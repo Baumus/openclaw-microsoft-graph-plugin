@@ -15,6 +15,8 @@ import { pathToFileURL } from "node:url";
 
 const [, , archive, source, phase] = process.argv;
 const split = process.env.SEARCH_251_SPLIT;
+const comparison = process.env.SEARCH_252_MODEL;
+if (comparison) assert(split === "dev" && ["minilm", "e5"].includes(comparison) && process.env.SEARCH_251_MODE === "hybrid");
 const mode = process.env.SEARCH_251_MODE;
 const repo = resolve(import.meta.dirname, "../..");
 const pkg = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
@@ -28,6 +30,7 @@ if (!phase) {
       OPENCLAW_STATE_DIR: join(home, "state"), OPENCLAW_CONFIG_PATH: join(home, "openclaw.json"),
       SEARCH_247_FEED: process.env.SEARCH_247_FEED ?? "children", npm_config_cache: join(home, "cache"), npm_config_update_notifier: "false" };
     if (split) {
+      if (comparison) env.SEARCH_252_MODEL = comparison;
       assert(!process.env.SEARCH_247_PREVIOUS && !process.env.SEARCH_247_CLEAN);
       Object.assign(env, { SEARCH_251_SPLIT: split, SEARCH_251_MODE: mode, SEARCH_247_FEED: "confirmed" });
     }
@@ -110,6 +113,7 @@ if (!phase) {
   const base = "/v1.0/drives/A/items/a";
   const entryUrl = pathToFileURL(join(archive, "dist/index.js")).href;
   const bench = split && (await import("./phase5-installed.mjs")).benchmark(split, mode, root, entryUrl);
+  const metrics = comparison && (await import("./compare-probe.mjs")).observe(comparison, entryUrl, stateDir);
   const downloads = [], unexpected = [];
   let scans = 0, graph = 0, verified = 0, launches = 0;
   globalThis.fetch = async (input, init = {}) => {
@@ -234,6 +238,11 @@ if (!phase) {
       assert.deepEqual(unexpected, []);
       assert.deepEqual(downloads.sort(), initial ? artifacts.map(([name]) => name).sort() : []);
       if (mode === "hybrid") assert(launches > 0);
+      if (metrics) {
+        const path = join(home, initial ? "cold.json" : "warm.json");
+        const rows = JSON.parse(readFileSync(path, "utf8"));
+        writeFileSync(path, JSON.stringify({ ...rows, ...metrics(), launches }));
+      }
       break qualification;
     }
     await checkHit("holiday itinerary", "semantic_suggestion");

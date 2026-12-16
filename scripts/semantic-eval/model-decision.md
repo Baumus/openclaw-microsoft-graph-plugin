@@ -1,0 +1,180 @@
+# CPU encoder decision — #252 / #212
+
+Development only, not a held-out result or production SLA. No shipping change.
+
+## Decision: keep MiniLM
+
+On the frozen development route, E5 Small lost five first-place hits and one
+top-five hit. It gained a top-five hit each on German paraphrases, German
+abbreviations and en-de typos, but lost both de-en typo hits. It also suggested
+a result for the warm50 absent target where MiniLM returned none. Neither
+model achieved even one joint semantic success. Keeping MiniLM avoids a new
+artifact pipeline and full rebuild; it does **not** qualify the current route.
+
+E5 had lower embedding and end-to-end p95 times, but a higher end-to-end
+median and a 16.5 s longer rebuild. Median verification alone took hundreds
+of milliseconds versus single-digit median embedding time. Investigate route
+latency without dropping verification; an encoder swap alone did not solve it.
+Small slices and shared-host load (including overlapping checks) limit
+generalization. This compares fixed hybrid settings, not tuned model ceilings.
+
+### Warm50 semantic counts: Hit@1 / Hit@5 / joint
+
+| Slice | n | MiniLM | E5 Small |
+| --- | ---: | ---: | ---: |
+| de-abbreviation | 2 | 1 / 1 / 0 | 2 / 2 / 0 |
+| de-paraphrase | 6 | 5 / 5 / 0 | 5 / 6 / 0 |
+| de-typo | 2 | 1 / 2 / 0 | 1 / 2 / 0 |
+| de-en-abbreviation | 2 | 2 / 2 / 0 | 1 / 1 / 0 |
+| de-en-paraphrase | 6 | 3 / 5 / 0 | 2 / 4 / 0 |
+| de-en-typo | 2 | 0 / 2 / 0 | 0 / 0 / 0 |
+| en-abbreviation | 2 | 2 / 2 / 0 | 2 / 2 / 0 |
+| en-paraphrase | 6 | 6 / 6 / 0 | 4 / 6 / 0 |
+| en-typo | 2 | 1 / 1 / 0 | 1 / 1 / 0 |
+| en-de-abbreviation | 2 | 1 / 1 / 0 | 1 / 1 / 0 |
+| en-de-paraphrase | 6 | 4 / 5 / 0 | 1 / 5 / 0 |
+| en-de-typo | 2 | 1 / 1 / 0 | 2 / 2 / 0 |
+| Total | 40 | 27 / 33 / 0 | 22 / 32 / 0 |
+
+### Observed costs
+
+| Metric | MiniLM | E5 Small |
+| --- | ---: | ---: |
+| Cold first response (ms) | 13048 | 13583 |
+| Cold through ready (ms / calls) | 160265 / 13 | 176750 / 15 |
+| Restart first response (ms) | 3452 | 3776 |
+| Restart through probe (ms / calls) | 4115 / 2 | 4562 / 2 |
+| Warm50 semantic p50 / p95 / p99 (ms) | 1553 / 1980 / 2927 | 1645 / 1880 / 3384 |
+| Embedding p50 / p95 (ms) | 8.52 / 20.96 | 7.25 / 9.81 |
+| Verification p50 / p95 (ms) | 619 / 647 | 774 / 929 |
+| HTTP trips p50 / p95 | 16 / 16 | 19 / 22 |
+| Node peak KiB, cold / restart phase | 434732 / 483136 | 459012 / 485516 |
+| Worker peak KiB, cold / restart phase | 693028 / 692220 | 692832 / 692668 |
+| Encrypted index bytes, unchanged on restart | 25489408 | 25477120 |
+
+Both passed #251 safety checks: zero disclosures, false completeness claims,
+denial failures or exact failures. Both hit both warm50 exact targets and an
+accepted ambiguous target first, missed stress in every profile and recorded
+errors on all eight injected failures. Warm50 semantic errors: zero each.
+At 100 ms per envelope (three semantic cases), MiniLM vs E5 had 3 vs 2
+top-five hits, 2622 vs 2667 ms median and no joint hits.
+
+Private evidence SHA-256, MiniLM then E5:
+`66899cc0641fb73374b7ca0f64e4aba06b2c32183529f094c88a74964980997e`,
+`361deae3508da12b2b09c04570943bb01e0f257cf9a28f6890211241896ecbd4`.
+
+## Reproduce
+
+Use the #251 [installed harness prerequisites](README.md) on Linux x86-64 AVX2,
+without TPM access. Use a disposable HOME and OpenClaw paths. Prepare the
+trusted offline manifest directory from `src/onedrive-semantic-release.ts`
+and a separate E5 directory containing the two upstream files below under
+their basenames. No downloads during inference. Use fresh output names.
+
+```sh
+export HOME="$(mktemp -d)"
+export OPENCLAW_HOME="$HOME" OPENCLAW_STATE_DIR="$HOME/state" OPENCLAW_CONFIG_PATH="$HOME/config.json"
+npm ci --ignore-scripts
+npm run build
+npm run plugin:build
+archive="$PWD/$(npm pack --ignore-scripts --silent)"
+d=scripts/semantic-eval
+flock "$LOCK" node "$d/compare-models.mjs" minilm mini.json "$archive" "$MANIFEST"
+flock "$LOCK" node "$d/compare-models.mjs" e5 e5.json "$archive" "$MANIFEST" "$E5"
+node "$d/compare-report.mjs" mini.json e5.json
+npm test -- scripts/semantic-eval/phase5.test.mjs scripts/semantic-eval/compare-models.test.mjs
+```
+
+Set LOCK to a shared local benchmark lock path. Both runs use fresh installs,
+one opt-in, mocked downloads/OAuth/Graph, confirmed synthetic subtree feeds,
+the same encrypted 10k catalog design and #251 dev schedule, including a process
+restart and all controls. The 40 warm semantic queries use 50 ms per HTTP
+envelope. No retries for scoring. Hit@k requires an authorized live-verified
+target; joint also requires actual semantic work and first response <1,000 ms.
+The scorer is unchanged; per-slice numerators mask other labels, never rows.
+Results below use one run per encoder on a shared host, not confidence bounds.
+
+* MiniLM: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+  `e8f8c211226b894fcb81acc59f3b34ba3efd5f42`, QUInt8 AVX2, no prefixes.
+* [intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3)
+  (MIT), literal English `query: ` and `passage: ` prefixes even for German.
+  SHA-256 verified against the LFS oids from the pinned HF API
+  [onnx tree](https://huggingface.co/api/models/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3/onnx)
+  and [root](https://huggingface.co/api/models/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3):
+  `model_qint8_avx512_vnni.onnx` (118,346,824 bytes)
+  `dd476dd0c2514e9b9be83aeb3853fac0763e0bdf4a71645407587d77c48a2d88`;
+  `tokenizer.json` (17,082,730 bytes)
+  `0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39`.
+  Verify before JSON.parse/stringify; separately pin the compact 9,081,374-byte
+  serialization to keep the 10 MiB worker cap. No model-specific code downloaded.
+* Both: titles from filename and logical path, pointwise 64-token cap, masked
+  mean of last hidden state, L2 normalization, 384 float32 components persisted,
+  same hybrid weights and thresholds. Only the installed bundle in memory
+  receives the E5 pin, encoder identity and prefix substitutions. The original
+  manifest URLs are mock keys, not a distribution design; the MiniLM notice
+  stays in the test runtime. No E5 release or license packaging is implied.
+  Original complete-tree integrity, worker byte checks, CPU provider, seccomp,
+  time, memory, access and live verification constraints remain in place.
+
+## Measurement identity
+
+Runtime source `ea4e5ebc265d882bb713469bc5b2076841d667e2`. Reused #251
+archive SHA-256 `481906e2d2d3820f6e3b25fa80aa5fb838eaddcf366d5ff75b95a86ab848d835`;
+rebuilt entry and archived entry both SHA-256
+`b5efe6a2cf0d05b0f48dd46069cdbdfe7269aed6ae1cb64c3d368dff5be3092e`.
+Linux 7.0.0-43-generic, AMD EPYC (8 logical CPUs, AVX2, no AVX-512
+advertised), Node v26.14.0. The VNNI label describes the quantization
+variant, not an instruction-set promise. No GPU or hosted inference.
+
+Dev fixture SHA-256 `21cbe48ab320d03e424943e9a5e37aa4fe9e3ab71cf8f0f366038302b809ef27`;
+corpus `4ebb70b7e9ef0275a1701194511b40218b9ef3d709f9bcc44bfbe602414a4d8e`.
+
+## Cost definitions
+
+| Bytes | MiniLM | E5 Small |
+| --- | ---: | ---: |
+| ONNX | 118453870 | 118346824 |
+| Upstream tokenizer used as input | 9081518 | 17082730 |
+| Model + tokenizer before local compaction | 127535388 | 135429554 |
+| Staged tokenizer | 9081518 | 9081374 |
+| All staged manifest artifacts | 205810634 | 205703444 |
+
+The last row includes 78275246 unchanged bytes (including the test notice),
+not extracted disk usage. Cold and restart each time one stress search before
+preparation. Rebuild cost sums cold search and subsequent search calls through
+the first successful semantic readiness probe; includes mocked sync and live
+checks, excludes install, opt-in and provisioning. Restart uses the persistent
+catalog in a fresh process and includes a mandatory readiness probe after the
+first search. Neither is pure inference time. SQLite size is logical encrypted
+main-file length at phase end. Peak RSS is separate for Node (maxRSS) and the
+largest observed managed Python child (Linux VmHWM sampled every 50 ms,
+including setup children; short peaks can be missed). Do not sum peaks.
+The shared lock serializes benchmarks, not other host work such as tests.
+
+## Screen
+
+* [E5 Base](https://huggingface.co/intfloat/multilingual-e5-base/tree/d128750597153bb5987e10b1c3493a34e5a4502a/onnx):
+  even the smallest listed ONNX (QInt8 VNNI, 278,686,411 bytes) exceeds
+  the 120 MiB model cap. Do not relax it to run a larger 768-wide model.
+* [EmbeddingGemma 300M](https://huggingface.co/google/embeddinggemma-300m/tree/57c266a740f537b4dc058e1b0cda161fd15afa75):
+  Google’s canonical release requires login and Gemma license acknowledgement
+  (HF metadata `gated: manual`). Not an anonymous one-step download; no
+  approved redistributable mirror. Neither excluded model was run.
+
+## Compatibility and recovery
+
+A future switch requires reviewed license/notices and automatically provisioned,
+size-bounded, digest-pinned artifacts including compact tokenizer provenance,
+isolated CPU runtime, full-tree verification and a readiness self-test.
+Bind each vector generation to encoder revision, model/tokenizer hashes, runtime,
+prefixes, title preprocessing, truncation, pooling, normalization, quantization
+and format, plus existing authorization/snapshot/alias keys. Width is not
+compatibility. Never reuse incompatible rows. Fully re-embed after a change;
+commit encrypted batches transactionally and resume only verified rows for the
+same current generation and scope, discarding stale or corrupt work. Use safe
+lexical fallback until all rows validate. Recheck access and freshness before
+publication and exposure. Roll back by selecting the previous pinned runtime
+and only its still-current, complete generation, otherwise rebuild. Purge
+obsolete state with existing protections. This is a design constraint, not
+tested migration code. Here rollback is simply to remove the comparison files
+and harness hooks; disposable installs and keys are deleted on normal exit.
