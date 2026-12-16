@@ -4,7 +4,7 @@ import { runtimeRoot, searchMode, type SearchScope } from "./onedrive-search-set
 import { managedSemanticEmbed } from "./onedrive-semantic-setup.js";
 import { safeDriveItem } from "./graph.js";
 import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
-import { catalogVectors, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
+import { catalogReadScope, rememberCatalogRead, catalogVectors, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
 import { checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog } from "./onedrive-sync.js";
 import { embedLocal, hybridRank, semanticRevision, type DiscoveryHit } from "./onedrive-semantic.js";
 import { filenameIndex } from "./onedrive-filename-index.js";
@@ -247,13 +247,14 @@ export async function catalogSearch(api: object, request: {
             p.drive_id === target.drive && p.item_id === target.item)) return feed;
       },
     };
-    const status = inspectOneDriveCatalog(scope).status;
+    const reader = catalogReadScope(scope, host.cached);
+    const status = inspectOneDriveCatalog(reader).status;
     if (request.probe && status !== "fresh") return;
     if (status !== "fresh" && !cursor) {
       const refreshed = await syncOneDriveCatalog(scope, { token, signal });
       if (refreshed.status !== "fresh") return;
     }
-    const data = readOneDriveCatalog(scope);
+    const data = readOneDriveCatalog(reader);
     const fresh = () => data && data.targets.length && data.targets.every(t =>
       (installed || t.coverage === "complete") && t.observedAt <= Date.now() && Date.now() - t.observedAt < catalogFreshMs);
     if (!data || !fresh() || !authorized()) return;
@@ -263,8 +264,9 @@ export async function catalogSearch(api: object, request: {
     const generationOf = (snapshot: CatalogSnapshot) => digest([account, agent, scope.sessionGrant, scope.bindingRevision,
       scope.policyRevision, scope.principal, snapshot]);
     const generation = generationOf(data);
-    const matches = (snapshot?: CatalogSnapshot) => !!snapshot && !!fresh() && authorized() && generationOf(snapshot) === generation;
-    const current = () => authorized() && matches(readOneDriveCatalog(scope));
+    const matches = (snapshot?: CatalogSnapshot) => !!snapshot && !!fresh() && authorized() &&
+      ((snapshot.items === data.items && snapshot.targets === data.targets) || generationOf(snapshot) === generation);
+    const current = () => authorized() && matches(readOneDriveCatalog(reader));
     if (cursor && cursor.generation !== generation) return;
     // Only reuse postings after the encrypted snapshot passed the entire
     // current scope check. Never retain queries, tokens or live hit metadata.
@@ -276,6 +278,7 @@ export async function catalogSearch(api: object, request: {
       if (host.cached) clearTimeout(host.cached.timer);
       const timer = setTimeout(() => { host.cached = undefined; }, remaining).unref();
       host.cached = { generation, find, timer };
+      rememberCatalogRead(reader, host.cached);
     }
     const verify = async (hit: DiscoveryHit) => {
       if (!authorized() || !fresh()) return;
@@ -294,7 +297,7 @@ export async function catalogSearch(api: object, request: {
       // No sync or inference on operator polling. Require the complete, current
       // projection, not just the filtered candidates of the last successful hit.
       if (runtime && candidates.length && data.targets.every(t => t.coverage === "complete") &&
-          catalogVectors(scope, encoder, candidates, matches).read().size === candidates.length && current())
+          catalogVectors(reader, encoder, candidates, matches).read().size === candidates.length && current())
         request.probe(true);
       return;
     }
@@ -317,7 +320,7 @@ export async function catalogSearch(api: object, request: {
           return Number.isFinite(hit.score) ? hit : { ...hit, semantic: true };
         }) : candidates.filter(hit => Number.isFinite(hit.score));
       } else {
-        const cache = catalogVectors(scope, encoder, candidates, matches);
+        const cache = catalogVectors(reader, encoder, candidates, matches);
         const infer = runtime ? scopedInference(host, runtime, generation, sessionId) : embedLocal;
         const embed: typeof embedLocal = (texts, deadline) => {
           if ((runtime || managed) && !current()) throw Error("access_denied");

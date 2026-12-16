@@ -306,8 +306,9 @@ it.each(["purge", "rebuild"] as const)("rejects an in-flight vector batch after 
   expect(encode).toHaveBeenCalledTimes(1);
 });
 
-it("seals only document vectors, rejects tampering and removes them on rebuild", async () => {
+it.each([0, 512])("seals vectors, rejects warm tampering and removes rows on rebuild (%i extra)", async extra => {
   const { run, binding, files } = fixture(true, false, true, true);
+  for (let i = 0; i < extra; i++) files.push({ ...files[0], id: "extra" + i, name: "extra" + i + ".pdf" });
   const params = { findAll: false, query: "private synthetic query" };
   expect((await run(params)).semantic_available).toBe(true);
   const file = join(binding.directory, readdirSync(binding.directory).find(f => f.endsWith(".sqlite"))!);
@@ -318,6 +319,13 @@ it("seals only document vectors, rejects tampering and removes them on rebuild",
   try {
     const count = () => db.prepare("SELECT count(*) AS n FROM semantic_rows").get()?.n;
     expect(count()).toBe(files.length);
+    // Populate and reuse the authenticated read cache before tampering.
+    expect((await run(params)).semantic_available).toBe(true);
+    expect((await run(params)).semantic_available).toBe(true);
+    db.exec("UPDATE semantic_rows SET written=written-1");
+    expect((await run(params)).semantic_available).toBe(false);
+    db.exec("UPDATE semantic_rows SET written=written+1");
+    expect((await run(params)).semantic_available).toBe(true);
     db.exec("UPDATE semantic_rows SET payload=zeroblob(1564)");
     expect((await run(params)).semantic_available).toBe(false);
     expect(manageOneDriveCatalog(binding, "rebuild")).toBe("enabled");
