@@ -1,0 +1,322 @@
+[
+  {
+    "id": "dev-001",
+    "family": "bees",
+    "slice": "de-en-typo",
+    "query": "Kontrolle der Binenstöcke auf dem Dach",
+    "folder": "Sustainability",
+    "name": "Rooftop hive inspection notes.docx"
+  },
+  {
+    "id": "dev-002",
+    "family": "train",
+    "slice": "de-en-paraphrase",
+    "query": "Erstattung der BahnCard",
+    "folder": "Travel",
+    "name": "Rail discount card reimbursement.pdf"
+  },
+  {
+    "id": "dev-003",
+    "family": "sabbatical",
+    "slice": "de-paraphrase",
+    "query": "Mehrere Monate Auszeit vom Job nehmen",
+    "folder": "Personal",
+    "name": "Langzeitfreistellung Leitfaden.docx"
+  },
+  {
+    "id": "dev-004",
+    "family": "autographs",
+    "slice": "en-paraphrase",
+    "query": "Standard replies to letters from fans",
+    "folder": "Community",
+    "name": "Fan mail response templates.docx"
+  },
+  {
+    "id": "dev-005",
+    "family": "ice",
+    "slice": "en-paraphrase",
+    "query": "Ice cream flavours for the canteen",
+    "folder": "Catering",
+    "name": "Frozen dessert menu.pdf"
+  },
+  {
+    "id": "dev-006",
+    "family": "sound",
+    "slice": "en-de-typo",
+    "query": "Meeting room soundprofing assessment",
+    "folder": "Bauplanung",
+    "name": "Schallschutzgutachten Konferenzräume.pdf"
+  },
+  {
+    "id": "dev-007",
+    "family": "mascot",
+    "slice": "de-paraphrase",
+    "query": "Skizzen für unser neues Maskottchen",
+    "folder": "Markenpflege",
+    "name": "Maskottchen Entwürfe.pptx"
+  },
+  {
+    "id": "dev-008",
+    "family": "air-quality",
+    "slice": "de-en-paraphrase",
+    "query": "Messwerte zur Luftqualität im Büro",
+    "folder": "Facilities",
+    "name": "Indoor air quality readings.xlsx"
+  },
+  {
+    "id": "dev-009",
+    "family": "sme",
+    "slice": "en-abbreviation",
+    "query": "SME borrowing questionnaire results",
+    "folder": "Research",
+    "name": "Small business lending survey.pptx"
+  },
+  {
+    "id": "dev-010",
+    "family": "podcast",
+    "slice": "en-paraphrase",
+    "query": "Who is appearing on our podcast?",
+    "folder": "Editorial",
+    "name": "Audio series guest lineup.xlsx"
+  },
+  {
+    "id": "dev-011",
+    "family": "postage",
+    "slice": "de-paraphrase",
+    "query": "Was kostet ein Brief innerhalb Deutschlands?",
+    "folder": "Poststelle",
+    "name": "Portotabelle Inland.xlsx"
+  },
+  {
+    "id": "dev-012",
+    "family": "vat",
+    "slice": "de-abbreviation",
+    "query": "MwSt je Mitgliedsland",
+    "folder": "Steuern",
+    "name": "Umsatzsteuersätze EU.xlsx"
+  },
+  {
+    "id": "dev-013",
+    "family": "stamps",
+    "slice": "de-en-paraphrase",
+    "query": "Wer verwahrt den Firmenstempel?",
+    "folder": "Administration",
+    "name": "Corporate seal custody register.xlsx"
+  },
+  {
+    "id": "dev-014",
+    "family": "daylight-saving",
+    "slice": "en-de-paraphrase",
+    "query": "Changing lobby clocks for daylight saving",
+    "folder": "Empfang",
+    "name": "Zeitumstellung Wanduhren.docx"
+  },
+  {
+    "id": "dev-015",
+    "family": "agm",
+    "slice": "de-abbreviation",
+    "query": "HV Einladung für Anteilseigner",
+    "folder": "Aktionäre",
+    "name": "Einladung zur Hauptversammlung.pdf"
+  },
+  {
+    "id": "dev-016",
+    "family": "royalties",
+    "slice": "en-paraphrase",
+    "query": "How much do we pay writers per book?",
+    "folder": "Publishing",
+    "name": "Author earnings by title.xlsx"
+  },
+  {
+    "id": "dev-017",
+    "family": "cargo",
+    "slice": "en-paraphrase",
+    "query": "Cover for goods lost at sea",
+    "folder": "Shipping",
+    "name": "Marine freight insurance policy.pdf"
+  },
+  {
+    "id": "dev-018",
+    "family": "textiles",
+    "slice": "de-en-paraphrase",
+    "query": "Einlaufen von Stoffen nach der Wäsche",
+    "folder": "Production",
+    "name": "Fabric shrinkage test.xlsx"
+  },
+  {
+    "id": "dev-019",
+    "family": "donors",
+    "slice": "en-de-paraphrase",
+    "query": "Template for charitable donation receipts",
+    "folder": "Verein",
+    "name": "Spendenbescheinigung Muster.docx"
+  },
+  {
+    "id": "dev-020",
+    "family": "grants",
+    "slice": "de-en-paraphrase",
+    "query": "Antrag auf Kulturförderung",
+    "folder": "Foundation",
+    "name": "Arts funding application.docx"
+  },
+  {
+    "id": "dev-021",
+    "family": "chairs",
+    "slice": "en-de-paraphrase",
+    "query": "How to adjust my desk chair",
+    "folder": "Ergonomie",
+    "name": "Einstellung des Bürostuhls.pdf"
+  },
+  {
+    "id": "dev-022",
+    "family": "gdp",
+    "slice": "de-en-abbreviation",
+    "query": "Prognose fürs BIP",
+    "folder": "Economics",
+    "name": "Gross domestic product forecast.pptx"
+  },
+  {
+    "id": "dev-023",
+    "family": "solar",
+    "slice": "de-paraphrase",
+    "query": "Stromproduktion der Solaranlage auf dem Dach",
+    "folder": "Gebäudetechnik",
+    "name": "Ertragsbericht Dachphotovoltaik.xlsx"
+  },
+  {
+    "id": "dev-024",
+    "family": "tea",
+    "slice": "de-paraphrase",
+    "query": "Welche Tees können wir nachbestellen?",
+    "folder": "Küche",
+    "name": "Bestellliste Teesorten.xlsx"
+  },
+  {
+    "id": "dev-025",
+    "family": "kpi",
+    "slice": "en-de-abbreviation",
+    "query": "Monthly sales KPI deck",
+    "folder": "Controlling",
+    "name": "Vertriebskennzahlen Monatsbericht.pptx"
+  },
+  {
+    "id": "dev-026",
+    "family": "signing",
+    "slice": "de-typo",
+    "query": "Wer darf Verträge unterschriben?",
+    "folder": "Recht",
+    "name": "Vollmachten für Vertragsabschlüsse.pdf"
+  },
+  {
+    "id": "dev-027",
+    "family": "ppe",
+    "slice": "en-de-abbreviation",
+    "query": "PPE distribution log",
+    "folder": "Arbeitsschutz",
+    "name": "Persönliche Schutzausrüstung Ausgabe.xlsx"
+  },
+  {
+    "id": "dev-028",
+    "family": "orchard",
+    "slice": "en-typo",
+    "query": "When to trim the aple trees",
+    "folder": "Grounds",
+    "name": "Fruit tree pruning calendar.xlsx"
+  },
+  {
+    "id": "dev-029",
+    "family": "dentist",
+    "slice": "de-en-abbreviation",
+    "query": "Zuschuss zur Zahnbehandlung für MA",
+    "folder": "Benefits",
+    "name": "Dental care coverage.pdf"
+  },
+  {
+    "id": "dev-030",
+    "family": "ocr",
+    "slice": "en-abbreviation",
+    "query": "OCR error rates on scans",
+    "folder": "Digitisation",
+    "name": "Optical character recognition accuracy.xlsx"
+  },
+  {
+    "id": "dev-031",
+    "family": "bikes",
+    "slice": "de-paraphrase",
+    "query": "Wie kann ich über die Firma ein Fahrrad leasen?",
+    "folder": "Mobilität",
+    "name": "Dienstrad Leasingbedingungen.pdf"
+  },
+  {
+    "id": "dev-032",
+    "family": "arbitration",
+    "slice": "de-en-typo",
+    "query": "Vertrag zur Schlichtung von Streitikeiten",
+    "folder": "Legal",
+    "name": "Commercial dispute mediation agreement.pdf"
+  },
+  {
+    "id": "dev-033",
+    "family": "proof",
+    "slice": "en-de-paraphrase",
+    "query": "Symbols used by proofreaders",
+    "folder": "Verlag",
+    "name": "Korrekturzeichen Übersicht.pdf"
+  },
+  {
+    "id": "dev-034",
+    "family": "subtitles",
+    "slice": "en-typo",
+    "query": "Rules for writing subtitels",
+    "folder": "Media",
+    "name": "Closed caption style guide.pdf"
+  },
+  {
+    "id": "dev-035",
+    "family": "fonts",
+    "slice": "de-en-paraphrase",
+    "query": "Nutzungsrechte für Schriften",
+    "folder": "Design",
+    "name": "Typeface licensing terms.pdf"
+  },
+  {
+    "id": "dev-036",
+    "family": "shredder",
+    "slice": "de-typo",
+    "query": "Hilfe beim Papierschredrn",
+    "folder": "Bürogeräte",
+    "name": "Aktenvernichter Bedienungsanleitung.pdf"
+  },
+  {
+    "id": "dev-037",
+    "family": "wildlife",
+    "slice": "en-de-paraphrase",
+    "query": "Where do birds nest on our site?",
+    "folder": "Umweltschutz",
+    "name": "Brutvogelkartierung.pdf"
+  },
+  {
+    "id": "dev-038",
+    "family": "rental",
+    "slice": "en-de-paraphrase",
+    "query": "Cost of hiring exhibition booths",
+    "folder": "Vertrieb",
+    "name": "Mietpreisliste Messestände.xlsx"
+  },
+  {
+    "id": "dev-039",
+    "family": "carpet",
+    "slice": "en-paraphrase",
+    "query": "Colour samples for the lobby carpet",
+    "folder": "Premises",
+    "name": "Floor covering swatches.pdf"
+  },
+  {
+    "id": "dev-040",
+    "family": "trademark",
+    "slice": "en-de-typo",
+    "query": "How to register a tradmark",
+    "folder": "Recht",
+    "name": "Markenanmeldung Formular.pdf"
+  }
+]

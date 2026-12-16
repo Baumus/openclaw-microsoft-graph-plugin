@@ -1,5 +1,80 @@
 # Offline semantic evaluation
 
+## Phase 5 installed benchmark (#251; parent #212)
+
+Use the Linux x64 AVX2, no-TPM, trusted local artifacts and offline dependencies
+described below. From the repository root, after npm ci:
+
+```sh
+npm run plugin:build
+out=$(mktemp -d)
+tarball="$out/$(npm pack --ignore-scripts --silent --pack-destination "$out")"
+npm test -- scripts/semantic-eval/phase5-fixtures.test.mjs scripts/semantic-eval/phase5.test.mjs
+node scripts/semantic-eval/phase5.mjs run dev "$out/dev.json" "$tarball" "$artifacts" > "$out/dev-summary.json"
+# Final evaluator only, after freezing the candidate:
+node scripts/semantic-eval/phase5.mjs run heldout "$out/final.json" "$tarball" "$artifacts" > "$out/final-summary.json"
+node scripts/semantic-eval/phase5.mjs score heldout "$out/final.json"
+```
+
+Exit 0 = final gate passed, 1 = valid nonqualifying report (including dev),
+2 = invalid/incomplete run. Use fresh output paths. Preserve the private mode
+0600 raw file, exact git revision and package digest with the evaluator. Share
+only aggregates; never use held-out cases, ranks or reports to tune. No
+publication, activation, real credentials or real Graph calls. Roll back by
+discarding the harness changes and private outputs; installed state is temporary.
+
+**Frozen v1.** Each split constructs its own 10,000-file snapshot with one
+positive per semantic intent, a pinned nested cross-drive shortcut, and
+numbered Archive near-duplicates filling unused slots. The #222 launch
+checklist → Shelf49/Readiness.xlsx stress case remains separate; its rank is
+first-page rank or miss. This is a mixed corpus, not the original all-archive
+snapshot. Exact direct and nested names, two plausible same-name files,
+an absent topic and a revoked read grant are independent controls. Seed,
+case order, targets, generation, fixture bytes and scoring are versioned in
+this directory; any changed benchmark needs a new baseline. No labels enter
+tool parameters. The digest checks bind rescoring to these inputs, not to
+authentic execution. Validate the split independently before qualification.
+
+**Protocol.** Two isolated installs use the same local npm archive, synthetic
+confirmed subtree feeds and operator enable flow. Compare explicit
+filename_ranked against default discovery. Cold = first search after
+provisioning; restart = first search in a new process using persisted state.
+Both use the stress probe. Separately warm with a fixed archive name until
+the index (and for hybrid, inference) is ready; report attempts and elapsed
+time. No retries, pagination, answer cache or concurrent callers on measured
+cases. Wall ms spans tool.execute through its first response, including
+authorization and lookahead. Graph GETs cost 50 ms each; each envelope
+is one subrequest today. OAuth and artifact transport are local setup mocks.
+20/100 ms, deterministic 10–90 ms jitter and HTTP 403 from envelope two
+onward use the first three semantic cases and non-denied controls only.
+Revoke read last. Wall time includes natural catalog refreshes. Count each
+request with a refresh once; a refresh alone does not disqualify a joint hit.
+No production SLA, user study, content relevance or live provider claim.
+
+**Scoring.** Nearest-rank p50/p95/p99 per profile and case kind, all trials
+in the denominator. Wrong first means a nonempty first result outside the
+verified relevance set. Hit@1/5 counts verified catalog hits regardless of
+lateness; joint additionally requires actual hybrid inference, verification,
+no failed request, and strictly under 1,000 ms on that same response.
+Require ≥95% joint on ≥200 final warm50 semantic trials, all healthy exact
+controls recovered, no denied/unverified results or false completeness in
+either mode. Ranked catalog coverage must be partial, even for lexical
+hits and empty no-answer responses. A successful unranked cold scan that
+finds its expected target may report complete but earns no catalog credit.
+Normal partial ranked coverage is not a failed subrequest.
+Errors and lexical-only fallback never qualify. No-answer and ambiguous
+responses are diagnostic, not semantic positives.
+
+Timing probes use Node module load hooks on the installed bundle in memory
+only; no shipped code or on-disk package changes. They measure runtime tree
+digest, embedLocal (including worker IPC), catalog access (including SQLite,
+scope checks, authenticated snapshot and vector reads/decryption), lexical
+matching plus fusion loop, ranking sorts, and live hit verification including
+ancestor checks and lookahead. These are diagnostic wall times with probe
+overhead, not a partition of total latency. Bundle anchor drift aborts the run.
+
+## Original small-corpus evaluation
+
 This is an independent scorer, not a search implementation. The frozen
 synthetic English/German fixture is evaluation data only. Do not tune on
 it. Preserve its bytes (UTF-8, LF). From the repository root:
