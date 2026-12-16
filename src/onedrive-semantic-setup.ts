@@ -1,0 +1,130 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { lstat, mkdtemp, open, readFile, rename, rm } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { runtimeDigest } from "./onedrive-semantic-integrity.js";
+import { artifacts } from "./onedrive-semantic-release.js";
+import { embedLocal, type Embed } from "./onedrive-semantic.js";
+
+const interpreter = "python/bin/python3.12";
+const pythonHash = "5ff15141db8d01de88f025dbc6679e20c0676a5851bcc8a09aec25ae9959d00e";
+const release = "4d4828125b580644755dc7ec4cc59ef2fe8522d349eb461e843bfce256bd72b2";
+const run = promisify(execFile);
+
+// The caller supplies a dedicated, existing 0700 directory, never agent input.
+// The service uid, root and OS libraries are trusted. A sticky root-owned
+// temporary parent cannot replace an existing uid-owned directory.
+async function destination(root: string) {
+  if (resolve(root) !== root || root === "/") throw Error();
+  for (let path = root; path !== "/"; path = dirname(path)) {
+    const s = await lstat(path);
+    const own = s.uid === process.getuid!();
+    if (!s.isDirectory() || (path === root ? !own || (s.mode & 0o777) !== 0o700 :
+      (!own && s.uid !== 0) || ((s.mode & 0o022) && !(s.uid === 0 && (s.mode & 0o1000))))) throw Error();
+  }
+  return join(root, "semantic-" + release);
+}
+
+async function supported() {
+  return process.platform === "linux" && process.arch === "x64" &&
+    /\bavx2\b/.test(await readFile("/proc/cpuinfo", "utf8"));
+}
+
+async function download(stage: string, [name, source, digest, mib]: typeof artifacts[number], signal: AbortSignal) {
+  let url = new URL(source);
+  for (let hop = 0; hop <= 3; hop++) {
+    const response = await fetch(url, { signal, redirect: "manual", credentials: "omit", referrerPolicy: "no-referrer" });
+    if (response.status !== 200 || !response.body) {
+      await response.body?.cancel();
+      const next = response.headers.get("location");
+      if (!next || ![301, 302, 303, 307, 308].includes(response.status)) throw Error();
+      const target = new URL(next, url);
+      if (target.protocol !== "https:" || target.port || target.username || target.password ||
+          !(target.origin === url.origin ||
+            (url.hostname === "github.com" && target.hostname === "release-assets.githubusercontent.com") ||
+            (url.hostname === "huggingface.co" && target.hostname.endsWith(".cdn.hf.co")))) throw Error();
+      url = target;
+      continue;
+    }
+    const file = await open(join(stage, name), "wx", 0o600);
+    const hash = createHash("sha256");
+    let left = mib << 20;
+    try {
+      for await (const chunk of response.body) {
+        if ((left -= chunk.length) < 0) throw Error();
+        hash.update(chunk);
+        await file.writeFile(chunk);
+      }
+      if (hash.digest("hex") !== digest) throw Error();
+      return;
+    } finally { await file.close(); }
+  }
+  throw Error();
+}
+
+async function unpack(stage: string, dir: string, signal: AbortSignal) {
+  const options = { cwd: dir, env: { PATH: "/usr/bin:/bin" }, timeout: 30000, signal };
+  await run("/usr/bin/tar", ["-xzf", join(stage, "python.tar.gz"), "--no-same-owner", "--no-same-permissions",
+    "--exclude=python/lib/python3.12/site-packages", "python/bin/python3.12", "python/lib/libpython3.12.so.1.0",
+    "python/lib/python3.12"], options);
+  if (await runtimeDigest(dir, signal) !== pythonHash) throw Error();
+  const wheels = artifacts.map(([name]) => name).filter(n => n.endsWith(".whl"));
+  await run(join(dir, interpreter), ["-IBS", "-c",
+    'import sys,zipfile; [zipfile.ZipFile(w).extractall("packages") for w in sys.argv[1:]]',
+    ...wheels.map(n => join(stage, n))], options);
+  for (const [name] of artifacts) {
+    if (!name.endsWith(".whl") && name !== "python.tar.gz") await rename(join(stage, name), join(dir, name));
+  }
+}
+
+async function verifiedEmbed(dir: string, texts: string[], signal: AbortSignal) {
+  if (await runtimeDigest(dir, signal) !== release) throw Error();
+  return embedLocal(texts, signal, join(dir, interpreter), dir, join(dir, "packages"));
+}
+
+// Search path: no downloads, no fallback to environment-provided interpreters.
+export function managedSemanticEmbed(root: string): Embed {
+  return async (texts, signal) => {
+    try {
+      if (await supported()) return await verifiedEmbed(await destination(root), texts, signal);
+    } catch { /* No local paths, worker output or network diagnostics. */ }
+    throw Error("semantic_unavailable");
+  };
+}
+
+type Setup = { ready: true; reused: boolean } |
+  { ready: false; reason: "disabled" | "unsupported_host" | "unsafe_storage" | "download_failed" | "verification_failed" };
+
+// Setup only: call from the authorized enable action, never startup or search.
+export async function provisionSemanticRuntime(root: string, enable: boolean,
+  signal = AbortSignal.timeout(180000)): Promise<Setup> {
+  if (enable !== true) return { ready: false, reason: "disabled" };
+  let stage: string | undefined;
+  let reason: Extract<Setup, { ready: false }>["reason"] = "unsupported_host";
+  try {
+    if (!await supported()) return { ready: false, reason };
+    reason = "unsafe_storage";
+    const target = await destination(root);
+    const exists = await lstat(target).catch(e => {
+      if (e.code !== "ENOENT") throw e;
+      return null;
+    });
+    let dir = target;
+    if (!exists) {
+      stage = await mkdtemp(join(root, ".install-"));
+      dir = await mkdtemp(join(stage, "payload-"));
+      reason = "download_failed";
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(180000)]);
+      for (const artifact of artifacts) await download(stage, artifact, deadline);
+      reason = "verification_failed";
+      await unpack(stage, dir, deadline);
+    }
+    reason = "verification_failed";
+    await verifiedEmbed(dir, ["synthetic readiness check"], signal);
+    signal.throwIfAborted();
+    if (!exists) await rename(dir, target);
+    return { ready: true, reused: !!exists };
+  } catch { return { ready: false, reason }; }
+  finally { if (stage) await rm(stage, { recursive: true, force: true }).catch(() => {}); }
+}

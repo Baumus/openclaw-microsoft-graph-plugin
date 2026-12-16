@@ -25,6 +25,25 @@ def load(name, limit, digest):
         data = f.read(limit+1)
         if hashlib.sha256(data).hexdigest() != digest: raise ValueError()
         return data
+if len(sys.argv) == 3:
+    # Managed CPython starts with -I -S, before site or third-party imports.
+    # No inherited network descriptors. Deny new sockets, connecting via
+    # stdio socketpairs, and the asynchronous syscall interface in descendants.
+    import ctypes as c, socket, errno
+    sc = c.CDLL("libseccomp.so.2")
+    sc.seccomp_init.restype = c.c_void_p
+    ctx = c.c_void_p(sc.seccomp_init(0x7fff0000)) # SCMP_ACT_ALLOW
+    if not ctx: raise ValueError()
+    for name in (b"socket", b"socketpair", b"connect", b"io_uring_setup"):
+        nr = sc.seccomp_syscall_resolve_name(name)
+        if nr < 0 or sc.seccomp_rule_add(ctx, 0x50000 | errno.EPERM, nr, 0): raise ValueError()
+    if sc.seccomp_load(ctx): raise ValueError()
+    sc.seccomp_release(ctx)
+    try: socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    except OSError as e:
+        if e.errno != errno.EPERM: raise
+    else: raise ValueError()
+    sys.path.append(sys.argv[2])
 import numpy as np, onnxruntime as rt, tokenizers
 if (np.__version__,rt.__version__,tokenizers.__version__) != ("2.5.5","1.32.0","0.23.3"): raise ValueError()
 rt.disable_telemetry_events()
@@ -49,14 +68,15 @@ json.dump(result,sys.stdout,allow_nan=False)
 
 let busy = false;
 export async function embedLocal(texts: string[], signal: AbortSignal,
-  python = process.env.MS_GRAPH_SEMANTIC_PYTHON, directory = process.env.MS_GRAPH_SEMANTIC_MODEL): Promise<number[][]> {
+  python = process.env.MS_GRAPH_SEMANTIC_PYTHON, directory = process.env.MS_GRAPH_SEMANTIC_MODEL,
+  packages?: string): Promise<number[][]> {
   const unavailable = Error("semantic_unavailable");
   if (busy || signal.aborted || !python || !directory || !isAbsolute(python) || !isAbsolute(directory) ||
       !texts.length || texts.length > workerRows || texts.some(t => !t || t.length > 512)) throw unavailable;
   busy = true;
   try {
     return await new Promise<number[][]>((resolve, reject) => {
-      const child = spawn(python, ["-IB", "-c", worker, directory], {
+      const child = spawn(python, packages ? ["-IBS", "-c", worker, directory, packages] : ["-IB", "-c", worker, directory], {
         cwd: "/", stdio: ["pipe", "pipe", "ignore"],
         env: { OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", TOKENIZERS_PARALLELISM: "false" },
       });

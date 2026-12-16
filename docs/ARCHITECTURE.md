@@ -324,6 +324,50 @@ the host, removing the binding, and disabling/purging as above.
 
 #### Offline semantic discovery
 
+**Managed runtime API (#245, setup wiring separate).** After authorization and
+explicit operator opt-in only, call `provisionSemanticRuntime(root, true, signal?)`
+from the plugin bundle. Supply an existing dedicated service-owned 0700
+absolute directory outside the catalog with trusted non-writable ancestors.
+Never accept paths from agents. Only a `ready: true` result passes the
+synthetic inference probe. Use `managedSemanticEmbed(root)` as the Embed
+argument for hybridRank, including after restart. It never downloads or
+uses environment-selected Python. Gate both APIs on the operator setting;
+the API alone does not change policy, configure storage or register an action.
+On failure retain basic search; expose only the returned reason. Do not retry
+downloads on startup or search.
+
+The release manifest in src/onedrive-semantic-release.ts fixes HTTPS URLs,
+size ceilings and whole-file SHA-256 for Astral standalone CPython 3.12.16
+(PSF and bundled components), PyPI NumPy (BSD and bundled notices), ONNX
+Runtime (MIT), tokenizers (Apache-2.0), flatbuffers (Apache-2.0), packaging
+(Apache-2.0 or BSD), protobuf (BSD), and the Apache-2.0 model below.
+Hashes cover wheel notices, Python LICENSE, the tokenizer upstream license
+and the revision's model card. No pip, Hub SDK, dependency resolution or
+user metadata in requests. Distribution hosts see normal HTTPS transport
+metadata. Budget ~200 MiB transfer and at least 600 MiB free per setup.
+Requires a trusted Linux x86-64 AVX2 host, glibc >=2.28, GNU tar/gzip,
+system libraries including libseccomp.so.2 and kernel filter support.
+Before inference imports the worker installs an inherited seccomp filter
+denying socket creation, connect and io_uring setup, and requires an EPERM
+socket probe. This is network isolation, not a filesystem sandbox. Root,
+the service uid, system tools and OS libraries must be trusted; do not
+grant agents filesystem writes as that uid.
+
+Setup stages privately, verifies interpreter bytes before extracting wheels,
+then checks the complete sorted path/content digest before every inference.
+Only successful setup renames into a digest-specific directory. Interruptions
+can leave ignored .install-* directories; remove offline. Upgrades leave old
+directories intact; revert the plugin to select its old pin. On verification
+failure disable managed inference, remove the affected semantic-<digest>
+directory offline and explicitly provision again. No automatic repair.
+For an offline check, place the public manifest files under their listed
+names in a fixture directory and after building run
+`node scripts/semantic-eval/provision.mjs /absolute/fixture-directory`.
+This replaces only transport, exercises restart and tampering and does not
+validate catalog storage, network delivery or the setup UI.
+
+**Legacy operator-managed path (existing configuration):**
+
 Disabled by default. Enable only on a trusted Linux x86-64 AVX2 host with
 the protected catalog above. No Microsoft permission changes. Provision
 manually while the host is stopped; neither package installation nor search
