@@ -71,8 +71,17 @@ describe("OneDrive local search setup", () => {
 
   it("bounds status-only polling without replaying enable", async () => {
     const h = await preparing();
-    await vi.advanceTimersByTimeAsync(120000);
-    expect(h.actions()).toEqual(["status", "enable", ...Array(12).fill("status")]);
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(h.actions()).toEqual(["status", "enable", ...Array(37).fill("status")]);
+  });
+
+  it("observes slow provisioning through the server deadline", async () => {
+    const h = await preparing();
+    await vi.advanceTimersByTimeAsync(175000);
+    h.respond({ status: "ready" });
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(h.container.textContent).toContain("Ready");
+    expect(h.actions()).toEqual(["status", "enable", ...Array(36).fill("status")]);
   });
 
   it("stops on catalog degradation and explains the authorized search", async () => {

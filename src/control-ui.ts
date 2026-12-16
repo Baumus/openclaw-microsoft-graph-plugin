@@ -2086,7 +2086,8 @@ class ConfigurationPage {
           panel.timer = setTimeout(() => void run("status", remaining - 1), 5000);
         this.render();
       };
-      await run(action, action === "enable" || action === "status" ? 12 : 0);
+      // Cover the 180 s provisioning deadline plus one final status read.
+      await run(action, action === "enable" || action === "status" ? 37 : 0);
     };
     const check = this.action((de ? "Suchindex prüfen: " : "Check search index: ") + agentName, () => void request("status"), "ghost");
     check.disabled = !!current?.busy;
