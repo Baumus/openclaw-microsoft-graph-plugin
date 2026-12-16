@@ -95,9 +95,12 @@ crash dumps can contain plaintext metadata or keys.
    on continuation. Initial misses or failed verification on ordinary roots
    fall back to scoped live traversal. Use `findAll: true` for live collection.
    Managed catalog failures and misses never trigger a recursive fallback.
-   For a named trusted root with explicit shortcut bindings, use the normal
+   For a named trusted root with explicit shortcut bindings or a policy-only
+   trusted recursive subfolder without bindings (provisioned under `@legacy`),
+   use the normal
    instruction discovery and acknowledgement flow for the root, every pin
    and each nested logical directory in the same session before searching.
+   Unbound subfolders grant no shortcuts; unbound drive roots stay excluded.
    Even aliases of one folder need separate discovery. Missing or expired
    chains block the round; an empty partial `catalog_unavailable` or
    `catalog_changed` is not evidence of no matches. Refresh the chains and

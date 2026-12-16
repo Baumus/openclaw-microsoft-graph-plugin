@@ -74,6 +74,7 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
     calls.push(path);
     if (path.endsWith("/delta")) deltaQueries.push(url.search);
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    if (path === "/drives/A/items/f0/children") return Response.json({ value: [] });
     if (revoke && path.includes(":/")) root.agents["fixture-reader"].permissions.read = false;
     for (const drive of ["A", "B"]) {
       const base = "/drives/" + drive + "/items/" + drive.toLowerCase();
@@ -291,6 +292,64 @@ function managedFixture() {
   };
   return { ...fixtureState, discover };
 }
+
+function trustedLegacyFixture() {
+  const f = fixture(true, false, true, true, { label: "legacy_root" });
+  delete f.root.shortcut_bindings;
+  f.root.path = "/Library";
+  f.root.agents_instructions = "trusted";
+  const discover = async (relativeDirectory: string, acknowledge = true) => {
+    const params = { ...f.context, rootLabel: f.root.label, relativeDirectory,
+      rootPin: JSON.stringify(["A", "a"]), load: async () => Buffer.from("synthetic") };
+    const result = await instructions.discover(params);
+    if (acknowledge && result.acknowledgement)
+      await instructions.discover({ ...params, acknowledgement: result.acknowledgement });
+  };
+  return { ...f, discover };
+}
+
+it("gates unbound legacy children and resumed hits on every session instruction chain", async () => {
+  const f = trustedLegacyFixture();
+  provision(f, ["A"]);
+  Object.assign(f.files[0], { file: undefined, folder: {}, name: "Local" });
+  await f.discover("");
+  await f.discover("Local", false);
+  expect(await f.run({ findAll: false, mode: "filename_exact" })).toMatchObject({ items: [], scan_complete: false,
+    coverage: { terminal_reason: "catalog_unavailable" } });
+  expect(f.calls).toContain("/drives/A/items/a/children");
+  expect(f.calls).not.toContain("/drives/A/items/f0/children");
+  expect(encode).not.toHaveBeenCalled();
+  await f.discover("Local");
+  const page = await f.run(ranked);
+  expect(page).toMatchObject({ freshness: "catalog_snapshot" });
+  expect(page.continuation).toBeTruthy();
+  expect(f.calls).toContain("/drives/A/items/f0/children");
+  expect(f.deltaQueries).toEqual([]);
+  instructions.clearSession(f.context.sessionId);
+  await f.discover("");
+  f.calls.length = 0;
+  expect(await f.run({ ...ranked, continuation: page.continuation })).toMatchObject({
+    items: [], coverage: { terminal_reason: "catalog_changed" } });
+  expect(f.calls.some(p => p.includes(":/") || p.endsWith("/children"))).toBe(false);
+});
+
+it("does not grant legacy trusted catalogs implicit shortcuts", async () => {
+  const f = trustedLegacyFixture();
+  Object.assign(f.files[0], { file: undefined, folder: {}, name: "Link",
+    remoteItem: { id: "b", folder: {}, parentReference: { driveId: "B" } } });
+  await f.discover("Link");
+  await f.run(ranked);
+  expect(f.calls).toContain("/drives/A/items/a/children");
+  expect(f.calls.some(p => p.includes("/drives/B/") || p.includes("/f0/children"))).toBe(false);
+});
+
+it("keeps an unbound trusted drive root out of the installed catalog", async () => {
+  const f = trustedLegacyFixture();
+  f.root.path = "/";
+  await f.discover("");
+  expect(await f.run(ranked)).toMatchObject({ items: [], coverage: { terminal_reason: "catalog_unavailable" } });
+  expect(f.calls).toEqual([]);
+});
 
 it("serves a pinned folder only with fresh confirmed root absence", async () => {
   const f = managedFixture();

@@ -39,6 +39,16 @@ The include-save regression uses a disposable synthetic config and the pinned ho
 
 On a clean checkout, `npm run plugin:build` compiles the plugin and generates `openclaw.plugin.json` before the plugin checks. Inspect any manifest diff before committing.
 
+For trusted OneDrive catalog changes, run the synthetic installed-route suite:
+
+```bash
+npm test -- src/onedrive-catalog-search.integration.test.ts
+```
+
+Cover policy-only subfolders with omitted bindings separately from named
+roots with explicit pins. Check missing nested acknowledgement before child
+listing, session loss on resume, unbound shortcuts and drive-root exclusion.
+
 For OneDrive folder-instruction controls, also run the synthetic native-browser regression with an existing Chromium installation (no browser download, Gateway connection, or provider access):
 
 ```bash
