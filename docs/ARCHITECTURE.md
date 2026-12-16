@@ -360,11 +360,30 @@ can leave ignored .install-* directories; remove offline. Upgrades leave old
 directories intact; revert the plugin to select its old pin. On verification
 failure disable managed inference, remove the affected semantic-<digest>
 directory offline and explicitly provision again. No automatic repair.
-For an offline check, place the public manifest files under their listed
-names in a fixture directory and after building run
-`node scripts/semantic-eval/provision.mjs /absolute/fixture-directory`.
-This replaces only transport, exercises restart and tampering and does not
-validate catalog storage, network delivery or the setup UI.
+For an offline check on the supported Linux host, place all 11 public
+manifest files under their exact listed names (including MODEL.md and
+tokenizer-LICENSE) in .build245. Use Node with native TypeScript stripping
+and a private temporary directory under a trusted, non-group-writable home.
+From the repository root with dependencies installed:
+
+```sh
+npm run build
+(
+  set -eu
+  export TMPDIR="$(mktemp -d "$HOME/graph245-probe.XXXXXXXX")"
+  test -n "$TMPDIR"
+  trap 'rmdir "$TMPDIR"' EXIT
+  node scripts/semantic-eval/provision.mjs .build245
+)
+```
+
+The probe replays local files instead of fetching, verifies restart and
+tamper rejection, and captures the built worker's managed invocation.
+A separate test harness replays that worker with synthetic input, verifies
+EPERM for socket, socketpair, connect and io_uring_setup without a network
+destination, and simulates missing libseccomp and filter load failure before
+inference imports. It does not validate network delivery, catalog storage
+or the setup UI.
 
 **Legacy operator-managed path (existing configuration):**
 
