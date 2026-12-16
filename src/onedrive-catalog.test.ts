@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   manageOneDriveCatalog as manage, readOneDriveCatalog as read, replaceOneDriveCatalog as save,
-  catalogReadScope, rememberCatalogRead, type CatalogAccess, type CatalogSnapshot,
+  loadCatalogProgress, saveCatalogProgress, catalogReadScope, rememberCatalogRead, type CatalogAccess, type CatalogSnapshot,
 } from "./onedrive-catalog.js";
 
 let scope: CatalogAccess;
@@ -55,6 +55,42 @@ it("shares only immutable authenticated search reads and rechecks authorization"
   reader.authorized = snapshot => !snapshot;
   expect(read(reader)).toBeUndefined();
   expect(read(scope)).toBeUndefined();
+});
+
+it("isolates projected checkpoint fingerprints from sync and invalidates on change or denial", () => {
+  populate();
+  const index = {};
+  const reader = catalogReadScope(searchReader(), index, true);
+  const first = read(reader)!;
+  expect(first.targets[0].checkpoint).toMatch(/^[a-f0-9]{64}$/);
+  expect(first.targets[0].checkpoint).not.toBe(fixture.targets[0].checkpoint);
+  rememberCatalogRead(reader, index);
+  const warm = catalogReadScope(searchReader(), index, true);
+  expect(read(warm)).toBe(first);
+  expect(read(catalogReadScope(searchReader(), index))).toEqual(fixture);
+  expect(read(scope)).toEqual(fixture);
+  expect(save(scope, { ...fixture, targets: [{ ...fixture.targets[0], checkpoint: "changed" }] })).toBe(true);
+  expect(read(warm)?.targets[0].checkpoint).not.toBe(first.targets[0].checkpoint);
+  expect(read(scope)?.targets[0].checkpoint).toBe("changed");
+  warm.authorized = snapshot => !snapshot;
+  expect(read(warm)).toBeUndefined();
+});
+
+it("keeps feed tokens and trails exclusive to the original sync scope", () => {
+  populate();
+  const data: CatalogSnapshot = { ...fixture, sync: { started: Date.now(), running: false, units: [{
+    identity, mode: "root", phase: "done", routes: [{ path: "" }], observedAt: Date.now(),
+    delta: "private-delta", next: "private-next", trail: ["private-trail"], folders: [], rows: [],
+  }] } };
+  expect(saveCatalogProgress(scope, data)).toBe(true);
+  const index = {};
+  const reader = catalogReadScope(searchReader(), index, true);
+  const projected = loadCatalogProgress(reader)!;
+  expect(projected.sync?.units).toHaveLength(1);
+  expect(JSON.stringify(projected)).not.toMatch(/private-|synthetic-cursor/);
+  rememberCatalogRead(reader, index);
+  expect(loadCatalogProgress(catalogReadScope(searchReader(), index, true))).toBe(projected);
+  expect(loadCatalogProgress(scope)).toEqual(data);
 });
 
 it("only shares token-free authenticated rows within the same index lifetime", () => {

@@ -209,6 +209,9 @@ export async function catalogSearch(api: object, request: {
     } finally {
       if (!preflightPassed) request.blockLiveFallback?.();
     }
+    // Only the reader deep-freezes authenticated JSON. Remember its structural
+    // proof for this invocation, never a permission or a mutable sync object.
+    const checkedTrees = new WeakSet<CatalogSnapshot>();
     const scope: SyncAccess = {
       account, agent, root: root.label, anchor, directory: binding.directory, key: binding.key,
       // Access tokens are opaque. A refresh also invalidates the slot, even
@@ -229,6 +232,7 @@ export async function catalogSearch(api: object, request: {
         // A feed can omit a pinned shortcut entirely. Such a round cannot
         // establish coverage, even when Graph returned a terminal deltaLink.
         if (!pins.every(pin => state.units.some(u => u.routes.some(r => r.path === pin.path)))) return false;
+        if (checkedTrees.has(snapshot)) return true;
         const folders = new Map([["", anchor], ...pins.map(p =>
           [p.path, { drive: p.drive_id, item: p.item_id }] as const)]);
         for (const item of snapshot.items) {
@@ -237,7 +241,7 @@ export async function catalogSearch(api: object, request: {
             folders.set(alias, item.identity);
           }
         }
-        return snapshot.items.every(item => item.aliases.length && item.aliases.every(alias => {
+        const validTree = snapshot.items.every(item => item.aliases.length && item.aliases.every(alias => {
           const index = alias.lastIndexOf("/");
           const directory = index < 0 ? "" : alias.slice(0, index);
           if (managed && !directories.has(directory)) return false;
@@ -245,6 +249,8 @@ export async function catalogSearch(api: object, request: {
           return parent && alias.slice(index + 1) === item.name && item.identity.drive === parent.drive &&
             item.parent?.drive === parent.drive && item.parent.item === parent.item;
         }));
+        if (validTree && Object.isFrozen(snapshot)) checkedTrees.add(snapshot);
+        return validTree;
       },
       async contains(_route, folder, relative) {
         if (!installed || !authorized() || (managed && !ready(relative))) return false;
@@ -259,7 +265,7 @@ export async function catalogSearch(api: object, request: {
             p.drive_id === target.drive && p.item_id === target.item)) return feed;
       },
     };
-    const reader = catalogReadScope(scope, host.cached);
+    const reader = catalogReadScope(scope, host.cached, true);
     const status = inspectOneDriveCatalog(reader).status;
     if (request.probe && status !== "fresh") return;
     if (status !== "fresh" && !cursor) {

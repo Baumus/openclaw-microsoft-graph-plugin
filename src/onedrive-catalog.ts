@@ -190,21 +190,22 @@ function decode(bytes: Buffer): CatalogSnapshot {
 // Search readers share one authenticated row within a request. Sync mutates
 // progress and must keep using its own uncached scope.
 type VerifiedRow = { revision: string; written: string; payload: Buffer; data: CatalogSnapshot };
-const searchReads = new WeakMap<CatalogAccess, { row?: VerifiedRow }>();
+const searchReads = new WeakMap<CatalogAccess, { row?: VerifiedRow; projection: boolean }>();
 
 // The existing expiring index owns at most one token-free snapshot.
 // Never retain a scope (its callbacks capture request credentials).
 const indexedSnapshots = new WeakMap<object, VerifiedRow>();
+const projectedSnapshots = new WeakMap<object, VerifiedRow>();
 
 export function rememberCatalogRead(reader: SyncAccess, index: object) {
   const row = searchReads.get(reader)?.row;
-  if (row && !row.data.targets.some(t => t.checkpoint) && !row.data.sync?.units.some(u => u.next || u.delta))
-    indexedSnapshots.set(index, row);
+  if (row && (searchReads.get(reader)?.projection || !row.data.targets.some(t => t.checkpoint)) && !row.data.sync?.units.some(u => u.next || u.delta || u.trail?.length))
+    (searchReads.get(reader)?.projection ? projectedSnapshots : indexedSnapshots).set(index, row);
 }
 
-export function catalogReadScope(scope: SyncAccess, index?: object): SyncAccess {
+export function catalogReadScope(scope: SyncAccess, index?: object, projection = false): SyncAccess {
   const reader = { ...scope };
-  searchReads.set(reader, { row: index && indexedSnapshots.get(index) });
+  searchReads.set(reader, { projection, row: index && (projection ? projectedSnapshots : indexedSnapshots).get(index) });
   return reader;
 }
 
@@ -226,6 +227,18 @@ function authenticatedSnapshot(scope: CatalogAccess, revision: string, secret: B
   cipher.setAuthTag(payload.subarray(-16));
   const data = decode(Buffer.concat([cipher.update(payload.subarray(12, -16)), cipher.final()]));
   if (cache) {
+    // Search never resumes a feed. Bind cursor changes into the generation
+    // without retaining provider tokens in the expiring search index.
+    // Sync always uses the separate unprojected scope and encrypted originals.
+    if (cache.projection) {
+      for (const target of data.targets) if (target.checkpoint)
+        target.checkpoint = mac(secret, ["search-checkpoint", target.checkpoint]).toString("hex");
+      for (const unit of data.sync?.units ?? []) {
+        delete unit.next;
+        delete unit.delta;
+        delete unit.trail;
+      }
+    }
     freezeJson(data);
     cache.row = { revision, written, payload, data };
   }
