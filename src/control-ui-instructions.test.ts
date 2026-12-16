@@ -10,7 +10,7 @@ const initial = () => ({ version: 2, rules: { default: "deny", warningApprovalsB
 type Policy = ReturnType<typeof initial>;
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const stop of cleanup.splice(0)) stop(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-function mount(locale = "de", roots?: Root[], readerName = "Reader") {
+function mount(locale = "de", roots?: Root[], readerName = "Reader", search?: () => unknown) {
   let saved = initial();
   if (roots) saved.services.onedrive.allowed_roots = roots;
   const baseline = structuredClone(saved);
@@ -23,7 +23,13 @@ function mount(locale = "de", roots?: Root[], readerName = "Reader") {
     subscribe: (fn: () => void) => { listener = fn; return () => {}; },
     request: async (method: string, params: Record<string, unknown>) => {
       calls.push({ method, params: structuredClone(params) });
-      if (method === "config.get") return { hash: "synthetic-revision", configRevisionHash: "same", appliedConfigHash: "same", config: { agents: { entries: agentEntries }, plugins: { entries: { "microsoft-graph": { enabled: true, config: { credentialVaultKey: "synthetic-ref", policy: structuredClone(saved) } } } } } };
+      if (method === "config.get") return { hash: "synthetic-revision", configRevisionHash: "same", appliedConfigHash: "same", config: { agents: { entries: agentEntries }, plugins: { entries: { "microsoft-graph": { enabled: true, config: { credentialVaultKey: "synthetic-ref", ...(search ? { accounts: { work: structuredClone(saved) } } : { policy: structuredClone(saved) }) } } } } } };
+      if (search) {
+        if (method === "microsoft-graph.configuration.validate") return { requiredScopes: [], policyHash: "a".repeat(64) };
+        if (method === "microsoft-graph.configuration.applicationStatus") return { activePolicyHash: "a".repeat(64) };
+        if (method === "microsoft-graph.configuration.activation") return null;
+        if (method === "microsoft-graph.search.setup") return search();
+      }
       if (method === "microsoft-graph.credentials.status") return { ok: true, value: { policyVersion: 2, credential: { result: "valid" } } };
       if (method === "microsoft-graph.configuration.validate") return { valid: true, requiredScopes: [] };
       if (method === "microsoft-graph.configuration.applicationStatus") return { activePolicyHash: null };
@@ -48,6 +54,51 @@ function mount(locale = "de", roots?: Root[], readerName = "Reader") {
   const candidate = async () => { click(locale === "en" ? "Check changes" : "Änderungen prüfen"); await settle(); return (calls.filter(call => call.method === "microsoft-graph.configuration.validate").at(-1)!.params as { policy: Policy }).policy; };
   return { container, calls, baseline, settle, click, toggle, candidate, notify: () => listener(), saved: () => structuredClone(saved) };
 }
+
+describe("OneDrive local search setup", () => {
+  it("requires a scoped opt-in, reports safe status and confirms purge separately", async () => {
+    const reply = { status: "disabled", protection: "system-bound", reason: "secret-path" };
+    const h = mount("en", [root("Documents")], "Reader", () => reply);
+    await h.settle(); h.click("OneDrive folders"); await h.settle();
+    const calls = () => h.calls.filter(c => c.method === "microsoft-graph.search.setup").map(c => c.params);
+    const panel = () => h.container.querySelector(".mg-search-setup")!.textContent;
+    const run = async (label: string) => { h.click(label); await h.settle(); };
+    const check = "Check search index: Reader";
+    expect(calls()).toEqual([]);
+    await run(check);
+    for (const text of ["Disabled", "encrypted search index", "public runtime download sends no file or folder names", "private key", "full system backup", "Protection: system-bound"])
+      expect(panel()).toContain(text);
+    reply.status = "preparing"; await run("Enable search index");
+    expect(panel()).toContain("Preparing");
+    reply.status = "ready"; reply.protection = "private-key"; await run(check);
+    expect(panel()).toContain("Ready"); expect(panel()).toContain("Protection: private key");
+    reply.status = "degraded"; await run(check);
+    expect(panel()).toContain("Degraded"); expect(panel()).toContain("Basic search");
+    expect(h.container.textContent).not.toContain(reply.reason);
+    reply.status = "disabled"; await run("Disable search index");
+    const confirm = vi.fn(() => false); vi.stubGlobal("confirm", confirm);
+    await run("Delete local index");
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("work · Reader · documents"));
+    expect(calls()).toHaveLength(5);
+    confirm.mockReturnValue(true); await run("Delete local index");
+    expect(calls()).toEqual(["status", "enable", "status", "status", "disable", "purge"].map(action =>
+      ({ action, accountId: "work", agentId: "reader", rootLabel: "documents" })));
+    expect(h.calls.some(c => c.method === "config.patch")).toBe(false);
+  });
+
+  it("excludes write-only and draft grants and rejects unknown response text", async () => {
+    const folder = root("Documents");
+    folder.agents.editor!.permissions.read = false;
+    const h = mount("en", [folder], "Reader", () => ({ status: "secret-path" }));
+    await h.settle(); h.click("OneDrive folders"); await h.settle();
+    expect(h.container.textContent).not.toContain("Check search index: Editor");
+    h.click("Check search index: Reader"); await h.settle();
+    expect(h.container.textContent).toContain("Status unknown");
+    expect(h.container.textContent).not.toContain("secret-path");
+    h.container.querySelector<HTMLButtonElement>('[data-agent="editor"][data-right="read"]')!.click();
+    expect(h.container.textContent).not.toContain("Check search index");
+  });
+});
 
 describe("OneDrive per-agent access removal", () => {
   const menu = (h: ReturnType<typeof mount>, index = 0) => h.container.querySelectorAll<HTMLButtonElement>(".mg-agent-menu-trigger")[index]!;
