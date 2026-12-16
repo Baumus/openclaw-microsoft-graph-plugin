@@ -159,7 +159,7 @@ function fixture(mode: Mode, candidates?: Candidate[], installed?: Pick<typeof i
   const root = policy.services.onedrive.allowed_roots[0];
   Object.assign(root, { drive_id: "home", item_id: "root", shortcut_bindings: mock.pins.length ? mock.pins : undefined });
   delete root.agents_instructions;
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), "search-222-")));
+  const directory = realpathSync(mkdtempSync(join(process.platform === "linux" ? "/tmp" : tmpdir(), "search-222-")));
   dirs.push(directory);
   const context = { agentId: "fixture-reader", sessionId: "fixture-session", sessionKey: "fixture-key" };
   const binding = { account: "work", agent: context.agentId, sessionId: context.sessionId, principal: "fixture",

@@ -27,7 +27,6 @@ const provisionRuntime = vi.hoisted(() => vi.fn(async () => ({ ready: true, reus
 vi.mock("./onedrive-semantic-setup.js", () => ({
   managedSemanticEmbed: () => managedEncode, provisionSemanticRuntime: provisionRuntime,
 }));
-vi.mock("./onedrive-search-tpm.js", () => ({ tpmCredential: () => undefined }));
 const dirs: string[] = [];
 afterEach(() => {
   instructions.clear();
