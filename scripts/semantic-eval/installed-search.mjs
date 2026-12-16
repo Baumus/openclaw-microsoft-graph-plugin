@@ -2,11 +2,12 @@
 // node scripts/semantic-eval/installed-search.mjs ./package.tgz ../graph-245/.build245
 // Default: ordinary children coverage. SEARCH_247_FEED=confirmed simulates a confirmed subtree feed.
 // SEARCH_247_CLEAN=1 installs fresh dependencies from npm; Graph and runtime transport remain mocked.
+// SEARCH_247_PREVIOUS points to the trusted pre-managed npm archive built from 8638b68.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { existsSync, mkdirSync, mkdtempSync, openAsBlob, readdirSync, readFileSync,
+import { existsSync, mkdirSync, mkdtempSync, openAsBlob, statSync, readdirSync, readFileSync,
   realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -36,17 +37,42 @@ if (!phase) {
     assert.equal(realpathSync(installed), installed);
     mkdirSync(env.OPENCLAW_STATE_DIR, { mode: 0o700 });
     writeFileSync(join(home, "fixture.key"), randomBytes(32).toString("base64url"), { mode: 0o600 });
-    for (const step of ["initial", "restart"]) {
-      execFileSync(process.execPath, [import.meta.filename, installed, realpathSync(source), step], options);
+    const previous = process.env.SEARCH_247_PREVIOUS;
+    const prior = join(home, "previous");
+    if (previous) {
+      mkdirSync(prior, { mode: 0o700 });
+      const manifest = readFileSync(join(home, "package.json"), "utf8");
+      writeFileSync(join(prior, "package.json"), manifest);
+      execFileSync("npm", ["install", ...(clean ? [] : ["--offline"]), "--ignore-scripts", "--legacy-peer-deps",
+        "--no-audit", "--no-fund", "--install-links=false", realpathSync(previous)], { ...options, cwd: prior });
+    }
+    const snapshot = () => readdirSync(env.OPENCLAW_STATE_DIR, { recursive: true }).sort()
+      .filter(name => name.startsWith("onedrive-")).map(name => {
+        const path = join(env.OPENCLAW_STATE_DIR, name);
+        const info = statSync(path);
+        return [name, info.ino, info.mtimeMs, info.isFile() ? createHash("sha256").update(readFileSync(path)).digest("hex") : "dir"];
+      });
+    const steps = previous ? ["baseline", "initial", "rollback", "restart", "clean"] : ["initial", "restart"];
+    for (const step of steps) {
+      const old = ["baseline", "rollback", "clean"].includes(step);
+      const saved = step === "rollback" ? snapshot() : undefined;
+      if (saved) assert(saved.some(([name]) => name.startsWith("onedrive-catalog-")));
+      const entry = old ? join(prior, "node_modules", pkg.name) : installed;
+      assert.equal(realpathSync(entry), entry);
+      execFileSync(process.execPath, [import.meta.filename, entry, realpathSync(source), step], {
+        ...options, env: { ...env, HAS_PREVIOUS: previous ? "1" : "0" },
+      });
+      if (saved) assert.deepEqual(snapshot(), saved, "rollback modified managed state");
     }
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
 } else {
-  assert(["initial", "restart"].includes(phase));
+  const old = ["baseline", "rollback", "clean"].includes(phase);
+  assert(old || ["initial", "restart"].includes(phase));
   const home = process.cwd();
   assert.match(home, /^\/tmp\/installed-search-[a-zA-Z0-9]{6}$/);
-  assert.equal(archive, join(home, "node_modules", pkg.name));
+  assert.equal(archive, join(old ? join(home, "previous") : home, "node_modules", pkg.name));
   const stateDir = join(home, "state");
   const credentialVaultKey = readFileSync(join(home, "fixture.key"), "utf8");
   const { artifacts } = await import("../../src/onedrive-semantic-release.ts");
@@ -60,7 +86,7 @@ if (!phase) {
   const context = { agentId, sessionId: "test-session", sessionKey: "fixture-key" };
   const confirmed = process.env.SEARCH_247_FEED === "confirmed";
   const initial = phase === "initial";
-  if (initial) {
+  if (phase === "baseline" || (initial && process.env.HAS_PREVIOUS !== "1")) {
     const account = join(stateDir, "plugin-data", "microsoft-graph", "accounts", accountId);
     mkdirSync(account, { recursive: true, mode: 0o700 });
     await createVaultCredential(account, { clientId: "fixture", tenant: "common",
@@ -145,52 +171,68 @@ if (!phase) {
     assert(verified > before, "expected live synthetic hit validation");
   };
 
-  if (initial) {
-    assert.equal((await rpc("status")).status, "disabled");
-    assert.equal((await rpc("enable")).status, "preparing");
-    if (confirmed) {
-      const id = createHash("sha256").update(JSON.stringify([accountId, rootLabel, agentId])).digest("hex");
-      const catalog = join(stateDir, "onedrive-catalog-" + id);
-      const proof = createHmac("sha256", readFileSync(catalog + ".key")).update(JSON.stringify([
-        "subtree-v1", accountId, rootLabel, agentId, "A", "a", "A", "a",
-      ])).digest("hex");
-      writeFileSync(catalog + ".subtree-v1", proof + "\n", { mode: 0o600, flag: "wx" });
+  if (old) {
+    assert.equal(setup, undefined);
+    const exact = await search("vacation plans.pdf");
+    assert.equal(exact.items?.[0]?.id, "f0");
+    const semantic = await search("holiday itinerary");
+    for (const result of [exact, semantic]) {
+      assert(Array.isArray(result.items));
+      assert.notEqual(result.semantic_available, true);
+      assert(!result.items.some(item => item.match_type === "semantic_suggestion"));
     }
-    const deadline = Date.now() + 190_000;
-    let status;
-    do {
-      assert(Date.now() < deadline, "provisioning timed out");
-      await delay(200);
-      status = await rpc("status");
-    } while (status.status === "preparing");
-    assert.equal(status.reason, "catalog_not_ready", JSON.stringify(status));
-    await checkHit("vacation plans.pdf", "exact");
-    await checkHit("vacaiton plans.pdf", "lexical");
+    assert.equal(launches + downloads.length + unexpected.length, 0);
+    assert(graph > 0);
+    console.log({ phase, graph, launches, exact: exact.items.length, semantic: semantic.items.length });
+  } else {
+    if (initial) {
+      assert.equal((await rpc("status")).status, "disabled");
+      assert.equal((await rpc("enable")).status, "preparing");
+      if (confirmed) {
+        const id = createHash("sha256").update(JSON.stringify([accountId, rootLabel, agentId])).digest("hex");
+        const catalog = join(stateDir, "onedrive-catalog-" + id);
+        const proof = createHmac("sha256", readFileSync(catalog + ".key")).update(JSON.stringify([
+          "subtree-v1", accountId, rootLabel, agentId, "A", "a", "A", "a",
+        ])).digest("hex");
+        writeFileSync(catalog + ".subtree-v1", proof + "\n", { mode: 0o600, flag: "wx" });
+      }
+      const deadline = Date.now() + 190_000;
+      let status;
+      do {
+        assert(Date.now() < deadline, "provisioning timed out");
+        await delay(200);
+        status = await rpc("status");
+      } while (status.status === "preparing");
+      assert.equal(status.reason, "catalog_not_ready", JSON.stringify(status));
+      await checkHit("vacation plans.pdf", "exact");
+      await checkHit("vacaiton plans.pdf", "lexical");
+    }
+    await checkHit("holiday itinerary", "semantic_suggestion");
+    assert(launches > 0, "expected managed local inference in each process");
+    const ready = await rpc("status");
+    assert.equal(ready.status, confirmed ? "ready" : "degraded", JSON.stringify(ready));
+    assert.equal(scans, confirmed && initial ? 1 : 0, "restart must reuse the catalog");
+    if (!initial) {
+      const grant = root.agents[agentId].permissions;
+      grant.read = false;
+      const prior = graph;
+      assert.equal((await rpc("status")).status, "degraded");
+      const denied = await search("holiday itinerary");
+      assert.equal(denied.items, undefined);
+      assert.equal(graph, prior, "revoked grant must not read Graph");
+      assert.equal((await rpc("disable")).status, "disabled");
+      grant.read = true;
+      assert.equal((await rpc("status")).status, "disabled");
+      const fallback = await search("vacation plans.pdf");
+      assert.equal(fallback.items?.[0]?.id, "f0", "ordinary search must survive disable");
+      assert.notEqual(fallback.semantic_available, true);
+      assert(!fallback.items?.some(hit => hit.match_type === "semantic_suggestion"));
+      assert.equal((await rpc("purge")).status, "disabled");
+      assert(!readdirSync(stateDir).some(name => /^onedrive-(catalog|search)-/.test(name)));
+      assert.equal((await rpc("status")).status, "disabled");
+    }
+    assert.deepEqual(unexpected, []);
+    assert.deepEqual(downloads.sort(), initial ? artifacts.map(([name]) => name).sort() : []);
+    console.log({ phase, status: ready.status, scans, verified, launches, artifacts: downloads.length });
   }
-  await checkHit("holiday itinerary", "semantic_suggestion");
-  assert(launches > 0, "expected managed local inference in each process");
-  const ready = await rpc("status");
-  assert.equal(ready.status, confirmed ? "ready" : "degraded", JSON.stringify(ready));
-  assert.equal(scans, confirmed && initial ? 1 : 0, "restart must reuse the catalog");
-  if (!initial) {
-    const grant = root.agents[agentId].permissions;
-    grant.read = false;
-    const prior = graph;
-    assert.equal((await rpc("status")).status, "degraded");
-    const denied = await search("holiday itinerary");
-    assert.equal(denied.items, undefined);
-    assert.equal(graph, prior, "revoked grant must not read Graph");
-    assert.equal((await rpc("disable")).status, "disabled");
-    grant.read = true;
-    const fallback = await search("vacation plans.pdf");
-    assert.equal(fallback.items?.[0]?.id, "f0", "ordinary search must survive disable");
-    assert.notEqual(fallback.semantic_available, true);
-    assert(!fallback.items?.some(hit => hit.match_type === "semantic_suggestion"));
-    assert.equal((await rpc("purge")).status, "disabled");
-    assert(!readdirSync(stateDir).some(name => /^onedrive-(catalog|search)-/.test(name)));
-    assert.equal((await rpc("status")).status, "disabled");
-  }
-  assert.deepEqual(unexpected, []);
-  assert.deepEqual(downloads.sort(), initial ? artifacts.map(([name]) => name).sort() : []);
-  console.log({ phase, status: ready.status, scans, verified, launches, artifacts: downloads.length });
 }
