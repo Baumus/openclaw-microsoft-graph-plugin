@@ -3,12 +3,12 @@ import type { CatalogSnapshot } from "./onedrive-catalog.js";
 type Item = CatalogSnapshot["items"][number];
 type Filters = { directOnly?: boolean; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
 const fold = (s: string) => s.normalize("NFC").toLocaleLowerCase("en-US");
-const stem = (s: string) => s.lastIndexOf(".") > 0 ? s.slice(0, s.lastIndexOf(".")) : s;
+export const stem = (s: string) => s.lastIndexOf(".") > 0 ? s.slice(0, s.lastIndexOf(".")) : s;
 const tokens = (s: string): string[] => s.match(/\p{L}+|\p{Nd}+/gu) ?? [];
 const accents = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "");
 const transliterate = (s: string) => accents(s.replaceAll("ä", "ae").replaceAll("ö", "oe")
   .replaceAll("ü", "ue").replaceAll("ß", "ss").replaceAll("ø", "o").replaceAll("æ", "ae"));
-const digits = (s: string) => (s.match(/\p{Nd}+/gu) ?? []).join(":");
+export const digits = (s: string) => (s.match(/\p{Nd}+/gu) ?? []).join(":");
 
 // At most one insertion, deletion, substitution or adjacent transposition.
 function near(a: string, b: string) {

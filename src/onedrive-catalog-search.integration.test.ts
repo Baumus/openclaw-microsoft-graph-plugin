@@ -233,6 +233,32 @@ it("discards moved hits and rechecks access after inference", async () => {
   expect(encode).toHaveBeenCalledTimes(4);
 });
 
+it("pages all hybrid ties once and exposes identical results and diagnostics with excluded siblings", async () => {
+  async function collect(extra: boolean) {
+    const f = fixture(true, true, true, true);
+    for (let i = 0; i < 12; i++)
+      f.files.push({ ...f.files[0], id: "n" + i, name: "Report-" + i + ".txt" });
+    if (extra) for (let i = 0; i < 30; i++)
+      f.files.push({ ...f.files[0], id: "x" + i, name: "Report-" + i + ".pdf" });
+    encode.mockClear();
+    const params = { findAll: false, relativePath: "Shared", query: "summary", fileExtension: "txt", limit: 3 };
+    const pages = [];
+    let continuation: string | undefined;
+    do {
+      const page = await f.run({ ...params, ...(continuation ? { continuation } : {}) });
+      expect(page).toMatchObject({ semantic_available: true, scan_complete: false, freshness: "catalog_snapshot" });
+      continuation = page.continuation;
+      pages.push({ ...page, continuation: !!continuation });
+      expect(pages.length).toBeLessThanOrEqual(7);
+    } while (continuation);
+    const ids = pages.flatMap(p => p.items.map((row: { id: string }) => row.id));
+    expect(ids.sort()).toEqual(f.files.filter(row => row.name.endsWith(".txt")).map(row => row.id).sort());
+    expect(encode).toHaveBeenCalledTimes(2);
+    return { pages, inputs: encode.mock.calls.map(([texts]) => texts) };
+  }
+  expect(await collect(true)).toEqual(await collect(false));
+});
+
 it("resumes a semantic cursor without any further inference", async () => {
   const { run } = fixture(true, false, true, true);
   const params = { findAll: false, limit: 1 };

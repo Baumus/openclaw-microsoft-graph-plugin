@@ -484,7 +484,11 @@ No bodies, tokens, Graph identifiers or service configuration go to the model.
 
 Exact logical path, filename and stem take precedence. Below those tiers,
 add lexical evidence (2 divided by 2 plus the lexical penalty, i.e.
-`2 / (2 + penalty)`) and cosine similarity if at least 0.30. Keep every
+`2 / (2 + penalty)`) and cosine similarity if at least 0.30. After admission,
+subtract 0.15 from semantic-only suggestions whose filename stem has different
+ordered decimal digit runs than the query (including leading zeros and empty
+sequences). Ignore folders and extensions for this comparison. The adjustment
+depends only on this hit and query, never on sibling counts. Keep every
 lexical match and every qualifying suggestion, without a relative rank or
 top-K cutoff. Break ties by lexical quality, path and physical identity.
 Label semantic-only hits `match_type: semantic_suggestion`. Scores are not

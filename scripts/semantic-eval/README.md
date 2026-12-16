@@ -1,5 +1,8 @@
 # Offline semantic evaluation
 
+For the #253 MiniLM rank ablations and installed dev comparison, see the
+[ranking decision](ranking-decision.md).
+
 For the development-only installed MiniLM/E5 comparison (#252), see the
 [encoder decision and reproduction steps](model-decision.md).
 
