@@ -778,7 +778,7 @@ it.runIf(process.env.SEARCH_222_BENCH === "1").each(managedFixture !== undefined
   if (managedFixture) {
     // Time the real factory's returned function, including per-use verification.
     const managed = setup.managedSemanticEmbed;
-    vi.spyOn(setup, "managedSemanticEmbed").mockImplementation(root => timed(managed(root)));
+    vi.spyOn(setup, "managedSemanticEmbed").mockImplementation((...args) => timed(managed(...args)));
   }
   if (real) {
     const local = await vi.importActual<typeof import("./onedrive-semantic.js")>("./onedrive-semantic.js");

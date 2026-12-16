@@ -21,13 +21,33 @@ type Host = {
   bindings: Binding[];
   busy: Set<string>;
   sessions?: Map<string, { sessionKey: string; sessionId: string }>;
+  worker?: { id: string; sessionId: string; life: AbortController; infer: ReturnType<typeof managedSemanticEmbed> };
   cached?: { generation: string; find: ReturnType<typeof filenameIndex>; timer: NodeJS.Timeout };
 };
 const hosts = new WeakMap<object, Host>();
 
+function retire(host: Host) {
+  host.worker?.life.abort();
+  host.worker = undefined;
+}
+export function shutdownCatalogWorker(api: object) {
+  const host = hosts.get(api);
+  if (host) retire(host);
+}
+function scopedInference(host: Host, runtime: string, generation: string, sessionId: string) {
+  const id = digest([runtime, generation]);
+  if (host.worker?.id !== id) {
+    retire(host);
+    const life = new AbortController();
+    host.worker = { id, sessionId, life, infer: managedSemanticEmbed(runtime, life.signal) };
+  }
+  return host.worker.infer;
+}
+
 // Host-only, before registration. No policy predicates or credentials from tool arguments.
 export function bindOneDriveCatalogSearch(api: object, bindings: Binding[]) {
   const host = hosts.get(api) ?? { bindings: [], busy: new Set<string>() };
+  retire(host);
   if (host.cached) clearTimeout(host.cached.timer);
   host.cached = undefined;
   host.bindings = bindings;
@@ -45,12 +65,15 @@ export function stopCatalogSession(api: object, scope: SearchScope) {
   const host = hosts.get(api);
   if (!host) return false;
   host.sessions?.delete(sessionSlot(scope));
+  retire(host);
   if (host.cached) clearTimeout(host.cached.timer);
   host.cached = undefined;
   return !host.busy.has(JSON.stringify([scope.account, scope.root]));
 }
 export function endCatalogSession(api: object, sessionId: string) {
-  const sessions = hosts.get(api)?.sessions;
+  const host = hosts.get(api);
+  if (host?.worker?.sessionId === sessionId) retire(host);
+  const sessions = host?.sessions;
   if (sessions) for (const [key, session] of sessions) if (session.sessionId === sessionId) sessions.delete(key);
 }
 export function catalogMode(api: object, account: string | undefined, agent: string | undefined, root: string) {
@@ -295,7 +318,7 @@ export async function catalogSearch(api: object, request: {
         }) : candidates.filter(hit => Number.isFinite(hit.score));
       } else {
         const cache = catalogVectors(scope, encoder, candidates, matches);
-        const infer = runtime ? managedSemanticEmbed(runtime) : embedLocal;
+        const infer = runtime ? scopedInference(host, runtime, generation, sessionId) : embedLocal;
         const embed: typeof embedLocal = (texts, deadline) => {
           if ((runtime || managed) && !current()) throw Error("access_denied");
           return infer(texts, deadline);
@@ -352,6 +375,6 @@ export async function catalogSearch(api: object, request: {
     host.busy.delete(lock);
     // A changed runtime grant is a denial, not permission to traverse
     // using the old root and token as a fallback.
-    if (!request.current()) throw Error("access_denied");
+    if (!request.current()) { retire(host); throw Error("access_denied"); }
   }
 }

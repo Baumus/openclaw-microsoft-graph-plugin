@@ -1,6 +1,6 @@
 export { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 import { registerSearchSetup, type SearchScope } from "./onedrive-search-setup.js";
-import { attachCatalogHost, catalogMode, catalogSession, endCatalogSession, stopCatalogSession, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
+import { shutdownCatalogWorker, attachCatalogHost, catalogMode, catalogSession, endCatalogSession, stopCatalogSession, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
 export { bindOneDriveCatalogSearch } from "./onedrive-catalog-search.js";
 import { dispatch } from "./routine-dispatch.js";
 import { version, unchanged, verifyBytes, verifyCopy, createCopy, replaceOriginal } from "./routine-drive.js";
@@ -4949,6 +4949,7 @@ plugin.register = (api) => {
     // if a same/lower-priority hook attempts a later rewrite.
     { priority: Number.MIN_SAFE_INTEGER },
   );
+  api.on("gateway_stop", () => shutdownCatalogWorker(registrationApi));
   api.on("session_end", (_event, ctx) => {
     for (const pending of nativeApprovalResolutions.values()) if (pending.sessionId === ctx.sessionId) pending.cancel();
     endCatalogSession(registrationApi, ctx.sessionId);
