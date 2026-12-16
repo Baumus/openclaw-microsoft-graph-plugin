@@ -48,6 +48,42 @@ it("has no semantic cutoff and removing a non-disclosed record cannot reorder su
   expect(await rank(rows.filter(h => h.key !== "8"))).toEqual(all.filter(k => k !== "8"));
 });
 
+it("keeps path, filename and stem precedence with stable alias and physical-key ties", async () => {
+  const names = ["memo.pdf", "memo.txt", "other.txt", "other.txt", "a.txt"];
+  const items = names.map((name, i) => ({ ...candidates[0].item, name,
+    identity: { drive: "D", item: String(i) }, aliases: ["work/" + name] }));
+  for (const order of [items, [...items].reverse()]) {
+    const find = filenameIndex(order);
+    for (const q of ["work/memo.pdf", "memo.pdf", "memo"]) {
+      const hits = find("filename_candidates", q, "", {});
+      const result = await hybridRank(q, hits, signal, async texts =>
+        texts.map(t => unit(t.startsWith("memo work") ? 1 : 0)));
+      const ids = result.hits.map(h => h.item.identity.item);
+      expect(ids[0]).toBe("0");
+      if (q === "memo") expect(ids[1]).toBe("1");
+      expect(ids.slice(-3)).toEqual(["4", "2", "3"]);
+    }
+  }
+});
+
+it("discounts conflicting number runs without excluding strong or low-scoring suggestions", async () => {
+  const names = ["A-7.txt", "B-007.txt", "C-00-7.txt", "D.mp3", "E-99.txt"];
+  const find = filenameIndex(names.map((name, i) => ({ ...candidates[0].item, name,
+    identity: { drive: "D", item: String(i) }, aliases: ["2026/" + name] })));
+  const rank = async (q: string) => {
+    const hits = find("filename_candidates", q, "", {});
+    const result = await hybridRank(q, hits, signal, async texts => texts.map(text => {
+      const x = text === q ? 1 : text.startsWith("E ") ? 0.75 : text.startsWith("A ") ? 0.50 : 0.40;
+      return [x, Math.sqrt(1 - x * x), ...unit(0).slice(2)];
+    }));
+    expect(result.hits.every(hit => hit.semantic)).toBe(true);
+    return result.hits.map(hit => hit.item.name);
+  };
+  expect(await rank("invoice 007")).toEqual(["E-99.txt", "B-007.txt", "A-7.txt", "C-00-7.txt", "D.mp3"]);
+  expect(await rank("invoice")).toEqual(["E-99.txt", "D.mp3", "A-7.txt", "B-007.txt", "C-00-7.txt"]);
+  expect((await rank("invoice 00 7"))[1]).toBe("C-00-7.txt");
+});
+
 it("aborts preparation at the operation deadline without scoring a partial set", async () => {
   const controller = new AbortController();
   const embed = vi.fn(async (texts: string[]) => {

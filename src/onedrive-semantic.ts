@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
-import type { filenameIndex } from "./onedrive-filename-index.js";
+import { digits, stem, type filenameIndex } from "./onedrive-filename-index.js";
 
 export const semanticRevision = "e8f8c211226b894fcb81acc59f3b34ba3efd5f42-pointwise-v2";
 export const maxSemanticFiles = 25_000;
@@ -222,6 +222,7 @@ export async function hybridRank(query: string, candidates: Hit[], signal: Abort
     deadline.throwIfAborted();
     if (result.length !== 1 || (cache && !cache.current())) return fallback;
     const q = normalized(result[0]);
+    const numbers = digits(query);
     const fused: { hit: DiscoveryHit; value: number }[] = [];
     for (const [i, hit] of candidates.entries()) {
       const row = vectors.get(i)!;
@@ -231,8 +232,11 @@ export async function hybridRank(query: string, candidates: Hit[], signal: Abort
       const semantic = similarity >= 0.30 ? similarity : 0;
       const literal = Number.isFinite(hit.score);
       if (!literal && !semantic) continue;
+      // Discount numbered series when their identifiers don't match.
+      // Keep every qualifying row; never count or group other candidates.
+      const mismatch = !literal && numbers !== digits(stem(hit.item.name));
       fused.push({ hit: literal ? hit : { ...hit, semantic: true },
-        value: (literal ? 2 / (2 + hit.score) : 0) + semantic });
+        value: (literal ? 2 / (2 + hit.score) : 0) + semantic - (mismatch ? 0.15 : 0) });
     }
     // Stable sort retains lexical score/path/physical-key ties.
     fused.sort((a, b) => Math.min(a.hit.score, 2) - Math.min(b.hit.score, 2) || b.value - a.value);
