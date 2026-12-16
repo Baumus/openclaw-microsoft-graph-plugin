@@ -100,3 +100,16 @@ it("binds bytes beyond a digest chunk and honors cancellation", async () => {
   controller.abort();
   await expect(runtimeDigest(root, controller.signal)).rejects.toThrow();
 });
+
+it("yields and honors cancellation during digest traversal", async () => {
+  await writeFile(join(root, "fixture"), Buffer.alloc(1024 * 1024));
+  const controller = new AbortController();
+  // Force the first yield after opening the file, independent of disk speed.
+  let calls = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => ++calls <= 3 ? 0 : 5);
+  const pending = runtimeDigest(root, controller.signal);
+  setImmediate(() => controller.abort());
+  await expect(pending).rejects.toThrow();
+  expect(calls).toBeGreaterThanOrEqual(4);
+  expect(controller.signal.aborted).toBe(true);
+});
