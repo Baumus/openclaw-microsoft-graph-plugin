@@ -53,7 +53,7 @@ if (restart) {
   assert.equal(requests, 0);
   console.log({ dimensions: query.length, matching: score(hit), unrelated: score(other) });
 } else {
-  const root = await mkdtemp(join(tmpdir(), "semantic-probe-"));
+  const root = await mkdtemp(join(process.platform === "linux" ? "/tmp" : tmpdir(), "semantic-probe-"));
   try {
     const prior = join(root, "semantic-prior");
     await mkdir(prior);
