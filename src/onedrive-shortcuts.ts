@@ -52,7 +52,8 @@ function describe(root: AllowedRoot, item: any, relative_path: string) {
   return { ...projected, parent: null, relative_path };
 }
 
-export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: string, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, edge?: Cursor["edge"], folderMemo?: Map<string, any>, preview?: (pin: ShortcutBinding, metadata: any) => void, requireWriteBinding = false, includeEtag: boolean | "metadata" = false, prefixIdentities?: ReadonlySet<string>) {
+export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: string, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, edge?: Cursor["edge"], folderMemo?: Map<string, any>, preview?: (pin: ShortcutBinding, metadata: any) => void, requireWriteBinding = false, includeEtag: boolean | "metadata" = false, prefixIdentities?: ReadonlySet<string>,
+  pendingAncestors?: Map<string, Promise<unknown>>) {
   const parts = path ? path.split("/") : [];
   if (parts.length > MAX_DEPTH || !parts.every(segment)) throw new Error("invalid_relative_path");
   let ref: ItemRef = { drive: root.drive_id, id: root.item_id };
@@ -68,11 +69,24 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
   }
   const seen = new Set(prefixIdentities);
   seen.add(itemPath(ref));
-  const load = async (stage: "alias_metadata" | "remote_target_metadata", pathname: string) => {
+  const load = async (stage: "alias_metadata" | "remote_target_metadata", pathname: string, index: number) => {
     signal?.throwIfAborted();
     if (stage === "alias_metadata" && folderMemo?.has(pathname)) return folderMemo.get(pathname);
     const select = includeEtag === "metadata" ? ITEM_METADATA_SELECT : SELECT + (pinned || includeEtag ? ",eTag" : "");
-    const value = await shortcutRequest(stage, token, `${pathname}?$select=${select}`, signal, fetchFn);
+    const read = () => shortcutRequest(stage, token, `${pathname}?$select=${select}`, signal, fetchFn);
+    // One catalog verification wave only. Join outstanding ancestor GETs,
+    // never a completed decision or a leaf. Each resolver still validates
+    // its own parent chain, pin, cycle and target before descending.
+    let value: any;
+    if (pendingAncestors && index < parts.length - 1) {
+      const key = JSON.stringify([parts.slice(0, index + 1), stage, pathname, select]);
+      let pending = pendingAncestors.get(key);
+      if (!pending) {
+        pending = read().finally(() => pendingAncestors.delete(key));
+        pendingAncestors.set(key, pending);
+      }
+      value = await pending;
+    } else value = await read();
     if (includeEtag === "metadata") {
       if (value?.remoteItem == null) validateMetadataIdentity(value);
       else if (value.package != null || typeof value.name !== "string" || !value.name.trim()) throw new Error("invalid_provider_response");
@@ -85,7 +99,7 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
   for (const [index, part] of parts.entries()) {
     if (edge?.ancestors && index === parts.length - 1 && routeKey(seen) !== edge.ancestors)
       throw new Error("invalid_continuation");
-    metadata = await load("alias_metadata", `${itemPath(ref)}:/${encodeURIComponent(part)}:`);
+    metadata = await load("alias_metadata", `${itemPath(ref)}:/${encodeURIComponent(part)}:`, index);
     if (metadata?.parentReference?.id !== ref.id || metadata.parentReference.driveId !== ref.drive) throw new Error("invalid_provider_response");
     if (pinned && metadata.name !== part) throw new Error("item_not_found");
     const logical = parts.slice(0, index + 1).join("/");
@@ -114,7 +128,7 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
       const target = itemPath(ref);
       if (seen.has(target) || seen.size >= MAX_DEPTH * 2) throw new Error("invalid_provider_response");
       seen.add(target);
-      metadata = await load("remote_target_metadata", target);
+      metadata = await load("remote_target_metadata", target, index);
       if (metadata?.id !== ref.id || (metadata.parentReference?.driveId && metadata.parentReference.driveId !== ref.drive)) throw new Error("invalid_provider_response");
       if (pinned) {
         if (metadata.parentReference?.driveId !== ref.drive || !metadata.folder || metadata.remoteItem != null) throw new Error("invalid_provider_response");
