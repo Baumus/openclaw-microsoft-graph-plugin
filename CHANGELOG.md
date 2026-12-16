@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.53.0-rc.3
+
+- Support opt-in catalogs for trusted policy-only recursive subfolders without implicit shortcut access. Keep per-directory instruction checks and clarify optional host defenses.
+
 ## 3.53.0-rc.2
 
 - Isolate account catalogs, enforce folder instructions across aliases and continuations, and verify scoped filename results before returning them. See docs/SEARCH_QUALIFICATION.md for synthetic benchmarks and limits.
