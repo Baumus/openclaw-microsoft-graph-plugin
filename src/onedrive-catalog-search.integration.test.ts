@@ -447,6 +447,23 @@ it("does not reuse vectors across session grants, credentials or rebuilt snapsho
   }
 });
 
+it("rejects a warm cursor after a same-time rebuild with changed metadata", async () => {
+  const { run, files, binding } = fixture(true, false, true, true);
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  const params = { findAll: false, limit: 1 };
+  await run(params);
+  const page = await run(params);
+  expect(page.continuation).toBeTruthy();
+  files[7].eTag = "v2";
+  expect(manageOneDriveCatalog(binding, "rebuild")).toBe("enabled");
+  expect((await run(params)).semantic_available).toBe(true);
+  encode.mockClear();
+  const next = await run({ ...params, continuation: page.continuation });
+  expect(next.items ?? []).toEqual([]);
+  expect(next.continuation).toBeUndefined();
+  expect(encode).not.toHaveBeenCalled();
+});
+
 it("rejects stale semantic continuation without inference", async () => {
   const { run } = fixture(true, false, true, true);
   const params = { findAll: false, query: "summer", limit: 1 };

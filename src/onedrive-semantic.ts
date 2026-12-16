@@ -82,6 +82,10 @@ type Scope = { lifetime: AbortSignal };
 let busy = false;
 let idle: { scope: Scope; key: string; run: Embed; stop: () => void } | undefined;
 
+export function hasIdleSemanticWorker(scope: Scope) {
+  return !busy && idle?.scope === scope && !scope.lifetime.aborted;
+}
+
 export function discardSemanticWorker(scope: Scope) {
   if (idle?.scope === scope) idle.stop();
 }
@@ -226,7 +230,9 @@ export async function hybridRank(query: string, candidates: Hit[], signal: Abort
     const fused: { hit: DiscoveryHit; value: number }[] = [];
     for (const [i, hit] of candidates.entries()) {
       const row = vectors.get(i)!;
-      const similarity = row.reduce((sum, x, j) => sum + x * q[j], 0);
+      // Preserve the same accumulation order without a callback per component.
+      let similarity = 0;
+      for (let j = 0; j < row.length; j++) similarity += row[j] * q[j];
       if (row.length !== q.length || !Number.isFinite(similarity)) return fallback;
       // Absolute evidence only: removing a sibling cannot reorder two survivors.
       const semantic = similarity >= 0.30 ? similarity : 0;

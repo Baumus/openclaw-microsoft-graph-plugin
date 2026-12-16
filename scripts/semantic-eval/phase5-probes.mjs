@@ -16,6 +16,14 @@ export function instrument(source) {
     'await ' + clock + '("integrity", () => runtimeDigest(dir, signal))');
   replace(/return (embedLocal\(texts, signal, .*?, packages.*?\));|return (embedLocal\(texts, signal, join\d*\(dir, interpreter\).*?\));/g,
     (_, a, b) => 'return ' + clock + '("embedding", () => ' + (a ?? b) + ');');
+  // Resident-worker preparation can overlap preflight. Stage times
+  // are not additive; the gate still measures the entire invocation.
+  if (source.includes("hasIdleSemanticWorker")) {
+    replace(/await (runtimeDigest\(dir, check\d*\))(?= === release\))/g, (_, call) =>
+      'await ' + clock + '("integrity", () => ' + call + ')');
+    replace(/return (embedLocal\(texts, AbortSignal\.any\(\[check\d*, deadline\]\), .*?scope\));/g,
+      (_, call) => 'return ' + clock + '("embedding", () => ' + call + ');');
+  }
   // Time the barrier, not the sum of overlapping per-hit durations.
   replace(/await (verifyWave\d*\(wave\))/g, (_, call) =>
     'await ' + clock + '("verification", () => ' + call + ')');

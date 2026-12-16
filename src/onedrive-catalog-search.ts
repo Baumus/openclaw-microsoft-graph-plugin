@@ -22,7 +22,7 @@ type Host = {
   busy: Set<string>;
   sessions?: Map<string, { sessionKey: string; sessionId: string }>;
   worker?: { id: string; sessionId: string; life: AbortController; infer: ReturnType<typeof managedSemanticEmbed> };
-  cached?: { generation: string; find: ReturnType<typeof filenameIndex>; timer: NodeJS.Timeout };
+  cached?: { generation: string; context: string; items: CatalogSnapshot["items"]; targets: CatalogSnapshot["targets"]; find: ReturnType<typeof filenameIndex>; timer: NodeJS.Timeout };
 };
 const hosts = new WeakMap<object, Host>();
 
@@ -163,6 +163,7 @@ export async function catalogSearch(api: object, request: {
     return;
   }
   host.busy.add(lock);
+  const preparation = new AbortController();
   try {
     const anchor = { drive: root.drive_id, item: root.item_id };
     const pins = root.shortcut_bindings ?? [];
@@ -186,6 +187,9 @@ export async function catalogSearch(api: object, request: {
       currentBinding() && request.current() &&
       (!managed || (!blocked && [...directories].every(ready)));
     if (!authorized()) return;
+    const warm = runtime && discovery && !cursor && !request.probe && host.worker?.sessionId === sessionId
+      ? host.worker : undefined;
+    const prepared = warm?.infer.prepare?.(AbortSignal.any([signal, preparation.signal]), authorized);
     // Force strict segment names and reject any unbound shortcut at every depth.
     const strict = { ...root, shortcut_bindings: pins };
     // Recheck before each segment and every transport retry. Preserve
@@ -281,7 +285,12 @@ export async function catalogSearch(api: object, request: {
       item.identity.drive === folderRef?.drive && item.identity.item === folderRef.id)) return;
     const generationOf = (snapshot: CatalogSnapshot) => digest([account, agent, scope.sessionGrant, scope.bindingRevision,
       scope.policyRevision, scope.principal, snapshot]);
-    const generation = generationOf(data);
+    // Only the authenticated, deep-frozen projection can be identical across
+    // calls. A policy, principal or session change must still invalidate it.
+    const context = digest([account, agent, scope.sessionGrant, scope.bindingRevision,
+      scope.policyRevision, scope.principal]);
+    const generation = host.cached?.context === context && host.cached.items === data.items &&
+      host.cached.targets === data.targets ? host.cached.generation : generationOf(data);
     const matches = (snapshot?: CatalogSnapshot) => !!snapshot && !!fresh() && authorized() &&
       ((snapshot.items === data.items && snapshot.targets === data.targets) || generationOf(snapshot) === generation);
     const current = () => authorized() && matches(readOneDriveCatalog(reader));
@@ -295,7 +304,7 @@ export async function catalogSearch(api: object, request: {
       if (remaining <= 0) return;
       if (host.cached) clearTimeout(host.cached.timer);
       const timer = setTimeout(() => { host.cached = undefined; }, remaining).unref();
-      host.cached = { generation, find, timer };
+      host.cached = { generation, context, items: data.items, targets: data.targets, find, timer };
       rememberCatalogRead(reader, host.cached);
     }
     const verifyOne = async (hit: DiscoveryHit, pending: Map<string, Promise<unknown>>, valid: () => boolean) => {
@@ -355,7 +364,7 @@ export async function catalogSearch(api: object, request: {
         const infer = runtime ? scopedInference(host, runtime, generation, sessionId) : embedLocal;
         const embed: typeof embedLocal = (texts, deadline) => {
           if ((runtime || managed) && !current()) throw Error("access_denied");
-          return infer(texts, deadline);
+          return (prepared && warm?.infer === infer ? prepared : infer)(texts, deadline);
         };
         ({ hits, available } = await hybridRank(request.query, candidates, signal, embed, { ...cache, current }));
         // A known filename already has a scoped answer. Keep every lexical
@@ -414,6 +423,7 @@ export async function catalogSearch(api: object, request: {
     signal.throwIfAborted();
     return;
   } finally {
+    preparation.abort();
     host.busy.delete(lock);
     // A changed runtime grant is a denial, not permission to traverse
     // using the old root and token as a fallback.

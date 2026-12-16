@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { runtimeDigest } from "./onedrive-semantic-integrity.js";
 import { artifacts } from "./onedrive-semantic-release.js";
-import { discardSemanticWorker, embedLocal, type Embed } from "./onedrive-semantic.js";
+import { discardSemanticWorker, hasIdleSemanticWorker, embedLocal, type Embed } from "./onedrive-semantic.js";
 
 const interpreter = "python/bin/python3.12";
 const pythonHash = "5ff15141db8d01de88f025dbc6679e20c0676a5851bcc8a09aec25ae9959d00e";
@@ -86,9 +86,10 @@ async function verifiedEmbed(dir: string, texts: string[], signal: AbortSignal, 
 // Search path: no downloads, no fallback to environment-provided interpreters.
 // Retain one factory result per authorized scope; abort lifetime on revocation
 // or shutdown. Without an explicit lifetime, preserve one-shot behavior.
-export function managedSemanticEmbed(root: string, lifetime?: AbortSignal): Embed {
+type ManagedEmbed = Embed & { prepare?: (signal: AbortSignal, authorized: () => boolean) => Embed | undefined };
+export function managedSemanticEmbed(root: string, lifetime?: AbortSignal): ManagedEmbed {
   const scope = lifetime && { lifetime };
-  return async (texts, signal) => {
+  const infer: ManagedEmbed = async (texts, signal) => {
     try {
       const request = lifetime ? AbortSignal.any([signal, lifetime]) : signal;
       if (await supported()) return await verifiedEmbed(await destination(root), texts, request, scope);
@@ -96,6 +97,32 @@ export function managedSemanticEmbed(root: string, lifetime?: AbortSignal): Embe
     if (scope) discardSemanticWorker(scope);
     throw Error("semantic_unavailable");
   };
+  // Only overlap local hashing for an already resident worker. No input,
+  // inference, spawn or reusable digest is produced during preflight.
+  if (scope) infer.prepare = (signal, authorized) => {
+    if (!hasIdleSemanticWorker(scope)) return;
+    const check = AbortSignal.any([signal, scope.lifetime]);
+    const proof = (async () => {
+      if (!await supported()) return;
+      const dir = await destination(root);
+      if (await runtimeDigest(dir, check) === release) return dir;
+    })().catch(() => undefined);
+    let used = false;
+    return async (texts, deadline) => {
+      if (used) return infer(texts, deadline);
+      used = true;
+      const dir = await proof;
+      if (!dir || check.aborted || deadline.aborted || !authorized()) {
+        discardSemanticWorker(scope);
+        throw Error("semantic_unavailable");
+      }
+      // No await between idle check and dispatch. A retired worker must
+      // go through normal just-in-time verification before any new spawn.
+      if (!hasIdleSemanticWorker(scope)) return infer(texts, deadline);
+      return embedLocal(texts, AbortSignal.any([check, deadline]), join(dir, interpreter), dir, join(dir, "packages"), scope);
+    };
+  };
+  return infer;
 }
 
 type Setup = { ready: true; reused: boolean } |
