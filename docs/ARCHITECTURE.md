@@ -285,7 +285,10 @@ authorization. It verifies the root, requested folder and pins live, uses only
 scoped children or explicitly confirmed item feeds, and re-resolves returned paths plus any continuation lookahead
 against live Graph metadata. No broad root Delta probes. Dynamic unpinned
 drive-root shortcuts and nonrecursive grants remain outside the catalog.
-Installed named trusted roots with explicit bindings use children only:
+Installed trusted catalogs support named roots with explicit bindings and
+separately provisioned policy-only recursive subfolders without bindings.
+The latter keep their original drive/item instruction pin and authorize no
+shortcuts; unbound drive roots remain excluded. Both use children only:
 Delta cannot preflight arbitrary descendants. Execution checks the requested
 chain outside the drive slot. Inside it, require current session/agent/root-pin
 cache readiness for every logical directory, including each alias of a shared

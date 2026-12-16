@@ -104,7 +104,11 @@ export async function catalogSearch(api: object, request: {
   const installed = !!host.stateDir;
   if (!installed && routedAccount === undefined) return;
   const managed = root.agents_instructions === "trusted";
-  if (managed && (!installed || !routedAccount || !root.shortcut_bindings || !request.instructionReady)) return;
+  // Policy-only legacy folders use the original two-part instruction pin.
+  // Never synthesize bindings for readiness or enable legacy shortcut routes.
+  const legacyFolder = routedAccount === undefined && root.shortcut_bindings === undefined && root.path !== "/";
+  if (managed && (!installed || !request.instructionReady ||
+      (!legacyFolder && (!routedAccount || !root.shortcut_bindings)))) return;
   // This storage-only namespace is outside the named account ID grammar.
   const account = routedAccount ?? "@legacy";
   const bindings = host.bindings.filter(b => b.account === account && b.agent === agent &&
