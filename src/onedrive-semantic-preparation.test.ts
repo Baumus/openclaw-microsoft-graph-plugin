@@ -53,3 +53,24 @@ it("consumes a prepared digest only once", async () => {
   expect(fake.digest).toHaveBeenCalledTimes(2);
   expect(fake.dispatch).toHaveBeenCalledTimes(2);
 });
+it.each(["cold", "retired", "reused", "warm"] as const)("rechecks catalog during %s digest before dispatch", async route => {
+  const f = setup();
+  const infer = managedSemanticEmbed("/synthetic", f.life.signal);
+  let live = true;
+  const run = route === "cold" ? infer : infer.prepare!(f.request.signal, f.auth)!;
+  if (route === "reused") {
+    await run(["initial"], f.deadline.signal, () => live);
+    fake.dispatch.mockClear();
+  }
+  if (route === "retired") {
+    fake.idle.mockReturnValueOnce(false);
+    fake.digest.mockResolvedValueOnce("4d4828125b580644755dc7ec4cc59ef2fe8522d349eb461e843bfce256bd72b2");
+  }
+  fake.digest.mockImplementationOnce(async () => {
+    live = false;
+    return "4d4828125b580644755dc7ec4cc59ef2fe8522d349eb461e843bfce256bd72b2";
+  });
+  await expect(run(["synthetic"], f.deadline.signal, () => live)).rejects.toThrow("semantic_unavailable");
+  expect(live).toBe(false);
+  expect(fake.dispatch).not.toHaveBeenCalled();
+});

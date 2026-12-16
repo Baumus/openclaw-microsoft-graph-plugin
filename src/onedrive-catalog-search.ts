@@ -361,10 +361,11 @@ export async function catalogSearch(api: object, request: {
         }) : candidates.filter(hit => Number.isFinite(hit.score));
       } else {
         const cache = catalogVectors(reader, encoder, candidates, matches);
-        const infer = runtime ? scopedInference(host, runtime, generation, sessionId) : embedLocal;
+        const infer = runtime ? scopedInference(host, runtime, generation, sessionId) : undefined;
         const embed: typeof embedLocal = (texts, deadline) => {
           if ((runtime || managed) && !current()) throw Error("access_denied");
-          return (prepared && warm?.infer === infer ? prepared : infer)(texts, deadline);
+          if (!infer) return embedLocal(texts, deadline);
+          return (prepared && warm?.infer === infer ? prepared : infer)(texts, deadline, current);
         };
         ({ hits, available } = await hybridRank(request.query, candidates, signal, embed, { ...cache, current }));
         // A known filename already has a scoped answer. Keep every lexical
