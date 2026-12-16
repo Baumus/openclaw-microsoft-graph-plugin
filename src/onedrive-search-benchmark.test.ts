@@ -666,3 +666,66 @@ it("compares public deep-hit cost against live traversal", async () => {
     samples.get(label)!.forEach((row, i) => expect(row.graph).toBeLessThan(samples.get("live")![i].graph));
   }
 }, 600000);
+
+// #247: source registration with the installed-style children feed. Time
+// through the terminal response, not just the in-memory ranking step.
+it.runIf(process.env.SEARCH_222_BENCH === "1")("measures 10k warm public hybrid search", async () => {
+  const count = 10_000, repeats = 20, delay = 1;
+  const query = "Readiness.xlsx";
+  const candidates = Array.from({ length: count }, (_, i) => {
+    const filename = i === count - 1 ? query : "Archive-" + i + ".txt";
+    return { id: "doc-" + i, filename, path: "/Shelf" + Math.floor(i / 200) + "/" + filename, access: "allowed" };
+  });
+  const real = process.env.SEARCH_222_REAL === "1";
+  if (real) {
+    const local = await vi.importActual<typeof import("./onedrive-semantic.js")>("./onedrive-semantic.js");
+    encode.mockImplementation(local.embedLocal);
+  } else encode.mockImplementation(async texts => texts.map(t => vector(t === query ? 0 : 1)));
+  const start = performance.now();
+  const f = fixture("semantic", candidates, { default: entry, manageOneDriveCatalog });
+  f.fault.delay = delay;
+  // Sum fetch wall times, not nominal delay or a subtraction of percentiles.
+  // Includes root and ancestor metadata; excludes local validation and parsing.
+  let metadataMs = 0, metadataCalls = 0, fileCalls = 0, fileMs = 0;
+  vi.stubGlobal("fetch", (async (input, init) => {
+    const t = performance.now();
+    const response = await f.fetcher(input, init);
+    const path = decodeURIComponent(new URL(String(input)).pathname);
+    if (!path.endsWith("/children") && !path.endsWith("/delta")) {
+      const elapsed = performance.now() - t;
+      metadataMs += elapsed;
+      metadataCalls++;
+      if (path.endsWith(":/" + query + ":")) {
+        fileCalls++;
+        fileMs += elapsed;
+      }
+    }
+    return response;
+  }) satisfies typeof fetch);
+  let attempts = 0;
+  for (;;) {
+    const page = await f.call({ query });
+    attempts++;
+    if (page.semantic_available) break;
+    if (attempts >= 40) throw Error("10k semantic preparation incomplete: " + JSON.stringify({
+      attempts, graph: f.requests.length, freshness: page.freshness, batches: encode.mock.calls.length }));
+  }
+  const cold = { ms: +(performance.now() - start).toFixed(2), attempts, graph: f.requests.length };
+  expect(encode.mock.calls.slice(0, -1).reduce((sum, [texts]) => sum + texts.length, 0)).toBe(count);
+  const rows: Record<string, number>[] = [];
+  for (let i = 0; i < repeats; i++) {
+    encode.mockClear();
+    metadataMs = metadataCalls = fileCalls = fileMs = 0;
+    const r = await replay(f, { query });
+    expect(r.page).toMatchObject({ freshness: "catalog_snapshot", semantic_available: true });
+    expect(r.hits).toMatchObject([{ id: "doc-9999", relative_path: "Shelf49/" + query, match_type: "exact" }]);
+    expect(encode.mock.calls.map(([texts]) => texts)).toEqual([[query]]);
+    expect(fileCalls).toBeGreaterThan(0);
+    expect(metadataCalls).toBe(r.graph);
+    expect(r.calls).toBe(1);
+    rows.push({ endToEndMs: r.ms, graph: r.graph, metadataCalls, fileCalls, metadataMs, fileMs });
+  }
+  const warm = Object.fromEntries(Object.keys(rows[0]).map(k => [k, distribution(rows.map(row => row[k]))]));
+  console.log(JSON.stringify({ files: count, repeats, mockGraphDelayMs: delay, realInference: real, cold, warm,
+    targetMs: 1000, belowTarget: warm.endToEndMs.p95 < 1000 }));
+}, 600000);
