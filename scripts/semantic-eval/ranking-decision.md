@@ -141,3 +141,21 @@ synthetic cases, not independent security assurance.
 Roll back by reverting the ranking commit and restarting consumers; begin
 a fresh search, never splice pages across restarts. Protected MiniLM rows
 remain compatible in both directions. No rebuild or migration required.
+
+## Supplemental word alignment screen (#255)
+
+Development only. Use the same offline environment and lock above:
+`flock "$LOCK" node scripts/semantic-eval/word-dev.mjs "$MANIFEST" > "$OUT/words.json"`.
+The comparator embeds individual Unicode letter runs of at least three
+letters from the query and filename. Average each query word's best
+filename-word similarity, then average this with the combined title
+similarity. Peak uses the strongest pair; Both averages the two directions.
+No evidence from other files enters the score.
+
+With 40 queries over 10k files, original MiniLM numeric ranking achieved
+27 first / 34 top-five, stress rank 1. Avg achieved 28 / 35, stress rank 4;
+Peak 26 / 32, rank 2; Both 27 / 34, rank 1. Lowering admission from 0.30 to
+0.20 did not improve any top-five count. Avg increased median ranking time
+from 39 to 72 ms, excluding embedding, storage and live checks. No installed
+latency claim. Reject extra word vectors: one additional hit still leaves
+five misses before verification, with more protected state and rebuild cost.
