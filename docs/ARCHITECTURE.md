@@ -421,8 +421,10 @@ or the setup UI.
 **Legacy operator-managed path (existing configuration):**
 
 Disabled by default. Enable only on a trusted Linux x86-64 AVX2 host with
-the protected catalog above. No Microsoft permission changes. Provision
-manually while the host is stopped; neither package installation nor search
+the protected catalog above. No Microsoft permission changes. For managed opt-in see
+[OneDrive search operations](SEARCH_OPERATIONS.md#optional-setup).
+The following manual steps apply only to legacy provisioning while the
+host is stopped; neither package installation nor search
 downloads models or dependencies.
 
 1. Prepare a dedicated operator-controlled Python virtual environment with
