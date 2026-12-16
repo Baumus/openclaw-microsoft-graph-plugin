@@ -34,6 +34,14 @@ function isPreCommitRejection(error: unknown): boolean {
     || typeof detail.message === "string" && /\bCONFIG_INCLUDE_OWNERSHIP\b/.test(detail.message);
 }
 const id = "microsoft-graph";
+type SearchSetup = {
+  status: "disabled" | "preparing" | "ready" | "degraded";
+  protection?: "private-key" | "system-bound";
+};
+type SearchPanel = {
+  root: Root; agentId: string; eligible: () => boolean; busy: boolean; result?: SearchSetup;
+  timer?: ReturnType<typeof setTimeout>; catalogPending?: boolean; purgeUnconfirmed?: boolean;
+};
 type DocumentRuntime = { trustedDedicatedHost: true; image: string; agents: string[]; launcher?: "packaged" | "hardened" };
 const documentProblems: Record<string, string> = {
   linux_amd64_nonroot: "documents.linux", runtime_directory: "documents.directory",
@@ -389,8 +397,10 @@ class ConfigurationPage {
     window.addEventListener("scroll", this.positionInstructionsHelp, true);
     const stored = this.accountId === undefined ? savedAppIds() : undefined;
     if (stored) { this.authClientId = stored.clientId; this.authTenant = stored.tenant; }
+    this.signal.addEventListener("abort", this.closeSearchPanel, { once: true });
     this.unsubscribe = host.subscribe(() => {
       if (!this.authorized) {
+        this.closeSearchPanel();
         this.closeDocuments();
         if (this.step === 7) this.step = 4;
         this.authEpoch++; this.authBusy = false;
@@ -413,7 +423,7 @@ class ConfigurationPage {
     void this.checkForUpdate();
     this.render();
   }
-  dispose() { this.closeDocuments(); contextByHost.set(this.host, { step: this.step, accountId: this.accountId, selectedAgent: this.selectedAgent, credential: this.credential }); this.disposed = true; this.statusEpoch++; if (this.subscriptionStatusTimer) clearTimeout(this.subscriptionStatusTimer); this.container.removeEventListener("click", this.guardEvent, true); this.container.removeEventListener("change", this.guardEvent, true); this.container.removeEventListener("input", this.guardEvent, true); window.removeEventListener("beforeunload", this.warnBeforeUnload); window.removeEventListener("resize", this.positionInstructionsHelp); window.removeEventListener("scroll", this.positionInstructionsHelp, true); if (this.authTimer) clearTimeout(this.authTimer); this.stopStatusChecks(); this.unsubscribe(); this.container.replaceChildren(); }
+  dispose() { this.signal.removeEventListener("abort", this.closeSearchPanel); this.closeSearchPanel(); this.closeDocuments(); contextByHost.set(this.host, { step: this.step, accountId: this.accountId, selectedAgent: this.selectedAgent, credential: this.credential }); this.disposed = true; this.statusEpoch++; if (this.subscriptionStatusTimer) clearTimeout(this.subscriptionStatusTimer); this.container.removeEventListener("click", this.guardEvent, true); this.container.removeEventListener("change", this.guardEvent, true); this.container.removeEventListener("input", this.guardEvent, true); window.removeEventListener("beforeunload", this.warnBeforeUnload); window.removeEventListener("resize", this.positionInstructionsHelp); window.removeEventListener("scroll", this.positionInstructionsHelp, true); if (this.authTimer) clearTimeout(this.authTimer); this.stopStatusChecks(); this.unsubscribe(); this.container.replaceChildren(); }
   private async checkForUpdate() {
     if (!this.authorized || this.updateCheckStarted || this.disposed) return;
     this.updateCheckStarted = true;
@@ -564,6 +574,7 @@ class ConfigurationPage {
   }
   private async load(saved?: ConfigSnapshot) {
     if (!this.authorized || this.busy) return;
+    this.closeSearchPanel();
     this.busy = true; this.error = ""; this.render();
     try {
       const snap = saved ?? await this.read<ConfigSnapshot>("config.get");
@@ -1070,6 +1081,7 @@ class ConfigurationPage {
     }
   }
   private render() {
+    if (this.searchPanel && !this.searchPanel.eligible()) this.closeSearchPanel();
     if (this.disposed || this.signal.aborted) return;
     setLocale(this.host.locale);
     if (this.dirty && this.operation?.phase === "applied") { operationsByHost.delete(this.host); this.operation = undefined; }
@@ -2028,6 +2040,98 @@ class ConfigurationPage {
     append(body, add);
   }
 
+  private searchPanel?: SearchPanel;
+  private closeSearchPanel = () => {
+    if (this.searchPanel?.timer !== undefined) clearTimeout(this.searchPanel.timer);
+    this.searchPanel = undefined;
+  };
+
+  private renderSearchSetup(card: HTMLElement, root: Root, agentId: string, agentName: string) {
+    const accountId = this.accountId;
+    if (!accountId || !root.permissions.read || !root.agents[agentId]?.permissions.read) return;
+    const rootLabel = root.label;
+    const eligible = () => this.step === 6 && root.label === rootLabel && this.authorized && !this.disposed && !this.signal.aborted && !this.locked
+      && this.accountId === accountId && this.applicationStatus === "applied" && !this.statusError
+      && !this.dirty && this.policy.services.onedrive.allowed_roots.includes(root)
+      && root.permissions.read && root.agents[agentId]?.permissions.read === true;
+    const de = currentLocale() === "de";
+    const scope = [this.accountName, agentName, root.label].join(" · ");
+    const current = this.searchPanel;
+    const request = async (action: "status" | "enable" | "disable" | "purge") => {
+      if (!eligible() || this.searchPanel !== current || current?.busy) return;
+      if (action === "purge" && !window.confirm((de
+        ? "Lokalen Index endgültig löschen? Die OneDrive-Dateien bleiben erhalten."
+        : "Permanently delete the local index? OneDrive files will be kept.") + "\n" + scope)) return;
+      this.closeSearchPanel();
+      const panel: SearchPanel = { root, agentId, eligible, busy: true };
+      this.searchPanel = panel;
+      this.render();
+      const active = () => this.searchPanel === panel && eligible();
+      const run = async (operation: typeof action, remaining: number): Promise<void> => {
+        if (!active()) return;
+        let result: SearchSetup | undefined;
+        try {
+          const { status, protection, reason } = await this.read<SearchSetup & { reason?: unknown }>(
+            "microsoft-graph.search.setup", { action: operation, accountId, agentId, rootLabel });
+          if (status === "disabled" || status === "preparing" || status === "ready" || status === "degraded")
+            result = { status, protection };
+          panel.catalogPending = status === "degraded" && reason === "catalog_not_ready";
+        } catch { /* Never replay an interrupted action. */ }
+        if (!active()) return;
+        panel.busy = false;
+        panel.result = result;
+        panel.purgeUnconfirmed = operation === "purge" && result?.status !== "disabled";
+        // Keep controls available during background reads; replacing the panel invalidates late replies.
+        if (result?.status === "preparing" && remaining > 0)
+          panel.timer = setTimeout(() => void run("status", remaining - 1), 5000);
+        this.render();
+      };
+      // Cover the 180 s provisioning deadline plus one final status read.
+      await run(action, action === "enable" || action === "status" ? 37 : 0);
+    };
+    const check = this.action((de ? "Suchindex prüfen: " : "Check search index: ") + agentName, () => void request("status"), "ghost");
+    check.disabled = !!current?.busy;
+    append(card, check);
+    if (current?.root !== root || current.agentId !== agentId) return;
+
+    const section = el("section", "mg-status mg-search-setup");
+    const labels = de
+      ? { disabled: "Deaktiviert", preparing: "In Vorbereitung", ready: "Bereit", degraded: "Eingeschränkt" }
+      : { disabled: "Disabled", preparing: "Preparing", ready: "Ready", degraded: "Degraded" };
+    const result = current.result;
+    const status = el("p", "", current.busy ? (de ? "Bitte warten …" : "Please wait…")
+      : result ? labels[result.status] : (de ? "Status unbekannt. Erneut prüfen." : "Status unknown. Check again."));
+    status.setAttribute("role", "status");
+    append(section, el("strong", "", scope), status, el("p", "mg-hint", de
+      ? "Die Basissuche bleibt ohne einsatzbereiten Index verfügbar."
+      : "Basic search remains available when the index is not ready."));
+    if (current.purgeUnconfirmed) append(section, el("p", "mg-message", de
+      ? "Das Löschen des lokalen Index wurde nicht bestätigt."
+      : "Deletion of the local index was not confirmed."));
+    if (current.catalogPending) append(section, el("p", "mg-hint", de
+      ? "Der Katalog ist noch nicht bereit. Lass diesen Agenten mit seinen bestehenden Berechtigungen eine normale OneDrive-Suche in diesem Ordner ausführen und prüfe den Status erneut."
+      : "The catalog is not ready. Have this agent run a normal authorized OneDrive search in this folder, then check the status again."));
+    if (result) {
+      append(section, el("p", "", de
+        ? "Der Suchindex wird lokal verschlüsselt gespeichert. Beim Download der öffentlichen Laufzeitumgebung werden keine Datei- oder Ordnernamen gesendet."
+        : "The encrypted search index is stored locally. The public runtime download sends no file or folder names."));
+      append(section, el("p", "mg-hint", de
+        ? "Privaten Schlüssel getrennt vom Backup aufbewahren. Bei Systembindung kann ein vollständiges Systembackup auch den Schlüssel enthalten."
+        : "Keep the private key separate from backups. With system-bound protection, a full system backup may also contain the key."));
+      if (result.protection === "private-key" || result.protection === "system-bound")
+        append(section, el("p", "", result.protection === "private-key"
+          ? (de ? "Schutz: privater Schlüssel" : "Protection: private key")
+          : (de ? "Schutz: systemgebunden" : "Protection: system-bound")));
+      const actions = el("div", "mg-root-actions");
+      append(actions, result.status === "disabled"
+        ? this.action(de ? "Suchindex aktivieren" : "Enable search index", () => void request("enable"), "primary")
+        : this.action(de ? "Suchindex deaktivieren" : "Disable search index", () => void request("disable")),
+        this.action(de ? "Lokalen Index löschen …" : "Delete local index…", () => void request("purge"), "danger"));
+      append(section, actions);
+    }
+    append(card, section);
+  }
+
   private renderOneDrive(body: HTMLElement) {
     const roots = this.policy.services.onedrive.allowed_roots;
     const assignments = roots.reduce((total, root) => total + Object.values(root.agents).filter(grant => Object.values(grant.permissions).some(Boolean)).length, 0);
@@ -2039,6 +2143,7 @@ class ConfigurationPage {
     this.renderFolderInput(body);
     if (!roots.length) { append(body, el("p", "mg-message", "Noch kein OneDrive-Ordner freigegeben.")); return; }
     append(body, el("h2", "mg-folder-list-title", "Freigegebene Ordner"));
+    const showSearch = this.accountId && !this.locked && this.applicationStatus === "applied" && !this.statusError && !this.dirty;
     const grid = el("div", "mg-root-grid");
     for (const [index, root] of roots.entries()) {
       const card = el("article", "mg-root-card");
@@ -2079,6 +2184,7 @@ class ConfigurationPage {
           append(rights, badge);
         }
         append(row, agentLabel, rights, this.agentAccessMenu(root, agentId, agentName, index)); append(card, row);
+        if (showSearch) this.renderSearchSetup(card, root, agentId, agentName);
       }
       if (this.editingAccess?.rootLabel === root.label) this.renderAccessEditor(card, root);
       else {

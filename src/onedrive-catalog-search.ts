@@ -1,8 +1,10 @@
 import { createHash, createHmac } from "node:crypto";
 import { installedStorage, protectedBytes } from "./onedrive-search-storage.js";
+import { runtimeRoot, searchMode, type SearchScope } from "./onedrive-search-setup.js";
+import { managedSemanticEmbed } from "./onedrive-semantic-setup.js";
 import { safeDriveItem } from "./graph.js";
 import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
-import { catalogVectors, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
+import { catalogReadScope, rememberCatalogRead, catalogVectors, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
 import { checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog } from "./onedrive-sync.js";
 import { embedLocal, hybridRank, semanticRevision, type DiscoveryHit } from "./onedrive-semantic.js";
 import { filenameIndex } from "./onedrive-filename-index.js";
@@ -18,13 +20,34 @@ type Host = {
   stateDir?: () => string;
   bindings: Binding[];
   busy: Set<string>;
+  sessions?: Map<string, { sessionKey: string; sessionId: string }>;
+  worker?: { id: string; sessionId: string; life: AbortController; infer: ReturnType<typeof managedSemanticEmbed> };
   cached?: { generation: string; find: ReturnType<typeof filenameIndex>; timer: NodeJS.Timeout };
 };
 const hosts = new WeakMap<object, Host>();
 
+function retire(host: Host) {
+  host.worker?.life.abort();
+  host.worker = undefined;
+}
+export function shutdownCatalogWorker(api: object) {
+  const host = hosts.get(api);
+  if (host) retire(host);
+}
+function scopedInference(host: Host, runtime: string, generation: string, sessionId: string) {
+  const id = digest([runtime, generation]);
+  if (host.worker?.id !== id) {
+    retire(host);
+    const life = new AbortController();
+    host.worker = { id, sessionId, life, infer: managedSemanticEmbed(runtime, life.signal) };
+  }
+  return host.worker.infer;
+}
+
 // Host-only, before registration. No policy predicates or credentials from tool arguments.
 export function bindOneDriveCatalogSearch(api: object, bindings: Binding[]) {
   const host = hosts.get(api) ?? { bindings: [], busy: new Set<string>() };
+  retire(host);
   if (host.cached) clearTimeout(host.cached.timer);
   host.cached = undefined;
   host.bindings = bindings;
@@ -32,6 +55,30 @@ export function bindOneDriveCatalogSearch(api: object, bindings: Binding[]) {
 }
 export function attachCatalogHost(api: object, proxy: object, stateDir?: () => string) {
   hosts.set(proxy, hosts.get(api) ?? { bindings: [], busy: new Set<string>(), stateDir });
+}
+
+const sessionSlot = (scope: SearchScope) => digest([scope.stateDir, scope.account, scope.agent, scope.root]);
+export function catalogSession(api: object, scope: SearchScope) {
+  return hosts.get(api)?.sessions?.get(sessionSlot(scope));
+}
+export function stopCatalogSession(api: object, scope: SearchScope) {
+  const host = hosts.get(api);
+  if (!host) return false;
+  host.sessions?.delete(sessionSlot(scope));
+  retire(host);
+  if (host.cached) clearTimeout(host.cached.timer);
+  host.cached = undefined;
+  return !host.busy.has(JSON.stringify([scope.account, scope.root]));
+}
+export function endCatalogSession(api: object, sessionId: string) {
+  const host = hosts.get(api);
+  if (host?.worker?.sessionId === sessionId) retire(host);
+  const sessions = host?.sessions;
+  if (sessions) for (const [key, session] of sessions) if (session.sessionId === sessionId) sessions.delete(key);
+}
+export function catalogMode(api: object, account: string | undefined, agent: string | undefined, root: string) {
+  const stateDir = hosts.get(api)?.stateDir?.();
+  return stateDir && agent ? searchMode({ stateDir, account: account ?? "@legacy", agent, root }) : "legacy";
 }
 
 export type CatalogCursor = { generation: string; offset: number; order?: string; positions?: number[] };
@@ -72,6 +119,7 @@ function localBinding(host: Host, account: string, root: AllowedRoot, agent: str
 export async function catalogSearch(api: object, request: {
   agent?: string; account?: string; sessionId?: string; sessionKey?: string;
   policyDigest: string; current: () => boolean;
+  probe?: (ready: boolean) => void;
   onManagedCatalog?: () => void;
   instructionReady?: (directory: string) => boolean;
   root: AllowedRoot; path: string; query: string; mode: string; filters: Parameters<ReturnType<typeof filenameIndex>>[3];
@@ -91,6 +139,9 @@ export async function catalogSearch(api: object, request: {
       (!legacyFolder && (!routedAccount || !root.shortcut_bindings)))) return;
   // This storage-only namespace is outside the named account ID grammar.
   const account = routedAccount ?? "@legacy";
+  const mode = catalogMode(api, account, agent, root.label);
+  if (mode === "disabled" || mode === "invalid") return;
+  const runtime = mode === "managed" ? runtimeRoot(host.stateDir!()) : undefined;
   const bindings = host.bindings.filter(b => b.account === account && b.agent === agent &&
     b.sessionId === sessionId && b.root === root.label);
   const discovery = request.discovery && !request.exhaustive;
@@ -131,7 +182,8 @@ export async function catalogSearch(api: object, request: {
       } catch { blocked = true; }
       return !blocked;
     };
-    const authorized = () => !signal.aborted && currentBinding() && request.current() &&
+    const authorized = () => !signal.aborted && catalogMode(api, account, agent, root.label) === mode &&
+      currentBinding() && request.current() &&
       (!managed || (!blocked && [...directories].every(ready)));
     if (!authorized()) return;
     // Force strict segment names and reject any unbound shortcut at every depth.
@@ -195,12 +247,14 @@ export async function catalogSearch(api: object, request: {
             p.drive_id === target.drive && p.item_id === target.item)) return feed;
       },
     };
-    const status = inspectOneDriveCatalog(scope).status;
+    const reader = catalogReadScope(scope, host.cached);
+    const status = inspectOneDriveCatalog(reader).status;
+    if (request.probe && status !== "fresh") return;
     if (status !== "fresh" && !cursor) {
       const refreshed = await syncOneDriveCatalog(scope, { token, signal });
       if (refreshed.status !== "fresh") return;
     }
-    const data = readOneDriveCatalog(scope);
+    const data = readOneDriveCatalog(reader);
     const fresh = () => data && data.targets.length && data.targets.every(t =>
       (installed || t.coverage === "complete") && t.observedAt <= Date.now() && Date.now() - t.observedAt < catalogFreshMs);
     if (!data || !fresh() || !authorized()) return;
@@ -210,8 +264,9 @@ export async function catalogSearch(api: object, request: {
     const generationOf = (snapshot: CatalogSnapshot) => digest([account, agent, scope.sessionGrant, scope.bindingRevision,
       scope.policyRevision, scope.principal, snapshot]);
     const generation = generationOf(data);
-    const matches = (snapshot?: CatalogSnapshot) => !!snapshot && !!fresh() && authorized() && generationOf(snapshot) === generation;
-    const current = () => authorized() && matches(readOneDriveCatalog(scope));
+    const matches = (snapshot?: CatalogSnapshot) => !!snapshot && !!fresh() && authorized() &&
+      ((snapshot.items === data.items && snapshot.targets === data.targets) || generationOf(snapshot) === generation);
+    const current = () => authorized() && matches(readOneDriveCatalog(reader));
     if (cursor && cursor.generation !== generation) return;
     // Only reuse postings after the encrypted snapshot passed the entire
     // current scope check. Never retain queries, tokens or live hit metadata.
@@ -223,6 +278,7 @@ export async function catalogSearch(api: object, request: {
       if (host.cached) clearTimeout(host.cached.timer);
       const timer = setTimeout(() => { host.cached = undefined; }, remaining).unref();
       host.cached = { generation, find, timer };
+      rememberCatalogRead(reader, host.cached);
     }
     const verify = async (hit: DiscoveryHit) => {
       if (!authorized() || !fresh()) return;
@@ -236,6 +292,20 @@ export async function catalogSearch(api: object, request: {
     const candidates = host.cached.find(discovery ? "filename_candidates" : request.mode, request.query, path, request.filters);
     // A snapshot miss cannot establish absence. Page positives through the
     // same live verification (including lookahead) as ranked results.
+    const encoder = runtime ? semanticRevision + "-managed" : semanticRevision;
+    if (request.probe) {
+      // No sync or inference on operator polling. Require the complete, current
+      // projection, not just the filtered candidates of the last successful hit.
+      if (runtime && candidates.length && data.targets.every(t => t.coverage === "complete") &&
+          catalogVectors(reader, encoder, candidates, matches).read().size === candidates.length && current())
+        request.probe(true);
+      return;
+    }
+    if (runtime && discovery && request.sessionKey && !cursor && authorized()) {
+      const sessions = host.sessions ??= new Map();
+      const slot = sessionSlot({ stateDir: host.stateDir!(), account, agent, root: root.label });
+      sessions.set(slot, { sessionId, sessionKey: request.sessionKey });
+    }
     if (deterministic && !candidates.length) return;
     let hits: DiscoveryHit[] = candidates;
     let available = false;
@@ -250,10 +320,11 @@ export async function catalogSearch(api: object, request: {
           return Number.isFinite(hit.score) ? hit : { ...hit, semantic: true };
         }) : candidates.filter(hit => Number.isFinite(hit.score));
       } else {
-        const cache = catalogVectors(scope, semanticRevision, candidates, matches);
+        const cache = catalogVectors(reader, encoder, candidates, matches);
+        const infer = runtime ? scopedInference(host, runtime, generation, sessionId) : embedLocal;
         const embed: typeof embedLocal = (texts, deadline) => {
-          if (managed && !current()) throw Error("access_denied");
-          return embedLocal(texts, deadline);
+          if ((runtime || managed) && !current()) throw Error("access_denied");
+          return infer(texts, deadline);
         };
         ({ hits, available } = await hybridRank(request.query, candidates, signal, embed, { ...cache, current }));
         // A known filename already has a scoped answer. Keep every lexical
@@ -268,7 +339,7 @@ export async function catalogSearch(api: object, request: {
         }
         if (!current()) return;
       }
-      order = digest([semanticRevision, available, hits.map(hit => [hit.key, hit.path, hit.semantic])]);
+      order = digest([encoder, available, hits.map(hit => [hit.key, hit.path, hit.semantic])]);
     }
     if (cursor && cursor.order !== order) return;
     const offset = cursor?.offset ?? 0;
@@ -307,6 +378,6 @@ export async function catalogSearch(api: object, request: {
     host.busy.delete(lock);
     // A changed runtime grant is a denial, not permission to traverse
     // using the old root and token as a fallback.
-    if (!request.current()) throw Error("access_denied");
+    if (!request.current()) { retire(host); throw Error("access_denied"); }
   }
 }

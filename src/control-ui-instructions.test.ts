@@ -10,7 +10,7 @@ const initial = () => ({ version: 2, rules: { default: "deny", warningApprovalsB
 type Policy = ReturnType<typeof initial>;
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const stop of cleanup.splice(0)) stop(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-function mount(locale = "de", roots?: Root[], readerName = "Reader") {
+function mount(locale = "de", roots?: Root[], readerName = "Reader", search?: () => unknown) {
   let saved = initial();
   if (roots) saved.services.onedrive.allowed_roots = roots;
   const baseline = structuredClone(saved);
@@ -23,7 +23,13 @@ function mount(locale = "de", roots?: Root[], readerName = "Reader") {
     subscribe: (fn: () => void) => { listener = fn; return () => {}; },
     request: async (method: string, params: Record<string, unknown>) => {
       calls.push({ method, params: structuredClone(params) });
-      if (method === "config.get") return { hash: "synthetic-revision", configRevisionHash: "same", appliedConfigHash: "same", config: { agents: { entries: agentEntries }, plugins: { entries: { "microsoft-graph": { enabled: true, config: { credentialVaultKey: "synthetic-ref", policy: structuredClone(saved) } } } } } };
+      if (method === "config.get") return { hash: "synthetic-revision", configRevisionHash: "same", appliedConfigHash: "same", config: { agents: { entries: agentEntries }, plugins: { entries: { "microsoft-graph": { enabled: true, config: { credentialVaultKey: "synthetic-ref", ...(search ? { accounts: { work: structuredClone(saved), work2: structuredClone(saved) } } : { policy: structuredClone(saved) }) } } } } } };
+      if (search) {
+        if (method === "microsoft-graph.configuration.validate") return { requiredScopes: [], policyHash: "a".repeat(64) };
+        if (method === "microsoft-graph.configuration.applicationStatus") return { activePolicyHash: "a".repeat(64) };
+        if (method === "microsoft-graph.configuration.activation") return null;
+        if (method === "microsoft-graph.search.setup") return search();
+      }
       if (method === "microsoft-graph.credentials.status") return { ok: true, value: { policyVersion: 2, credential: { result: "valid" } } };
       if (method === "microsoft-graph.configuration.validate") return { valid: true, requiredScopes: [] };
       if (method === "microsoft-graph.configuration.applicationStatus") return { activePolicyHash: null };
@@ -46,8 +52,124 @@ function mount(locale = "de", roots?: Root[], readerName = "Reader") {
   const click = (text: string) => { const node = [...container.querySelectorAll("button")].find(button => button.textContent?.includes(text)); expect(node, text).toBeTruthy(); node!.click(); };
   const toggle = (index: number) => { const input = container.querySelectorAll<HTMLInputElement>(".mg-instructions-control input")[index]!; input.focus(); input.click(); };
   const candidate = async () => { click(locale === "en" ? "Check changes" : "Änderungen prüfen"); await settle(); return (calls.filter(call => call.method === "microsoft-graph.configuration.validate").at(-1)!.params as { policy: Policy }).policy; };
-  return { container, calls, baseline, settle, click, toggle, candidate, notify: () => listener(), saved: () => structuredClone(saved) };
+  return { container, calls, connection: host.connection, view, baseline, settle, click, toggle, candidate, notify: () => listener(), saved: () => structuredClone(saved) };
 }
+
+describe("OneDrive local search setup", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  async function preparing() {
+    vi.useFakeTimers();
+    let reply: unknown = { status: "disabled" };
+    const h = mount("en", [root("Documents")], "Reader", () => reply);
+    const run = async (label: string) => { h.click(label); await h.settle(); };
+    await h.settle(); await run("OneDrive folders"); await run("Check search index: Reader");
+    reply = { status: "preparing" };
+    await run("Enable search index");
+    const actions = () => h.calls.filter(c => c.method === "microsoft-graph.search.setup").map(c => c.params.action);
+    return { ...h, run, actions, respond: (value: unknown) => { reply = value; } };
+  }
+
+  it("bounds status-only polling without replaying enable", async () => {
+    const h = await preparing();
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(h.actions()).toEqual(["status", "enable", ...Array(37).fill("status")]);
+  });
+
+  it("observes slow provisioning through the server deadline", async () => {
+    const h = await preparing();
+    await vi.advanceTimersByTimeAsync(175000);
+    h.respond({ status: "ready" });
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(h.container.textContent).toContain("Ready");
+    expect(h.actions()).toEqual(["status", "enable", ...Array(36).fill("status")]);
+  });
+
+  it("stops on catalog degradation and explains the authorized search", async () => {
+    const h = await preparing();
+    h.respond({ status: "degraded", reason: "catalog_not_ready" });
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(h.actions()).toEqual(["status", "enable", "status"]);
+    expect(h.container.textContent).toContain("normal authorized OneDrive search");
+    expect(h.container.textContent).not.toContain("catalog_not_ready");
+  });
+
+  it.each(["dispose", "authority", "grant", "agent", "account"])("cancels preparing on %s change", async change => {
+    const h = await preparing();
+    if (change === "dispose") h.view.dispose();
+    if (change === "account") {
+      const selector = h.container.querySelector<HTMLSelectElement>(".mg-account-select")!;
+      selector.value = "1";
+      selector.dispatchEvent(new Event("change", { bubbles: true }));
+      await h.settle();
+      expect(h.container.querySelector<HTMLSelectElement>(".mg-account-select")!.value).toBe("1");
+    }
+    if (change === "authority") {
+      h.connection.canAdmin = false; h.notify(); h.connection.canAdmin = true; h.notify();
+    }
+    if (change === "grant") h.container.querySelector<HTMLButtonElement>('[data-agent="reader"][data-right="read"]')!.click();
+    if (change === "agent") { h.respond({ status: "ready" }); await h.run("Check search index: Editor"); }
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(h.actions()).toEqual(change === "agent" ? ["status", "enable", "status"] : ["status", "enable"]);
+  });
+
+  it.each(["disable", "purge"])("ignores an outstanding poll after %s", async action => {
+    const h = await preparing();
+    let finish!: (value: unknown) => void;
+    h.respond(new Promise(resolve => { finish = resolve; }));
+    await vi.advanceTimersByTimeAsync(5000);
+    vi.stubGlobal("confirm", () => true);
+    h.respond(action === "disable" ? { status: "disabled" } : { status: "degraded", reason: "secret-path" });
+    await h.run(action === "disable" ? "Disable search index" : "Delete local index");
+    finish({ status: "preparing" });
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(h.actions()).toEqual(["status", "enable", "status", action]);
+    expect(h.container.textContent).toContain(action === "disable" ? "Disabled" : "not confirmed");
+    expect(h.container.textContent).not.toContain("secret-path");
+  });
+
+  it("requires a scoped opt-in, reports safe status and confirms purge separately", async () => {
+    const reply = { status: "disabled", protection: "system-bound", reason: "secret-path" };
+    const h = mount("en", [root("Documents")], "Reader", () => reply);
+    await h.settle(); h.click("OneDrive folders"); await h.settle();
+    const calls = () => h.calls.filter(c => c.method === "microsoft-graph.search.setup").map(c => c.params);
+    const panel = () => h.container.querySelector(".mg-search-setup")!.textContent;
+    const run = async (label: string) => { h.click(label); await h.settle(); };
+    const check = "Check search index: Reader";
+    expect(calls()).toEqual([]);
+    await run(check);
+    for (const text of ["Disabled", "encrypted search index", "public runtime download sends no file or folder names", "private key", "full system backup", "Protection: system-bound"])
+      expect(panel()).toContain(text);
+    reply.status = "preparing"; await run("Enable search index");
+    expect(panel()).toContain("Preparing");
+    reply.status = "ready"; reply.protection = "private-key"; await run(check);
+    expect(panel()).toContain("Ready"); expect(panel()).toContain("Protection: private key");
+    reply.status = "degraded"; await run(check);
+    expect(panel()).toContain("Degraded"); expect(panel()).toContain("Basic search");
+    expect(h.container.textContent).not.toContain(reply.reason);
+    reply.status = "disabled"; await run("Disable search index");
+    const confirm = vi.fn(() => false); vi.stubGlobal("confirm", confirm);
+    await run("Delete local index");
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("work · Reader · documents"));
+    expect(calls()).toHaveLength(5);
+    confirm.mockReturnValue(true); await run("Delete local index");
+    expect(calls()).toEqual(["status", "enable", "status", "status", "disable", "purge"].map(action =>
+      ({ action, accountId: "work", agentId: "reader", rootLabel: "documents" })));
+    expect(h.calls.some(c => c.method === "config.patch")).toBe(false);
+  });
+
+  it("excludes write-only and draft grants and rejects unknown response text", async () => {
+    const folder = root("Documents");
+    folder.agents.editor!.permissions.read = false;
+    const h = mount("en", [folder], "Reader", () => ({ status: "secret-path" }));
+    await h.settle(); h.click("OneDrive folders"); await h.settle();
+    expect(h.container.textContent).not.toContain("Check search index: Editor");
+    h.click("Check search index: Reader"); await h.settle();
+    expect(h.container.textContent).toContain("Status unknown");
+    expect(h.container.textContent).not.toContain("secret-path");
+    h.container.querySelector<HTMLButtonElement>('[data-agent="editor"][data-right="read"]')!.click();
+    expect(h.container.textContent).not.toContain("Check search index");
+  });
+});
 
 describe("OneDrive per-agent access removal", () => {
   const menu = (h: ReturnType<typeof mount>, index = 0) => h.container.querySelectorAll<HTMLButtonElement>(".mg-agent-menu-trigger")[index]!;

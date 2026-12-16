@@ -1,5 +1,6 @@
-import { attachCatalogHost, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
 export { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
+import { registerSearchSetup, type SearchScope } from "./onedrive-search-setup.js";
+import { shutdownCatalogWorker, attachCatalogHost, catalogMode, catalogSession, endCatalogSession, stopCatalogSession, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
 export { bindOneDriveCatalogSearch } from "./onedrive-catalog-search.js";
 import { dispatch } from "./routine-dispatch.js";
 import { version, unchanged, verifyBytes, verifyCopy, createCopy, replaceOriginal } from "./routine-drive.js";
@@ -2249,7 +2250,9 @@ const plugin = defineToolPlugin({
         const logical = location !== undefined || findAll !== undefined;
         const automatic = logical && mode === undefined;
         const ranked = mode === "filename_ranked";
-        const discovery = automatic && location !== undefined && config.oneDriveSemanticSearch === true && !(findAll ?? exhaustive);
+        const searchMode = catalogMode(api, accountContext.getStore(), toolContext.agentId, rootLabel);
+        const discovery = automatic && location !== undefined && !(findAll ?? exhaustive) &&
+          (searchMode === "managed" || (searchMode === "legacy" && config.oneDriveSemanticSearch === true));
         const selectedMode = ranked ? "filename_contains" : automatic && normalizeDriveSearch(query).mode === "provider" ? "filename_contains" : mode;
         // A ranked logical-path query is comparison data, never a provider
         // request path. Keep deterministic filename validation unchanged.
@@ -2306,7 +2309,8 @@ const plugin = defineToolPlugin({
           const agent = toolContext.agentId;
           const current = () => {
             const live = api.pluginConfig as RuntimeConfig;
-            if (live.enabled !== true || (discovery && live.oneDriveSemanticSearch !== true) ||
+            if (live.enabled !== true || catalogMode(api, account, agent, rootLabel) !== searchMode ||
+                (discovery && searchMode === "legacy" && live.oneDriveSemanticSearch !== true) ||
                 routeToolAccount(live, toolContext, "onedrive_search", account,
                 { rootLabel, location }) !== account) return false;
             const selected = selectAccount(live, account);
@@ -4868,6 +4872,55 @@ plugin.register = (api) => {
   if (typeof (api as unknown as { registerGatewayMethod?: unknown }).registerGatewayMethod === "function" && stateResolver) {
     registerConfigurationUiMethods(api as unknown as Parameters<typeof registerConfigurationUiMethods>[0], runtimeConfig, () => stateResolver(process.env));
     registerDocumentSetup(api as unknown as Parameters<typeof registerDocumentSetup>[0]);
+    const setupGrant = ({ account, agent, root: rootLabel }: SearchScope) => {
+      const accountId = account === "@legacy" ? undefined : account;
+      const live = api.pluginConfig as RuntimeConfig;
+      const config = selectAccount(live, accountId);
+      const root = authorizeRoot(validatePolicy(config.policy), agent, rootLabel, "read");
+      const location = callerCapabilities(config, agent).locations?.find(l => l.rootLabel === rootLabel)?.location;
+      const routes = live.sessionAccounts?.filter(r => r.agentId === agent && r.accountId === accountId);
+      if (!location || !root.include_descendants || (root.path === "/" && !root.shortcut_bindings) ||
+          !(routes ?? [{ sessionKey: undefined }]).some(({ sessionKey }) => {
+            try {
+              return routeToolAccount(live, { agentId: agent, sessionKey }, "onedrive_search", accountId,
+                { rootLabel, location }) === accountId;
+            } catch { return false; }
+          })) throw Error("access_denied");
+      const policyDigest = createHash("sha256").update(normalizedCriteria(config.policy)).digest("hex");
+      return { accountId, config, policyDigest, location };
+    };
+    registerSearchSetup(api as unknown as Parameters<typeof registerSearchSetup>[0], () => stateResolver(process.env),
+      scope => setupGrant(scope).policyDigest, async scope => {
+        // Never synthesize a trusted session or accept a session key over RPC.
+        const session = catalogSession(registrationApi, scope);
+        if (!session) return false;
+        const { accountId, config, policyDigest, location } = setupGrant(scope);
+        const { agent, root: rootLabel } = scope;
+        const current = () => catalogSession(registrationApi, scope) === session &&
+          setupGrant(scope).policyDigest === policyDigest &&
+          routeToolAccount(api.pluginConfig as RuntimeConfig, { agentId: agent, sessionKey: session.sessionKey },
+            "onedrive_search", accountId, { rootLabel, location }) === accountId;
+        if (!current()) return false;
+        return accountContext.run(accountId, async () => {
+          await preflightLogicalRead(config, { ...session, agentId: agent }, "onedrive_search",
+            { rootLabel, location, relativePath: "" });
+          if (!current()) return false;
+          return withDrive(config, agent, rootLabel, "read", undefined,
+          async (root, token, signal) => {
+            let ready = false;
+            await catalogSearch(registrationApi, {
+              account: accountId, agent, ...session, root, token, signal, path: "", query: "holiday itinerary",
+              mode: "filename_contains", filters: {}, limit: 1, policyDigest, current,
+              discovery: true, exhaustive: false, probe: value => { ready = value; },
+              instructionReady: directory => oneDriveAgentsSessionCache.cachedAcknowledgement({
+                sessionId: session.sessionId, agentId: agent, rootPin: instructionRootPin(root),
+                relativeDirectories: [directory],
+              }) === "ready",
+            });
+            return ready && current();
+          });
+        });
+      }, scope => stopCatalogSession(registrationApi, scope));
     registerUpdateStatusMethod(api as unknown as Parameters<typeof registerUpdateStatusMethod>[0]);
     registerCredentialGatewayMethods(
       api as unknown as Parameters<typeof registerCredentialGatewayMethods>[0],
@@ -4896,8 +4949,10 @@ plugin.register = (api) => {
     // if a same/lower-priority hook attempts a later rewrite.
     { priority: Number.MIN_SAFE_INTEGER },
   );
+  api.on("gateway_stop", () => shutdownCatalogWorker(registrationApi));
   api.on("session_end", (_event, ctx) => {
     for (const pending of nativeApprovalResolutions.values()) if (pending.sessionId === ctx.sessionId) pending.cancel();
+    endCatalogSession(registrationApi, ctx.sessionId);
     oneDriveAgentsSessionCache.clearSession(ctx.sessionId);
     clearStagingWorkspaceSession(ctx.sessionId);
     for (const [uri, entry] of sandboxUploadTokens) if (entry.sessionId === ctx.sessionId) expireSandboxUploadToken(uri);

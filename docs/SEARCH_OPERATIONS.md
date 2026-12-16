@@ -52,6 +52,34 @@ For deterministic filename matches within a known folder:
 
 ## Optional setup
 
+On supported Linux x86-64 AVX2 hosts, use the Control UI with operator
+administrator access. Under the named account's applied OneDrive folder
+grant, choose **Check search index** for the agent, then **Enable search
+index**. The grant must permit reading descendants. Do not expand a grant
+just to use the index. No manual Python, model, key, backup or sync setup
+is needed. Only explicit enablement downloads the pinned public runtime
+and model. Inference stays local; the download does not send filenames.
+
+- **Preparing**: wait for the automatic check. If polling ends, check again.
+- **Ready**: a synthetic semantic check passed and an authorized session
+  has fresh complete catalog coverage and vectors. This is not a guarantee
+  that a given search found everything.
+- **Degraded**: try a normal location query from the authorized agent and
+  check again. Searches populate the index in bounded batches. After a
+  restart a new authorized search is needed to establish session context.
+  Children-only coverage stays partial even when semantic hits work.
+  Check `semantic_available` and individual match types; basic search alone
+  does not prove semantic success.
+
+The panel reports system binding or a private key. Copying a private key
+with the catalog can expose the index. Keep keys out of shared backups and
+sync locations where practical. Losing a key or system binding can require
+a rebuild. Disable stops index use; confirm **Delete local index** to remove
+that scope's local data and key, not OneDrive files or the shared runtime.
+If busy, let active operations finish and check again before retrying.
+
+### Legacy manual setup (not required for Control UI enablement)
+
 Volume encryption, protected swap and disabling core dumps are optional
 host defenses, not prerequisites for the catalog or semantic search. The
 plugin does not configure them. Catalog encryption cannot protect against

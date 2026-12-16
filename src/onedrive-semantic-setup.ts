@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { runtimeDigest } from "./onedrive-semantic-integrity.js";
 import { artifacts } from "./onedrive-semantic-release.js";
-import { embedLocal, type Embed } from "./onedrive-semantic.js";
+import { discardSemanticWorker, embedLocal, type Embed } from "./onedrive-semantic.js";
 
 const interpreter = "python/bin/python3.12";
 const pythonHash = "5ff15141db8d01de88f025dbc6679e20c0676a5851bcc8a09aec25ae9959d00e";
@@ -78,17 +78,22 @@ async function unpack(stage: string, dir: string, signal: AbortSignal) {
   }
 }
 
-async function verifiedEmbed(dir: string, texts: string[], signal: AbortSignal) {
+async function verifiedEmbed(dir: string, texts: string[], signal: AbortSignal, scope?: { lifetime: AbortSignal }) {
   if (await runtimeDigest(dir, signal) !== release) throw Error();
-  return embedLocal(texts, signal, join(dir, interpreter), dir, join(dir, "packages"));
+  return embedLocal(texts, signal, join(dir, interpreter), dir, join(dir, "packages"), scope);
 }
 
 // Search path: no downloads, no fallback to environment-provided interpreters.
-export function managedSemanticEmbed(root: string): Embed {
+// Retain one factory result per authorized scope; abort lifetime on revocation
+// or shutdown. Without an explicit lifetime, preserve one-shot behavior.
+export function managedSemanticEmbed(root: string, lifetime?: AbortSignal): Embed {
+  const scope = lifetime && { lifetime };
   return async (texts, signal) => {
     try {
-      if (await supported()) return await verifiedEmbed(await destination(root), texts, signal);
+      const request = lifetime ? AbortSignal.any([signal, lifetime]) : signal;
+      if (await supported()) return await verifiedEmbed(await destination(root), texts, request, scope);
     } catch { /* No local paths, worker output or network diagnostics. */ }
+    if (scope) discardSemanticWorker(scope);
     throw Error("semantic_unavailable");
   };
 }
@@ -123,8 +128,29 @@ export async function provisionSemanticRuntime(root: string, enable: boolean,
     reason = "verification_failed";
     await verifiedEmbed(dir, ["synthetic readiness check"], signal);
     signal.throwIfAborted();
-    if (!exists) await rename(dir, target);
+    if (!exists) {
+      const reused = await publishRuntime(dir, target, signal, verifiedEmbed);
+      return { ready: true, reused };
+    }
     return { ready: true, reused: !!exists };
   } catch { return { ready: false, reason }; }
   finally { if (stage) await rm(stage, { recursive: true, force: true }).catch(() => {}); }
+}
+
+// Another scope (possibly in another process) may have published first.
+// Never accept its bytes based solely on a directory collision.
+export async function publishRuntime(dir: string, target: string, signal: AbortSignal,
+  verify: typeof verifiedEmbed): Promise<boolean> {
+  signal.throwIfAborted();
+  try {
+    await rename(dir, target);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+    signal.throwIfAborted();
+    await verify(target, ["synthetic readiness check"], signal);
+    signal.throwIfAborted();
+    return true;
+  }
 }

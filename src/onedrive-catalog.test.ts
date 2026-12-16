@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   manageOneDriveCatalog as manage, readOneDriveCatalog as read, replaceOneDriveCatalog as save,
-  type CatalogAccess, type CatalogSnapshot,
+  catalogReadScope, rememberCatalogRead, type CatalogAccess, type CatalogSnapshot,
 } from "./onedrive-catalog.js";
 
 let scope: CatalogAccess;
@@ -38,6 +38,57 @@ function populate() {
   expect(read(scope)).toEqual(fixture);
   return join(scope.directory, readdirSync(scope.directory)[0]);
 }
+
+function searchReader() {
+  return catalogReadScope({ ...scope, anchor: identity, grant: () => "root", contains: () => true });
+}
+
+it("shares only immutable authenticated search reads and rechecks authorization", () => {
+  populate();
+  const reader = searchReader();
+  const first = read(reader)!;
+  expect(read(reader)).toBe(first);
+  expect(Object.isFrozen(first.items[0].aliases)).toBe(true);
+  expect(Object.isFrozen(read(scope)!.items)).toBe(false);
+  expect(save(scope, { ...fixture, items: [] })).toBe(true);
+  expect(read(reader)?.items).toEqual([]);
+  reader.authorized = snapshot => !snapshot;
+  expect(read(reader)).toBeUndefined();
+  expect(read(scope)).toBeUndefined();
+});
+
+it("only shares token-free authenticated rows within the same index lifetime", () => {
+  populate();
+  const index = {};
+  const reader = searchReader();
+  const tokenRow = read(reader)!;
+  rememberCatalogRead(reader, index);
+  expect(read(catalogReadScope(reader, index))).not.toBe(tokenRow);
+  expect(save(scope, { ...fixture, targets: [] })).toBe(true);
+  const plain = read(reader)!;
+  rememberCatalogRead(reader, index);
+  expect(read(catalogReadScope(reader, index))).toBe(plain);
+  expect(read(catalogReadScope(reader, {}))).not.toBe(plain);
+  expect(manage(scope, "rebuild")).toBe("enabled");
+  expect(read(catalogReadScope(reader, index))).toBeUndefined();
+});
+
+it.each(["payload", "written"])("rejects changed %s on a repeated search read", field => {
+  const file = populate();
+  const reader = searchReader();
+  expect(read(reader)).toEqual(fixture);
+  const db = new DatabaseSync(file);
+  try {
+    if (field === "written") db.exec("UPDATE snapshots SET written=written-1");
+    else {
+      const row = db.prepare("SELECT payload FROM snapshots").get()!;
+      const bytes = Buffer.from(row.payload as Uint8Array);
+      bytes[12] ^= 1; // same nonce, length and tag
+      db.prepare("UPDATE snapshots SET payload=?").run(bytes);
+    }
+  } finally { db.close(); }
+  expect(read(reader)).toBeUndefined();
+});
 
 it("does not create storage by default or on rebuild of a disabled root", () => {
   expect(manage(scope, "status")).toBe("disabled");

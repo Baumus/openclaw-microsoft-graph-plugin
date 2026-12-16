@@ -76,3 +76,30 @@ exits 0 on a valid fixture.
 Self-tests exercise scoring with invented rankings. Neither those tests
 nor an ID-only report prove model execution, pre-scoring authorization,
 absence of diagnostic leaks, or completeness of search.
+
+### Installed upgrade and rollback (#245–247)
+
+On the supported Linux x86-64 AVX2 test host without a TPM, use a disposable
+profile and only trusted local archives. Build the previous package from
+8638b68 and the candidate in separate clean checkouts with npm ci,
+npm run plugin:build and npm pack --ignore-scripts. Keep their tarballs in
+different directories: both can have the same version. The offline fixture
+directory must contain the pinned public artifacts under their manifest names.
+
+```sh
+for feed in children confirmed; do
+  SEARCH_247_PREVIOUS="$old_tarball" SEARCH_247_FEED="$feed" \
+    node scripts/semantic-eval/installed-search.mjs "$candidate_tarball" "$artifacts"
+done
+```
+
+The harness installs the two packages separately with local dependencies
+and runs each phase in a fresh process against one disposable state directory.
+Graph and artifact transport are simulated. The confirmed feed uses synthetic
+proof; the children-only case must remain degraded. First check ordinary search
+on the previous version, enable on the candidate, then test the previous
+version without cleanup as a compatibility probe only. It must leave the
+managed files unchanged and return no semantic suggestions. Reopening the
+candidate must reuse the runtime and return a semantic hit. Finally disable,
+purge, verify disabled and check ordinary search on the previous version.
+Only the final, cleaned downgrade is the documented operator procedure.
