@@ -166,5 +166,14 @@ it.skipIf(!fixtureRoot)("matches real offline one-shot and resident vectors", as
         expect(rows).toEqual(reference);
       }
     }
-  } finally { lifetime.abort(); }
+  } finally {
+    lifetime.abort();
+    const processes = vi.mocked(spawn).mock.results.filter(r => r.type === "return").map(r => r.value);
+    expect(processes.length).toBeGreaterThan(0);
+    await vi.waitFor(() => {
+      for (const child of processes) {
+        expect(child.exitCode != null || child.signalCode != null).toBe(true);
+      }
+    }, { timeout: 3000 });
+  }
 }, 120000);
