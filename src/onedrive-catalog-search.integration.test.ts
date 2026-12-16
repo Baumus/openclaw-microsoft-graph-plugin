@@ -128,12 +128,64 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
   };
   if (!installed) bindOneDriveCatalogSearch(api, [binding]);
   entry.register(api as any);
-  const run = async (params: object = {}) => (await tool.execute("search", {
+  const run = async (params: object = {}, signal?: AbortSignal) => (await tool.execute("search", {
     ...(legacy ? { rootLabel: root.label } : { location: "Documents" }),
     query: "MU\u0308LLER-007.txt", findAll: true, ...params,
-  })).details;
+  }, signal)).details;
   return { run, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
+
+// #254: exercise the registered tool and encrypted warm snapshot, not an
+// inferred count from a timing trace. No model or external provider.
+it.skipIf(!process.env.GRAPH_VERIFY_BENCH)("measures warm verification waves", async () => {
+  const f = fixture(true, true, true, true);
+  provision(f, ["A", "B"]);
+  const pin = f.root.shortcut_bindings![0];
+  f.root.shortcut_bindings = [{ ...pin, path: "Links/Shared" }];
+  const link = { ...f.edges[0], parentReference: { driveId: "A", id: "links" } };
+  const links = { ...f.edges[0], id: "links", name: "Links", remoteItem: undefined };
+  const folder = { ...links, id: "cab", name: "Cabinet" };
+  for (const file of f.files) file.parentReference = { driveId: "A", id: folder.id };
+  const original = fetch;
+  let active = 0, peak = 0, requests = 0, profile = 0, sample = 0;
+  vi.stubGlobal("fetch", async (input: string) => {
+    const url = new URL(input);
+    const path = decodeURIComponent(url.pathname.slice(5));
+    const nth = ++requests;
+    peak = Math.max(peak, ++active);
+    try {
+      if (profile) await new Promise(resolve => setTimeout(resolve, profile > 0 ? profile :
+        10 + (sample * 31 + nth * 43) % 81));
+      if (path.endsWith("/delta")) return Response.json({
+        value: path.includes("/A/") ? [links, link, folder, ...f.files] : [],
+        "@odata.deltaLink": url.origin + url.pathname + "?token=done",
+      });
+      if (path.endsWith(":/Links:")) return Response.json(links);
+      if (path.endsWith(":/Shared:")) return Response.json(link);
+      if (path.endsWith(":/Cabinet:")) return Response.json(folder);
+      const file = f.files.find(row => path === "/drives/A/items/cab:/" + row.name + ":");
+      return file ? Response.json(file) : original(input);
+    } finally { active--; }
+  });
+  const params = { findAll: false, query: "summer", limit: 5 };
+  const first = await f.run(params);
+  expect(first).toMatchObject({ freshness: "catalog_snapshot", semantic_available: true, truncated: true });
+  expect(first.items).toHaveLength(5);
+  for (profile of [20, 50, 100, -1]) {
+    const times = [];
+    for (sample = 0; sample < 20; sample++) {
+      requests = peak = 0;
+      const start = performance.now();
+      const page = await f.run(params);
+      times.push(performance.now() - start);
+      expect(page.items).toEqual(first.items);
+      expect(page.continuation).toBeTruthy();
+      expect(active).toBe(0);
+    }
+    console.log(JSON.stringify({ profile, requests, peak, n: times.length,
+      p95: Math.round(times.sort((a, b) => a - b)[18]) }));
+  }
+}, 180_000);
 
 it("enables scoped managed search without a config flag and requires live complete coverage", async () => {
   const f = fixture(true, false, true);
