@@ -1,4 +1,5 @@
 import { attachCatalogHost, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
+export { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 export { bindOneDriveCatalogSearch } from "./onedrive-catalog-search.js";
 import { dispatch } from "./routine-dispatch.js";
 import { version, unchanged, verifyBytes, verifyCopy, createCopy, replaceOriginal } from "./routine-drive.js";

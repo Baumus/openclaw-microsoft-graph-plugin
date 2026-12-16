@@ -68,8 +68,8 @@ on-demand search integration below.
 named account and allowed root. Treat names, path segments, relationships,
 versions, vectors and opaque sync positions as confidential. Review the
 purpose, scope, host isolation, key custody, expiry and disposal plan. Do not
-put this state in an agent workspace, memory, synced directory, diagnostics or
-backups. Do not persist bodies, extracted text, instructions, queries, tokens,
+put this state in an agent workspace, memory or diagnostics. Backup and sync
+exclusions are recommended, not required. Do not persist bodies, extracted text, instructions, queries, tokens,
 credential material or provider request/response objects. No remote inference.
 
 #### Local operator runbook
@@ -165,7 +165,40 @@ invocations, disable/purge as above and retain live search.
 
 #### Optional registered filename search (#220)
 
-**Standard installed plugin (no embedding code).** Disabled by default. After
+**Host provisioning (#246).** Disabled by default. After authorization and
+explicit opt-in only, the trusted host calls the package export
+`manageOneDriveSearchStorage({ stateDir, account, root, agent }, "enable")`.
+Use the canonical private runtime state directory (0700, trusted ancestors),
+exact account ID (storage-only `@legacy` for policy-only), root **label** and
+agent ID. Serialize management per tuple; never take paths or keys from tools.
+This API neither grants access nor changes policy, configuration or model setup.
+Report the returned protection to the operator when status is `enabled`:
+
+- `system-bound`: a random 32-byte key wrapped by the existing Linux
+  /usr/bin/systemd-creds using TPM2 only (/dev/tpmrm0, no PCR policy),
+  verified by noninteractive round trip. The sibling is `.tpm2`, with a
+  protection pin in the catalog. No software installation or host-key setup.
+  Copying both files alone does not provide the original TPM. This does not
+  defend against a process with equivalent access on the original system.
+- `private-key`: if that round trip is unavailable on first creation, a
+  separate random 32-byte owner-only sibling `.key`. Existing private-key
+  installs retain their original protection. Copying both data and usable key
+  can expose metadata and vectors. Exclude the whole catalog (including
+  journals, WAL/SHM and temporary files) and all siblings from backup and sync
+  where possible. No exclusion is set, checked or guaranteed.
+
+`"status"` checks without provisioning. Repeated enable verifies the existing
+binding without rebuilding. Missing, mismatched, unsafe or inaccessible
+material returns `unavailable`, never a replacement key or weaker binding.
+Search retains its live fallback or safe partial response. Stop consumers
+and use `"purge"` for destructive rollback even after key loss; verify
+`disabled` before downgrade or a fresh authorized opt-in. Purge includes
+the database, rollback journal, feed confirmation, key and pin. Inspect
+unexpected files or unsafe paths offline; deletion cannot erase prior copies.
+For synthetic restore checks run `npm run build` then
+`node scripts/search-storage-probe.mjs` with GNU tar and rsync.
+
+**Legacy manual private-key installation (compatibility only).** After
 the privacy review above, stop the Gateway and all catalog consumers. As the
 service owner, use an offline Node ESM script where the installed package is
 resolvable (or import its absolute `dist/index.js`). Set the four values below
@@ -173,7 +206,7 @@ to the trusted canonical runtime state directory, named account ID (or the
 storage-only value `@legacy` for a policy-only account), exact allowed root
 label and agent ID. Never pass `@legacy` as a tool account ID. This enables discovery for that agent's
 authorized sessions, not other agents. Use only a trusted local
-volume with private ancestors; exclude both files and directory from backups.
+volume with private ancestors; backup and sync exclusions are recommended.
 Never put the key in config, workspace, arguments, tool input or logs.
 
 ```js
