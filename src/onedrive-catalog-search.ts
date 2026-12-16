@@ -1,6 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { installedStorage, protectedBytes } from "./onedrive-search-storage.js";
 import { safeDriveItem } from "./graph.js";
 import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { catalogVectors, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
@@ -11,6 +10,7 @@ import type { AllowedRoot } from "./policy.js";
 
 type Binding = Pick<SyncAccess, "directory" | "key" | "account" | "root" | "agent" | "principal" | "sessionGrant"> & {
   sessionId: string;
+  current?: () => boolean;
   // Affirmative provider capability for the exact item feeds, never a broader drive.
   subtreeFeeds: SyncAccess["anchor"][];
 };
@@ -37,19 +37,6 @@ export function attachCatalogHost(api: object, proxy: object, stateDir?: () => s
 export type CatalogCursor = { generation: string; offset: number; order?: string; positions?: number[] };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-function protectedBytes(path: string, max: number) {
-  const stat = lstatSync(path);
-  if (!process.getuid || !stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid() ||
-      !stat.size || stat.size > max || (stat.mode & 0o7777) !== 0o600) return;
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const bytes = Buffer.alloc(stat.size);
-    if (readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length) return;
-    const opened = fstatSync(fd);
-    if (opened.dev === stat.dev && opened.ino === stat.ino && opened.ctimeMs === stat.ctimeMs) return bytes;
-  } finally { closeSync(fd); }
-}
-
 // Only policy supplies identities. An offline confirmation cannot name a new route.
 function confirmedFeeds(directory: string, key: Buffer, account: string, root: AllowedRoot, agent: string): Binding["subtreeFeeds"] {
   try {
@@ -75,16 +62,9 @@ function confirmedFeeds(directory: string, key: Buffer, account: string, root: A
 function localBinding(host: Host, account: string, root: AllowedRoot, agent: string, sessionId: string): Binding | undefined {
   try {
     const base = host.stateDir?.();
-    if (!base || !isAbsolute(base) || !process.getuid) return;
-    const directory = join(base, "onedrive-catalog-" + digest([account, root.label, agent]));
-    for (const dir of [base, directory]) {
-      const stat = lstatSync(dir);
-      if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o7777) !== 0o700 ||
-          realpathSync(dir) !== dir) return;
-    }
-    const key = protectedBytes(directory + ".key", 32);
-    if (key?.length !== 32) return;
-    return { account, root: root.label, agent, sessionId, directory, key, principal: "installed",
+    if (!base) return;
+    const { directory, key, current } = installedStorage({ stateDir: base, account, root: root.label, agent });
+    return { account, root: root.label, agent, sessionId, directory, key, current: () => host.stateDir?.() === base && current(), principal: "installed",
       sessionGrant: "children-v1", subtreeFeeds: confirmedFeeds(directory, key, account, root, agent) };
   } catch { return; }
 }
@@ -123,9 +103,8 @@ export async function catalogSearch(api: object, request: {
   if (!binding || !token) return;
   const currentBinding = () => {
     if (!installed) return host.bindings.includes(binding);
-    const live = local();
-    return live?.directory === binding.directory && live.key.equals(binding.key) &&
-      digest(live.subtreeFeeds) === digest(binding.subtreeFeeds);
+    return binding.current?.() === true && digest(confirmedFeeds(binding.directory, binding.key, account, root, agent))
+      === digest(binding.subtreeFeeds);
   };
   const lock = JSON.stringify([account, root.label]);
   if (host.busy.has(lock)) {

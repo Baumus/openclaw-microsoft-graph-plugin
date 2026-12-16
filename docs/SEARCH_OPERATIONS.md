@@ -60,11 +60,17 @@ crash dumps can contain plaintext metadata or keys.
 
 1. Obtain privacy review per account/root before storing names, relationships,
    versions, sync positions or derived vectors. Use private local
-   storage. Exclude state and keys from
-   workspaces, backups, logs, sync and diagnostics. Do not retain queries,
+   storage. Keep state and keys out of workspaces, logs and diagnostics.
+   Backup and sync exclusions are recommended, not required or configured.
+   Include journals, sidecars and temporary files in any exclusions. Do not retain queries,
    tokens, bodies or provider responses in the catalog.
-2. Stop the Gateway and all consumers. As the service owner follow the
-   [standard installation script](ARCHITECTURE.md#optional-registered-filename-search-220)
+2. The trusted host can [provision storage after authorized opt-in](ARCHITECTURE.md#optional-registered-filename-search-220).
+   Check reported protection: `system-bound` needs the original TPM;
+   `private-key` uses a separate random key. In either case access to both
+   the data and usable key can expose metadata and vectors. Never replace
+   lost keys automatically. For legacy manual setup only, stop the Gateway
+   and all consumers. As the service owner follow the
+   [legacy installation script](ARCHITECTURE.md#optional-registered-filename-search-220)
    for each reviewed account, exact allowed root and agent. Provision legacy
    policy-only roots separately using the storage-only account key `@legacy`. It derives the
    directory from that tuple under the canonical runtime state directory
@@ -161,7 +167,12 @@ Stop all consumers and serialize maintenance. Use the trusted local
 - **Reset while retaining opt-in:** keyed `rebuild` discards snapshots,
   checkpoints and vectors in that store. Require `enabled`; a new authorized
   sync is needed. This is not a way to enable a disabled store.
-- **Live only:** remove any host binding and **remove the `.subtree-v1` sibling
+- **Host-provisioned storage:** remove the host binding and use
+  `manageOneDriveSearchStorage(scope, "purge")` for each tuple; verify
+  `disabled`. This works without key access. Inspect failures offline;
+  never convert a TPM store to a private key. Restart without semantic
+  configuration for live-only operation.
+- **Legacy manual live only:** remove any host binding and **remove the `.subtree-v1` sibling
   if present before running either disable or purge**. Both operations are
   destructive: they remove the database and rollback journal without needing
   the key. Require `disabled` before disposing of the separate key and removing
