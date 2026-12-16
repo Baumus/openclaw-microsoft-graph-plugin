@@ -131,7 +131,7 @@ if (!phase) {
       if (bench) {
         const response = await bench.graph(url);
         if (response) return response;
-        unexpected.push("unknown Graph route");
+        unexpected.push("unknown Graph route: " + (/\/children$/.test(path) ? "children" : /\/delta$/.test(path) ? "delta" : path.endsWith(":") ? "path" : "item"));
         throw Error("unrecognized synthetic request");
       }
       if (path === base) return Response.json(folder);

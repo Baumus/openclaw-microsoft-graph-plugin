@@ -8,11 +8,13 @@ const itemPath = (drive, id) => "/v1.0/drives/" + drive + "/items/" + id;
 
 export function corpus(input) {
   const cases = [], routes = new Map(), feeds = new Map(), files = new Map();
+  const listings = new Map();
   const stamp = { eTag: "v1", lastModifiedDateTime: "2026-03-01T00:00:00Z" };
   const binding = { path: "Links/Shared", alias_drive_id: "A", alias_item_id: "edge", drive_id: "B", item_id: "b" };
   function root(drive, id, name) {
     const row = { ...stamp, id, name, folder: {}, parentReference: { driveId: drive, id: "parent" } };
     routes.set(itemPath(drive, id), row);
+    listings.set(itemPath(drive, id) + "/children", []);
     feeds.set(itemPath(drive, id) + "/delta", []);
     return row;
   }
@@ -23,6 +25,8 @@ export function corpus(input) {
     const path = itemPath(driveId, parent.id) + ":/" + name + ":";
     assert(!routes.has(path), "fixture collision");
     routes.set(path, row);
+    listings.get(itemPath(driveId, parent.id) + "/children").push(row);
+    if (row.folder && !row.remoteItem) listings.set(itemPath(driveId, id) + "/children", []);
     feeds.get(itemPath(driveId, driveId.toLowerCase()) + "/delta").push(row);
     return row;
   }
@@ -73,6 +77,9 @@ export function corpus(input) {
       return Response.json({ value: url.searchParams.has("token") ? [] : feeds.get(path),
         "@odata.deltaLink": url.origin + path + "?token=done" });
     }
+    // A degraded live traversal must see the same direct children as the feed.
+    // Listing a file does not count as a successful individual verification.
+    if (listings.has(path)) return Response.json({ value: listings.get(path) });
     const result = routes.get(path);
     if (!result) return;
     if (row && result.file && !row.verified.includes(result.id)) row.verified.push(result.id);

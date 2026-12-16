@@ -56,3 +56,22 @@ test("semantic cases: safe segments, disjoint families, queries and target basen
     }
   }
 });
+
+test("live fallback lists direct children only, without granting verification or following an alias", async () => {
+  const { corpus } = await import("./phase5-corpus.mjs");
+  const { graph } = corpus([]);
+  const row = { trips: 0, subrequests: 0, verified: [], profile: "warm20", id: "listing" };
+  const get = path => graph(new URL("https://graph.microsoft.com/v1.0/drives/" + path + "/children"), row);
+  const a = (await (await get("A/items/a")).json()).value;
+  assert.ok(a.every(x => x.parentReference.id === "a" && !x.file));
+  const b = (await (await get("B/items/b")).json()).value;
+  assert.equal(b.length, 1);
+  const files = (await (await get("B/items/" + b[0].id)).json()).value;
+  assert.deepEqual(files.map(x => x.id), ["remote"]);
+  assert.equal(await get("A/items/edge"), undefined);
+  assert.equal(await get("A/items/" + b[0].id), undefined);
+  assert.deepEqual(row.verified, []);
+  assert.equal(row.trips, 5);
+  row.profile = "failure";
+  assert.equal((await get("A/items/a")).status, 403);
+});
