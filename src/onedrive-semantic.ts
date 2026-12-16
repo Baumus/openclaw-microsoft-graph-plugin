@@ -25,7 +25,7 @@ def load(name, limit, digest):
         data = f.read(limit+1)
         if hashlib.sha256(data).hexdigest() != digest: raise ValueError()
         return data
-if len(sys.argv) == 3:
+if len(sys.argv) >= 3:
     # Managed CPython starts with -I -S, before site or third-party imports.
     # No inherited network descriptors. Deny new sockets, connecting via
     # stdio socketpairs, and the asynchronous syscall interface in descendants.
@@ -53,59 +53,125 @@ tok.enable_padding(pad_id=1,pad_token="<pad>")
 opts = rt.SessionOptions()
 opts.intra_op_num_threads = opts.inter_op_num_threads = 1
 session = rt.InferenceSession(load("model.onnx",120<<20,"98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f"),opts,providers=["CPUExecutionProvider"])
-texts = json.load(sys.stdin.buffer)
-result = []
-# Do not share dynamic quantization ranges across inputs.
-for text in texts:
-    rows = [tok.encode(text)]
-    mask = np.array([r.attention_mask for r in rows],dtype=np.int64)
-    inputs = dict(input_ids=np.array([r.ids for r in rows],dtype=np.int64),attention_mask=mask,token_type_ids=np.zeros_like(mask))
-    hidden = session.run(["last_hidden_state"],inputs)[0]
-    pooled = (hidden*mask[:,:,None]).sum(axis=1)/mask.sum(axis=1,keepdims=True)
-    result.extend((pooled/np.linalg.norm(pooled,axis=1,keepdims=True)).tolist())
-json.dump(result,sys.stdout,allow_nan=False)
+def infer(texts):
+    result = []
+    # Do not share dynamic quantization ranges across inputs.
+    for text in texts:
+        rows = [tok.encode(text)]
+        mask = np.array([r.attention_mask for r in rows],dtype=np.int64)
+        inputs = dict(input_ids=np.array([r.ids for r in rows],dtype=np.int64),attention_mask=mask,token_type_ids=np.zeros_like(mask))
+        hidden = session.run(["last_hidden_state"],inputs)[0]
+        pooled = (hidden*mask[:,:,None]).sum(axis=1)/mask.sum(axis=1,keepdims=True)
+        result.extend((pooled/np.linalg.norm(pooled,axis=1,keepdims=True)).tolist())
+    return result
+if len(sys.argv) == 4:
+    # Preserve cumulative CPU hard limit; retire early with headroom.
+    import time
+    def respond(seq, line):
+        result = infer(json.loads(line))
+        retire = time.process_time() >= 2.8 or seq >= 31
+        print(json.dumps([seq, retire, result], allow_nan=False), flush=True)
+        return retire
+    for seq in range(32):
+        if respond(seq, sys.stdin.buffer.readline()): break
+else:
+    json.dump(infer(json.load(sys.stdin.buffer)),sys.stdout,allow_nan=False)
 `;
 
+type Scope = { lifetime: AbortSignal };
 let busy = false;
+let idle: { scope: Scope; key: string; run: Embed; stop: () => void } | undefined;
+
+export function discardSemanticWorker(scope: Scope) {
+  if (idle?.scope === scope) idle.stop();
+}
+
+function valid(rows: unknown, count: number): rows is number[][] {
+  return Array.isArray(rows) && rows.length === count &&
+    rows.every(row => Array.isArray(row) && row.length === 384 && row.every(Number.isFinite));
+}
+
 export async function embedLocal(texts: string[], signal: AbortSignal,
   python = process.env.MS_GRAPH_SEMANTIC_PYTHON, directory = process.env.MS_GRAPH_SEMANTIC_MODEL,
-  packages?: string): Promise<number[][]> {
+  packages?: string, scope?: Scope): Promise<number[][]> {
   const unavailable = Error("semantic_unavailable");
-  if (busy || signal.aborted || !python || !directory || !isAbsolute(python) || !isAbsolute(directory) ||
+  if ((scope && (!packages || scope.lifetime.aborted)) || busy || signal.aborted || !python || !directory || !isAbsolute(python) || !isAbsolute(directory) ||
       !texts.length || texts.length > workerRows || texts.some(t => !t || t.length > 512)) throw unavailable;
   busy = true;
   try {
-    return await new Promise<number[][]>((resolve, reject) => {
-      const child = spawn(python, packages ? ["-IBS", "-c", worker, directory, packages] : ["-IB", "-c", worker, directory], {
-        cwd: "/", stdio: ["pipe", "pipe", "ignore"],
-        env: { OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", TOKENIZERS_PARALLELISM: "false" },
-      });
-      let failed = false, output = "";
-      const stop = () => { failed = true; child.kill("SIGKILL"); };
-      const timer = setTimeout(stop, 5000);
-      signal.addEventListener("abort", stop, { once: true });
-      child.on("error", () => { failed = true; });
-      child.stdin.on("error", stop);
-      child.stdout.on("error", stop);
-      child.stdout.on("data", chunk => {
-        if (output.length + chunk.length > 1024 * 1024) stop();
-        else output += chunk;
-      });
-      child.on("close", code => {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", stop);
-        if (!failed && code === 0) {
-          try {
-            const rows = JSON.parse(output);
-            if (Array.isArray(rows) && rows.length === texts.length &&
-                rows.every(row => Array.isArray(row) && row.length === 384 && row.every(Number.isFinite))) return resolve(rows);
-          } catch { /* Never disclose child errors or output. */ }
-        }
-        reject(unavailable);
-      });
-      child.stdin.end(JSON.stringify(texts));
-    });
+    const key = JSON.stringify([python, directory, packages]);
+    if (idle && idle.scope === scope && idle.key === key) return await idle.run(texts, signal);
+    idle?.stop();
+    return await startWorker(python, directory, packages, scope, key)(texts, signal);
   } finally { busy = false; }
+}
+
+function startWorker(python: string, directory: string, packages: string | undefined,
+  scope: Scope | undefined, key: string): Embed {
+  const args = packages ? ["-IBS", "-c", worker, directory, packages] : ["-IB", "-c", worker, directory];
+  if (scope) args.push("stream");
+  const child = spawn(python, args, {
+    cwd: "/", stdio: ["pipe", "pipe", "ignore"],
+    env: { OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", TOKENIZERS_PARALLELISM: "false" },
+  });
+  let seq = 0, output = "", stopped = false;
+  let timer: NodeJS.Timeout;
+  let pending: { count: number; signal: AbortSignal; finish: (rows?: number[][]) => void } | undefined;
+  function finish(rows?: number[][]) {
+    clearTimeout(timer);
+    pending?.signal.removeEventListener("abort", stop);
+    pending?.finish(rows);
+    pending = undefined;
+    output = "";
+  }
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    if (idle?.run === run) idle = undefined;
+    scope?.lifetime.removeEventListener("abort", stop);
+    finish();
+    child.kill("SIGKILL");
+  }
+  const run: Embed = (texts, signal) => new Promise((resolve, reject) => {
+    idle = undefined;
+    clearTimeout(timer);
+    pending = { count: texts.length, signal,
+      finish: rows => rows ? resolve(rows) : reject(Error("semantic_unavailable")) };
+    timer = setTimeout(stop, 5000);
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      if (scope) child.stdin.write(JSON.stringify(texts) + "\n");
+      else child.stdin.end(JSON.stringify(texts));
+    } catch { stop(); }
+  });
+  scope?.lifetime.addEventListener("abort", stop, { once: true });
+  child.on("error", stop);
+  child.stdin.on("error", stop);
+  child.stdout.on("error", stop);
+  child.stdout.on("data", chunk => {
+    if (!pending || output.length + chunk.length > 1024 * 1024) return stop();
+    output += chunk;
+    if (!scope || !output.includes("\n")) return;
+    try {
+      const frame = JSON.parse(output);
+      if (output.indexOf("\n") !== output.length - 1 || !Array.isArray(frame) || frame.length !== 3 ||
+          frame[0] !== seq++ || typeof frame[1] !== "boolean" || !valid(frame[2], pending.count)) return stop();
+      finish(frame[2]);
+      if (frame[1]) return stop();
+      idle = { scope, key, run, stop };
+      timer = setTimeout(stop, 10000);
+    } catch { stop(); }
+  });
+  child.on("close", code => {
+    if (!scope && pending && code === 0) {
+      try {
+        const rows = JSON.parse(output);
+        if (valid(rows, pending.count)) finish(rows);
+      } catch { /* Never disclose child errors or output. */ }
+    }
+    stop();
+  });
+  return run;
 }
 
 function title(path: string) {
