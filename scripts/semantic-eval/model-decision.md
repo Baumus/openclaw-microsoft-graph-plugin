@@ -178,3 +178,28 @@ and only its still-current, complete generation, otherwise rebuild. Purge
 obsolete state with existing protections. This is a design constraint, not
 tested migration code. Here rollback is simply to remove the comparison files
 and harness hooks; disposable installs and keys are deleted on normal exit.
+
+## Worker startup screen (#255)
+
+Using the offline pins, disposable environment and lock above, run
+`flock "$LOCK" node scripts/semantic-eval/startup-dev.mjs "$MANIFEST"`
+from the repository root. The test changes session options only inside
+an in-memory development bundle. Provision once, rotate the three modes
+over three rounds, and measure a fresh one-shot call on the same four
+synthetic strings, including runtime integrity, startup and inference.
+This is not installed-tool latency. No query or vector export.
+
+Linux x86-64, Node 26.14.0, runtime source 62046e8. Observed ms in
+execution order within each mode; max absolute component delta against
+the first default call:
+
+| Graph optimization | Calls (ms) | Median (ms) | Max delta |
+|---|---|---:|---:|
+| Default | 2739, 2453, 2344 | 2453 | 0 |
+| Basic | 2313, 2412, 2366 | 2366 | 0.011418 (upper bound) |
+| Disabled | 2551, 2181, 2352 | 2352 | 0.011418 (upper bound) |
+
+Reject both changes: every sample still exceeds one second before any
+Graph verification and neither alternative reproduces the original vectors.
+Three runs cannot establish a stable speedup. Preserve the existing revision,
+CPU budget, retirement limit and idle expiry. No migration or rollback needed.
