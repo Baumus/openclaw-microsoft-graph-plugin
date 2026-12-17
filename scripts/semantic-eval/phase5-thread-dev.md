@@ -34,3 +34,9 @@ weight / token reduction index / fraction of static score replaced.
 0.3 the control scores 31 first and 37 top-five; the best token variants
 score 33 first but still only 37 top-five. Reject extra token storage.
 These are ranking screens, not end-to-end timings or acceptance evidence.
+
+paired-center-dev.mjs (same arguments): subtract 0, half or all of each
+encoder's mean normalized document vector from both queries and documents,
+normalize again and mix contextual weight k/6 (k=0..6). Output columns:
+center fraction, k, first, top-five. Best top-five by fraction: 37, 37,
+37 of 40. No gain to justify per-catalog mean state or recomputation.
