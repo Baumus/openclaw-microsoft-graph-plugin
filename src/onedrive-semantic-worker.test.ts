@@ -198,3 +198,30 @@ it("rejects a static frame on the isolated dual transport", async () => {
   await expect(first).rejects.toThrow("semantic_unavailable");
   expect(child.kill).toHaveBeenCalled();
 });
+
+it.skipIf(!fixtureRoot)("reaps the real offline worker on in-flight scope revocation", async () => {
+  vi.resetModules();
+  vi.doUnmock("./onedrive-semantic-integrity.js");
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  vi.mocked(spawn).mockImplementation(actual.spawn);
+  const { managedSemanticEmbed: realEmbed } = await import("./onedrive-semantic-setup.js");
+  const lifetime = new AbortController();
+  const infer = realEmbed(fixtureRoot!, lifetime.signal);
+  try {
+    const pending = expect(infer(["query: synthetic"], AbortSignal.timeout(10000)))
+      .rejects.toThrow("semantic_unavailable");
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1), { timeout: 5000, interval: 10 });
+    const child = vi.mocked(spawn).mock.results[0].value;
+    expect(child.pid).toBeGreaterThan(0);
+    expect(child.exitCode).toBeNull();
+    expect(child.signalCode).toBeNull();
+    lifetime.abort();
+    await pending;
+    await vi.waitFor(() => expect(child.signalCode).toBe("SIGKILL"), { timeout: 3000 });
+    await expect(infer(["query: synthetic"], AbortSignal.timeout(10000)))
+      .rejects.toThrow("semantic_unavailable");
+    expect(spawn).toHaveBeenCalledTimes(1);
+  } finally {
+    lifetime.abort();
+  }
+}, 15000);
