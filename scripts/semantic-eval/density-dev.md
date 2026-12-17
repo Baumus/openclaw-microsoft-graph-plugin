@@ -275,3 +275,15 @@ Initial ready: 10 artifacts, one scan. Rollback preserved managed state;
 restart ready: zero downloads and scans. Both catalog canaries passed with
 1564-byte sealed rows. Revocation, disable, purge and old-package exact
 search after purge passed. This does not cover live distribution.
+
+### E5 integrity cost (5a9018b)
+
+After npm run build, run
+`node scripts/semantic-eval/dual-integrity-dev.mjs "$runtime"` against
+the trusted provisioned E5 directory. Each call checks its own full digest;
+exclude the first pair and alternate order over 20 pairs. Serial p50/p95
+413/460 ms, parallel 194/226 ms on the development host with concurrent
+fixture work. First pair 462/277 ms; an earlier unpaired serial first
+read took 3451 ms. Not an isolated cold benchmark, not end-to-end.
+Resident workers already use parallel preflight; these differences cannot
+be subtracted from warm search latency. No change to verification policy.
