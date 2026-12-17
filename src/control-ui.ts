@@ -2116,8 +2116,8 @@ class ConfigurationPage {
         ? "Der Suchindex wird lokal verschlüsselt gespeichert. Beim Download der öffentlichen Laufzeitumgebung werden keine Datei- oder Ordnernamen gesendet."
         : "The encrypted search index is stored locally. The public runtime download sends no file or folder names."));
       append(section, el("p", "mg-hint", de
-        ? "Privaten Schlüssel getrennt vom Backup aufbewahren. Bei Systembindung kann ein vollständiges Systembackup auch den Schlüssel enthalten."
-        : "Keep the private key separate from backups. With system-bound protection, a full system backup may also contain the key."));
+        ? "Privaten Schlüssel getrennt vom Backup aufbewahren. Bei TPM-Bindung reicht ein vollständiges Systembackup allein nicht zum Entschlüsseln. Gleichwertiger Zugriff auf dem Originalsystem bleibt ein Risiko."
+        : "Keep the private key separate from backups. With TPM protection, a full system backup alone cannot unlock the index. Equivalent access on the original host remains a risk."));
       if (result.protection === "private-key" || result.protection === "system-bound")
         append(section, el("p", "", result.protection === "private-key"
           ? (de ? "Schutz: privater Schlüssel" : "Protection: private key")

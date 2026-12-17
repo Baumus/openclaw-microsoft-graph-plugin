@@ -485,7 +485,7 @@ child. Keep host and child inside the same private boundary. Keep sensitive
 data out of diagnostics. No bodies, credentials, Graph identifiers or
 service configuration go to the model.
 
-Managed E5 uses ONNX CPU inference (two intra-op threads, one inter-op).
+Managed E5 uses ONNX CPU inference (one intra-op thread, one inter-op).
 It embeds the normalized filename stem and a second view with the immediate
 parent folder, each prefixed with passage: and limited to 512 UTF-16 units
 and 96 tokens. It averages the two unit vectors without renormalizing,

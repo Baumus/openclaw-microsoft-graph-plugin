@@ -137,7 +137,7 @@ describe("OneDrive local search setup", () => {
     const check = "Check search index: Reader";
     expect(calls()).toEqual([]);
     await run(check);
-    for (const text of ["Disabled", "encrypted search index", "public runtime download sends no file or folder names", "private key", "full system backup", "Protection: system-bound"])
+    for (const text of ["Disabled", "encrypted search index", "public runtime download sends no file or folder names", "private key", "full system backup alone cannot unlock the index", "original host remains a risk", "Protection: system-bound"])
       expect(panel()).toContain(text);
     reply.status = "preparing"; await run("Enable search index");
     expect(panel()).toContain("Preparing");
