@@ -194,6 +194,7 @@ it("rejects a static frame on the isolated dual transport", async () => {
   expect(args[2]).toContain("seccomp_load");
   expect(args[2]).toContain("model_quantized.onnx");
   expect(args[2]).toContain('opts.add_session_config_entry("session.intra_op.allow_spinning","0")');
+  expect(args[2]).toContain("opts.intra_op_num_threads=1");
   expect(args[2]).not.toContain("model_int8.onnx");
   child.stdout.write(JSON.stringify([0,false,[Array(1024).fill(.01)]])+"\n");
   await expect(first).rejects.toThrow("semantic_unavailable");

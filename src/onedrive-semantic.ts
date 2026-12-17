@@ -96,7 +96,7 @@ rt.disable_telemetry_events()
 tok=tokenizers.Tokenizer.from_buffer(load("tokenizer.json",20<<20,"62c24cdc13d4c9952d63718d6c9fa4c287974249e16b7ade6d5a85e7bbb75626"))
 tok.enable_truncation(max_length=96)
 opts=rt.SessionOptions()
-opts.intra_op_num_threads=2
+opts.intra_op_num_threads=1
 opts.inter_op_num_threads=1
 # Do not spend the cumulative CPU allowance spinning between requests.
 opts.add_session_config_entry("session.intra_op.allow_spinning","0")
