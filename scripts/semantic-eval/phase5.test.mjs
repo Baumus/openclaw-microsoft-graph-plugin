@@ -1,3 +1,4 @@
+import { checkOutages } from "./phase5-pins.mjs";
 import { expect, it } from "vitest";
 import { corpus } from "./phase5-corpus.mjs";
 import { plan, score, stages } from "./phase5-score.mjs";
@@ -11,7 +12,7 @@ function rows(mode = "hybrid") {
   return plan(cases).map(({ id, profile, targets }) => ({
     id, profile, mode, hits: [...targets], verified: [...targets], ms: 999,
     status: profile === "denied" ? "denied" : profile === "failure" ? "partial_failure" : "ok",
-    semantic: mode === "hybrid" && profile !== "denied", catalog: profile !== "denied", complete: false, trips: targets.length * 6, subrequests: targets.length * 6,
+    semantic: mode === "hybrid" && profile !== "denied", catalog: profile !== "denied", complete: false, trips: profile === "failure" ? 2 : targets.length * 6, subrequests: profile === "failure" ? 2 : targets.length * 6,
     syncs: 0, timing: Object.fromEntries(stages.map(k => [k, 1])),
   }));
 }
@@ -105,4 +106,12 @@ it("anchors each probe in the current package build and rejects drift", async ()
   expect(() => instrument(bundle.replace(/spawn\d*\(python, args, /, "other(python, args, "))).toThrow();
   await build({ ...options, bundle: false, stdin: { contents: measured } });
   expect(() => instrument(bundle.replace("fused.sort", "changed.sort"))).toThrow();
+});
+
+
+it.each([{ status: "ok" }, { status: "error" }, { trips: 1 }])("requires evidence of injected failure: %j", change => {
+  const trials = rows();
+  expect(checkOutages(trials)).toBe(trials);
+  Object.assign(trials.find(row => row.profile === "failure"), change);
+  expect(() => checkOutages(trials)).toThrow("missing injected Graph failure");
 });

@@ -234,3 +234,9 @@ it is not a no-install baseline. Historical runs report null, as does a
 lexical phase with no observed worker peak (not a measured zero). Sampling is
 included in wall time. Neither model adaptation nor scoring changes are
 enabled by resource reporting.
+
+Collection validation (#255): run and score reject a failure-profile trial
+without the mock's partial_failure marker and at least two HTTP envelopes.
+The mock injects 403 starting at the second envelope. A generic error or
+a request that never reached injection is not evidence of this outage.
+This check does not change the frozen scoring formula or exclude trials.

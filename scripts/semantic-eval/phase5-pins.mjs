@@ -24,3 +24,12 @@ export function stageArchive(source, directory) {
     assert(digest(readFileSync(path)) === hash, "staged archive changed");
   } };
 }
+
+// Validate collection separately from the frozen scoring rules.
+export function checkOutages(trials) {
+  for (const row of trials) {
+    if (row.profile === "failure")
+      assert(row.status === "partial_failure" && row.trips >= 2, "missing injected Graph failure");
+  }
+  return trials;
+}

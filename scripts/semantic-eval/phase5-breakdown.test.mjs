@@ -7,9 +7,9 @@ test("aggregate ranks separate late and unverified hits and do not emit labels",
   const { cases, fixtureSha256, sha256: corpusSha256 } = fixture("dev");
   const timing = Object.fromEntries(stages.map(k => [k, 1]));
   const trials = plan(cases).map(c => ({
-    id: c.id, profile: c.profile, mode: "hybrid", status: "ok", semantic: true, catalog: true,
+    id: c.id, profile: c.profile, mode: "hybrid", status: c.profile === "failure" ? "partial_failure" : "ok", semantic: true, catalog: true,
     hits: c.targets.slice(0, 1), verified: c.targets.slice(0, 1), complete: false,
-    ms: 999, timing, trips: 1, syncs: 0, subrequests: 5,
+    ms: 999, timing, trips: c.profile === "failure" ? 2 : 1, syncs: 0, subrequests: 5,
   }));
   const [late, leak, fifth, fallback] = trials.filter(t => t.profile === "warm50" &&
     cases.some(c => c.kind === "semantic" && c.id === t.id));

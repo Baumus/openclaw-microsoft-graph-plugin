@@ -8,7 +8,7 @@ import { digest, seed } from "./phase5-corpus.mjs";
 import { fixture } from "./phase5-installed.mjs";
 import { modes, score } from "./phase5-score.mjs";
 
-import { stageArchive } from "./phase5-pins.mjs";
+import { checkOutages, stageArchive } from "./phase5-pins.mjs";
 
 const [, , action, split, output, archive, source] = process.argv;
 const dir = import.meta.dirname;
@@ -50,7 +50,7 @@ try {
       assert(part.fixtureSha256 === data.fixtureSha256 && part.corpusSha256 === data.sha256, "fixture mismatch");
       assert(part.warmup.at(-1)?.ready === true);
     }
-    const report = score(data.cases, parts.flatMap(part => part.trials), mode, split === "heldout");
+    const report = score(data.cases, checkOutages(parts.flatMap(part => part.trials)), mode, split === "heldout");
     return { ...report, warmup: parts.map(({ warmup }) => ({
       calls: warmup.length, ms: warmup.reduce((sum, row) => sum + row.ms, 0),
     })) };
