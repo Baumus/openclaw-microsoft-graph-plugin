@@ -98,6 +98,8 @@ tok.enable_truncation(max_length=96)
 opts=rt.SessionOptions()
 opts.intra_op_num_threads=2
 opts.inter_op_num_threads=1
+# Do not spend the cumulative CPU allowance spinning between requests.
+opts.add_session_config_entry("session.intra_op.allow_spinning","0")
 session=rt.InferenceSession(load("model_quantized.onnx",270<<20,"df7a9a29309e3ad491e1783adf8baee710262cc06079c7cbab63c630277fac94"),opts,providers=["CPUExecutionProvider"])
 def infer(texts):
     result=[]
