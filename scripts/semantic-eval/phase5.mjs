@@ -12,7 +12,9 @@ import { checkArchiveEntries, checkOutages, stageArchive } from "./phase5-pins.m
 
 const [, , action, split, output, archive, source] = process.argv;
 const dir = import.meta.dirname;
-const model = artifacts.find(([name]) => name === "model_int8.onnx")[2];
+const models = artifacts.filter(([name]) => name.endsWith(".onnx"));
+assert.equal(models.length, 1, "expected exactly one managed ONNX artifact");
+const [[modelName, , model]] = models;
 const rules = digest(readFileSync(join(dir, "phase5-score.mjs")));
 
 function run() {
@@ -21,6 +23,10 @@ function run() {
   try {
     const staged = stageArchive(archive, home);
     checkArchiveEntries(staged.path);
+    const pins = JSON.parse(execFileSync(process.execPath,
+      [join(dir, "package-runtime-pins.mjs"), staged.path], { encoding: "utf8" }));
+    assert(pins.archive === staged.hash && pins.pins[modelName] === model, "candidate model mismatch");
+    staged.verify();
     const results = {};
     for (const mode of modes) {
       const file = join(home, mode + ".json");

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -27,5 +27,17 @@ test("requires exactly one copy of each staged benchmark entry", () => {
       assert.throws(() => check(files.filter(name => name !== file)), /missing or duplicate package entry/);
       assert.throws(() => check([...files, file]), /missing or duplicate package entry/);
     }
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+test("the scoring CLI loads the managed model and rejects mismatched dev evidence", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "phase5-cli-"));
+  try {
+    const file = join(cwd, "bad.json");
+    writeFileSync(file, "{}");
+    const result = spawnSync(process.execPath, [join(import.meta.dirname, "phase5.mjs"), "score", "dev", file],
+      { encoding: "utf8" });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /benchmark version mismatch/);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });
