@@ -3,6 +3,12 @@ import { breakdown, resources } from "./phase5-breakdown.mjs";
 import { fixture } from "./phase5-installed.mjs";
 import { plan, stages } from "./phase5-score.mjs";
 
+test("pinned slice projection contains only semantic membership, not query or path", () => {
+  const { labels, cases } = fixture("dev");
+  expect(labels.map(x => x.id)).toEqual(cases.filter(c => c.kind === "semantic").map(c => c.id));
+  for (const row of labels) expect(row).toStrictEqual({ id: expect.any(String), slice: expect.any(String) });
+});
+
 test("aggregate ranks separate late and unverified hits and do not emit labels", () => {
   const { cases, fixtureSha256, sha256: corpusSha256 } = fixture("dev");
   const timing = Object.fromEntries(stages.map(k => [k, 1]));

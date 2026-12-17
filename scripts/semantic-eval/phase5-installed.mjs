@@ -17,7 +17,9 @@ export function fixture(split) {
   const fixtureSha256 = checkFixture(split, bytes);
   const input = JSON.parse(bytes);
   if (split === "heldout") assert(input.length >= 200);
-  return { ...corpus(input), fixtureSha256 };
+  // Use the very same pinned bytes for aggregate slice names and membership.
+  const labels = input.map(({ id, slice }) => ({ id, slice }));
+  return { ...corpus(input), fixtureSha256, labels };
 }
 
 export function benchmark(split, mode, root, entryUrl) {

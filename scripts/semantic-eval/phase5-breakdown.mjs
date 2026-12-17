@@ -9,7 +9,7 @@ import { score } from "./phase5-score.mjs";
 
 export function breakdown(split, parts, mode) {
   const data = fixture(split);
-  const labels = JSON.parse(readFileSync(new URL("./phase5-" + split + ".json", import.meta.url)));
+  const { labels } = data;
   assert.equal(parts.length, 2);
   for (const p of parts) {
     assert.equal(p.fixtureSha256, data.fixtureSha256);
