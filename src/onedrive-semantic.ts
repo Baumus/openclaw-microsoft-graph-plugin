@@ -83,6 +83,35 @@ else:
     json.dump(infer(json.load(sys.stdin.buffer)),sys.stdout,allow_nan=False,separators=(",",":"))
 `;
 
+// Use exactly the same resource limits, socket denial and framed transport.
+// Replace only the encoder, never allow a caller-provided Python program.
+function dualWorker() {
+  const start = worker.indexOf("second = tokenizers.");
+  const end = worker.indexOf("if len(sys.argv) == 4:");
+  if (start < 0 || end <= start) throw Error("semantic_unavailable");
+  return worker.slice(0,start) + String.raw`
+import onnxruntime as rt
+if rt.__version__ != "1.32.0": raise ValueError()
+rt.disable_telemetry_events()
+tok=tokenizers.Tokenizer.from_buffer(load("tokenizer.json",20<<20,"62c24cdc13d4c9952d63718d6c9fa4c287974249e16b7ade6d5a85e7bbb75626"))
+tok.enable_truncation(max_length=96)
+opts=rt.SessionOptions()
+opts.intra_op_num_threads=2
+opts.inter_op_num_threads=1
+session=rt.InferenceSession(load("model_quantized.onnx",270<<20,"df7a9a29309e3ad491e1783adf8baee710262cc06079c7cbab63c630277fac94"),opts,providers=["CPUExecutionProvider"])
+def infer(texts):
+    result=[]
+    for text in texts:
+        x=np.array([tok.encode(text).ids],dtype=np.int64)
+        h=session.run(None,dict(input_ids=x,attention_mask=np.ones_like(x)))[0]
+        v=h[0].mean(axis=0)
+        v=v/np.linalg.norm(v)
+        if v.shape!=(768,) or not np.isfinite(v).all(): raise ValueError()
+        result.append(v.tolist())
+    return result
+` + worker.slice(end);
+}
+
 type Scope = { lifetime: AbortSignal };
 let busy = false;
 let idle: { scope: Scope; key: string; run: Embed; stop: () => void } | undefined;
@@ -95,29 +124,31 @@ export function discardSemanticWorker(scope: Scope) {
   if (idle?.scope === scope) idle.stop();
 }
 
-function valid(rows: unknown, count: number): rows is number[][] {
+function valid(rows: unknown, count: number, width: number): rows is number[][] {
   return Array.isArray(rows) && rows.length === count &&
-    rows.every(row => Array.isArray(row) && row.length === 1024 && row.every(Number.isFinite));
+    rows.every(row => Array.isArray(row) && row.length === width && row.every(Number.isFinite));
 }
 
 export async function embedLocal(texts: string[], signal: AbortSignal,
   python = process.env.MS_GRAPH_SEMANTIC_PYTHON, directory = process.env.MS_GRAPH_SEMANTIC_MODEL,
-  packages?: string, scope?: Scope): Promise<number[][]> {
+  packages?: string, scope?: Scope, dual = false): Promise<number[][]> {
   const unavailable = Error("semantic_unavailable");
-  if ((scope && (!packages || scope.lifetime.aborted)) || busy || signal.aborted || !python || !directory || !isAbsolute(python) || !isAbsolute(directory) ||
+  if ((dual && (!scope || !packages || !isAbsolute(packages) || texts.length > 16)) ||
+      (scope && (!packages || scope.lifetime.aborted)) || busy || signal.aborted || !python || !directory || !isAbsolute(python) || !isAbsolute(directory) ||
       !texts.length || texts.length > workerRows || texts.some(t => !t || t.length > 512)) throw unavailable;
   busy = true;
   try {
-    const key = JSON.stringify([python, directory, packages]);
+    const key = JSON.stringify([python, directory, packages, dual]);
     if (idle && idle.scope === scope && idle.key === key) return await idle.run(texts, signal);
     idle?.stop();
-    return await startWorker(python, directory, packages, scope, key)(texts, signal);
+    return await startWorker(python, directory, packages, scope, key, dual)(texts, signal);
   } finally { busy = false; }
 }
 
 function startWorker(python: string, directory: string, packages: string | undefined,
-  scope: Scope | undefined, key: string): Embed {
-  const args = packages ? ["-IBS", "-c", worker, directory, packages] : ["-IB", "-c", worker, directory];
+  scope: Scope | undefined, key: string, dual: boolean): Embed {
+  const width = dual ? 768 : 1024;
+  const args = packages ? ["-IBS", "-c", dual ? dualWorker() : worker, directory, packages] : ["-IB", "-c", worker, directory];
   if (scope) args.push("stream");
   const child = spawn(python, args, {
     cwd: "/", stdio: ["pipe", "pipe", "ignore"],
@@ -164,7 +195,7 @@ function startWorker(python: string, directory: string, packages: string | undef
     try {
       const frame = JSON.parse(output);
       if (output.indexOf("\n") !== output.length - 1 || !Array.isArray(frame) || frame.length !== 3 ||
-          frame[0] !== seq++ || typeof frame[1] !== "boolean" || !valid(frame[2], pending.count)) return stop();
+          frame[0] !== seq++ || typeof frame[1] !== "boolean" || !valid(frame[2], pending.count, width)) return stop();
       finish(frame[2]);
       if (frame[1]) return stop();
       idle = { scope, key, run, stop };
@@ -175,7 +206,7 @@ function startWorker(python: string, directory: string, packages: string | undef
     if (!scope && pending && code === 0) {
       try {
         const rows = JSON.parse(output);
-        if (valid(rows, pending.count)) finish(rows);
+        if (valid(rows, pending.count, width)) finish(rows);
       } catch { /* Never disclose child errors or output. */ }
     }
     stop();

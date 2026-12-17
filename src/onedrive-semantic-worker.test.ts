@@ -178,3 +178,24 @@ it.skipIf(!fixtureRoot)("matches real offline one-shot and resident vectors", as
     }, { timeout: 3000 });
   }
 }, 120000);
+
+it("requires a managed lifetime and limits dual inputs before spawning", async () => {
+  const signal = new AbortController().signal;
+  await expect(embedLocal(["query: test"],signal,"/python","/model","/packages",undefined,true)).rejects.toThrow("semantic_unavailable");
+  await expect(embedLocal(Array(17).fill("passage: test"),signal,"/python","/model","/packages",{lifetime:signal},true)).rejects.toThrow("semantic_unavailable");
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it("rejects a static frame on the isolated dual transport", async () => {
+  const {child,controller}=fixture();
+  const signal=controller.signal;
+  const first=embedLocal(["query: synthetic"],signal,"/python","/model","/packages",{lifetime:signal},true);
+  const args=vi.mocked(spawn).mock.calls[0][1] as readonly string[];
+  expect(args[0]).toBe("-IBS");
+  expect(args[2]).toContain("seccomp_load");
+  expect(args[2]).toContain("model_quantized.onnx");
+  expect(args[2]).not.toContain("model_int8.onnx");
+  child.stdout.write(JSON.stringify([0,false,[Array(1024).fill(.01)]])+"\n");
+  await expect(first).rejects.toThrow("semantic_unavailable");
+  expect(child.kill).toHaveBeenCalled();
+});

@@ -1,0 +1,39 @@
+// Fixed synthetic smoke only. No Graph access, no persisted embeddings.
+import assert from "node:assert/strict";
+import {resolve,join} from "node:path";
+import {build} from "esbuild";
+import {runtimeDigest} from "../../src/onedrive-semantic-integrity.ts";
+const runtime=resolve(process.argv[2]), model=resolve(process.argv[3]);
+assert.equal(await runtimeDigest(runtime,AbortSignal.timeout(10000)),
+  "ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e");
+const bundle=await build({stdin:{contents:`
+  export {dualRank} from "./src/onedrive-dual-rank.ts";
+  export {embedLocal} from "./src/onedrive-semantic.ts";
+  export {filenameIndex} from "./src/onedrive-filename-index.ts";
+`,resolveDir:process.cwd()},bundle:true,write:false,platform:"node",format:"esm",target:"node24"});
+const {dualRank,embedLocal,filenameIndex}=await import("data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
+const query="Kosten für die Bahnfahrt";
+const hits=filenameIndex(["garden tools","railway ticket expenses","bread recipe"].map((name,i)=>({
+  name:name+".pdf",kind:"file",identity:{drive:"test",item:String(i)},aliases:["Docs/"+name+".pdf"]
+})))("filename_candidates",query,"",{});
+const stored=new Map();
+const cache={current:()=>true,read:()=>new Map(stored),write:rows=>{
+  for(const [i,row] of rows)stored.set(i,row);
+  return true;
+}};
+const controller=new AbortController(),scope={lifetime:controller.signal};
+let calls=0;
+try {
+  const embed=(texts,signal)=>{
+    calls++;
+    return embedLocal(texts,signal,join(runtime,"python/bin/python3.12"),model,join(runtime,"packages"),scope,true);
+  };
+  for(let n=0;n<3;n++){
+    const start=performance.now();
+    const result=await dualRank(query,hits,controller.signal,embed,cache);
+    console.log({n,calls,rows:stored.size,available:result.available,ms:performance.now()-start});
+    assert.equal(result.available,true);
+    assert.equal(result.hits[0].item.identity.item,"1");
+    assert.equal(calls,n+2);
+  }
+} finally {controller.abort();}

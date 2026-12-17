@@ -222,3 +222,14 @@ end-to-end latency. A fixed shortlist can change which surviving records
 receive contextual scores after removal of another candidate. Do not
 ship that prefilter based on the 76/80 development result. The global
 ordering helper is not wired into the installed route.
+
+### Isolated dual worker smoke
+
+Run node scripts/semantic-eval/dual-worker-dev.mjs "$paired" "$e5base".
+Uses the verified paired Python/packages tree, separately pinned E5 Base
+artifacts and a synthetic in-memory three-document cache. The German rail
+expense query ranked the English rail expense title first on three calls:
+2243 ms cold (including document build), 13.6 and 13.7 ms warm. Only the
+query was encoded on reuse. This is not a managed install, an encrypted
+restart, or a Graph test. In particular, worker recycling can incur another
+cold start; these two warm timings do not establish the latency gate.
