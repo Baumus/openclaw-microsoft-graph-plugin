@@ -11,7 +11,7 @@ export async function runtimeDigest(root: string, signal: AbortSignal, lane?: nu
   const buffer = Buffer.alloc(512 * 1024);
   // Partition top-level names only. Unknown names always enter lane 1.
   // Aggregate byte and entry budgets never exceed the serial walk.
-  let remaining = (lane === undefined ? 512 : [128, 224, 160][lane]) << 20;
+  let remaining = (lane === undefined ? 512 : [270, 162, 80][lane]) << 20;
   let entries = lane === undefined ? 8000 : [2, 3500, 4498][lane];
   let until = performance.now() + 4;
   async function checkpoint() {
@@ -32,7 +32,7 @@ export async function runtimeDigest(root: string, signal: AbortSignal, lane?: nu
       const children = readdirSync(path).sort();
       if (children.length > 8000) throw Error();
       for (const child of children) {
-        const part = child === "model_int8.onnx" ? 0 : child === "python" ? 2 : 1;
+        const part = (child === "model_int8.onnx" || child === "model_quantized.onnx") ? 0 : child === "python" ? 2 : 1;
         if (name || lane === undefined || part === lane) await visit(join(name, child));
       }
     } else {

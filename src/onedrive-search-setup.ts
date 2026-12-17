@@ -3,8 +3,7 @@ import { lstatSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "n
 import { dirname, join } from "node:path";
 import { manageOneDriveSearchStorage, protectedBytes } from "./onedrive-search-storage.js";
 import { managedSemanticEmbed, provisionSemanticRuntime } from "./onedrive-semantic-setup.js";
-import { hybridRank } from "./onedrive-semantic.js";
-import { filenameIndex } from "./onedrive-filename-index.js";
+import { packDual, scoreDual } from "./onedrive-dual-vector.js";
 
 export type SearchScope = { stateDir: string; account: string; agent: string; root: string };
 type Api = {
@@ -57,12 +56,11 @@ function setMode(scope: SearchScope, mode: "disabled" | "managed") {
 }
 
 async function selfTest(base: string, signal: AbortSignal) {
-  const name = "vacation plans.pdf";
-  const query = "holiday itinerary";
-  const candidates = filenameIndex([{ name, aliases: [name], identity: { drive: "test", item: "test" },
-    parent: null, version: "1", kind: "file", modifiedAt: 1 }])("filename_candidates", query, "", {});
-  const result = await hybridRank(query, candidates, signal, managedSemanticEmbed(runtimeRoot(base)));
-  return result.available && result.hits[0]?.semantic && result.hits[0].path === name;
+  const rows = await managedSemanticEmbed(runtimeRoot(base))(
+    ["query: holiday itinerary", "passage: vacation plans"], signal);
+  return rows.length === 2 && rows.every(row => row.length === 768 &&
+    Math.abs(row.reduce((n,x) => n+x*x,0)-1) < .001) &&
+    scoreDual(packDual(rows[1],rows[1]),rows[0]) > .1;
 }
 
 export function registerSearchSetup(api: Api, stateDir: () => string,

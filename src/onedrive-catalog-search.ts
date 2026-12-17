@@ -1,3 +1,4 @@
+import { dualRank, dualRevision } from "./onedrive-dual-rank.js";
 import { createHash, createHmac } from "node:crypto";
 import { installedStorage, protectedBytes } from "./onedrive-search-storage.js";
 import { runtimeRoot, searchMode, type SearchScope } from "./onedrive-search-setup.js";
@@ -333,12 +334,12 @@ export async function catalogSearch(api: object, request: {
     const candidates = host.cached.find(discovery ? "filename_candidates" : request.mode, request.query, path, request.filters);
     // A snapshot miss cannot establish absence. Page positives through the
     // same live verification (including lookahead) as ranked results.
-    const encoder = runtime ? semanticRevision + "-managed" : semanticRevision;
+    const encoder = runtime ? dualRevision : semanticRevision;
     if (request.probe) {
       // No sync or inference on operator polling. Require the complete, current
       // projection, not just the filtered candidates of the last successful hit.
       if (runtime && candidates.length && data.targets.every(t => t.coverage === "complete") &&
-          catalogVectors(reader, encoder, candidates, matches).read().size === candidates.length && current())
+          catalogVectors(reader, encoder, candidates, matches, runtime ? "dual-i16le" : "static-i8").read().size === candidates.length && current())
         request.probe(true);
       return;
     }
@@ -361,14 +362,14 @@ export async function catalogSearch(api: object, request: {
           return Number.isFinite(hit.score) ? hit : { ...hit, semantic: true };
         }) : candidates.filter(hit => Number.isFinite(hit.score));
       } else {
-        const cache = catalogVectors(reader, encoder, candidates, matches);
+        const cache = catalogVectors(reader, encoder, candidates, matches, runtime ? "dual-i16le" : "static-i8");
         const infer = runtime ? scopedInference(host, runtime, generation, sessionId) : undefined;
         const embed: typeof embedLocal = (texts, deadline) => {
           if ((runtime || managed) && !current()) throw Error("access_denied");
           if (!infer) return embedLocal(texts, deadline);
           return (prepared && warm?.infer === infer ? prepared : infer)(texts, deadline, current);
         };
-        ({ hits, available } = await hybridRank(request.query, candidates, signal, embed, { ...cache, current }));
+        ({ hits, available } = await (runtime ? dualRank : hybridRank)(request.query, candidates, signal, embed, { ...cache, current }));
         // A known filename already has a scoped answer. Keep every lexical
         // hit, but don't page and live-check unrelated vector neighbors.
         // Freeze that selection in the continuation, not just the first page.

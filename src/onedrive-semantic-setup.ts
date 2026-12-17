@@ -1,8 +1,7 @@
-import { loadDictionary, makeIndex } from "./onedrive-dictionary.js";
 import { preflightDigest } from "./onedrive-integrity-preflight.js";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { writeFile, lstat, mkdtemp, open, readFile, rename, rm } from "node:fs/promises";
+import { lstat, mkdtemp, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { runtimeDigest } from "./onedrive-semantic-integrity.js";
@@ -11,9 +10,9 @@ import { discardSemanticWorker, hasIdleSemanticWorker, embedLocal } from "./oned
 
 const interpreter = "python/bin/python3.12";
 const pythonHash = "5ff15141db8d01de88f025dbc6679e20c0676a5851bcc8a09aec25ae9959d00e";
-const release = "aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af";
+const release = "6b31fbc7c13246e179fd7f5c5467aae828a6bb5576f6c23660fa36424aa602b6";
 // SHA-256 of ordered lowercase model, remainder and Python tree digests.
-const parallelRelease = "e7e73200f818199c402bb5c5472fddb7898c3980ec09ee68f5580bd58d7a4c86";
+const parallelRelease = "d4167ce8270742236bdebd549d24ccb8d017a07c05398148a21ede60fd799bd6";
 const run = promisify(execFile);
 
 // The caller supplies a dedicated, existing 0700 directory, never agent input.
@@ -78,20 +77,19 @@ async function unpack(stage: string, dir: string, signal: AbortSignal) {
     'import sys,zipfile; [zipfile.ZipFile(w).extractall("packages") for w in sys.argv[1:]]',
     ...wheels.map(n => join(stage, n))], options);
   for (const [name] of artifacts) {
-    if (name === "ding.deb") {
-      const index = await makeIndex(await readFile(join(stage,name)),signal);
-      await writeFile(join(dir,"terms.txt"),index,{flag:"wx",mode:0o600,signal});
-      continue;
-    }
     if (!name.endsWith(".whl") && name !== "python.tar.gz") await rename(join(stage, name), join(dir, name));
   }
 }
 
 async function verifiedEmbed(dir: string, texts: string[], signal: AbortSignal, scope?: { lifetime: AbortSignal }, current?: () => boolean) {
   if (await runtimeDigest(dir, signal) !== release) throw Error();
-  await loadDictionary(dir,signal);
+
   if (signal.aborted || (current && !current())) throw Error();
-  return embedLocal(texts, signal, join(dir, interpreter), dir, join(dir, "packages"), scope);
+  const once = scope ? undefined : new AbortController();
+  try {
+    return await embedLocal(texts, signal, join(dir, interpreter), dir, join(dir, "packages"),
+      scope ?? { lifetime: once!.signal }, true);
+  } finally { once?.abort(); }
 }
 
 // Search path: no downloads, no fallback to environment-provided interpreters.
@@ -132,7 +130,7 @@ export function managedSemanticEmbed(root: string, lifetime?: AbortSignal): Mana
       // No await between idle check and dispatch. A retired worker must
       // go through normal just-in-time verification before any new spawn.
       if (!hasIdleSemanticWorker(scope)) return infer(texts, deadline, valid);
-      return embedLocal(texts, AbortSignal.any([check, deadline]), join(dir, interpreter), dir, join(dir, "packages"), scope);
+      return embedLocal(texts, AbortSignal.any([check, deadline]), join(dir, interpreter), dir, join(dir, "packages"), scope, true);
     };
   };
   return infer;

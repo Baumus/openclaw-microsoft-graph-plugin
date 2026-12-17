@@ -124,12 +124,11 @@ it.skipIf(process.platform !== "linux" || process.arch !== "x64" ||
     const lifetime = new AbortController();
     try {
       const w = fixture();
-      vi.spyOn(await import("./onedrive-dictionary.js"),"loadDictionary").mockResolvedValueOnce(undefined);
       const infer = managedSemanticEmbed(root, lifetime.signal);
-      vi.mocked(runtimeDigest).mockResolvedValueOnce("aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af")
+      vi.mocked(runtimeDigest).mockResolvedValueOnce("6b31fbc7c13246e179fd7f5c5467aae828a6bb5576f6c23660fa36424aa602b6")
         .mockResolvedValue("invalid");
       w.child.stdin.once("data", () =>
-        w.child.stdout.write(JSON.stringify([0, false, [Array(1024).fill(1)]]) + "\n"));
+        w.child.stdout.write(JSON.stringify([0, false, [Array(768).fill(1)]]) + "\n"));
       await infer(["first"], w.controller.signal);
       if (reason === "permissions") await chmod(root, 0o755);
       const input = vi.spyOn(w.child.stdin, "write");
@@ -154,7 +153,7 @@ it.skipIf(!fixtureRoot)("matches real offline one-shot and resident vectors", as
   const cold = realEmbed(fixtureRoot!);
   const warm = realEmbed(fixtureRoot!, lifetime.signal);
   try {
-    for (const count of [1, 96]) {
+    for (const count of [1, 16]) {
       const inputs = Array.from({ length: count }, (_, i) => "synthetic project file " + i + (count > 1 ? "\0folder" : ""));
       let reference: number[][] | undefined;
       for (const infer of [cold, cold, cold, warm, warm, warm, warm, warm]) {

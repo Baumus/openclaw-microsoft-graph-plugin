@@ -23,7 +23,7 @@ vi.mock("./onedrive-semantic.js", async actual => {
   const local = await actual<typeof import("./onedrive-semantic.js")>();
   return { ...local, embedLocal: encode };
 });
-const managedEncode = vi.hoisted(() => vi.fn(async (texts: string[]) => texts.map(() => vector())));
+const managedEncode = vi.hoisted(() => vi.fn(async (texts: string[]) => texts.map(() => vector().slice(0,768))));
 const provisionRuntime = vi.hoisted(() => vi.fn(async () => ({ ready: true, reused: false })));
 vi.mock("./onedrive-semantic-setup.js", () => ({
   managedSemanticEmbed: () => managedEncode, provisionSemanticRuntime: provisionRuntime,
@@ -204,7 +204,7 @@ it("enables scoped managed search without a config flag and requires live comple
   ]) });
   expect(encode).not.toHaveBeenCalled();
   expect(await f.rpc("status")).toEqual([true, { status: "ready", protection: "private-key" }]);
-  managedEncode.mockImplementationOnce(async texts => texts.map(() => vector(1)));
+  managedEncode.mockImplementationOnce(async texts => texts.map((_,i) => vector(i).slice(0,768)));
   expect((await f.rpc("status"))[1].reason).toBe("semantic_unavailable");
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301000);
   expect((await f.rpc("status"))[1].status).toBe("degraded");
