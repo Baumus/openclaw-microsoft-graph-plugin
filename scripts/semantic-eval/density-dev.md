@@ -179,3 +179,11 @@ scoring and sorting only. Concurrent experiments can affect these times.
 None of these controls includes encrypted I/O, lexical priority, network
 verification or end-to-end acceptance. Do not reuse the existing
 1024-byte static cache format for these 768-component means.
+
+For equal title/context weight and no additional rerank bonus, the
+base / siblings Hit@5 counts are 76 / 75 with static admission,
+76 / 76 with early-folder, and 77 / 74 with discount-common. Prefer
+early-folder over discount-common for further development on the weaker
+profile. All counts are out of 80, before lexical protections, final
+verification and deadline accounting. The 32-slot early-folder list
+still excludes one target in each profile.
