@@ -198,10 +198,14 @@ function fixture(mode: Mode, candidates?: Candidate[], installed?: Pick<typeof i
     if (mode !== "disabled") expect(manageOneDriveCatalog(binding, "enable")).toBe("enabled");
   }
   (historical ?? installed?.default ?? entry).register(api as any);
-  async function call(params: object, deny: boolean | "invalid_search" | "invalid_continuation" = false, tool = search) {
+  async function call(params: object, deny: boolean | "invalid_tool_parameters" | "invalid_search" | "invalid_continuation" = false, tool = search) {
     const toolCallId = "benchmark-" + ++seq;
     const input = { ...(tool === read ? {} : historical ? { rootLabel: root.label } : { location: "Documents" }), ...params };
     const gate = await before({ toolName: tool.name, toolCallId, params: input }, context);
+    if (deny === "invalid_tool_parameters") {
+      expect(gate).toMatchObject({ block: true, blockReason: expect.stringMatching(/^invalid_tool_parameters:.*query/) });
+      return;
+    }
     if (deny === true) expect(gate).toMatchObject({ block: true });
     else expect(gate?.block || gate?.requireApproval, gate?.blockReason).toBeFalsy();
     const response = await tool.execute(toolCallId, gate?.params ?? input);
@@ -436,6 +440,23 @@ it("accepts terminal punctuation in ranked location prose without permitting wil
     await f.call({ mode, query }, "invalid_search");
 });
 
+it("limits ranked questions to non-exhaustive location searches and counts the final question mark", async () => {
+  const f = fixture("catalog");
+  const mode = "filename_ranked";
+  const query = "Travel report?";
+  const question = (size: number) => "Where " + "x".repeat(size - 7) + "?";
+  const before = f.requests.length;
+  await f.call({ mode, query, accountId: "work", location: undefined, rootLabel: f.root.label }, "invalid_search");
+  await f.call({ mode, query, findAll: true }, "invalid_search");
+  await f.call({ mode, query, exhaustive: true }, "invalid_search");
+  for (const size of [201, 254, 255, 256])
+    await f.call({ mode, query: question(size) }, "invalid_tool_parameters");
+  expect(f.requests).toHaveLength(before);
+  await replay(f, exact, wantedExact);
+  for (const size of [199, 200])
+    expect((await f.call({ mode, query: question(size) })).items).toBeDefined();
+});
+
 it.each([undefined, "filename_ranked"] as const)("binds question continuations to terminal punctuation: %s", async mode => {
   const f = mode ? fixture("catalog", [
     { id: "one", filename: "Travel report.txt", path: "/Scope/Travel report.txt", access: "allowed" },
@@ -468,11 +489,12 @@ it.each(["live", "catalog", "semantic"] as const)("keeps counts and rankings inv
   const denied = candidates.filter(c => c.access === "denied");
   expect(denied).toHaveLength(2);
   encode.mockImplementation(async texts => texts.map(() => vector(0)));
-  async function observe(rows: Candidate[]) {
+  async function observe(rows: Candidate[], query = "Rail") {
     // Children enumeration actually sees the unbound edges, unlike a prefiltered Delta feed.
     const f = fixture(mode, rows, mode === "live" ? undefined : { default: entry, manageOneDriveCatalog });
     f.root.shortcut_bindings = [];
-    const params = { query: "Rail", limit: 1, ...(mode === "catalog" ? { mode: "filename_ranked" } : {}) };
+    if (query === "Travel report?") await replay(f, { query: "Travel report.txt", findAll: true });
+    const params = { query, limit: 1, ...(mode === "catalog" ? { mode: "filename_ranked" } : {}) };
     const pages = [];
     let continuation: string | undefined;
     do {
@@ -489,6 +511,15 @@ it.each(["live", "catalog", "semantic"] as const)("keeps counts and rankings inv
   }
   const absent = await observe(allowed);
   expect(await observe([...denied, ...allowed])).toEqual(absent);
+  if (mode === "catalog") {
+    const query = "Travel report?";
+    const reports = allowed.map((c, i) => {
+      const filename = i ? "Travel reports.txt" : "Travel report.txt";
+      return { ...c, filename, path: "/Travel/" + filename };
+    });
+    const clean = await observe(reports, query);
+    expect(await observe([...denied, ...reports], query)).toEqual(clean);
+  }
 });
 
 it("labels synthetic nonliteral suggestions and embeds only the selected branch", async () => {
