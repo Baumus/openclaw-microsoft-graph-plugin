@@ -18,7 +18,7 @@ function setup(count=3, folder="travel") {
     })};
   const embed = vi.fn(async (texts:string[])=>texts.map(t=>axis(t.startsWith("query: ") || t.endsWith("report 2") ? 0 : 1)));
   const run = ()=>dualRank("trip.pdf",hits,signal,embed,cache);
-  return {run,cache,stored,embed};
+  return {run,cache,stored,embed,hits};
 }
 
 it("keeps exact first, uses immediate folder and never persists queries",async()=>{
@@ -83,4 +83,16 @@ it("reduces long batches without exceeding twelve dispatches",async()=>{
   for(const [texts] of embed.mock.calls){
     expect(texts.reduce((n,t)=>n+Math.min(96,t.length),0)).toBeLessThanOrEqual(768);
   }
+});
+
+it("discounts conflicting digits even when both semantic hits clear admission", async () => {
+  const {hits,cache,embed}=setup();
+  const candidates=hits.map(h=>({...h,score:Infinity}));
+  embed.mockImplementation(async texts=>texts.map(t=>{
+    if (t.startsWith("query: ")) return axis(0);
+    const x=t.endsWith("report 1") ? .70 : t.endsWith("report 2") ? .80 : 0;
+    return [x,Math.sqrt(1-x*x),...axis(0).slice(2)];
+  }));
+  const result=await dualRank("summary 1",candidates,signal,embed,cache);
+  expect(result.hits.map(h=>h.item.name)).toEqual(["report-1.pdf","report-2.pdf"]);
 });
