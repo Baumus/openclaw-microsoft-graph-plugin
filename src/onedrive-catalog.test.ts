@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   manageOneDriveCatalog as manage, readOneDriveCatalog as read, replaceOneDriveCatalog as save,
-  loadCatalogProgress, saveCatalogProgress, catalogReadScope, rememberCatalogRead, type CatalogAccess, type CatalogSnapshot,
+  catalogVectors, loadCatalogProgress, saveCatalogProgress, catalogReadScope, rememberCatalogRead, type CatalogAccess, type CatalogSnapshot,
 } from "./onedrive-catalog.js";
 
 let scope: CatalogAccess;
@@ -337,4 +337,24 @@ it("rebuild clears derived data and disable purges all slots and checkpoints", (
   expect(manage(scope, "disable")).toBe("disabled");
   expect(save(scope, fixture)).toBe(false);
   expect(readdirSync(scope.directory)).toEqual([]);
+});
+
+it("isolates equal-width embeddings by encoder and alias across warm reuse and rollback", () => {
+  populate();
+  expect(saveCatalogProgress(scope, { ...fixture, sync: { started: Date.now(), running: false, units: [{
+    identity, mode: "root", phase: "done", routes: [{ path: "" }], observedAt: Date.now(),
+    delta: "synthetic-delta", trail: [], folders: [], rows: [],
+  }] } })).toBe(true);
+  const reader = searchReader();
+  const item = loadCatalogProgress(reader)!.items[0];
+  const cache = (encoder: string, alias: number) =>
+    catalogVectors(reader, encoder, [{ item, path: item.aliases[alias] }], () => true);
+  for (const [encoder, alias, value] of [["a", 0, 1], ["b", 0, 2], ["a", 1, 3]] as const) {
+    const rows = cache(encoder, alias);
+    expect(rows.read().size).toBe(0);
+    expect(rows.write(new Map([[0, new Int8Array(1024).fill(value)]]))).toBe(true);
+    expect(rows.read().get(0)?.[0]).toBe(value);
+  }
+  expect(cache("a", 0).read().get(0)?.[0]).toBe(1);
+  expect(cache("b", 0).read().get(0)?.[0]).toBe(2);
 });
