@@ -369,7 +369,7 @@ it.each(["catalog", "semantic"] as const)("keeps automatic questions literal: %s
     expect(encode).not.toHaveBeenCalled();
   }
   const count = f.requests.length;
-  for (const explicit of ["filename_exact", "filename_stem", "filename_contains", "filename_ranked"])
+  for (const explicit of ["filename_exact", "filename_stem", "filename_contains"])
     await f.call({ query, mode: explicit }, "invalid_search");
   await f.call({ query: "" }, true);
   for (const invalid of ["?", "??", "Atlas?", "What? now?", "Where * now?", "Where is/this?", "Where is this??"])
@@ -424,6 +424,16 @@ it("limits exact-name suppression to the requested folder across pages", async (
   expect(exact.hits.map(h => h.id)).toEqual(["inside", "near"]);
   expect(exact.hits.every(h => h.match_type !== "semantic_suggestion")).toBe(true);
   expect(f.requests.slice(offset).some(p => p.includes("unique.txt"))).toBe(false);
+});
+
+it("accepts terminal punctuation in ranked location prose without permitting wildcards", async () => {
+  const f = fixture("catalog");
+  await replay(f, exact, wantedExact);
+  const mode = "filename_ranked";
+  const result = await f.call({ mode, query: "Where is the report?" });
+  expect(result.items).toBeDefined();
+  for (const query of ["rep?rt", "Atlas?", "What? now?", "Where * now?", "Where is/this?", "Where is this??"])
+    await f.call({ mode, query }, "invalid_search");
 });
 
 it("binds automatic question continuations to terminal punctuation", async () => {
