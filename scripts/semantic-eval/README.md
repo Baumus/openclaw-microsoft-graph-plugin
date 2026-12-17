@@ -206,3 +206,14 @@ These are requests, not processes or confirmed successful starts. A slow
 request with a start is not proof of causation. Both counts are null for
 older uninstrumented traces. No attempt is excluded from scoring, even
 at the 32-frame retirement boundary. No process arguments are recorded.
+
+For new installed hybrid and lexical runs, phase5-breakdown.mjs also reports cold and
+restart process resources using the #252 observer: Node maxRSS (KiB),
+largest sampled managed child VmHWM (KiB, Linux, every 50 ms; short peaks
+may be missed, includes setup), and encrypted SQLite main-file length in
+bytes at phase end. These are separate peaks, not simultaneous memory.
+The lexical control selects filename_ranked with the same opt-in setup;
+it is not a no-install baseline. Historical runs report null, as does a
+lexical phase with no observed worker peak (not a measured zero). Sampling is
+included in wall time. Neither model adaptation nor scoring changes are
+enabled by resource reporting.

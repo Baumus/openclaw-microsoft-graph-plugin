@@ -60,7 +60,7 @@ export function observe(model, entry, state) {
     const dir = join(state, dirs[0]);
     const files = readdirSync(dir).filter(x => x.endsWith(".sqlite"));
     assert.equal(files.length, 1);
-    assert(workerKiB > 0);
-    return { model, nodeKiB: process.resourceUsage().maxRSS, workerKiB, indexBytes: statSync(join(dir, files[0])).size };
+    if (model !== "lexical") assert(workerKiB > 0);
+    return { model, nodeKiB: process.resourceUsage().maxRSS, workerKiB: workerKiB || null, indexBytes: statSync(join(dir, files[0])).size };
   };
 }

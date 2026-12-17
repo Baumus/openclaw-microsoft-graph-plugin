@@ -55,6 +55,23 @@ export function breakdown(split, parts, mode) {
   return slices;
 }
 
+// Historical reports lack these measurements. Never interpret absence as zero.
+export function resources(parts, mode = "hybrid") {
+  assert(["lexical", "hybrid"].includes(mode));
+  assert.equal(parts.length, 2);
+  const fields = ["nodeKiB", "workerKiB", "indexBytes"];
+  if (parts.every(p => fields.every(k => p[k] === undefined))) return null;
+  const [cold, restart] = parts.map(p => {
+    assert.equal(p.model, mode === "hybrid" ? "minilm" : "lexical");
+    return Object.fromEntries(fields.map(k => {
+      if (mode === "lexical" && k === "workerKiB" && p[k] === null) return [k, null];
+      assert(Number.isSafeInteger(p[k]) && p[k] > 0);
+      return [k, p[k]];
+    }));
+  });
+  return { cold, restart };
+}
+
 // Supplemental report only. The original scorer decides pass/fail.
 if (import.meta.main) {
   try {
@@ -71,6 +88,7 @@ if (import.meta.main) {
     assert(bytes.equals(readFileSync(path)));
     const reports = summary.reports.map(({ mode }) => ({
       mode, slices: breakdown(split, raw.results[mode], mode),
+      resources: resources(raw.results[mode], mode),
     }));
     console.log(JSON.stringify({ split, archive: raw.archive, pass: summary.pass, reports }, null, 2));
     process.exitCode = result.status;

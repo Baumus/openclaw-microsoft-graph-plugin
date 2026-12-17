@@ -113,7 +113,9 @@ if (!phase) {
   const base = "/v1.0/drives/A/items/a";
   const entryUrl = pathToFileURL(join(archive, "dist/index.js")).href;
   const bench = split && (await import("./phase5-installed.mjs")).benchmark(split, mode, root, entryUrl);
-  const metrics = comparison && (await import("./compare-probe.mjs")).observe(comparison, entryUrl, stateDir);
+  // Only an explicit development comparison can select the E5 adapter.
+  const metrics = bench &&
+    (await import("./compare-probe.mjs")).observe(comparison || (mode === "hybrid" ? "minilm" : "lexical"), entryUrl, stateDir);
   const downloads = [], unexpected = [];
   let scans = 0, graph = 0, verified = 0, launches = 0;
   globalThis.fetch = async (input, init = {}) => {
