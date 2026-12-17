@@ -1,0 +1,64 @@
+import { expect, it, vi } from "vitest";
+import { dualRank } from "./onedrive-dual-rank.js";
+import { filenameIndex } from "./onedrive-filename-index.js";
+
+const signal = new AbortController().signal;
+const axis = (n: number) => Array.from({length:768},(_,i)=>Number(i===n));
+function setup(count=3) {
+  const hits = filenameIndex(Array.from({length:count},(_,i)=>{
+    const name = i ? `report-${i}.pdf` : "trip.pdf";
+    return {name, identity:{drive:"d",item:String(i)}, parent:{drive:"d",item:"root"},
+      version:"v1", modifiedAt:1, kind:"file" as const, aliases:["scope/travel/"+name]};
+  }))("filename_candidates","trip.pdf","scope",{});
+  const stored = new Map<number, Int8Array>();
+  const cache = {current:vi.fn(()=>true),read:()=>new Map(stored),
+    write:vi.fn((batch: Map<number,Int8Array>)=>{
+      for(const [i,row] of batch) stored.set(i,row);
+      return true;
+    })};
+  const embed = vi.fn(async (texts:string[])=>texts.map(t=>axis(t.startsWith("query: ") || t.endsWith("report 2") ? 0 : 1)));
+  const run = ()=>dualRank("trip.pdf",hits,signal,embed,cache);
+  return {run,cache,stored,embed};
+}
+
+it("keeps exact first, uses immediate folder and never persists queries",async()=>{
+  const {run,stored,embed}=setup();
+  const result=await run();
+  expect(result.available).toBe(true);
+  expect(result.hits.slice(0,2).map(h=>[h.item.name,h.semantic])).toEqual([["trip.pdf",undefined],["report-2.pdf",true]]);
+  expect(embed.mock.calls[0][0]).toContain("passage: travel / report 2");
+  expect(stored.size).toBe(3);
+  embed.mockClear();
+  expect(await run()).toEqual(result);
+  expect(embed.mock.calls.map(([texts])=>texts)).toEqual([["query: trip.pdf"]]);
+});
+
+it("resumes a bounded build without ranking a partial projection",async()=>{
+  const {run,stored,embed}=setup(97);
+  const first=await run();
+  expect(first.available).toBe(false);
+  expect(first.hits).toHaveLength(1);
+  expect(stored.size).toBe(96);
+  expect(embed.mock.calls.every(([texts])=>texts.length===16)).toBe(true);
+  expect((await run()).hits).toHaveLength(97);
+  expect(stored.size).toBe(97);
+});
+
+it.each(["document","query"])("withholds even lexical hits on revocation during %s",async phase=>{
+  const {run,cache,embed}=setup();
+  if (phase==="query") await run();
+  cache.write.mockClear();
+  embed.mockImplementationOnce(async texts=>{
+    cache.current.mockReturnValue(false);
+    return texts.map(()=>axis(0));
+  });
+  expect(await run()).toEqual({available:false,hits:[]});
+  expect(cache.write).not.toHaveBeenCalled();
+});
+
+it("never commits a batch with a malformed vector",async()=>{
+  const {run,cache,embed}=setup();
+  embed.mockImplementationOnce(async texts=>texts.map((_,i)=>axis(i===5?-1:0)));
+  expect((await run()).available).toBe(false);
+  expect(cache.write).not.toHaveBeenCalled();
+});
