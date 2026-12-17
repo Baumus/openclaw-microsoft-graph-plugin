@@ -29,7 +29,7 @@ export function breakdown(split, parts, mode) {
     const masked = data.cases.map(c => ids.has(c.id) ? c : { ...c, targets: [] });
     const g = score(masked, trials, mode, split === "heldout").groups["warm50/semantic"];
     const ranks = [0, 0, 0, 0, 0];
-    let late = 0;
+    let late = 0, lateStarts = 0;
     for (const c of cases) {
       const t = rows.get(c.id);
       if (t.status !== "ok" || !t.catalog || !t.trips || t.verified.length > t.subrequests ||
@@ -37,7 +37,10 @@ export function breakdown(split, parts, mode) {
       const i = t.hits.slice(0, 5).findIndex(id => c.targets.includes(id));
       if (i < 0) continue;
       ranks[i]++;
-      if (t.ms >= 1000) late++;
+      if (t.ms >= 1000) {
+        late++;
+        if (t.workerStarts > 0) lateStarts++;
+      }
     }
     const launches = counted ? cases.map(c => rows.get(c.id)).filter(t => t.workerStarts > 0) : null;
     assert.equal(ranks[0], g.hit1);
@@ -45,6 +48,8 @@ export function breakdown(split, parts, mode) {
     const fastNonJoint = g.hit5 - late - g.joint;
     assert(fastNonJoint >= 0);
     slices[slice] = { n: cases.length, ranks,
+      lateWithStartAttempt: counted ? lateStarts : null,
+      lateWithoutStartAttempt: counted ? late - lateStarts : null,
       withStartAttempt: launches?.length ?? null,
       slowWithStartAttempt: launches?.filter(t => t.ms >= 1000).length ?? null, misses: cases.length - g.hit5, late, fastNonJoint, joint: g.joint };
   }

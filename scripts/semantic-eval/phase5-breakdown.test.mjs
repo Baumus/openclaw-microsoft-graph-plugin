@@ -34,10 +34,15 @@ test("aggregate ranks separate late and unverified hits and do not emit labels",
   expect(JSON.stringify(rows)).not.toContain(late.id);
   expect(rows.every(r => r.withStartAttempt === null)).toBe(true);
   for (const t of trials) t.workerStarts = 0;
+  expect(rows.every(r => r.lateWithStartAttempt === null && r.lateWithoutStartAttempt === null)).toBe(true);
+  const resident = Object.values(breakdown("dev", parts, "hybrid"));
+  expect(resident.reduce((n,r) => n + r.lateWithoutStartAttempt, 0)).toBe(1);
   late.workerStarts = 2;
   const measured = Object.values(breakdown("dev", parts, "hybrid"));
   expect(measured.reduce((n,r) => n + r.slowWithStartAttempt, 0)).toBe(1);
   expect(measured.reduce((n,r) => n + r.joint, 0)).toBe(37);
+  expect(measured.reduce((n,r) => n + r.lateWithStartAttempt, 0)).toBe(1);
+  expect(measured.reduce((n,r) => n + r.lateWithoutStartAttempt, 0)).toBe(0);
   delete late.workerStarts;
   expect(() => breakdown("dev", parts, "hybrid")).toThrow();
   late.workerStarts = 2;
