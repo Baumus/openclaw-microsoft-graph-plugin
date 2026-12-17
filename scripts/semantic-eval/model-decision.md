@@ -294,3 +294,14 @@ disclosures, false completeness, exact or denial failures in this run.
 Development runs cannot qualify by design. Do not ship this prototype:
 no recall margin, two additional latency misses, and distribution of
 the dictionary would require separate licensing and provisioning review.
+
+### Verification overlap bound (same installed dev archive)
+
+Using the same warm50 semantic rows and verified Hit@5 predicate as
+phase5-breakdown, count hits with ms - timing.verification < 1000.
+Holding all other costs and ranks fixed, even fully hiding verification
+would yield only 37/40. Of two late verified hits, the worker-start
+case took 2708.39 ms including 111.61 ms verification; the resident
+case took 1006.69 ms including 262.90 ms verification. Advancing only
+guaranteed lexical checks cannot save more in this replay. This is a
+counterfactual, not a measured improvement or a change to gate scoring.
