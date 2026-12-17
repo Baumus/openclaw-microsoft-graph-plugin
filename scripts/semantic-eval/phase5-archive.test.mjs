@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "vitest";
+import { checkArchiveEntries } from "./phase5-pins.mjs";
+
+test("requires exactly one copy of each staged benchmark entry", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "phase5-archive-"));
+  try {
+    const entry = "dist/control-ui/" + "a".repeat(64) + "/index.js";
+    const styles = ["dist/control-ui/style.css"];
+    const files = ["openclaw.plugin.json", "dist/index.js", "dist/onedrive-integrity-worker.js", entry, ...styles];
+    for (const file of files) {
+      const path = join(cwd, "package", file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, file === files[0] ? JSON.stringify({ controlUi: { entry, styles } }) : "test");
+    }
+    function check(names) {
+      const archive = join(cwd, "candidate.tgz");
+      execFileSync("tar", ["-czf", archive, ...names.map(name => "package/" + name)], { cwd });
+      checkArchiveEntries(archive);
+    }
+    check(files);
+    for (const file of files) {
+      assert.throws(() => check(files.filter(name => name !== file)), /missing or duplicate package entry/);
+      assert.throws(() => check([...files, file]), /missing or duplicate package entry/);
+    }
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
