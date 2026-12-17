@@ -1,6 +1,6 @@
 # Offline semantic evaluation
 
-Historical MiniLM/E5 runs below require the code, archive and artifact pins from commit `9ec25d515cb1f4bdd36b7319d9c9bc511c3a84b1`. The current static encoder is not a MiniLM baseline.
+Historical MiniLM/E5 runs below require the code, archive and artifact pins from commit `9ec25d515cb1f4bdd36b7319d9c9bc511c3a84b1`. The managed E5 Base encoder is not a MiniLM baseline.
 For the #253 MiniLM rank ablations and installed dev comparison, see the
 [ranking decision](ranking-decision.md).
 
@@ -8,6 +8,14 @@ For the development-only installed MiniLM/E5 comparison (#252), see the
 [encoder decision and reproduction steps](model-decision.md).
 
 ## Phase 5 installed benchmark (#251; parent #212)
+
+The original 200-case split is retired after the [disclosed failed run](https://github.com/Baumus/openclaw-microsoft-graph-plugin/pull/260#issuecomment-7806858757)
+and subsequent development. The CLI rejects both run and score for that pin.
+Use the historical evaluator revision only to reproduce historical results.
+Before a new qualification, independently author and review at least 200 new
+answerable intent families, disjoint from development and exposed cases.
+Freeze the new fixture and digest before evaluation; do not change the joint
+gate or discard cases after inspection. Keep the candidate archive fixed.
 
 Use the Linux x64 AVX2, no-TPM, trusted local artifacts and offline dependencies
 described below. From the repository root, after npm ci:
@@ -18,7 +26,7 @@ out=$(mktemp -d)
 tarball="$out/$(npm pack --ignore-scripts --silent --pack-destination "$out")"
 npm test -- scripts/semantic-eval/phase5-fixtures.test.mjs scripts/semantic-eval/phase5.test.mjs
 node scripts/semantic-eval/phase5.mjs run dev "$out/dev.json" "$tarball" "$artifacts" > "$out/dev-summary.json"
-# Final evaluator only, after freezing the candidate:
+# Final evaluator only, AFTER replacing and independently reviewing the retired split:
 node scripts/semantic-eval/phase5.mjs run heldout "$out/final.json" "$tarball" "$artifacts" > "$out/final-summary.json"
 node scripts/semantic-eval/phase5.mjs score heldout "$out/final.json"
 ```

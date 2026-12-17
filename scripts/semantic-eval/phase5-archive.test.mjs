@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "vitest";
-import { checkArchiveEntries } from "./phase5-pins.mjs";
+import { checkArchiveEntries, checkQualificationPin } from "./phase5-pins.mjs";
 
 test("requires exactly one copy of each staged benchmark entry", () => {
   const cwd = mkdtempSync(join(tmpdir(), "phase5-archive-"));
@@ -40,4 +40,14 @@ test("the scoring CLI loads the managed model and rejects mismatched dev evidenc
     assert.equal(result.status, 2);
     assert.match(result.stderr, /benchmark version mismatch/);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+test("rejects retired, missing, undersized and duplicate qualification pins", () => {
+  const retired = ["heldout", 200, "03c496b76f784a950a232bafd5a05382f4cf9d75c7b9e248165dab9f33a06477"];
+  const fresh = ["heldout", 200, "a".repeat(64)];
+  for (const pins of [[retired], [], [["heldout",199,fresh[2]]], [fresh,fresh]]) {
+    assert.throws(() => checkQualificationPin("heldout", pins), /retired qualification split/);
+  }
+  checkQualificationPin("dev", [retired]);
+  checkQualificationPin("heldout", [fresh]);
 });
