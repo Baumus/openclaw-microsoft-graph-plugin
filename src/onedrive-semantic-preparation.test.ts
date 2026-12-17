@@ -4,13 +4,13 @@ import { managedSemanticEmbed } from "./onedrive-semantic-setup.js";
 
 const fake = vi.hoisted(() => ({
   idle: vi.fn(() => true), discard: vi.fn(), dispatch: vi.fn(async () => [[1]]),
-  digest: vi.fn(async () => "aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af"),
+  digest: vi.fn(async () => "6b31fbc7c13246e179fd7f5c5467aae828a6bb5576f6c23660fa36424aa602b6"),
 }));
 vi.mock("./onedrive-semantic.js", () => ({
   hasIdleSemanticWorker: fake.idle, discardSemanticWorker: fake.discard, embedLocal: fake.dispatch,
 }));
 vi.mock("./onedrive-semantic-integrity.js", () => ({ runtimeDigest: fake.digest }));
-vi.mock("./onedrive-integrity-preflight.js", () => ({ preflightDigest: async () => (await fake.digest()) === "aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af" ? "e7e73200f818199c402bb5c5472fddb7898c3980ec09ee68f5580bd58d7a4c86" : "changed" }));
+vi.mock("./onedrive-integrity-preflight.js", () => ({ preflightDigest: async () => (await fake.digest()) === "6b31fbc7c13246e179fd7f5c5467aae828a6bb5576f6c23660fa36424aa602b6" ? "d4167ce8270742236bdebd549d24ccb8d017a07c05398148a21ede60fd799bd6" : "changed" }));
 vi.mock("node:fs/promises", async original => ({
   ...await original<typeof import("node:fs/promises")>(),
   readFile: async () => " avx2 ", lstat: async () => ({ uid: 0, mode: 0o700, isDirectory: () => true }),
@@ -66,11 +66,11 @@ it.each(["cold", "retired", "reused", "warm"] as const)("rechecks catalog during
   }
   if (route === "retired") {
     fake.idle.mockReturnValueOnce(false);
-    fake.digest.mockResolvedValueOnce("aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af");
+    fake.digest.mockResolvedValueOnce("6b31fbc7c13246e179fd7f5c5467aae828a6bb5576f6c23660fa36424aa602b6");
   }
   fake.digest.mockImplementationOnce(async () => {
     live = false;
-    return "aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af";
+    return "6b31fbc7c13246e179fd7f5c5467aae828a6bb5576f6c23660fa36424aa602b6";
   });
   await expect(run(["synthetic"], f.deadline.signal, () => live)).rejects.toThrow("semantic_unavailable");
   expect(live).toBe(false);
