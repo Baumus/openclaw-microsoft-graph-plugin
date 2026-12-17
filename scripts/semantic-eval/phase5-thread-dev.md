@@ -17,3 +17,20 @@ Earlier inline preflight run (raw SHA256
 bfb60880a5de913fa6682ddff71f204837645d931571311794eaeeb077533117)
 had 17/40 joint. Separate runs are not a controlled estimate of effect:
 host load and refresh placement may differ. Neither is acceptance evidence.
+
+## Paired encoder without dictionary (development only)
+
+Installed archive SHA256 5859c93c8419673473145f48a6e727c340c70e3a13a2ded26e6bb4b5f6a250c5
+Raw SHA256 dc04c3e0ba8528bcbe25168b3bcb06cb7a86aa4f9e40fac120aa7d2c84100413
+Warm50 hybrid: 37/40 Hit@5, 36/40 joint, median 698 ms, p95 882 ms,
+p99 2943 ms; 2/2 exact first, zero disclosure, false completeness or
+denial failures. Even zero latency cannot reach 38/40 with this ranking.
+
+Offline paired-token-dev.mjs takes runtime, artifacts and pinned synthetic
+pool directory (texts, vectors). Eight groups of five queries independently
+score all 10k titles under the same worker CPU cap. Keys are contextual
+weight / token reduction index / fraction of static score replaced.
+42 settings including duplicated zero-weight controls. At contextual weight
+0.3 the control scores 31 first and 37 top-five; the best token variants
+score 33 first but still only 37 top-five. Reject extra token storage.
+These are ranking screens, not end-to-end timings or acceptance evidence.
