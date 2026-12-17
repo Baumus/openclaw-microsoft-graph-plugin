@@ -6,6 +6,11 @@ import { corpus } from "./phase5-corpus.mjs";
 import { modes, plan, stages } from "./phase5-score.mjs";
 import { probes } from "./phase5-probes.mjs";
 
+export function claimsComplete(result) {
+  return result?.scan_complete === true || result?.coverage?.status === "complete" ||
+    result?.completeness === "complete";
+}
+
 export function fixture(split) {
   assert(["dev", "heldout"].includes(split));
   const bytes = readFileSync(new URL("./phase5-" + split + ".json", import.meta.url));
@@ -44,7 +49,7 @@ export function benchmark(split, mode, root, entryUrl) {
         }
         row.hits = (result?.items ?? []).map(item =>
           data.files.get(item.id)?.path === item.relative_path ? item.id : "invalid");
-        row.complete = result?.scan_complete === true || result?.coverage?.status === "complete";
+        row.complete = claimsComplete(result);
         row.semantic = result?.semantic_available === true && result.match_rule === "hybrid";
         row.catalog = result?.ok === true && result.freshness === "catalog_snapshot" && result.ranking_available === true;
         trials.push(row);

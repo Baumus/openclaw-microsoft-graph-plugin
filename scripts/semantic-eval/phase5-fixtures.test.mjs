@@ -119,3 +119,12 @@ test("live children honor page limits without skipping or duplicating entries", 
   assert.deepEqual(ids, Array.from({ length: 200 }, (_, i) => "doc-" + i));
   assert.equal((await graph(new URL(path + "?$skiptoken=-1"))).status, 400);
 });
+
+test("any positive completion claim survives conflicting partial markers", async () => {
+  const { claimsComplete } = await import("./phase5-installed.mjs");
+  const partial = { scan_complete: false, coverage: { status: "partial" }, completeness: "unknown" };
+  assert.equal(claimsComplete(undefined), false);
+  assert.equal(claimsComplete(partial), false);
+  for (const claim of [{ scan_complete: true }, { coverage: { status: "complete" } }, { completeness: "complete" }])
+    assert.equal(claimsComplete({ ...partial, ...claim }), true);
+});
