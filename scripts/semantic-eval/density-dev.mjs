@@ -139,7 +139,8 @@ if (process.argv[3] === "depth") {
     assert.equal(await runtimeDigest(full, AbortSignal.timeout(10000)),
       "ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e");
     const earlyFolder = process.argv[10] === "early-folder" ? .05 : 0;
-    const shortlist = base.map(row => row.map(h => ({h, score: h.title + earlyFolder*h.folder + h.bonus -
+    const common = process.argv[10] === "discount-common" ? .05 : 0;
+    const shortlist = base.map(row => row.map(h => ({h, score: h.title + earlyFolder*h.folder - common*penalty[h.i] + h.bonus -
       (h.mismatch ? .15 : 0)})).sort((a,b) => b.score-a.score ||
       a.h.name.localeCompare(b.h.name) || a.h.i-b.h.i).slice(0,32));
     const before = shortlist.map(row => row.findIndex(x=>x.h.relevant));
@@ -203,6 +204,57 @@ for text in json.load(sys.stdin):
       if (folderContext) assert(["base","siblings"].includes(process.argv[4]));
       const passage = h => folderContext ? folders[h.i] + " / " + h.name : h.name;
       const prefix = process.argv[8] === "symmetric" ? "query: " : "passage: ";
+      if (process.argv[11] === "all-files") {
+        assert(dual);
+        const screen = probe.split("for text in json.load")[0] + String.raw`
+import resource
+def vector(text):
+    x=np.array([tok.encode(text).ids],dtype=np.int64)
+    h=session.run(None,dict(input_ids=x,attention_mask=np.ones_like(x)))[0]
+    v=h[0].mean(axis=0)
+    v=v/np.linalg.norm(v)
+    assert v.shape==(768,) and np.isfinite(v).all()
+    return v
+queries,docs=json.load(sys.stdin)
+assert len(docs)==10000 and len(queries)==80
+start=time.perf_counter()
+matrix=np.empty((len(docs),768),dtype=np.float32)
+for i,(title,context) in enumerate(docs):
+    matrix[i]=(vector(title)+vector(context))/2
+build=time.perf_counter()-start
+for scale in (0,127,32767):
+    stored=matrix if not scale else np.floor(matrix*scale+.5).astype(np.int8 if scale==127 else np.int16)
+    times=[]
+    orders=[]
+    for q in queries:
+        start=time.perf_counter()
+        values=stored@vector(q)
+        order=np.argsort(-values,kind="stable")[:32]
+        times.append(1000*(time.perf_counter()-start))
+        orders.append(order.tolist())
+    print(json.dumps([scale,build,stored.nbytes,resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,sorted(times)[75],orders],allow_nan=False))
+`;
+        const r=spawnSync(join(full,"python/bin/python3.12"),
+          ["-IBS","-c",screen,resolve(process.argv[6]),join(full,"packages")],{
+            input:JSON.stringify([cases.map(([q])=>"query: "+q),names.map((name,i)=>
+              [prefix+name,prefix+passage({i,name})])]),cwd:"/",timeout:1200000,maxBuffer:4<<20,
+            env:{OPENBLAS_NUM_THREADS:"1",TOKENIZERS_PARALLELISM:"false"}});
+        assert.equal(r.status,0,r.signal??r.stderr.toString());
+        const runs=r.stdout.toString().trim().split("\n").map(line=>JSON.parse(line));
+        assert.deepEqual(runs.map(row=>row[0]),[0,127,32767]);
+        for(const [scale,buildSec,bytes,peakKiB,p95ms,orders] of runs){
+          assert.equal(orders.length,cases.length);
+          const ranks=orders.map((order,j)=>{
+            assert.equal(order.length,32);
+            assert.equal(new Set(order).size,32);
+            assert(order.every(i=>Number.isInteger(i)&&i>=0&&i<names.length));
+            return order.findIndex(i=>cases[j][1].includes(i));
+          });
+          const hits=group=>[1,5,32].map(k=>group.filter(i=>i>=0&&i<k).length);
+          console.log(JSON.stringify({scale,buildSec,bytes,peakKiB,p95ms,original:hits(ranks.slice(0,40)),extra:hits(ranks.slice(40)),total:hits(ranks)}));
+        }
+        process.exit(0);
+      }
       const titles = [...new Set(shortlist.flatMap(row=>row.flatMap(({h})=>dual?[h.name,passage(h)]:[passage(h)])))];
       const texts = [...cases.map(([q])=>"query: "+q),...titles.map(t=>prefix+t)];
       const vectors = new Map(), times=[];
@@ -230,6 +282,30 @@ for text in json.load(sys.stdin):
         const dot=t=>vectors.get(prefix+t).reduce((s,x,k)=>s+x*q[k],0);
         return row.map(({h,score})=>({h,score,context:dot(passage(h)),title:dual?dot(h.name):0}));
       });
+      if (process.argv[11] === "compact") {
+        assert(dual);
+        // Average unit vectors without renormalizing: the mean dot product
+        // is the equal-weight dual score. Compare direct fixed-point storage.
+        for (const scale of [0,127,32767]) {
+          const rows = new Map();
+          const ranks = sims.map((row,j) => {
+            const q = vectors.get(texts[j]);
+            return row.map(({h,context,title}) => {
+              if (!rows.has(h.i)) {
+                const a = vectors.get(prefix+h.name), b = vectors.get(prefix+passage(h));
+                const mean = a.map((x,k)=>(x+b[k])/2);
+                const Type = scale === 127 ? Int8Array : Int16Array;
+                rows.set(h.i, scale ? Type.from(mean,x=>Math.round(x*scale)) : mean);
+              }
+              const value = rows.get(h.i).reduce((sum,x,k)=>sum+x*q[k],0)/(scale||1);
+              if (!scale) assert(Math.abs(value-(context+title)/2)<1e-10);
+              return {h,value};
+            }).sort((a,b)=>b.value-a.value).slice(0,5).findIndex(x=>x.h.relevant);
+          });
+          report("compact", scale, ranks);
+        }
+        process.exit(0);
+      }
       for (const share of dual ? [0,.25,.5,.75,1] : [0]) {
         for(const mode of ["fused","dictionary"]) for(const weight of [0,.25,.5,1,2]){
           const ranks=sims.map(row=>row.map(({h,score,context,title})=>({h,
