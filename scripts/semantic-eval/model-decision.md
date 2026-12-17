@@ -203,3 +203,36 @@ Reject both changes: every sample still exceeds one second before any
 Graph verification and neither alternative reproduces the original vectors.
 Three runs cannot establish a stable speedup. Preserve the existing revision,
 CPU budget, retirement limit and idle expiry. No migration or rollback needed.
+
+### Additional MPNet CPU screen (#255, development only)
+
+Do not switch directly. On Linux AMD EPYC (shared host), the isolated
+768-dimensional quantized model took 1811, 2008, 2079 and 2020 ms from
+spawn through first parsed response. The remaining 124 single-query frames
+had nearest-rank p50/p95/p99 of 13.7/19.8/25.0 ms; maximum child RSS
+1,159,272 KiB. This excludes catalog and Graph work. A synchronous
+replacement every 32 requests would spend roughly three percentage points
+of the five-point miss budget on startup alone if these timings persist.
+This is a risk estimate, not a measured joint rate.
+
+Reproduction parameters (a4f61c7): model.onnx SHA256
+280b5fe103cc79d891d672f47826067835b7feed8b0b1865e34ed38f21719b49,
+tokenizer.json b60b6b43406a48bf3638526314f3d232d97058bc93472ff2de930d43686fa441.
+Use the isolated managed Python runtime and worker limits, one CPU thread,
+64 tokens, padding ID 1, input IDs and attention mask only, masked mean
+of last_hidden_state and L2 normalization, one text per inference. Cycle
+the 40 dev queries in file order over four fresh processes of 32 frames
+(retire at 2.8 CPU seconds or frame 32). Folder scoring ran concurrently.
+
+Offline ranking on all 10k dev files: embed extensionless basename and
+reversed parent segments separately (replace runs of underscore, period
+or hyphen with a space, trim, cap at 512 characters). Normalize the sum
+of name and weighted folder vectors; use query cosine with the #253
+numeric discount and lexical tiers. Sweep weights 0/.15/.30/.50 and
+cutoffs .30/.35/.40/.45. At .35, adding .15 folder weight restored
+stress rank 3 from absent but left Hit@5 at 38/40 and raised aggregate
+admitted candidates from 9,838 to 17,069. Both produced five suggestions
+on the absent control. Among configurations returning none, the best
+Hit@5 was 35/40 (.30 or .50 weight at .45), missing stress. These are
+pre-verification ranks, not installed-route evidence. No held-out queries
+were used. No provisioning, persistence or worker limits changed.
