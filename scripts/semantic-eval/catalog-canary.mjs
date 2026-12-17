@@ -22,9 +22,15 @@ export function checkCatalog(directory, markers) {
     try {
       db.exec("PRAGMA trusted_schema=OFF");
       for (const table of ["snapshots", "semantic_rows"]) {
-        const row = db.prepare("SELECT count(*) AS n FROM " + table +
-          " WHERE typeof(payload)='blob' AND length(payload)>28").get();
+        // GCM: 12-byte nonce, nonempty ciphertext, 16-byte tag.
+        // The pinned encoder stores 384 float32 values per vector.
+        const size = table === "semantic_rows" ? "= 1564" : "> 28";
+        const row = db.prepare(
+          "SELECT count(*) AS n, count(*) FILTER (WHERE typeof(payload)='blob' AND length(payload) " +
+          size + ") AS valid FROM " + table
+        ).get();
         assert(row.n > 0, "missing populated " + table);
+        assert.equal(row.valid, row.n, "invalid payload shape in " + table);
       }
     } finally { db.close(); }
   }

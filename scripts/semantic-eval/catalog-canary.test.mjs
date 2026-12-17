@@ -16,7 +16,7 @@ it("requires both payload types and detects UTF-8 and UTF-16LE leaks in sidecars
       expect(check).toThrow("missing populated snapshots");
       db.exec("INSERT INTO snapshots VALUES(randomblob(64))");
       expect(check).toThrow("missing populated semantic_rows");
-      db.exec("INSERT INTO semantic_rows VALUES(randomblob(64))");
+      db.exec("INSERT INTO semantic_rows VALUES(randomblob(1564))");
     } finally { db.close(); }
     expect(check).not.toThrow();
     for (const encoding of ["utf8", "utf16le"]) {
@@ -33,8 +33,25 @@ it("rejects a marker inside a populated database without printing it", () => {
     try {
       db.exec("CREATE TABLE snapshots(payload BLOB); CREATE TABLE semantic_rows(payload BLOB)");
       db.exec("INSERT INTO snapshots VALUES(randomblob(64))");
-      db.prepare("INSERT INTO semantic_rows VALUES(?)").run(Buffer.from("sensitive fixture".repeat(4)));
+      db.prepare("INSERT INTO semantic_rows VALUES(?)").run(Buffer.alloc(1564, "sensitive fixture"));
     } finally { db.close(); }
     expect(() => checkCatalog(dir, ["sensitive fixture"])).toThrow(/^plaintext fixture in catalog$/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it.each(["snapshots", "semantic_rows"])("rejects mixed valid and malformed rows in %s", table => {
+  const dir = mkdtempSync(join(tmpdir(), "catalog-canary-"));
+  const db = new DatabaseSync(join(dir, "test.sqlite"));
+  try {
+    db.exec("CREATE TABLE snapshots(payload BLOB); CREATE TABLE semantic_rows(payload BLOB)");
+    db.exec("INSERT INTO snapshots VALUES(randomblob(64)); INSERT INTO semantic_rows VALUES(randomblob(1564))");
+    for (const bad of [null, "x".repeat(1564), Buffer.alloc(table === "snapshots" ? 28 : 1563)]) {
+      db.prepare("INSERT INTO " + table + " VALUES(?)").run(bad);
+      expect(() => checkCatalog(dir, ["fixture"])).toThrow("invalid payload shape in " + table);
+      db.exec("DELETE FROM " + table + " WHERE rowid > 1");
+    }
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

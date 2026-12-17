@@ -186,7 +186,10 @@ purge, verify disabled and check ordinary search on the previous version.
 
 The lifecycle probe (not timed trials) checks the disposable scope immediately
 after the initial semantic hit and again after restart. Expect one SQLite
-database with populated snapshot and vector payloads. The probe rejects the
+database with both tables populated. Every snapshot must be a BLOB longer
+than the 28-byte nonce and tag overhead; every vector must be a 1564-byte
+BLOB (384 float32 values plus overhead). Shape does not prove authenticity.
+The probe rejects the
 synthetic filenames or query in catalog filenames or raw file bytes (UTF-8
 and UTF-16LE), including sidecars. It does not inspect sibling keys. Passing
 only rules out these literal markers, not every possible disclosure or
