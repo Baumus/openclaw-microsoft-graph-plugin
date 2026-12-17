@@ -355,6 +355,15 @@ it("isolates equal-width embeddings by encoder and alias across warm reuse and r
     expect(rows.write(new Map([[0, new Int8Array(1024).fill(value)]]))).toBe(true);
     expect(rows.read().get(0)?.[0]).toBe(value);
   }
+  const dual = () => catalogVectors(reader, "a", [{ item, path: item.aliases[0] }], () => true, "dual-i16le");
+  expect(dual().read().size).toBe(0);
+  expect(dual().write(new Map([[0, new Int8Array(1024)]]))).toBe(false);
+  const bytes = new Int8Array(1536).fill(-7);
+  expect(dual().write(new Map([[0, bytes]]))).toBe(true);
+  const result = dual().read().get(0)!;
+  expect(result).toEqual(bytes);
+  result.fill(0);
+  expect(dual().read().get(0)).toEqual(bytes);
   expect(cache("a", 0).read().get(0)?.[0]).toBe(1);
   expect(cache("b", 0).read().get(0)?.[0]).toBe(2);
 });

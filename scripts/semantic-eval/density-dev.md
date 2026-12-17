@@ -208,3 +208,6 @@ Early-folder compact (base / siblings): unquantized and Int16 both
 60,76 / 51,76; Int8 56,75 / 44,73. These runs used the original
 typed-array implementation. Guarded base with explicit Int16 codec:
 63,76 (same counts as unquantized); Int8 58,75.
+Guarded siblings with explicit codec: 51,76 for Int16 and unquantized,
+45,73 for Int8. Neither guarded profile has any margin at 95%; one
+target per profile is outside the shortlist. No installed E5 claim.
