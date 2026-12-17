@@ -305,3 +305,21 @@ case took 2708.39 ms including 111.61 ms verification; the resident
 case took 1006.69 ms including 262.90 ms verification. Advancing only
 guaranteed lexical checks cannot save more in this replay. This is a
 counterfactual, not a measured improvement or a change to gate scoring.
+
+### Static multilingual screen (#255, dev only)
+
+At 9ec25d5, Node 26.15.0, same Linux CPU and managed runtime as above.
+From sentence-transformers/static-similarity-mrl-multilingual-v1
+revision b68f4122911bcffcd6e1f695f2d99cd6788972d8 stage
+0_StaticEmbedding/tokenizer.json and onnx/model_int8.onnx by basename
+in a private directory. SHA-256 pins are in static-dev.mjs.
+Run from repo root with the managed semantic-4d48… directory (not its parent):
+flock "$LOCK" node scripts/semantic-eval/static-dev.mjs "$RUNTIME" "$ARTIFACTS"
+
+Filename stems only, no special tokens, normalized prefixes, all 10k
+candidates, stable fixture-order ties. Hit@1 / Hit@5 out of 40,
+without and with .15 numeric mismatch penalty on all candidates:
+384: 25/31 → 27/32; 512: 22/31 → 23/34; 1024: 25/36 → 27/36.
+Not hybrid ranking: no lexical tiers, threshold, Graph, or storage.
+Even full width misses four before deadlines; do not switch on this
+evidence. The 384-wide prefix is not compatible with MiniLM vectors.
