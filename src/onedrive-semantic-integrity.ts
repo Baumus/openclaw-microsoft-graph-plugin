@@ -6,10 +6,13 @@ import { setImmediate } from "node:timers/promises";
 // Bind every importable path, not just expected files. No writable local receipts.
 // Bound the buffer and yield between short slices instead of queueing a thread
 // pool task for each small file. Only the local, managed runtime is read here.
-export async function runtimeDigest(root: string, signal: AbortSignal) {
+export async function runtimeDigest(root: string, signal: AbortSignal, lane?: number) {
   const hash = createHash("sha256");
   const buffer = Buffer.alloc(512 * 1024);
-  let remaining = 512 << 20, entries = 8000;
+  // Partition top-level names only. Unknown names always enter lane 1.
+  // Aggregate byte and entry budgets never exceed the serial walk.
+  let remaining = (lane === undefined ? 512 : [128, 224, 160][lane]) << 20;
+  let entries = lane === undefined ? 8000 : [2, 3500, 4498][lane];
   let until = performance.now() + 4;
   async function checkpoint() {
     signal.throwIfAborted();
@@ -26,7 +29,12 @@ export async function runtimeDigest(root: string, signal: AbortSignal) {
     if (info.uid !== process.getuid!()) throw Error();
     if (info.isDirectory()) {
       hash.update(JSON.stringify([name, "dir"]));
-      for (const child of readdirSync(path).sort()) await visit(join(name, child));
+      const children = readdirSync(path).sort();
+      if (children.length > 8000) throw Error();
+      for (const child of children) {
+        const part = child === "model_int8.onnx" ? 0 : child === "python" ? 2 : 1;
+        if (name || lane === undefined || part === lane) await visit(join(name, child));
+      }
     } else {
       if (!info.isFile() || info.nlink !== 1 || (remaining -= info.size) < 0) throw Error();
       const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

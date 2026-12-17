@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // Run after npm run build; exercise the actual shipped worker.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -5,7 +6,12 @@ import { mkdtempSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { preflightDigest as check } from "../../src/onedrive-integrity-preflight.ts";
-import { runtimeDigest } from "../../src/onedrive-semantic-integrity.ts";
+import { runtimeDigest as serial } from "../../src/onedrive-semantic-integrity.ts";
+
+async function runtimeDigest(root, signal) {
+  const parts = await Promise.all([0, 1, 2].map(i => serial(root, signal, i)));
+  return createHash("sha256").update(parts.join("")).digest("hex");
+}
 
 test("worker checks the whole tree and releases its slot after cancellation", async t => {
   const root = mkdtempSync(join(tmpdir(), "graph-integrity-"));
@@ -31,6 +37,11 @@ test("worker checks the whole tree and releases its slot after cancellation", as
   await assert.rejects(check(root, controller.signal), /semantic_unavailable/);
   writeFileSync(model, "def");
   assert.notEqual(await check(root, signal), expected);
+  for (const name of ["model_int8.onnx", "python", "unknown"]) {
+    const before = await check(root, signal);
+    writeFileSync(join(root, name), "changed");
+    assert.notEqual(await check(root, signal), before);
+  }
   symlinkSync(model, join(root, "link"));
   await assert.rejects(check(root, signal), /semantic_unavailable/);
 });

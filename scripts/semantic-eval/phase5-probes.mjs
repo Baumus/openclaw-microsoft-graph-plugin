@@ -22,7 +22,7 @@ export function instrument(source) {
   // Resident-worker preparation can overlap preflight. Stage times
   // are not additive; the gate still measures the entire invocation.
   if (source.includes("hasIdleSemanticWorker")) {
-    replace(/await ((?:runtimeDigest|preflightDigest)\(dir, check\d*\))(?= === release\))/g, (_, call) =>
+    replace(/await ((?:runtimeDigest|preflightDigest)\(dir, check\d*\))(?= === (?:release|parallelRelease)\))/g, (_, call) =>
       'await ' + clock + '("integrity", () => ' + call + ')');
     replace(/return (embedLocal\(texts, AbortSignal\.any\(\[check\d*, deadline\]\), .*?scope\));/g,
       (_, call) => 'return ' + clock + '("embedding", () => ' + call + ');');

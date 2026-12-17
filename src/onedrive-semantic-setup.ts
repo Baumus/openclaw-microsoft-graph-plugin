@@ -12,6 +12,8 @@ import { discardSemanticWorker, hasIdleSemanticWorker, embedLocal } from "./oned
 const interpreter = "python/bin/python3.12";
 const pythonHash = "5ff15141db8d01de88f025dbc6679e20c0676a5851bcc8a09aec25ae9959d00e";
 const release = "aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af";
+// SHA-256 of ordered lowercase model, remainder and Python tree digests.
+const parallelRelease = "e7e73200f818199c402bb5c5472fddb7898c3980ec09ee68f5580bd58d7a4c86";
 const run = promisify(execFile);
 
 // The caller supplies a dedicated, existing 0700 directory, never agent input.
@@ -115,7 +117,7 @@ export function managedSemanticEmbed(root: string, lifetime?: AbortSignal): Mana
     const proof = (async () => {
       if (!await supported()) return;
       const dir = await destination(root);
-      if (await preflightDigest(dir, check) === release) return dir;
+      if (await preflightDigest(dir, check) === parallelRelease) return dir;
     })().catch(() => undefined);
     let used = false;
     return async (texts, deadline, current) => {

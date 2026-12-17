@@ -10,7 +10,7 @@ vi.mock("./onedrive-semantic.js", () => ({
   hasIdleSemanticWorker: fake.idle, discardSemanticWorker: fake.discard, embedLocal: fake.dispatch,
 }));
 vi.mock("./onedrive-semantic-integrity.js", () => ({ runtimeDigest: fake.digest }));
-vi.mock("./onedrive-integrity-preflight.js", () => ({ preflightDigest: fake.digest }));
+vi.mock("./onedrive-integrity-preflight.js", () => ({ preflightDigest: async () => (await fake.digest()) === "aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af" ? "e7e73200f818199c402bb5c5472fddb7898c3980ec09ee68f5580bd58d7a4c86" : "changed" }));
 vi.mock("node:fs/promises", async original => ({
   ...await original<typeof import("node:fs/promises")>(),
   readFile: async () => " avx2 ", lstat: async () => ({ uid: 0, mode: 0o700, isDirectory: () => true }),
