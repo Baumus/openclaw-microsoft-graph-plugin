@@ -254,3 +254,14 @@ tokenizer load 880–921 ms, model read and hash 268–436 ms, session
 creation and blob release 582–614 ms, first query 10–13 ms. Times
 include concurrent development load. These measurements do not support
 trading away integrity checks or increasing worker limits to meet latency.
+
+### Managed E5 document preparation (#255, development only)
+
+Run `node scripts/semantic-eval/dual-worker-dev.mjs "$runtime" "$runtime" bulk`
+with the freshly provisioned managed E5 directory. The pinned real worker
+processes 96 synthetic files with an in-memory cache, not Graph or SQLite.
+One observed run retained 72 rows after 12,001 ms with no semantic results,
+then completed 96 rows and returned the expected first hit after another
+4,988 ms (14 embedding calls total including interrupted work and query).
+Progress per invocation is machine-dependent. This tests resumption, not
+warm latency, durable persistence or the qualification corpus.
