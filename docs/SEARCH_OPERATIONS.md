@@ -184,6 +184,10 @@ These are implementation bounds, not production throughput guarantees.
 
 ## Disable, rebuild or purge
 
+Managed purge retains a private per-scope marker containing only `disabled`.
+Do not remove it: absence selects legacy behavior. Re-enable explicitly to
+start managed search again.
+
 Stop all consumers and serialize maintenance. Use the trusted local
 [operator API](ARCHITECTURE.md#local-operator-runbook), never an agent tool.
 

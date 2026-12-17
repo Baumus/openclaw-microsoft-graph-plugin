@@ -1,3 +1,4 @@
+import { searchMode } from "./onedrive-search-setup.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync, chmodSync, mkdirSync, symlinkSync, writeFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -214,6 +215,7 @@ it("enables scoped managed search without a config flag and requires live comple
   f.root.agents["fixture-reader"].permissions.read = true;
   expect((await f.run(params)).semantic_available).not.toBe(true);
   expect(await f.rpc("purge")).toEqual([true, { status: "disabled" }]);
+  expect(searchMode({ ...f.binding, stateDir: f.stateDir })).toBe("disabled");
   expect(readdirSync(f.stateDir).some(name => name.startsWith("onedrive-catalog-"))).toBe(false);
 });
 
@@ -236,6 +238,7 @@ it("revokes immediately but refuses purge until inference has drained", async ()
   expect(purge).toEqual([true, { status: "degraded", reason: "busy" }]);
   expect(result.items).toBeUndefined();
   expect(await f.rpc("purge")).toEqual([true, { status: "disabled" }]);
+  expect(searchMode({ ...f.binding, stateDir: f.stateDir })).toBe("disabled");
 });
 
 it("refuses a previously pinned store with a raw key and never claims failed cleanup", async () => {

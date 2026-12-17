@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { manageOneDriveSearchStorage, protectedBytes } from "./onedrive-search-storage.js";
 import { managedSemanticEmbed, provisionSemanticRuntime } from "./onedrive-semantic-setup.js";
@@ -86,7 +86,7 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
       if (action === "purge") {
         if (!idle || jobs.has(id) || checking.has(id)) return unavailable("busy");
         if (manageOneDriveSearchStorage(scope, "purge").status !== "disabled") return unavailable("purge_failed");
-        unlinkSync(id);
+        // Keep the opt-out: an absent marker would restore legacy routing.
       }
       return { status: "disabled" };
     }

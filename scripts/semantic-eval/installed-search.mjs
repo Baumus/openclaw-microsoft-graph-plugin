@@ -274,7 +274,9 @@ if (!phase) {
       assert.notEqual(fallback.semantic_available, true);
       assert(!fallback.items?.some(hit => hit.match_type === "semantic_suggestion"));
       assert.equal((await rpc("purge")).status, "disabled");
-      assert(!readdirSync(stateDir).some(name => /^onedrive-(catalog|search)-/.test(name)));
+      const optOut = "onedrive-search-" + scopeId;
+      assert.deepEqual(readdirSync(stateDir).filter(name => /^onedrive-(catalog|search)-/.test(name)), [optOut]);
+      assert.equal(readFileSync(join(stateDir, optOut), "utf8"), "disabled");
       assert.equal((await rpc("status")).status, "disabled");
     }
     assert.deepEqual(unexpected, []);
