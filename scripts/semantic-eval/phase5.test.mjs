@@ -101,6 +101,8 @@ it("anchors each probe in the current package build and rejects drift", async ()
   const options = { bundle: true, platform: "node", format: "esm", target: "node24", packages: "external", write: false };
   const bundle = (await build({ ...options, entryPoints: ["src/index.ts"] })).outputFiles[0].text;
   const measured = instrument(bundle);
+  expect(measured.match(/globalThis\.__graph251Spawn\(\);/g)).toHaveLength(1);
+  expect(() => instrument(bundle.replace(/spawn\d*\(python, args, /, "other(python, args, "))).toThrow();
   await build({ ...options, bundle: false, stdin: { contents: measured } });
   expect(() => instrument(bundle.replace("fused.sort", "changed.sort"))).toThrow();
 });

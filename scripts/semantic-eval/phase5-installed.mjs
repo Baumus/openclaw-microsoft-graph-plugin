@@ -27,7 +27,7 @@ export function benchmark(split, mode, root, entryUrl) {
       const params = query => ({ location: "Documents", query, findAll: false,
         ...(mode === "lexical" ? { mode: "filename_ranked" } : {}) });
       async function trial({ id, query, profile }) {
-        const row = { id, profile, mode, trips: 0, subrequests: 0, syncs: 0,
+        const row = { id, profile, mode, workerStarts: 0, trips: 0, subrequests: 0, syncs: 0,
           timing: Object.fromEntries(stages.map(k => [k, 0])), verified: [], status: "ok" };
         const args = params(query);
         active = row;

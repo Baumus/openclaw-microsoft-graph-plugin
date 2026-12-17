@@ -9,6 +9,9 @@ export function instrument(source) {
     source = source.replace(pattern, (...args) => { count++; return fn(...args); });
     assert.equal(count, 1, "unexpected bundle shape: " + pattern);
   }
+  // Count attempts, not successful starts. Do not retain arguments or output.
+  replace(/^  const child = spawn\d*\(python, args, \{/gm, line =>
+    "  globalThis.__graph251Spawn();\n" + line);
   const clock = "globalThis.__graph251";
   replace(/^function access\(scope, update, inspect\) \{/gm, line =>
     line + ' return ' + clock + '("catalog", () => phase5Access(scope, update, inspect)); }\nfunction phase5Access(scope, update, inspect) {');
@@ -39,6 +42,10 @@ export function instrument(source) {
 }
 
 export function probes(entryUrl, current) {
+  globalThis.__graph251Spawn = () => {
+    const row = current();
+    if (row) row.workerStarts++;
+  };
   globalThis.__graph251End = (key, start) => {
     const row = current();
     if (row) row.timing[key] += performance.now() - start;

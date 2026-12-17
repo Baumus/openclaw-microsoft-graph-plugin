@@ -198,3 +198,11 @@ ranks count verified hits at positions 1–5. The denominator equals misses
 (including invalid results) + late hits (≥1000 ms) + fastNonJoint (e.g.
 lexical fallback without semantic evidence) + joint successes. The original
 scorer remains authoritative; this view does not change any threshold.
+
+The supplemental slice breakdown counts warm50 semantic requests with at
+least one local inference worker start attempt (withStartAttempt), and how
+many of those took at least 1000 ms end to end (slowWithStartAttempt).
+These are requests, not processes or confirmed successful starts. A slow
+request with a start is not proof of causation. Both counts are null for
+older uninstrumented traces. No attempt is excluded from scoring, even
+at the 32-frame retirement boundary. No process arguments are recorded.

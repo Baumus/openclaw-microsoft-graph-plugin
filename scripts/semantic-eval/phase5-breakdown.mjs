@@ -18,6 +18,9 @@ export function breakdown(split, parts, mode) {
   const trials = parts.flatMap(p => p.trials);
   const main = score(data.cases, trials, mode, split === "heldout").groups["warm50/semantic"];
   const rows = new Map(trials.filter(t => t.profile === "warm50").map(t => [t.id, t]));
+  const counted = [...rows.values()].some(t => t.workerStarts !== undefined);
+  if (counted) for (const t of rows.values())
+    assert(Number.isSafeInteger(t.workerStarts) && t.workerStarts >= 0);
   const slices = {};
   for (const slice of new Set(labels.map(x => x.slice))) {
     const ids = new Set(labels.filter(x => x.slice === slice).map(x => x.id));
@@ -36,11 +39,14 @@ export function breakdown(split, parts, mode) {
       ranks[i]++;
       if (t.ms >= 1000) late++;
     }
+    const launches = counted ? cases.map(c => rows.get(c.id)).filter(t => t.workerStarts > 0) : null;
     assert.equal(ranks[0], g.hit1);
     assert.equal(ranks.reduce((a,b) => a+b), g.hit5);
     const fastNonJoint = g.hit5 - late - g.joint;
     assert(fastNonJoint >= 0);
-    slices[slice] = { n: cases.length, ranks, misses: cases.length - g.hit5, late, fastNonJoint, joint: g.joint };
+    slices[slice] = { n: cases.length, ranks,
+      withStartAttempt: launches?.length ?? null,
+      slowWithStartAttempt: launches?.filter(t => t.ms >= 1000).length ?? null, misses: cases.length - g.hit5, late, fastNonJoint, joint: g.joint };
   }
   const sum = fn => Object.values(slices).reduce((n,s) => n + fn(s), 0);
   assert.equal(sum(s => s.n), main.n);
