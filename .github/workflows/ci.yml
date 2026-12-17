@@ -65,6 +65,10 @@ jobs:
         if: matrix.node-version == '26.13.0'
         run: npm run plugin:build
 
+      - name: Exercise built integrity worker
+        if: matrix.node-version == '26.13.0'
+        run: node --test scripts/semantic-eval/integrity-worker.check.mjs
+
       - name: Check generated OpenClaw metadata
         if: matrix.node-version == '26.13.0'
         run: npm run plugin:build:check

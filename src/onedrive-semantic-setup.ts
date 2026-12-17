@@ -1,3 +1,4 @@
+import { preflightDigest } from "./onedrive-integrity-preflight.js";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, mkdtemp, open, readFile, rename, rm } from "node:fs/promises";
@@ -107,7 +108,7 @@ export function managedSemanticEmbed(root: string, lifetime?: AbortSignal): Mana
     const proof = (async () => {
       if (!await supported()) return;
       const dir = await destination(root);
-      if (await runtimeDigest(dir, check) === release) return dir;
+      if (await preflightDigest(dir, check) === release) return dir;
     })().catch(() => undefined);
     let used = false;
     return async (texts, deadline, current) => {
