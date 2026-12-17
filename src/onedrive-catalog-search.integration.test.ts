@@ -1374,3 +1374,25 @@ it("keeps live fallback when disabled and does not claim complete ranking", asyn
   expect(await run({ mode: "filename_ranked" })).toMatchObject({ scan_complete: false, ranking_available: false });
   expect(calls.some(p => p.endsWith("/delta"))).toBe(false);
 });
+
+it("refreshes near expiry for new discovery only, preserving the existing cursor", async () => {
+  const state = fixture(true, false, true, true);
+  provision(state, ["A"]);
+  const { run, deltaQueries } = state;
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const params = { findAll: false, query: "summer", limit: 1 };
+  const page = await run(params);
+  expect(page.continuation).toBeTruthy();
+  expect(deltaQueries).toHaveLength(1);
+  clock.mockReturnValue(now + 284_999);
+  expect((await run(params)).semantic_available).toBe(true);
+  expect(deltaQueries).toHaveLength(1);
+  clock.mockReturnValue(now + 285_000);
+  const next = await run({ ...params, continuation: page.continuation });
+  expect(next.freshness).toBe("catalog_snapshot");
+  expect(next.items).toHaveLength(1);
+  expect(deltaQueries).toHaveLength(1);
+  expect((await run(params)).semantic_available).toBe(true);
+  expect(deltaQueries.slice(1)).toEqual(["?token=done"]);
+});
