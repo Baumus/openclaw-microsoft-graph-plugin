@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -32,4 +33,19 @@ export function checkOutages(trials) {
       assert(row.status === "partial_failure" && row.trips >= 2, "missing injected Graph failure");
   }
   return trials;
+}
+
+// Inspect the staged trusted package, not the checkout's dist directory.
+export function checkArchiveEntries(path) {
+  const read = (...args) => execFileSync("tar", args, { encoding: "utf8", maxBuffer: 1024 * 1024 });
+  const entries = read("-tzf", path).trimEnd().split("\n");
+  const required = name => assert.equal(entries.filter(x => x === "package/" + name).length, 1,
+    "missing or duplicate package entry: " + name);
+  required("openclaw.plugin.json");
+  required("dist/index.js");
+  required("dist/onedrive-integrity-worker.js");
+  const { controlUi } = JSON.parse(read("-xOzf", path, "package/openclaw.plugin.json"));
+  assert.match(controlUi.entry, /^dist\/control-ui\/[a-f0-9]{64}\/index\.js$/);
+  required(controlUi.entry);
+  for (const style of controlUi.styles ?? []) required(style);
 }

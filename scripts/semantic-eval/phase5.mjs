@@ -8,7 +8,7 @@ import { digest, seed } from "./phase5-corpus.mjs";
 import { fixture } from "./phase5-installed.mjs";
 import { modes, score } from "./phase5-score.mjs";
 
-import { checkOutages, stageArchive } from "./phase5-pins.mjs";
+import { checkArchiveEntries, checkOutages, stageArchive } from "./phase5-pins.mjs";
 
 const [, , action, split, output, archive, source] = process.argv;
 const dir = import.meta.dirname;
@@ -20,6 +20,7 @@ function run() {
   const home = mkdtempSync("/tmp/graph-251-");
   try {
     const staged = stageArchive(archive, home);
+    checkArchiveEntries(staged.path);
     const results = {};
     for (const mode of modes) {
       const file = join(home, mode + ".json");
