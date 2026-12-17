@@ -182,7 +182,7 @@ the authorized snapshot and matching rule only.
 | Denial, throttling or outage | Stop on denial. Respect retry delays; sync records a retry time on 429 and resets affected progress on 410. If verification or live access fails, report uncertainty, not a miss. Never serve stale hits to bypass an outage. |
 
 Semantic preparation covers at most 25,000 scoped physical files, up to
-12 batches of 96 documents per initial request within 12 seconds and the
+12 batches of up to 8 documents (96 total) per initial request within 12 seconds and the
 operation deadline. Completed chunks can survive interruption; incomplete
 sets do not score semantically. The encrypted cache is capped at 50,000 rows
 per root database; pruning on access after 24 hours is not scheduled erasure.
