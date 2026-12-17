@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { corpus, digest } from "./phase5-corpus.mjs";
+import { checkFixture } from "./phase5-pins.mjs";
+import { corpus } from "./phase5-corpus.mjs";
 import { modes, plan, stages } from "./phase5-score.mjs";
 import { probes } from "./phase5-probes.mjs";
 
 export function fixture(split) {
   assert(["dev", "heldout"].includes(split));
   const bytes = readFileSync(new URL("./phase5-" + split + ".json", import.meta.url));
+  const fixtureSha256 = checkFixture(split, bytes);
   const input = JSON.parse(bytes);
   if (split === "heldout") assert(input.length >= 200);
-  return { ...corpus(input), fixtureSha256: digest(bytes) };
+  return { ...corpus(input), fixtureSha256 };
 }
 
 export function benchmark(split, mode, root, entryUrl) {

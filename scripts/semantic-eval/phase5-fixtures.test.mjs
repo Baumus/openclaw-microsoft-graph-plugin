@@ -4,10 +4,34 @@ import { readFileSync } from "node:fs";
 import { test } from "vitest";
 
 // Freeze the exact bytes before retrieval. Keep assertion output free of labels.
-const splits = [
-  ["dev", 40, "21cbe48ab320d03e424943e9a5e37aa4fe9e3ab71cf8f0f366038302b809ef27"],
-  ["heldout", 200, "03c496b76f784a950a232bafd5a05382f4cf9d75c7b9e248165dab9f33a06477"],
-];
+import { splits, checkFixture, stageArchive } from "./phase5-pins.mjs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+test("rejects changed or swapped fixtures without exposing labels", () => {
+  const bytes = read("dev");
+  expectMismatch("heldout", bytes);
+  expectMismatch("dev", Buffer.concat([bytes, Buffer.from(" ")]));
+  function expectMismatch(split, data) {
+    assert.throws(() => checkFixture(split, data), /frozen fixture mismatch/);
+  }
+});
+
+test("both modes use the same staged bytes even if the source changes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "archive-"));
+  try {
+    const source = join(dir, "source.tgz");
+    writeFileSync(source, "original");
+    const staged = stageArchive(source, dir);
+    writeFileSync(source, "replacement");
+    staged.verify();
+    assert.equal(readFileSync(staged.path, "utf8"), "original");
+    assert.throws(() => stageArchive(source, dir), { code: "EEXIST" });
+    writeFileSync(staged.path, "changed");
+    assert.throws(staged.verify, /staged archive changed/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 const read = split => readFileSync(new URL("./phase5-" + split + ".json", import.meta.url));
 const normalize = value => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 

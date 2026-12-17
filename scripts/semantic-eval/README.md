@@ -29,6 +29,12 @@ only aggregates; never use held-out cases, ranks or reports to tune. No
 publication, activation, real credentials or real Graph calls. Roll back by
 discarding the harness changes and private outputs; installed state is temporary.
 
+The runner checks the frozen query-file digest before parsing each split.
+Both modes install the same private tarball copy; its digest is checked after
+each mode. This detects drift, not malicious tampering. Offline score replay
+does not authenticate the archive: independently compare its SHA-256 with
+the report and keep the raw report digest with the release evidence.
+
 **Frozen v1.** Each split constructs its own 10,000-file snapshot with one
 positive per semantic intent, a pinned nested cross-drive shortcut, and
 numbered Archive near-duplicates filling unused slots. The #222 launch

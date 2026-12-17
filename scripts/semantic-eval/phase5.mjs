@@ -8,6 +8,8 @@ import { digest, seed } from "./phase5-corpus.mjs";
 import { fixture } from "./phase5-installed.mjs";
 import { modes, score } from "./phase5-score.mjs";
 
+import { stageArchive } from "./phase5-pins.mjs";
+
 const [, , action, split, output, archive, source] = process.argv;
 const dir = import.meta.dirname;
 const model = artifacts.find(([name]) => name === "model.onnx")[2];
@@ -17,16 +19,18 @@ function run() {
   assert(archive && source, "supply trusted archive and offline artifact directory");
   const home = mkdtempSync("/tmp/graph-251-");
   try {
+    const staged = stageArchive(archive, home);
     const results = {};
     for (const mode of modes) {
       const file = join(home, mode + ".json");
-      execFileSync(process.execPath, [join(dir, "installed-search.mjs"), resolve(archive), resolve(source)], {
+      execFileSync(process.execPath, [join(dir, "installed-search.mjs"), staged.path, resolve(source)], {
         stdio: ["ignore", 2, 2], env: { PATH: process.env.PATH, HOME: home, SEARCH_251_SPLIT: split,
           SEARCH_251_MODE: mode, SEARCH_251_OUTPUT: file },
       });
+      staged.verify();
       results[mode] = JSON.parse(readFileSync(file, "utf8"));
     }
-    return { seed, split, rules, model, archive: digest(readFileSync(archive)), cpu: cpus()[0].model,
+    return { seed, split, rules, model, archive: staged.hash, cpu: cpus()[0].model,
       logicalCpus: cpus().length, node: process.version, os: [platform(), release(), arch()], results };
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
