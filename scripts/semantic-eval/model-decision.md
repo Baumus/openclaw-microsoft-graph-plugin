@@ -267,3 +267,30 @@ default 1881/1914; session.disable_prepacking=1 1882/1917;
 ORT_ENABLE_BASIC 1920/1891; both 1967/1744. BASIC changed the first
 vector fingerprint. None met 1 s even without Graph or catalog work.
 Do not promote this swap on rank-only evidence. No held-out run.
+
+### Installed selective expansion screen (#255, dev only, base 4894964)
+
+Private prototype archive SHA-256
+d51c705fbb98912fa500bcf3974a05ff4987d56aa12964d7382d21f5843b4892,
+Node 26.15.0, Linux x64, AMD EPYC (8 logical CPUs), model pin
+98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f.
+Run: node scripts/semantic-eval/phase5.mjs run dev OUTPUT TARBALL ARTIFACTS
+(with warmup diagnostics on stderr). Same dictionary source and alignment
+as above; prototype only, GPL-2.0-or-later data not included in this repo.
+For each filename token of length >=4, keep the first dictionary split
+with both parts >=4, append parts and first different translation per
+whole/part (ordered unique, eight additions max). Skip expansion for a
+numbered stem with at most one letter run. Normalize the 60:40 blend of
+original and expanded unit vectors. For nonliteral candidates require
+raw similarity >=.10; add .30 per matching query token (max two) before
+the .30 threshold, retaining existing tiers and numeric discount.
+
+10k warm50: 30/40 first, 38/40 verified top five, **36/40 jointly
+under 1 s**, lexical 0/40. Hybrid p50/p95/p99 729/1007/2708 ms;
+median integrity 449, catalog 147, scoring 38, verification 110 ms
+(component percentiles are not additive). Cold stress missed; restart
+stress first in 4165 ms; warm stress first in 820 ms. Both modes zero
+disclosures, false completeness, exact or denial failures in this run.
+Development runs cannot qualify by design. Do not ship this prototype:
+no recall margin, two additional latency misses, and distribution of
+the dictionary would require separate licensing and provisioning review.
