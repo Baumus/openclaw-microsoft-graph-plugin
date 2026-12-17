@@ -63,9 +63,9 @@ export async function dualRank(query: string, candidates: DiscoveryHit[], signal
     }
     if (!current()) return denied;
     if (vectors.size !== candidates.length) return fallback;
-    const rows = await embed(["query: " + query], deadline);
+    const rows = await embed(["query: " + query, "query: "], deadline);
     if (!current()) return denied;
-    if (rows.length !== 1) return fallback;
+    if (rows.length !== 2) return fallback;
     // Keep the existing nonliteral floor and numeric mismatch penalty.
     const numbers = digits(query);
     const minimum = (hit: DiscoveryHit, value: number) => {
@@ -73,7 +73,7 @@ export async function dualRank(query: string, candidates: DiscoveryHit[], signal
       const adjusted = value - (mismatch ? .15 : 0);
       return adjusted >= (mismatch || numbers ? .20 : .10) ? adjusted : -Infinity;
     };
-    const hits = rankDual(candidates,vectors,unit(rows[0]),minimum).map(h =>
+    const hits = rankDual(candidates,vectors,unit(rows[0]),minimum,unit(rows[1])).map(h =>
       Number.isFinite(h.score) ? h : {...h,semantic:true as const});
     return current() ? {available:true,hits} : denied;
   } catch {

@@ -30,7 +30,7 @@ it("keeps exact first, uses immediate folder and never persists queries",async()
   expect(stored.size).toBe(3);
   embed.mockClear();
   expect(await run()).toEqual(result);
-  expect(embed.mock.calls.map(([texts])=>texts)).toEqual([["query: trip.pdf"]]);
+  expect(embed.mock.calls.map(([texts])=>texts)).toEqual([["query: trip.pdf", "query: "]]);
 });
 
 it("resumes a bounded build without ranking a partial projection",async()=>{
@@ -95,4 +95,18 @@ it("discounts conflicting digits even when both semantic hits clear admission", 
   }));
   const result=await dualRank("summary 1",candidates,signal,embed,cache);
   expect(result.hits.map(h=>h.item.name)).toEqual(["report-1.pdf","report-2.pdf"]);
+});
+
+it("removes prompt bias from order without admitting a weak mismatch", async () => {
+  const {hits,cache,embed}=setup(4);
+  embed.mockImplementation(async texts=>texts.map(t=>{
+    if (t === "query: ") return axis(1);
+    if (t.startsWith("query: ")) return axis(0);
+    const [x,y] = t.endsWith("report 1") ? [.7,.6] :
+      t.endsWith("report 2") ? [.6,0] : [.3,-.9];
+    return [x,y,Math.sqrt(1-x*x-y*y),...axis(0).slice(3)];
+  }));
+  const result=await dualRank("summary",hits.map(h=>({...h,score:Infinity})),signal,embed,cache);
+  expect(result.hits.filter(h=>h.item.name.startsWith("report")).map(h=>h.item.name))
+    .toEqual(["report-2.pdf","report-1.pdf"]);
 });

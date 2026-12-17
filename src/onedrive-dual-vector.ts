@@ -30,7 +30,8 @@ export function scoreDual(bytes: Buffer, query: ArrayLike<number>) {
 // unrelated item change which surviving records receive contextual scores.
 export function rankDual<T extends {score: number}>(hits: readonly T[],
   vectors: ReadonlyMap<number, Int8Array>, query: ArrayLike<number>,
-  adjust: (hit:T, value:number) => number = (_, value) => value >= .10 ? value : -Infinity) {
+  adjust: (hit:T, value:number) => number = (_, value) => value >= .10 ? value : -Infinity,
+  neutral?: ArrayLike<number>) {
   if (vectors.size !== hits.length || query.length !== dimensions)
     throw Error("semantic_unavailable");
   let norm = 0;
@@ -43,6 +44,9 @@ export function rankDual<T extends {score: number}>(hits: readonly T[],
       throw Error("semantic_unavailable");
     const bytes = Buffer.from(row.buffer, row.byteOffset, row.byteLength);
     const value = scoreDual(bytes, query);
-    return {hit, value: Number.isFinite(hit.score) ? value : adjust(hit, value), priority: Math.min(hit.score, 2)};
+    // Subtract the empty E5 prompt only for ordering, never for admission.
+    const admitted = Number.isFinite(hit.score) ? value : adjust(hit, value);
+    const bias = neutral ? scoreDual(bytes, neutral) : 0;
+    return {hit, value: admitted - bias, priority: Math.min(hit.score, 2)};
   }).filter(({hit,value}) => Number.isFinite(value)).sort((a,b) => a.priority - b.priority || b.value - a.value).map(x => x.hit);
 }

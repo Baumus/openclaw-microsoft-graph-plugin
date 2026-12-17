@@ -101,15 +101,22 @@ opts.inter_op_num_threads=1
 # Do not spend the cumulative CPU allowance spinning between requests.
 opts.add_session_config_entry("session.intra_op.allow_spinning","0")
 session=rt.InferenceSession(load("model_quantized.onnx",270<<20,"df7a9a29309e3ad491e1783adf8baee710262cc06079c7cbab63c630277fac94"),opts,providers=["CPUExecutionProvider"])
+# Only the fixed empty prompt, never query or document vectors.
+neutral=None
 def infer(texts):
+    global neutral
     result=[]
     for text in texts:
+        if text=="query: " and neutral is not None:
+            result.append(neutral)
+            continue
         x=np.array([tok.encode(text).ids],dtype=np.int64)
         h=session.run(None,dict(input_ids=x,attention_mask=np.ones_like(x)))[0]
         v=h[0].mean(axis=0)
         v=v/np.linalg.norm(v)
         if v.shape!=(768,) or not np.isfinite(v).all(): raise ValueError()
         result.append(v.tolist())
+        if text=="query: ": neutral=result[-1]
     return result
 ` + worker.slice(end);
 }
