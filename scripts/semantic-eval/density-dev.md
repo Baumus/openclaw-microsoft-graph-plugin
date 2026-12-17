@@ -240,3 +240,17 @@ times without bypassing worker retirement. Observed p95 19 ms, max
 This measures repeated-query tail cost, not 80 independent queries.
 The two slow calls are consistent with retirement at 32 frames; the
 test does not attribute process startup separately. No failures removed.
+
+### Startup attribution
+
+Run node scripts/semantic-eval/dual-start-dev.mjs "$paired" "$e5base"
+and node scripts/semantic-eval/dual-stages-dev.mjs "$paired" "$e5base".
+Three cold processes per graph mode, two fixed inputs then one warm
+query. Cold milliseconds (all/basic/disabled/extended): 2030–2292 /
+2109–2435 / 2066–2504 / 2133–2521. Basic and disabled changed output
+components by up to 3.56e-6 vs first all; extended matched on those
+inputs only. Keep the default. Separate instrumented processes measured
+tokenizer load 880–921 ms, model read and hash 268–436 ms, session
+creation and blob release 582–614 ms, first query 10–13 ms. Times
+include concurrent development load. These measurements do not support
+trading away integrity checks or increasing worker limits to meet latency.
