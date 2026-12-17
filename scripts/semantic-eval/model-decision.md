@@ -323,3 +323,17 @@ without and with .15 numeric mismatch penalty on all candidates:
 Not hybrid ranking: no lexical tiers, threshold, Graph, or storage.
 Even full width misses four before deadlines; do not switch on this
 evidence. The 384-wide prefix is not compatible with MiniLM vectors.
+
+### Static word matching (same dev inputs and pins)
+
+Run static-token-dev.mjs in place of static-dev.mjs above. Columns:
+signal, signal weight (remainder full-width stem cosine), Hit@1, Hit@5.
+Use positive word cosine maxima; signals 0–6 respectively average over
+query words, average over filename words, arithmetic and geometric means
+of these directions, RMS over query words, strongest single match, and
+query average including folder matches. Keep the .15 number discount.
+Across 35 combinations none exceeded 38/40. Signal 1 at .25 improved
+27/36 to 29/38; signal 0 at .50 got 25/38. This does not leave margin
+for latency misses. This synthetic offline matrix uses a transient shared
+word table for computation only, not a proposed persistent index. No
+installed latency or safety claim. Do not change runtime or vector pins.
