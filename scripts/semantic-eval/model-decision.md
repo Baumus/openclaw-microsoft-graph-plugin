@@ -236,3 +236,34 @@ on the absent control. Among configurations returning none, the best
 Hit@5 was 35/40 (.30 or .50 weight at .45), missing stress. These are
 pre-verification ranks, not installed-route evidence. No held-out queries
 were used. No provisioning, persistence or worker limits changed.
+
+### MPNet follow-up (6a0f015, #255, synthetic development only)
+
+Replayed the above folder experiment from private, batch-hashed vectors.
+All eight control cells (weights 0/.15 × four cutoffs) matched the previous
+aggregate report. At .15/.35, normalize each blended document, scale its
+largest absolute coordinate to 127 or 7, round each coordinate with JS
+Math.round, then normalize again; leave queries unchanged. Full float,
+8-bit and 4-bit had identical counts (33 first, 38 top five of 40, stress
+third, five absent suggestions), with 17069/17061/13714 admitted respectively.
+Counts do not establish equal ranks or encrypted storage performance.
+
+Separate full-precision trial: use dictionary SHA-256
+3d35eb52adc0d98a4a299f5e0bb602bc552d727e7ddfb95396ad857dda99d451.
+Align pipe-separated senses across :: sides, remove annotations, split
+on semicolon or slash, tokenize lowercase Unicode letter runs of length
+at least three. Expand single-token forms to all aligned tokens of length
+at least four; for unknown words of length six or more also try adjacent
+swaps. Skip sets larger than 80. Add .10 per matching query token (cap
+two) before admission for whole title tokens or contained expansions
+of length at least six. At .15/.35: 34 first, 39 top five, stress third,
+17087 admitted, five absent suggestions. One extra hit does not justify
+shipping another artifact or changing the provisioning contract.
+
+Worker screen, same limits and pins as above: feed single-item frames
+("synthetic document for travel expenses") until retirement, measure
+spawn through first parsed frame in ms, run forward then reverse:
+default 1881/1914; session.disable_prepacking=1 1882/1917;
+ORT_ENABLE_BASIC 1920/1891; both 1967/1744. BASIC changed the first
+vector fingerprint. None met 1 s even without Graph or catalog work.
+Do not promote this swap on rank-only evidence. No held-out run.
