@@ -1,6 +1,6 @@
 import { guardedShortlist, compareGuarded } from "./guarded-dev.mjs";
 import { filenameIndex } from "../../src/onedrive-filename-index.ts";
-import { packDual, scoreDual } from "./dual-vector.mjs";
+import { packDual, scoreDual } from "../../src/onedrive-dual-vector.ts";
 // Offline development screen only. No installed state or held-out input.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

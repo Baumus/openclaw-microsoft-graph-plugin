@@ -211,3 +211,14 @@ typed-array implementation. Guarded base with explicit Int16 codec:
 Guarded siblings with explicit codec: 51,76 for Int16 and unquantized,
 45,73 for Int8. Neither guarded profile has any margin at 95%; one
 target per profile is outside the shortlist. No installed E5 claim.
+
+### Global ordering cost (not installed)
+
+Run node scripts/semantic-eval/dual-rank-dev.mjs for 5 warmups and
+20 timed sorts of 10,000 synthetic packed rows. Node v26.15.0:
+p50 21.8 ms, p95 25.1 ms, max 26.4 ms under concurrent development load.
+This tests only score computation and stable ordering, not relevance or
+end-to-end latency. A fixed shortlist can change which surviving records
+receive contextual scores after removal of another candidate. Do not
+ship that prefilter based on the 76/80 development result. The global
+ordering helper is not wired into the installed route.

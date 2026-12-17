@@ -1,0 +1,47 @@
+// One row per document, little endian, no per-row norm.
+const dimensions = 768;
+export function packDual(title: ArrayLike<number>, context: ArrayLike<number>) {
+  if (title.length !== dimensions || context.length !== dimensions)
+    throw new RangeError("Invalid dual vector width");
+  const bytes = Buffer.alloc(dimensions * 2);
+  for (let i = 0; i < dimensions; i++) {
+    const a = title[i], b = context[i];
+    if (!Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a) > 1 || Math.abs(b) > 1)
+      throw new RangeError("Invalid dual vector component");
+    bytes.writeInt16LE(Math.round((a + b) * .5 * 32767), i * 2);
+  }
+  return bytes;
+}
+
+export function scoreDual(bytes: Buffer, query: ArrayLike<number>) {
+  if (!Buffer.isBuffer(bytes) || bytes.length !== dimensions * 2 || query.length !== dimensions)
+    throw new RangeError("Invalid dual vector width");
+  let sum = 0;
+  for (let i = 0; i < dimensions; i++) {
+    const value = bytes.readInt16LE(i * 2);
+    if (value === -32768 || !Number.isFinite(query[i]) || Math.abs(query[i]) > 1)
+      throw new RangeError("Invalid dual vector component");
+    sum += value * query[i];
+  }
+  return sum / 32767;
+}
+
+// Rank the complete eligible projection. A top-K prefilter would let an
+// unrelated item change which surviving records receive contextual scores.
+export function rankDual<T extends {score: number}>(hits: readonly T[],
+  vectors: ReadonlyMap<number, Int8Array>, query: ArrayLike<number>) {
+  if (vectors.size !== hits.length || query.length !== dimensions)
+    throw Error("semantic_unavailable");
+  let norm = 0;
+  for (let k = 0; k < dimensions; k++) norm += query[k] ** 2;
+  if (!Number.isFinite(norm) || Math.abs(norm - 1) > .001)
+    throw Error("semantic_unavailable");
+  return hits.map((hit, i) => {
+    const row = vectors.get(i);
+    if (!(row instanceof Int8Array) || row.byteLength !== dimensions * 2)
+      throw Error("semantic_unavailable");
+    const bytes = Buffer.from(row.buffer, row.byteOffset, row.byteLength);
+    const value = scoreDual(bytes, query);
+    return {hit, value, priority: Math.min(hit.score, 2)};
+  }).sort((a,b) => a.priority - b.priority || b.value - a.value).map(x => x.hit);
+}
