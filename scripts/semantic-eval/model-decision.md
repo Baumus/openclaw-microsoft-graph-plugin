@@ -360,3 +360,47 @@ and .10 minimum *raw* similarity reached only 38/40; do not attribute
 the gain to quantization. No wall-clock gate, live checks or held-out run.
 Do not promote without stress recovery, negative-control analysis,
 artifact licensing/provisioning and a versioned protected rebuild.
+
+### Dual encoder feasibility (55bd414, development only)
+
+In the static hybrid screen above, 15 files outranked the stress target
+(score .128875, zero translation matches); none had a numeric mismatch.
+The strongest absent-control score after discount (.170778) exceeded
+the weakest required semantic score (.108086). A global cutoff cannot
+separate them. Reweighting numeric mismatches alone cannot fix stress.
+
+Private offline replay: use the same static stem document bytes and
+query floats as above plus MiniLM pointwise-v2 on the original title
+(stem then reversed folders) and raw query. Reuse first pool of four
+(mean including specials, body mean, CLS, max) from synthetic batches
+of 48, little-endian float32, unique strings in insertion order (semantic,
+stress and absent queries in fixture order then titles).
+Text JSON SHA-256 ea1e745b161d47471b75e5b1a63241580526fd1ef0be1f2507bd315441a6d6a4;
+pool bytes f864cb34d538399b5ff80f8e3669445ac4b2aa4507189108df8497759a05dbb1.
+Apply the same per-document int8 quantization and renormalization to
+MiniLM, normalize query floats separately. Both payloads together
+would use 1408 raw bytes per document before protection and framing.
+Use lexical tiers and stable ties as above. Score = weighted cosine
+mean + translation bonus + literal offset (or -.15 on nonliteral
+numeric mismatch). Admit literals or final scores >=.20.
+
+MiniLM weights .30/.40/.50 with .10 bonus per match: first 32/33/32,
+top five 38/40/40 of 40, stress miss/miss/fourth, absent suggestions
+0/0/0. With zero bonus: first 30/32/30, top five 36/37/37, same
+stress and absent results. Development separation only: at equal
+weights with bonus, minimum required semantic .211, stress .216 and
+maximum absent .175. One negative cannot validate a cutoff.
+
+Separate process probe (same host and pins): load MiniLM then static
+in one sandboxed managed interpreter, each with its own tokenizer and
+single-threaded session. Run both pointwise on "synthetic travel allowance"
+32 times without IPC, stopping at cumulative 2.8 CPU seconds. Three
+fresh processes reached 32; first pair used 2.186/2.224/2.064 CPU s,
+last 2.357/2.391/2.232 s, peak RSS 933868/930964/930932 KiB.
+Process wall including teardown 2812/2833/2657 ms, excluding original
+tree verification (335/314/327 ms) and Graph. Static bytes individually
+pinned, not a combined runtime tree proof. Do not infer warm latency.
+A 32-frame cap implies at least six new starts over 200 single-frame
+queries even with an initially fresh resident worker. This leaves at
+most four other failures if those starts miss the deadline. No changes
+to shipping defaults, permissions or worker lifetime.
