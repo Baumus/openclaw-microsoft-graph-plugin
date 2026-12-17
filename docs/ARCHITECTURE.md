@@ -495,7 +495,7 @@ add lexical evidence (2 divided by 2 plus the lexical penalty, i.e.
 adds 0.10 per matching query group (maximum 0.20). For semantic-only
 suggestions subtract 0.15 if ordered decimal digit runs in the stem
 differ from the query (including leading zeros and empty sequences).
-Require a final score of at least 0.20 for these conflicts and 0.10
+Require a final score of at least 0.20 if either side contains digits and 0.10
 otherwise. Ignore folders and extensions for this comparison. The adjustment
 depends only on this hit and query, never on sibling counts. Keep every
 lexical match and every qualifying suggestion, without a relative rank or

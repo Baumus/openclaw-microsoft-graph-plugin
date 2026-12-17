@@ -152,3 +152,11 @@ it.each([
   expect(result.available).toBe(true);
   expect(result.hits.map(hit => hit.semantic)).toEqual(expected ? [true] : []);
 });
+
+it("does not promote weak neighbors just because their reference number agrees", async () => {
+  const hit = { ...candidates[1], item: { ...candidates[1].item, name: "invoice-42.pdf" },
+    path: "scope/invoice-42.pdf", score: Infinity };
+  const infer = async (texts: string[]) => texts.map(t => t.includes("\0")
+    ? [15, 100, ...Array(1022).fill(0)] : unit(0));
+  expect(await hybridRank("delivery 42", [hit], signal, infer)).toEqual({ available: true, hits: [] });
+});

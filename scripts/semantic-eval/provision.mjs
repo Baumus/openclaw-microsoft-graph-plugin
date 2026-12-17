@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { provisionSemanticRuntime, managedSemanticEmbed } from "../../dist/index.js";
+import { dictionaryBonus, loadDictionary } from "../../src/onedrive-dictionary.ts";
 import { artifacts } from "../../src/onedrive-semantic-release.ts";
 
 const [, , source, restart] = process.argv;
@@ -36,6 +37,16 @@ if (restart) {
   assert.deepEqual([flags, command], ["-IBS", "-c"]);
   assert.equal(python, join(directory, "python/bin/python3.12"));
   assert.equal(packages, join(directory, "packages"));
+  // Check the source scorer against the exact index created by the built package.
+  await loadDictionary(directory, AbortSignal.timeout(5000));
+  const pair = dictionaryBonus("Haus Baum");
+  const single = dictionaryBonus("Haus Haus");
+  assert.equal(pair("house-tree.txt"), .20);
+  assert.equal(single("tree.txt"), 0);
+  assert.equal(single("house-house.txt"), .10);
+  assert.equal(pair("tree.txt"), .10);
+  for (let i = 0; i < 4200; i++) pair("probe" + i.toString(26).replace(/[0-9]/g, c => String.fromCharCode(97 + Number(c))));
+  assert.equal(pair("tree-house.txt"), .20);
   const harness = await readFile(new URL("./seccomp.py", import.meta.url), "utf8");
   for (const mode of ["missing", "load-error", "enforce"]) {
     const output = execFileSync(python, [flags, command, harness, mode, worker, directory, packages], {

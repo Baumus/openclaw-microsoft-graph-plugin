@@ -81,17 +81,24 @@ export function dictionaryBonus(query: string) {
     }
     return values;
   }).filter(a=>a.size && a.size<=80).map(a=>({a,long:[...a].filter(w=>w.length>=6)}));
+  // Bound reuse to this query; only short tokens enter the memo.
+  const memo = new Map<string, number>();
   return (filename: string) => {
     if (!groups.length) return 0;
     const tokens = terms(filename.replace(/\.[^.]+$/, "").slice(0,512));
-    let n=0;
-    for (const {a,long} of groups) {
-      outer: for(const token of tokens) {
-        if(a.has(token)){n++;break;}
-        for(const word of long) if(token.includes(word)){n++;break outer;}
+    let matched = 0;
+    for (const token of tokens) {
+      let mask = memo.get(token);
+      if (mask === undefined) {
+        mask = 0;
+        for (const [i, {a, long}] of groups.entries()) {
+          if (a.has(token) || long.some(word => token.includes(word))) mask |= 1 << i;
+        }
+        if (token.length <= 64 && memo.size < 4096) memo.set(token, mask);
       }
-      if(n===2)break;
+      matched |= mask;
+      if (matched & (matched - 1)) return .20;
     }
-    return .10*n;
+    return matched ? .10 : 0;
   };
 }

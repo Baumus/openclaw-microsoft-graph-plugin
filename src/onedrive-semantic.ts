@@ -252,7 +252,7 @@ export async function hybridRank(query: string, candidates: Hit[], signal: Abort
       const literal=Number.isFinite(hit.score);
       const mismatch=!literal && numbers!==digits(stem(hit.item.name));
       const value=similarity+bonus(hit.item.name)+(literal?2/(2+hit.score):0)-(mismatch?.15:0);
-      if (!literal && value < (mismatch ? .20 : .10)) continue;
+      if (!literal && value < (mismatch || numbers ? .20 : .10)) continue;
       fused.push({hit:literal?hit:{...hit,semantic:true},value});
     }
     // Stable sort retains lexical score/path/physical-key ties.
