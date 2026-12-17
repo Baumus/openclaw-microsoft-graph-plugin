@@ -52,3 +52,47 @@ The 16 mixtures per encoder are exploratory, not independent evidence.
 Neither justifies shipping a larger runtime: even the best observed
 top-five result is 85% before verification and latency. No change to
 the release decision or product. Future qualification needs fresh cases.
+
+## Shortlist ceiling (development only)
+
+    node scripts/semantic-eval/density-dev.mjs "$static" depth base
+    node scripts/semantic-eval/density-dev.mjs "$static" depth rotate
+
+Before thresholding or live verification, static plus dictionary at
+K=1/5/10/20/32/50/100 recovers 40/63/69/79/79/79/80 of 80.
+Subtracting .05 times the mean log document frequency of title terms
+improves this to 46/72/75/79/80/80/80. This may just penalize the
+repetitive distractor vocabulary. Replace 160 archive rows with
+recombinations of development titles (rotate suffixes by 1 and 17):
+33/51/65/73/79/79/80 without penalty, 33/55/69/76/79/79/80 with it.
+Only original targets count; recombinations may be ambiguous. These
+are correlated stress tests, not independent samples. Reject frequency
+alone. Test reranking K=32 locally without expanding live Graph reads.
+
+## Local cross-encoder screen
+
+Use cross-encoder/mmarco-mMiniLMv2-L12-H384-v1 revision
+1427fd652930e4ba29e8149678df786c240d8825 (Apache-2.0 metadata).
+Place tokenizer.json and onnx/model_quint8_avx2.onnx by basename
+in a separate directory; both SHA-256 pins are checked before parsing.
+
+    node scripts/semantic-eval/density-dev.mjs "$static" depth base "$paired" "$cross"
+    node scripts/semantic-eval/density-dev.mjs "$static" depth rotate "$paired" "$cross"
+
+Each query forms one dynamic quantization batch of 32 query/title pairs
+in static rank order (no frequency penalty). Do not combine queries.
+One query per process by default, two intra-op threads. Report tokenization and
+inference p50/p95/max excluding startup and all other search costs.
+Cross rows are static score multiplier, Hit@1, Hit@5; add the raw
+cross-encoder logit to the weighted static score. Not a package test.
+
+Initial runs (four queries/process; same per-query batches, no shared
+input ranges between queries) at multipliers 0/5/10/20:
+base Hit@5 57/66/69/68, rotate 57/64/66/62. Tokenization plus inference
+ms 132/184/237 and 135/169/221 respectively. No combination reached
+76/80 even before live verification. Dynamic batch quantization also
+allows candidate interactions; do not adopt this in the shipping path.
+Append single for independent pair inference or batch folder for
+immediate folder plus title (base only; rotation folder names are
+artificial). Use one query/process for these higher-cost variants to
+stay inside the same CPU ceiling.
