@@ -58,10 +58,16 @@ grant, choose **Check search index** for the agent, then **Enable search
 index**. The grant must permit reading descendants. Do not expand a grant
 just to use the index. No manual Python, model, key, backup or sync setup
 is needed. Only explicit enablement downloads the pinned public runtime
-and model plus a German–English dictionary. Inference stays local; the
+and multilingual E5 model (~357 MiB of artifacts, ~491 MiB installed in
+the offline test). Inference uses filenames and immediate parent folder
+names locally, not file bodies. The
 download does not send filenames. After a model change, explicitly provision
 the new runtime before expecting semantic results. Old vectors are not
 reused for a different encoder. Keep the old runtime for rollback.
+A fresh search prepares at most 96 missing documents and can stop earlier.
+Large scopes can require many searches. Until the selected projection is
+complete, expect filename results only. Narrow the folder when possible.
+A semantic suggestion can be unrelated even when its model score is high.
 
 - **Preparing**: wait for the automatic check. If polling ends, check again.
 - **Ready**: a synthetic semantic check passed and an authorized session

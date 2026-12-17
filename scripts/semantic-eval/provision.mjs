@@ -9,7 +9,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { provisionSemanticRuntime, managedSemanticEmbed } from "../../dist/index.js";
-import { dictionaryBonus, loadDictionary } from "../../src/onedrive-dictionary.ts";
 import { artifacts } from "../../src/onedrive-semantic-release.ts";
 
 const [, , source, restart] = process.argv;
@@ -30,31 +29,33 @@ if (restart) {
   const observe = ({ process: child }) => child.once("spawn", () => launches.push(child.spawnargs));
   children.subscribe(observe);
   const [query, hit, other] = await managedSemanticEmbed(restart)(
-    ["car", "Automobil", "Banane"], AbortSignal.timeout(12000));
+    ["query: car", "passage: Automobil", "passage: Banane"], AbortSignal.timeout(12000));
   children.unsubscribe(observe);
   assert.equal(launches.length, 1);
-  const [python, flags, command, worker, directory, packages] = launches[0];
+  const [python, flags, command, worker, directory, packages, stream] = launches[0];
   assert.deepEqual([flags, command], ["-IBS", "-c"]);
   assert.equal(python, join(directory, "python/bin/python3.12"));
   assert.equal(packages, join(directory, "packages"));
-  // Check the source scorer against the exact index created by the built package.
-  await loadDictionary(directory, AbortSignal.timeout(5000));
-  const pair = dictionaryBonus("Haus Baum");
-  const single = dictionaryBonus("Haus Haus");
-  assert.equal(pair("house-tree.txt"), .20);
-  assert.equal(single("tree.txt"), 0);
-  assert.equal(single("house-house.txt"), .10);
-  assert.equal(pair("tree.txt"), .10);
-  for (let i = 0; i < 4200; i++) pair("probe" + i.toString(26).replace(/[0-9]/g, c => String.fromCharCode(97 + Number(c))));
-  assert.equal(pair("tree-house.txt"), .20);
+  assert.equal(stream, "stream");
   const harness = await readFile(new URL("./seccomp.py", import.meta.url), "utf8");
   for (const mode of ["missing", "load-error", "enforce"]) {
-    const output = execFileSync(python, [flags, command, harness, mode, worker, directory, packages], {
-      cwd: "/", encoding: "utf8", timeout: 5000, input: '["synthetic"]',
+    const output = execFileSync(python, [flags, command, harness, mode, worker, directory, packages, stream], {
+      cwd: "/", encoding: "utf8", timeout: 5000, input: '["query: synthetic"]\n'.repeat(32),
       env: { OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", TOKENIZERS_PARALLELISM: "false" },
     }).trim().split("\n");
     if (mode === "enforce") {
-      assert.equal(JSON.parse(output.shift())[0].length, 1024);
+      let retired = false;
+      for (let seq = 0; seq < 32 && !retired; seq++) {
+        const [index, stop, rows] = JSON.parse(output.shift());
+        assert.equal(index, seq);
+        assert.equal(typeof stop, "boolean");
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].length, 768);
+        assert(rows[0].every(Number.isFinite));
+        retired = stop;
+      }
+      assert(retired);
+      assert.equal(output.shift(), "");
       assert.deepEqual(output, ["EPERM: socket socketpair connect io_uring_setup"]);
     } else assert.deepEqual(output, [mode]);
     console.log("seccomp:", output[0]);

@@ -363,7 +363,7 @@ from the plugin bundle. Supply an existing dedicated service-owned 0700
 absolute directory outside the catalog with trusted non-writable ancestors.
 Never accept paths from agents. Only a `ready: true` result passes the
 synthetic inference probe. Use `managedSemanticEmbed(root)` as the Embed
-argument for hybridRank, including after restart. It never downloads or
+argument for dualRank, including after restart. It never downloads or
 uses environment-selected Python. Gate both APIs on the operator setting;
 the API alone does not change policy, configure storage or register an action.
 On failure retain basic search; expose only the returned reason. Do not retry
@@ -372,12 +372,13 @@ downloads on startup or search.
 The release manifest in src/onedrive-semantic-release.ts fixes HTTPS URLs,
 size ceilings and whole-file SHA-256 for Astral standalone CPython 3.12.16
 (PSF and bundled components), PyPI NumPy (BSD and bundled notices),
-tokenizers (Apache-2.0), the static model below and Ubuntu's trans-de-en
-1.9-7 dictionary. Setup extracts dictionary data from the pinned archive
-without installing the package or executing its scripts. The derived
-terms.txt contains public vocabulary only. No pip, Hub SDK, dependency resolution or
+tokenizers (Apache-2.0), ONNX Runtime, flatbuffers, packaging, protobuf,
+and the quantized Xenova multilingual-e5-base model and tokenizer.
+No pip, Hub SDK, dependency resolution or
 user metadata in requests. Distribution hosts see normal HTTPS transport
-metadata. Budget ~200 MiB transfer and at least 600 MiB free per setup.
+metadata. The offline test measured ~357 MiB of
+artifacts and ~491 MiB installed on disk. Allow at least 1 GiB free for
+staging, plus space for catalogs, journals and older runtimes.
 Requires a trusted Linux x86-64 AVX2 host, glibc >=2.28, GNU tar/gzip,
 system libraries including libseccomp.so.2 and kernel filter support.
 Before inference imports the worker installs an inherited seccomp filter
@@ -393,8 +394,8 @@ can leave ignored .install-* directories; remove offline. Upgrades leave old
 directories intact; revert the plugin to select its old pin. On verification
 failure disable managed inference, remove the affected semantic-<digest>
 directory offline and explicitly provision again. No automatic repair.
-For an offline check on the supported Linux host, place all seven public
-manifest files under their exact listed names (including ding.deb and
+For an offline check on the supported Linux host, place all ten public
+manifest files under their exact listed names (including model_quantized.onnx and
 tokenizer-LICENSE) in .build245. Use Node with native TypeScript stripping
 and a private temporary directory under a trusted, non-group-writable home.
 From the repository root with dependencies installed:
@@ -441,8 +442,7 @@ downloads models or dependencies.
 
    Use the basenames model_int8.onnx and static.json directly under
    the model directory. Earlier MiniLM files are incompatible; retain
-   them separately for rollback. Legacy provisioning does not load the
-   managed dictionary.
+   them separately for rollback. These files do not provision managed E5.
 3. Set plugin option `oneDriveSemanticSearch: true` and restart. Use a
    location and query without an explicit mode or exhaustive flag. Explicit
    modes and deterministic `findAll: true` never use the worker.
@@ -458,7 +458,8 @@ Enabling this feature authorizes local derived-vector persistence within
 the reviewed catalog boundary. The first scoped search prepares missing
 document vectors on demand, after sync has committed a usable projection.
 An additive SQLite table in the same v2 database stores AES-256-GCM sealed
-1,024-dimensional signed int8 vectors under separate revision-derived keys.
+768-dimensional signed int16 vectors (managed) or 1,024-dimensional
+signed int8 vectors (legacy) under separate format and revision keys.
 Only the validated projection defines membership. Reuse requires the same
 grant, credentials, policy, binding, encoder revision, drive/item, parent,
 version, modification time, name and logical alias. Deleting a snapshot
@@ -468,38 +469,38 @@ No incompatible schema migration. No stored query text, query vectors,
 scores or provider responses. A private in-memory cursor binds a criteria
 digest and ordered positions to the generation; no model work on resume.
 
-Limits: 25,000 scoped physical files, 50,000 cached rows per root database
+Limits: 25,000 scoped physical files, up to 50,000 cached rows per root database
 across grants (about 51 MiB encrypted payload for new rows plus SQLite/index/journal
-overhead). Each initial request prepares at most 12 chunks of 96 documents
+overhead; larger managed rows reduce the row count). Each initial request
+prepares at most 12 chunks of 8 documents for E5 or 96 per chunk for legacy
 within a 12-second inference budget and the operation deadline. Completed
 chunks survive interruption. Unfinished coverage, over-budget scopes or
 unavailable workers give lexical ranking only; a later fresh search can
 resume preparation. No semantic ranking of a partially prepared set.
 Narrow the scope to reduce cold-start cost.
 
-One concurrent child per module, minimal environment, no shell, 5 s wall
-time, 4 CPU seconds, 1536 MiB address space and single-thread CPU execution
-per child. Keep host and child inside the same private boundary; keep
-sensitive data out of application diagnostics. Verify artifacts in memory. Pass only logical titles
-(filename stem then nearest folders first) or a separate query via stdin.
-At most 512 UTF-16 units and 64 tokens per text. Only the stem is embedded;
-folder context is passed in the title frame but ignored by the encoder.
-The worker reads a fixed quantized table from the hash-verified model
-without running an ONNX graph. It averages token vectors and normalizes
-the result. Documents are compacted to signed bytes; queries are not.
-No bodies, tokens, Graph identifiers or service configuration go to the model.
+One concurrent inference child per module, minimal environment, no shell,
+5 s per dispatch, 4 cumulative CPU seconds and 1536 MiB address space per
+child. Keep host and child inside the same private boundary. Keep sensitive
+data out of diagnostics. No bodies, credentials, Graph identifiers or
+service configuration go to the model.
 
-Exact logical path, filename and stem take precedence. Below those tiers,
-add lexical evidence (2 divided by 2 plus the lexical penalty, i.e.
-`2 / (2 + penalty)`) and cosine similarity. When loaded, the public dictionary
-adds 0.10 per matching query group (maximum 0.20). For semantic-only
-suggestions subtract 0.15 if ordered decimal digit runs in the stem
-differ from the query (including leading zeros and empty sequences).
-Require a final score of at least 0.20 if either side contains digits and 0.10
-otherwise. Ignore folders and extensions for this comparison. The adjustment
-depends only on this hit and query, never on sibling counts. Keep every
-lexical match and every qualifying suggestion, without a relative rank or
-top-K cutoff. Break ties by lexical quality, path and physical identity.
+Managed E5 uses ONNX CPU inference (two intra-op threads, one inter-op).
+It embeds the normalized filename stem and a second view with the immediate
+parent folder, each prefixed with passage: and limited to 512 UTF-16 units
+and 96 tokens. It averages the two unit vectors without renormalizing,
+then quantizes to little-endian int16. The query: prefix leaves 505 UTF-16
+units for the query. Rank by dot product within filename priority tiers.
+Keep lexical matches. Semantic-only minimums are 0.10 without digits,
+0.20 with matching digit runs, 0.35 with mismatched runs. These are not
+calibrated relevance thresholds: in a synthetic probe, car scored 0.872
+against Automobil but also 0.779 against Banane. Verify suggestions rather
+than assuming that a returned file answers the question.
+
+Legacy inference uses a static table, not ONNX execution. It embeds only
+the stem, combining similarity with lexical evidence and a numeric mismatch
+penalty. Both routes prioritize exact names and stems, without a relative
+top-K cutoff. Stable ties retain the filename index order.
 Label semantic-only hits `match_type: semantic_suggestion`. Scores are not
 probabilities. Coverage is always partial. Unavailable inference reports
 `semantic_available: false`; an invalidated cursor ends partial.
