@@ -159,3 +159,43 @@ Peak 26 / 32, rank 2; Both 27 / 34, rank 1. Lowering admission from 0.30 to
 from 39 to 72 ms, excluding embedding, storage and live checks. No installed
 latency claim. Reject extra word vectors: one additional hit still leaves
 five misses before verification, with more protected state and rebuild cost.
+
+### #255 — offline expansion screen, not qualification
+
+From the repository root at 8815698 plus this experiment, use Node 24:
+`node scripts/semantic-eval/expansion-dev.mjs "$FIXTURES" "$DE_EN"`.
+FIXTURES contains the pinned managed runtime artifacts. DE_EN is the
+uncompressed de-en dictionary from Debian trans-de-en 1.9-7 (Ding,
+Frank Richter, GPL-2+). The script checks its SHA-256 before use.
+Neither the dictionary nor a derived vocabulary is bundled or provisioned.
+
+40 synthetic development queries, 10,000 candidates each. The separate
+stress target ranked first in each row below. Two runs (title screen
+and combined replay) agreed on these counts:
+
+| Input and fusion | First | Top 5 | Absent |
+|---|---:|---:|---:|
+| original:direct:none | 27 | 34 | 5 |
+| original:direct:admit | 30 | 37 | 3 |
+| title:max:none | 29 | 36 | 2 |
+| title:max:admit | 30 | 38 | 1 |
+
+The combined replay also reached 38 with the title boost capped at 0.10.
+The compound bonus in admit mode is applied **before** thresholding:
+a word association can admit a below-threshold result. This is not
+evidence of an equivalent-confidence reranker. With five original
+targets absent, reranking alone can reach at most 35/40 on this set.
+The extra title vector also adds indexing and persistence costs.
+No Graph checks, installed-route timing or held-out claims here.
+Keep this diagnostic out of the shipped search path.
+
+Across 84 development configurations, strict admission (original cosine
+or lexical match) peaked at 35/40, including original:direct:strict
+(30 first, five absent, stress first). Requiring the selected cosine
+before the compound bonus reached 37/40 for title:max:rerank and
+title:bounded:rerank (31 first, two absent, stress first). Only the
+pre-admission bonus reached 38. Reject a reranking-only fix; lowering
+the original cutoff alone also failed to improve Hit@5 above.
+
+Replacing rather than supplementing the original title also lost the
+stress target (title:direct:admit 37/40; title:direct:rerank 36/40).
