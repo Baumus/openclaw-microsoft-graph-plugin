@@ -207,42 +207,58 @@ for text in json.load(sys.stdin):
       if (process.argv[11] === "all-files") {
         assert(dual);
         const screen = probe.split("for text in json.load")[0] + String.raw`
-import resource
-def vector(text):
+for text in json.load(sys.stdin):
+    start=time.perf_counter()
     x=np.array([tok.encode(text).ids],dtype=np.int64)
     h=session.run(None,dict(input_ids=x,attention_mask=np.ones_like(x)))[0]
     v=h[0].mean(axis=0)
     v=v/np.linalg.norm(v)
     assert v.shape==(768,) and np.isfinite(v).all()
-    return v
-queries,docs=json.load(sys.stdin)
-assert len(docs)==10000 and len(queries)==80
-start=time.perf_counter()
-matrix=np.empty((len(docs),768),dtype=np.float32)
-for i,(title,context) in enumerate(docs):
-    matrix[i]=(vector(title)+vector(context))/2
-build=time.perf_counter()-start
-for scale in (0,127,32767):
-    stored=matrix if not scale else np.floor(matrix*scale+.5).astype(np.int8 if scale==127 else np.int16)
-    times=[]
-    orders=[]
-    for q in queries:
-        start=time.perf_counter()
-        values=stored@vector(q)
-        order=np.argsort(-values,kind="stable")[:32]
-        times.append(1000*(time.perf_counter()-start))
-        orders.append(order.tolist())
-    print(json.dumps([scale,build,stored.nbytes,resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,sorted(times)[75],orders],allow_nan=False))
+    sys.stdout.buffer.write(np.array([1000*(time.perf_counter()-start),resource.getrusage(resource.RUSAGE_SELF).ru_maxrss],dtype="<f4").tobytes()+v.astype("<f4").tobytes())
 `;
-        const r=spawnSync(join(full,"python/bin/python3.12"),
-          ["-IBS","-c",screen,resolve(process.argv[6]),join(full,"packages")],{
-            input:JSON.stringify([cases.map(([q])=>"query: "+q),names.map((name,i)=>
-              [prefix+name,prefix+passage({i,name})])]),cwd:"/",timeout:1200000,maxBuffer:4<<20,
-            env:{OPENBLAS_NUM_THREADS:"1",TOKENIZERS_PARALLELISM:"false"}});
-        assert.equal(r.status,0,r.signal??r.stderr.toString());
-        const runs=r.stdout.toString().trim().split("\n").map(line=>JSON.parse(line));
-        assert.deepEqual(runs.map(row=>row[0]),[0,127,32767]);
-        for(const [scale,buildSec,bytes,peakKiB,p95ms,orders] of runs){
+        let peakKiB=0;
+        function encodeBatch(batch) {
+          const r=spawnSync(join(full,"python/bin/python3.12"),
+            ["-IBS","-c",screen,resolve(process.argv[6]),join(full,"packages")],{
+              input:JSON.stringify(batch),cwd:"/",timeout:20000,maxBuffer:4<<20,
+              env:{OPENBLAS_NUM_THREADS:"1",TOKENIZERS_PARALLELISM:"false"}});
+          assert.equal(r.status,0,r.signal??r.stderr.toString());
+          assert.equal(r.stdout.length,batch.length*770*4);
+          const data=new Float32Array(r.stdout.buffer,r.stdout.byteOffset,batch.length*770);
+          return batch.map((_,i)=>{
+            const [ms,rss]=data.subarray(i*770,i*770+2);
+            peakKiB=Math.max(peakKiB,rss);
+            return {ms,v:data.subarray(i*770+2,(i+1)*770)};
+          });
+        }
+        const start=performance.now(), matrix=new Float32Array(names.length*768);
+        for(let i=0;i<names.length;i+=16){
+          const batch=names.slice(i,i+16).flatMap((name,j)=>[prefix+name,prefix+passage({i:i+j,name})]);
+          const rows=encodeBatch(batch);
+          for(let j=0;j<rows.length;j+=2){
+            for(let k=0;k<768;k++)matrix[(i+j/2)*768+k]=(rows[j].v[k]+rows[j+1].v[k])/2;
+          }
+          if((i+16)%1000===0)console.log("embedded",i+16);
+        }
+        const buildSec=(performance.now()-start)/1000;
+        const qs=[];
+        for(let i=0;i<cases.length;i+=16)qs.push(...encodeBatch(cases.slice(i,i+16).map(([q])=>"query: "+q)));
+        for(const scale of [0,127,32767]){
+          const Type=scale===127?Int8Array:Int16Array;
+          const stored=scale?Type.from(matrix,x=>Math.round(x*scale)):matrix;
+          const bytes=stored.byteLength,times=[];
+          const orders=qs.map(({v,ms})=>{
+            const t=performance.now();
+            const scores=names.map((_,i)=>{
+              let value=0;
+              for(let k=0;k<768;k++)value+=stored[i*768+k]*v[k];
+              return {i,value};
+            });
+            const order=scores.sort((a,b)=>b.value-a.value).slice(0,32).map(x=>x.i);
+            times.push(ms+performance.now()-t);
+            return order;
+          });
+          const p95ms=times.sort((a,b)=>a-b)[75];
           assert.equal(orders.length,cases.length);
           const ranks=orders.map((order,j)=>{
             assert.equal(order.length,32);

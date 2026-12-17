@@ -170,11 +170,11 @@ distinct title terms during shortlist selection. Compact averages the two
 unit vectors without renormalizing, checks equivalence to the two-dot
 score and compares rounding at fixed scales 127 and 32767 on that
 baseline shortlist. All-files instead embeds every document twice in
-one isolated CPU worker, with no static admission filter, reporting
+serial batches of 16 documents per isolated CPU worker, with no static admission filter, reporting
 Hit@1/5/32. Scale 0 is the unquantized reference. Stable ties in this
 control use corpus order rather than static rank. Bytes are raw matrix
-sizes only, peak KiB is cumulative worker high water including conversion,
-build excludes startup, and query p95 includes local encoding, matrix
+sizes only, peak KiB is maximum sampled worker high water excluding Node,
+build includes repeated worker startup, and query p95 includes worker encoding (excluding startup and IPC), Node matrix
 scoring and sorting only. Concurrent experiments can affect these times.
 None of these controls includes encrypted I/O, lexical priority, network
 verification or end-to-end acceptance. Do not reuse the existing
