@@ -1,3 +1,4 @@
+import { packDual, scoreDual } from "./dual-vector.mjs";
 // Offline development screen only. No installed state or held-out input.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -311,9 +312,9 @@ for text in json.load(sys.stdin):
                 const a = vectors.get(prefix+h.name), b = vectors.get(prefix+passage(h));
                 const mean = a.map((x,k)=>(x+b[k])/2);
                 const Type = scale === 127 ? Int8Array : Int16Array;
-                rows.set(h.i, scale ? Type.from(mean,x=>Math.round(x*scale)) : mean);
+                rows.set(h.i, scale === 32767 ? packDual(a, b) : scale ? Type.from(mean,x=>Math.round(x*scale)) : mean);
               }
-              const value = rows.get(h.i).reduce((sum,x,k)=>sum+x*q[k],0)/(scale||1);
+              const value = scale === 32767 ? scoreDual(rows.get(h.i), q) : rows.get(h.i).reduce((sum,x,k)=>sum+x*q[k],0)/(scale||1);
               if (!scale) assert(Math.abs(value-(context+title)/2)<1e-10);
               return {h,value};
             }).sort((a,b)=>b.value-a.value).slice(0,5).findIndex(x=>x.h.relevant);

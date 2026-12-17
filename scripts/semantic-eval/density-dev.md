@@ -187,3 +187,10 @@ early-folder over discount-common for further development on the weaker
 profile. All counts are out of 80, before lexical protections, final
 verification and deadline accounting. The 32-slot early-folder list
 still excludes one target in each profile.
+
+Baseline compact shortlist, base / siblings Hit@1 and Hit@5 out of 80:
+unquantized 60,76 / 51,75; Int8 56,75 / 44,73; Int16 60,76 / 51,75.
+These are aggregate counts, not proof of identical ordering. The initial
+screen used typed arrays. The compact screen now exercises an explicit
+little-endian Int16 row (1,536 bytes; 15,360,000 bytes for 10k before
+encryption and metadata). No persistent schema or product change.
