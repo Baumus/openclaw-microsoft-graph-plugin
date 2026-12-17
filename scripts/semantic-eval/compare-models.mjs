@@ -9,6 +9,7 @@ import { artifacts } from "../../src/onedrive-semantic-release.ts";
 
 const [, , model, output, archive, source, e5] = process.argv;
 assert(["minilm", "e5"].includes(model) && archive && source);
+assert(artifacts.some(([name]) => name === "model.onnx"), "Use the historical MiniLM checkout at 9ec25d5");
 const home = mkdtempSync("/tmp/dev252-");
 try {
   if (model === "e5") {

@@ -68,7 +68,7 @@ test("reject mismatched fixture, incomplete, duplicate or unknown identifiers", 
 test("frozen exact probes survive production ranking through the scorer", async () => {
   const { produce } = await import("./produce.mjs");
   // Equal embeddings exercise precedence, not real-model quality.
-  const data = await produce(async texts => texts.map(() => [1, ...Array(383).fill(0)]));
+  const data = await produce(async texts => texts.map(() => [1, ...Array(1023).fill(0)]));
   const dir = mkdtempSync(join(tmpdir(), "semantic-exact-"));
   try {
     const file = join(dir, "results.json");

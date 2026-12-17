@@ -1,5 +1,6 @@
 # Offline semantic evaluation
 
+Historical MiniLM/E5 runs below require the code, archive and artifact pins from commit `9ec25d515cb1f4bdd36b7319d9c9bc511c3a84b1`. The current static encoder is not a MiniLM baseline.
 For the #253 MiniLM rank ablations and installed dev comparison, see the
 [ranking decision](ranking-decision.md).
 

@@ -1,6 +1,6 @@
 import { build } from "esbuild";
 import { expect, it } from "vitest";
-import { adapt, compact, modelHash, revision } from "./compare-probe.mjs";
+import { adapt, compact, modelHash, revision, miniModel, miniTokenizer } from "./compare-probe.mjs";
 import { fixture } from "./phase5-installed.mjs";
 import { report, slices } from "./compare-report.mjs";
 import { plan, stages } from "./phase5-score.mjs";
@@ -9,15 +9,18 @@ import { instrument } from "./phase5-probes.mjs";
 it("adapts only the measured encoder and fails closed on bundle drift", async () => {
   const bundle = (await build({ entryPoints: ["src/index.ts"], bundle: true, platform: "node",
     format: "esm", target: "node24", packages: "external", write: false })).outputFiles[0].text;
-  const source = instrument(bundle);
+  expect(() => adapt(instrument(bundle))).toThrow("unexpected comparison bundle");
+  const source = [miniModel, miniModel, miniTokenizer, miniTokenizer,
+    "4d4828125b580644755dc7ec4cc59ef2fe8522d349eb461e843bfce256bd72b2",
+    "e8f8c211226b894fcb81acc59f3b34ba3efd5f42-pointwise-v2",
+    "embed([query], deadline)", "=> title(candidates[i].path)"].join("\n");
   const changed = adapt(source);
   expect(changed).toContain('embed(["query: " + query], deadline)');
   expect(changed).toContain('=> "passage: " + title(candidates[i].path)');
   expect(changed).toContain(revision + "-e5-prefix-pointwise-v1");
   expect(changed.split(modelHash)).toHaveLength(3);
-  for (const token of ["hidden*mask[:,:,None]", "pooled/np.linalg.norm", "seccomp_load",
-    "120<<20", "10<<20", "CPUExecutionProvider", "hashlib.sha256(data)", "1536<<20"])
-    expect(changed).toContain(token);
+  expect(changed).not.toContain(miniModel);
+  expect(changed).not.toContain(miniTokenizer);
   expect(() => adapt(changed)).toThrow();
   expect(() => adapt(source.replace("embed([query]", "other([query]"))).toThrow();
   expect(() => compact(Buffer.from("{}"))).toThrow();

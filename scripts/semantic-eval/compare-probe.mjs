@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { registerHooks } from "node:module";
 
 import { digest } from "./phase5-corpus.mjs";
-import { artifacts } from "../../src/onedrive-semantic-release.ts";
+// Historical MiniLM pins at 9ec25d5; never substitute the current encoder.
+export const miniModel = "98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f";
+export const miniTokenizer = "2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8";
 
 export const revision = "614241f622f53c4eeff9890bdc4f31cfecc418b3";
 export const modelHash = "dd476dd0c2514e9b9be83aeb3853fac0763e0bdf4a71645407587d77c48a2d88";
@@ -27,8 +29,8 @@ export function adapt(source) {
     assert.equal(source.split(from).length, count + 1, "unexpected comparison bundle: " + from);
     source = source.replaceAll(from, to);
   };
-  for (const [name, hash] of [["model.onnx", modelHash], ["tokenizer.json", compactHash]])
-    change(artifacts.find(([key]) => key === name)[2], hash, 2);
+  change(miniModel, modelHash, 2);
+  change(miniTokenizer, compactHash, 2);
   change("4d4828125b580644755dc7ec4cc59ef2fe8522d349eb461e843bfce256bd72b2", runtimeHash);
   change("e8f8c211226b894fcb81acc59f3b34ba3efd5f42-pointwise-v2", revision + "-e5-prefix-pointwise-v1");
   change("embed([query], deadline)", 'embed(["query: " + query], deadline)');
