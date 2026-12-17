@@ -1,8 +1,9 @@
+import { dictionaryBonus } from "./onedrive-dictionary.js";
 import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { digits, stem, type filenameIndex } from "./onedrive-filename-index.js";
 
-export const semanticRevision = "e8f8c211226b894fcb81acc59f3b34ba3efd5f42-dual-ed243b6d-int8-v1";
+export const semanticRevision = "e8f8c211226b894fcb81acc59f3b34ba3efd5f42-dual-0ff89815-int8-v1";
 export const maxSemanticFiles = 25_000;
 const workerRows = 96;
 type Hit = ReturnType<ReturnType<typeof filenameIndex>>[number];
@@ -257,6 +258,7 @@ export async function hybridRank(query: string, candidates: Hit[], signal: Abort
     const q=result[0];
     if(q.length!==1408 || !q.every(Number.isFinite) || [q.slice(0,384),q.slice(384)].some(v=>Math.abs(v.reduce((a,x)=>a+x*x,0)-1)>.001)) return fallback;
     const numbers = digits(query);
+    const bonus = dictionaryBonus(query);
     const fused: { hit: DiscoveryHit; value: number }[] = [];
     for (const [i, hit] of candidates.entries()) {
       const row = vectors.get(i)!;
@@ -265,7 +267,7 @@ export async function hybridRank(query: string, candidates: Hit[], signal: Abort
       if(!Number.isFinite(similarity))return fallback;
       const literal=Number.isFinite(hit.score);
       const mismatch=!literal && numbers!==digits(stem(hit.item.name));
-      const value=similarity+(literal?2/(2+hit.score):0)-(mismatch?.15:0);
+      const value=similarity+bonus(hit.item.name)+(literal?2/(2+hit.score):0)-(mismatch?.15:0);
       if(!literal && value<.20)continue;
       fused.push({hit:literal?hit:{...hit,semantic:true},value});
     }

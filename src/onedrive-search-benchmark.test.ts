@@ -189,7 +189,7 @@ function fixture(mode: Mode, candidates?: Candidate[], installed?: Pick<typeof i
       // loader must verify this exact release on every document/query batch.
       const runtime = join(directory, "onedrive-semantic-runtime");
       mkdirSync(runtime, { mode: 0o700 });
-      cpSync(managedFixture, join(runtime, "semantic-ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e"),
+      cpSync(managedFixture, join(runtime, "semantic-0ff89815f252e973f8eff6608bfd9aa80910e8cedecd84cfb2ef30ad80106347"),
         { recursive: true, verbatimSymlinks: true });
       writeFileSync(join(directory, "onedrive-search-" + hash), "managed", { mode: 0o600, flag: "wx" });
     }

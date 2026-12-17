@@ -40,3 +40,19 @@ encoder's mean normalized document vector from both queries and documents,
 normalize again and mix contextual weight k/6 (k=0..6). Output columns:
 center fraction, k, first, top-five. Best top-five by fraction: 37, 37,
 37 of 40. No gain to justify per-catalog mean state or recomputation.
+
+## Setup-only dictionary, installed development measurement
+
+Ding German-English dictionary, Frank Richter (1995–2023), GPL-2.0-or-later,
+https://dict.tu-chemnitz.de/ ; Ubuntu Universe trans-de-en 1.9-7.
+Neither dictionary nor transformed index ships in npm. The authorized
+setup downloads the pinned archive, never installs it, and locally builds
+a sorted lookup index. Archive, exact source slice, index and entire tree
+are digest bound. No user text is submitted to the dictionary provider.
+Do not redistribute the runtime as part of the npm package.
+
+Archive SHA256 0326cecb754e3c0c03583a9b2ffc615362db5a42ffab18f68c4dc30a711b02fe
+Raw SHA256 420933b2069994c491f12f8d07ec4a0f508276cd3f07288fdde34f4ca12876d1
+Warm50 hybrid 40/40 Hit@5, 37/40 joint; p50 793 ms, p95 1069 ms.
+Safe, zero exact failures. Late: 4270 ms with spawn, 1069 and 1075 ms
+without spawn. Development only, below target.

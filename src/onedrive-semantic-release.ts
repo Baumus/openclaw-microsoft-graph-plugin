@@ -1,6 +1,8 @@
 // Linux x86-64 only. No package resolver, pip, hub client or remote code.
 // Hashes cover complete archives including embedded license notices.
 export const artifacts = [
+  ["ding.deb","https://archive.ubuntu.com/ubuntu/pool/universe/d/ding/trans-de-en_1.9-7_all.deb",
+    "cb2d3117148304c83c43d3af8e2ebb6d9a053ef78b3acacf709c962040292196",7],
   ["python.tar.gz",
     "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
     "482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad", 32],

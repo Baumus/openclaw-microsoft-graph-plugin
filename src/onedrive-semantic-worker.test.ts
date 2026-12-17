@@ -124,8 +124,9 @@ it.skipIf(process.platform !== "linux" || process.arch !== "x64" ||
     const lifetime = new AbortController();
     try {
       const w = fixture();
+      vi.spyOn(await import("./onedrive-dictionary.js"),"loadDictionary").mockResolvedValueOnce(undefined);
       const infer = managedSemanticEmbed(root, lifetime.signal);
-      vi.mocked(runtimeDigest).mockResolvedValueOnce("ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e")
+      vi.mocked(runtimeDigest).mockResolvedValueOnce("0ff89815f252e973f8eff6608bfd9aa80910e8cedecd84cfb2ef30ad80106347")
         .mockResolvedValue("invalid");
       w.child.stdin.once("data", () =>
         w.child.stdout.write(JSON.stringify([0, false, [Array(1408).fill(1)]]) + "\n"));
