@@ -189,7 +189,7 @@ function fixture(mode: Mode, candidates?: Candidate[], installed?: Pick<typeof i
       // loader must verify this exact release on every document/query batch.
       const runtime = join(directory, "onedrive-semantic-runtime");
       mkdirSync(runtime, { mode: 0o700 });
-      cpSync(managedFixture, join(runtime, "semantic-0ff89815f252e973f8eff6608bfd9aa80910e8cedecd84cfb2ef30ad80106347"),
+      cpSync(managedFixture, join(runtime, "semantic-aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af"),
         { recursive: true, verbatimSymlinks: true });
       writeFileSync(join(directory, "onedrive-search-" + hash), "managed", { mode: 0o600, flag: "wx" });
     }
@@ -272,7 +272,7 @@ const exact = { query: name(0), findAll: true, limit: 10 };
 const nested = { ...exact, relativePath: "Shared/Nested" };
 const wantedExact = new Map([...oracle].filter(([, paths]) => paths[0].endsWith("/" + name(0))));
 const wantedDeep = new Map([["deep-0", ["Shared/Nested/" + name(0)]]]);
-const vector = (n: number) => Array.from({ length: 1408 }, (_, i) => Number(i === n || i === 384 + n));
+const vector = (n: number) => Array.from({ length: 1024 }, (_, i) => Number(i === n));
 
 it.each(["live", "catalog", "semantic", "disabled"] as const)("replays the frozen oracle: %s", async mode => {
   const f = fixture(mode);

@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { digits, stem, type filenameIndex } from "./onedrive-filename-index.js";
 
-export const semanticRevision = "e8f8c211226b894fcb81acc59f3b34ba3efd5f42-dual-0ff89815-int8-v1";
+export const semanticRevision = "b68f4122911bcffcd6e1f695f2d99cd6788972d8-static-aae8e21d-int8-v1";
 export const maxSemanticFiles = 25_000;
 const workerRows = 96;
 type Hit = ReturnType<ReturnType<typeof filenameIndex>>[number];
@@ -45,16 +45,8 @@ if len(sys.argv) >= 3:
         if e.errno != errno.EPERM: raise
     else: raise ValueError()
     sys.path.append(sys.argv[2])
-import numpy as np, onnxruntime as rt, tokenizers
-if (np.__version__,rt.__version__,tokenizers.__version__) != ("2.5.5","1.32.0","0.23.3"): raise ValueError()
-rt.disable_telemetry_events()
-tok = tokenizers.Tokenizer.from_buffer(load("tokenizer.json",10<<20,"2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8"))
-tok.enable_truncation(max_length=64)
-tok.enable_padding(pad_id=1,pad_token="<pad>")
-opts = rt.SessionOptions()
-opts.intra_op_num_threads = opts.inter_op_num_threads = 1
-session = rt.InferenceSession(load("model.onnx",120<<20,"98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f"),opts,providers=["CPUExecutionProvider"])
-
+import numpy as np, tokenizers
+if (np.__version__,tokenizers.__version__) != ("2.5.5","0.23.3"): raise ValueError()
 second = tokenizers.Tokenizer.from_buffer(load("static.json",10<<20,"11aaf894a4ccf3d95e8830e27c0f8152791fbbff2b988e29a265580b86edd216"))
 second.enable_truncation(max_length=64)
 blob=load("model_int8.onnx",120<<20,"9eaf678438a0c2669e7388e90fd8ef25c3138dd3155cb0d62fd8114760405a3a")
@@ -71,19 +63,11 @@ def compact(v):
     return np.rint(v*127/np.abs(v).max()).astype(np.int8).tolist()
 def infer(texts):
     result = []
-    # Do not share dynamic quantization ranges across inputs.
     for text in texts:
-        name,sep,folder=text.partition(chr(0))
-        if sep: text=(name+" "+folder).strip()
-        rows = [tok.encode(text)]
-        mask = np.array([r.attention_mask for r in rows],dtype=np.int64)
-        inputs = dict(input_ids=np.array([r.ids for r in rows],dtype=np.int64),attention_mask=mask,token_type_ids=np.zeros_like(mask))
-        hidden = session.run(["last_hidden_state"],inputs)[0]
-        pooled = (hidden*mask[:,:,None]).sum(axis=1)/mask.sum(axis=1,keepdims=True)
-        a=pooled[0]/np.linalg.norm(pooled[0])
+        name,sep,_=text.partition(chr(0))
         b=encode(name)
         b=b/np.linalg.norm(b)
-        result.append(compact(a)+compact(b) if sep else a.tolist()+b.tolist())
+        result.append(compact(b) if sep else b.tolist())
     return result
 if len(sys.argv) == 4:
     # Preserve cumulative CPU hard limit; retire early with headroom.
@@ -113,7 +97,7 @@ export function discardSemanticWorker(scope: Scope) {
 
 function valid(rows: unknown, count: number): rows is number[][] {
   return Array.isArray(rows) && rows.length === count &&
-    rows.every(row => Array.isArray(row) && row.length === 1408 && row.every(Number.isFinite));
+    rows.every(row => Array.isArray(row) && row.length === 1024 && row.every(Number.isFinite));
 }
 
 export async function embedLocal(texts: string[], signal: AbortSignal,
@@ -216,18 +200,18 @@ export type DocumentCache = {
 };
 
 function normalized(row: number[]) {
-  if(row.length!==1408 || !row.every(x=>Number.isInteger(x)&&Math.abs(x)<=127)) throw Error();
-  if (!row.slice(0,384).some(Boolean) || !row.slice(384).some(Boolean)) throw Error("semantic_unavailable");
+  if(row.length!==1024 || !row.every(x=>Number.isInteger(x)&&Math.abs(x)<=127)) throw Error();
+  if (!row.some(Boolean)) throw Error("semantic_unavailable");
   return Int8Array.from(row);
 }
-function paired(row:Int8Array,q:number[]){
-  const bytes = row;
-  let a=0,b=0,c=0,d=0;
-  for(let i=0;i<384;i++){const x=bytes[i];a+=x*q[i];b+=x*x;}
-  for(let i=384;i<1408;i++){const x=bytes[i];c+=x*q[i];d+=x*x;}
-  return .5*(a/Math.sqrt(b)+c/Math.sqrt(d));
+function cosine(row: Int8Array, q: number[]) {
+  let dot = 0, norm = 0;
+  for (let i=0; i<1024; i++) {
+    dot += row[i]*q[i];
+    norm += row[i]*row[i];
+  }
+  return dot/Math.sqrt(norm);
 }
-
 export async function hybridRank(query: string, candidates: Hit[], signal: AbortSignal,
   embed: Embed = embedLocal, cache?: DocumentCache) {
   const lexical = candidates.filter(hit => Number.isFinite(hit.score));
@@ -256,19 +240,19 @@ export async function hybridRank(query: string, candidates: Hit[], signal: Abort
     deadline.throwIfAborted();
     if (result.length !== 1 || (cache && !cache.current())) return fallback;
     const q=result[0];
-    if(q.length!==1408 || !q.every(Number.isFinite) || [q.slice(0,384),q.slice(384)].some(v=>Math.abs(v.reduce((a,x)=>a+x*x,0)-1)>.001)) return fallback;
+    if(q.length!==1024 || !q.every(Number.isFinite) || Math.abs(q.reduce((a,x)=>a+x*x,0)-1)>.001) return fallback;
     const numbers = digits(query);
     const bonus = dictionaryBonus(query);
     const fused: { hit: DiscoveryHit; value: number }[] = [];
     for (const [i, hit] of candidates.entries()) {
       const row = vectors.get(i)!;
       // Preserve the same accumulation order without a callback per component.
-      const similarity=paired(row,q);
+      const similarity=cosine(row,q);
       if(!Number.isFinite(similarity))return fallback;
       const literal=Number.isFinite(hit.score);
       const mismatch=!literal && numbers!==digits(stem(hit.item.name));
       const value=similarity+bonus(hit.item.name)+(literal?2/(2+hit.score):0)-(mismatch?.15:0);
-      if(!literal && value<.20)continue;
+      if (!literal && value < (mismatch ? .20 : .10)) continue;
       fused.push({hit:literal?hit:{...hit,semantic:true},value});
     }
     // Stable sort retains lexical score/path/physical-key ties.

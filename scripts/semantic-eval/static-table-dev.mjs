@@ -6,7 +6,11 @@ import { spawnSync } from "node:child_process";
 import { runtimeDigest } from "../../src/onedrive-semantic-integrity.ts";
 const runtime = resolve(process.argv[2]);
 const source = readFileSync(new URL("../../src/onedrive-semantic.ts", import.meta.url), "utf8");
-const prefix = source.split("const worker = String.raw`")[1].split("tok = tokenizers.")[0];
+const prefix = source.split("const worker = String.raw`")[1].split("import numpy as np")[0] + String.raw`
+import numpy as np, onnxruntime as rt, tokenizers
+if (np.__version__,rt.__version__,tokenizers.__version__) != ("2.5.5","1.32.0","0.23.3"): raise ValueError()
+rt.disable_telemetry_events()
+`;
 assert(prefix.includes("sc.seccomp_load(ctx)") && prefix.endsWith("rt.disable_telemetry_events()\n"));
 const worker = prefix + String.raw`
 tok = tokenizers.Tokenizer.from_buffer(load("static.json",10<<20,"11aaf894a4ccf3d95e8830e27c0f8152791fbbff2b988e29a265580b86edd216"))

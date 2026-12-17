@@ -4,7 +4,7 @@ import { managedSemanticEmbed } from "./onedrive-semantic-setup.js";
 
 const fake = vi.hoisted(() => ({
   idle: vi.fn(() => true), discard: vi.fn(), dispatch: vi.fn(async () => [[1]]),
-  digest: vi.fn(async () => "0ff89815f252e973f8eff6608bfd9aa80910e8cedecd84cfb2ef30ad80106347"),
+  digest: vi.fn(async () => "aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af"),
 }));
 vi.mock("./onedrive-semantic.js", () => ({
   hasIdleSemanticWorker: fake.idle, discardSemanticWorker: fake.discard, embedLocal: fake.dispatch,
@@ -66,11 +66,11 @@ it.each(["cold", "retired", "reused", "warm"] as const)("rechecks catalog during
   }
   if (route === "retired") {
     fake.idle.mockReturnValueOnce(false);
-    fake.digest.mockResolvedValueOnce("0ff89815f252e973f8eff6608bfd9aa80910e8cedecd84cfb2ef30ad80106347");
+    fake.digest.mockResolvedValueOnce("aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af");
   }
   fake.digest.mockImplementationOnce(async () => {
     live = false;
-    return "0ff89815f252e973f8eff6608bfd9aa80910e8cedecd84cfb2ef30ad80106347";
+    return "aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af";
   });
   await expect(run(["synthetic"], f.deadline.signal, () => live)).rejects.toThrow("semantic_unavailable");
   expect(live).toBe(false);

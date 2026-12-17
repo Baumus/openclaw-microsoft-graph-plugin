@@ -322,7 +322,7 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
       requireSafe(data.sync && !data.sync.running && data.sync.started <= now &&
         now - data.sync.started < catalogFreshMs && routesAllowed(scope, data.sync.units) &&
         current({ items: data.items, targets: data.targets }));
-      const secret = mac(scope.key, ["semantic-dual-i8-v1", revision, encoder]);
+      const secret = mac(scope.key, ["semantic-static-i8-v1", revision, encoder]);
       if (!entries.length) for (const { item, path } of candidates) {
         let entry = indexedVectors.get(item);
         if (!entry || entry.revision !== revision || entry.encoder !== encoder || entry.path !== path) {
@@ -348,11 +348,11 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
         const now = Date.now();
         db.prepare("DELETE FROM semantic_rows WHERE written<=? OR written>?").run(now - day, now);
         // One private result buffer per search, not one allocation per hit.
-        const result = new Int8Array(entries.length * 1408);
+        const result = new Int8Array(entries.length * 1024);
         const accept = (i: number, row: Record<string, unknown>) => {
           const entry = entries[i];
           const { key, verified } = entry;
-          const output = result.subarray(i * 1408, (i + 1) * 1408);
+          const output = result.subarray(i * 1024, (i + 1) * 1024);
           requireSafe(row.payload instanceof Uint8Array);
           const bytes = Buffer.from(row.payload.buffer, row.payload.byteOffset, row.payload.byteLength);
           const written = String(row.written);
@@ -367,8 +367,8 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
           const plain = cipher.update(bytes.subarray(12, -16));
           // GCM emits no trailing plaintext. Authenticate before exposing any
           // vector, then copy the persisted signed bytes without conversion.
-          requireSafe(cipher.final().length === 0 && plain.length === 1408);
-          const vector = new Int8Array(1408);
+          requireSafe(cipher.final().length === 0 && plain.length === 1024);
+          const vector = new Int8Array(1024);
           new Uint8Array(vector.buffer).set(plain);
           entry.verified = { written, payload: bytes, vector };
           output.set(vector);
@@ -380,13 +380,13 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
           "SELECT count(*) AS n FROM semantic_rows WHERE slot=?").get(slot)?.n) <= entries.length * 2;
         if (dense) {
           const positions = new Map(entries.map(({ key }, i) => [key, i]));
-          const scan = db.prepare("SELECT fingerprint,written,payload FROM semantic_rows WHERE slot=? AND length(payload)=1436");
+          const scan = db.prepare("SELECT fingerprint,written,payload FROM semantic_rows WHERE slot=? AND length(payload)=1052");
           for (const row of scan.iterate(slot)) {
             const i = typeof row.fingerprint === "string" ? positions.get(row.fingerprint) : undefined;
             if (i !== undefined) accept(i, row);
           }
         } else {
-          const get = db.prepare("SELECT written,payload FROM semantic_rows WHERE slot=? AND fingerprint=? AND length(payload)=1436");
+          const get = db.prepare("SELECT written,payload FROM semantic_rows WHERE slot=? AND fingerprint=? AND length(payload)=1052");
           for (const [i, { key }] of entries.entries()) {
             const row = get.get(slot, key);
             if (row) accept(i, row);
@@ -405,7 +405,7 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
         const put = db.prepare("INSERT OR REPLACE INTO semantic_rows VALUES(?,?,?,?)");
         for (const [i, vector] of rows) {
           const key = entries[i]?.key;
-          requireSafe(key && vector.length === 1408);
+          requireSafe(key && vector.length === 1024);
           const plain = Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength);
           const nonce = randomBytes(12);
           const cipher = createCipheriv("aes-256-gcm", secret, nonce);

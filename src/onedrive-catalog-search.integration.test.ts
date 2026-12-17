@@ -16,7 +16,7 @@ vi.mock("./credential.js", async actual => ({
   ...await actual<typeof import("./credential.js")>(),
   tokenForAuthorizedOperation: vi.fn(async () => "test-only"),
 }));
-const vector = (index = 0) => Array.from({ length: 1408 }, (_, i) => Number(i === index || i === 384 + index));
+const vector = (index = 0) => Array.from({ length: 1024 }, (_, i) => Number(i === index));
 const encode = vi.hoisted(() => vi.fn(async (texts: string[]) => texts.map(() => vector())));
 vi.mock("./onedrive-semantic.js", async actual => {
   const local = await actual<typeof import("./onedrive-semantic.js")>();
@@ -404,7 +404,7 @@ it.each([0, 512])("seals vectors, rejects warm tampering and removes rows on reb
     expect((await run(params)).semantic_available).toBe(false);
     db.exec("UPDATE semantic_rows SET written=written+1");
     expect((await run(params)).semantic_available).toBe(true);
-    db.exec("UPDATE semantic_rows SET payload=zeroblob(1436)");
+    db.exec("UPDATE semantic_rows SET payload=zeroblob(1052)");
     expect((await run(params)).semantic_available).toBe(false);
     expect(manageOneDriveCatalog(binding, "rebuild")).toBe("enabled");
     expect(count()).toBe(0);

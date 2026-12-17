@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { filenameIndex } from "./onedrive-filename-index.js";
 import { embedLocal, hybridRank, maxSemanticFiles } from "./onedrive-semantic.js";
 
-const unit = (index: number) => Array.from({ length: 1408 }, (_, i) => Number(i === index || i === 384 + index));
+const unit = (index: number) => Array.from({ length: 1024 }, (_, i) => Number(i === index));
 const signal = new AbortController().signal;
 const query = "trip.pdf";
 const candidates = filenameIndex(["trip.pdf", "holiday.pdf", "other.pdf", "trip.csv", "old.pdf"].map((name, i) => ({
@@ -40,7 +40,7 @@ it("has no semantic cutoff and removing a non-disclosed record cannot reorder su
   }));
   const embed = async (texts: string[]) => texts.map(text => {
     const x = text === "topic" ? 1 : 0.4 + Number(text.split("\0")[0].slice(4)) / 50;
-    return unit(0).map((_, i) => i === 0 || i === 384 ? Math.round(100*x) : i === 1 || i === 385 ? Math.round(100*Math.sqrt(1-x*x)) : 0).map(v => text.includes("\0") ? v : v/100);
+    return unit(0).map((_, i) => i === 0 ? Math.round(100*x) : i === 1 ? Math.round(100*Math.sqrt(1-x*x)) : 0).map(v => text.includes("\0") ? v : v/100);
   });
   const rank = async (items: typeof rows) => (await hybridRank("topic", items, signal, embed)).hits.map(h => h.key);
   const all = await rank(rows);
@@ -74,7 +74,7 @@ it("discounts conflicting number runs without excluding strong or low-scoring su
     const hits = find("filename_candidates", q, "", {});
     const result = await hybridRank(q, hits, signal, async texts => texts.map(text => {
       const x = text === q ? 1 : text.startsWith("E ") ? 0.75 : text.startsWith("A ") ? 0.50 : 0.40;
-      return unit(0).map((_, i) => i === 0 || i === 384 ? Math.round(100*x) : i === 1 || i === 385 ? Math.round(100*Math.sqrt(1-x*x)) : 0).map(v => text.includes("\0") ? v : v/100);
+      return unit(0).map((_, i) => i === 0 ? Math.round(100*x) : i === 1 ? Math.round(100*Math.sqrt(1-x*x)) : 0).map(v => text.includes("\0") ? v : v/100);
     }));
     expect(result.hits.every(hit => hit.semantic)).toBe(true);
     return result.hits.map(hit => hit.item.name);
@@ -115,8 +115,8 @@ it("rejects framing injection before inference", async () => {
   expect(infer).not.toHaveBeenCalled();
 });
 
-it("rejects corrupt or incomplete paired rows before storing a batch", async () => {
-  for (const invalid of [unit(0).slice(0, 384), unit(0).fill(0, 384), unit(0).fill(0, 0, 384),
+it("rejects corrupt or incomplete static rows before storing a batch", async () => {
+  for (const invalid of [unit(0).slice(0, 384), unit(0).fill(0), Array(1408).fill(1),
     ...[-128, 128, NaN, 0.5].map(x => unit(0).fill(x, 1, 2))]) {
     const cache = { read: () => new Map<number, Int8Array>(), write: vi.fn(), current: () => true };
     const infer = async (texts: string[]) => texts.map((_, i) => i === 1 ? invalid : unit(0));
@@ -126,11 +126,29 @@ it("rejects corrupt or incomplete paired rows before storing a batch", async () 
   }
 });
 
-it("requires both query channels to be independently normalized", async () => {
-  for (const offset of [0, 384]) {
-    const infer = async (texts: string[]) => texts.map(t => t === query
-      ? unit(0).fill(0, offset, offset + 1) : unit(0));
+it("requires a normalized query", async () => {
+  for (const invalid of [unit(0).fill(0), unit(0).slice(1), unit(0).concat(0),
+    ...[NaN, Infinity, 0.9, 1.1].map(x => unit(0).fill(x, 0, 1))]) {
+    const infer = async (texts: string[]) => texts.map(t => t === query ? invalid : unit(0));
     expect(await hybridRank(query, candidates, signal, infer))
       .toEqual({ available: false, hits: [candidates[0]] });
   }
+});
+
+it.each([
+  ["topic", 9, false],
+  ["topic", 11, true],
+  ["topic 2027", 30, false],
+  ["topic 2027", 40, true],
+] as const)("checks numeric conflicts for %s at component %i", async (text, component, expected) => {
+  const infer = async (texts: string[]) => texts.map(t => {
+    if (t === text) return unit(0);
+    const vector = unit(0);
+    vector[0] = component;
+    vector[1] = 100;
+    return vector;
+  });
+  const result = await hybridRank(text, [{ ...candidates[1], score: Infinity }], signal, infer);
+  expect(result.available).toBe(true);
+  expect(result.hits.map(hit => hit.semantic)).toEqual(expected ? [true] : []);
 });

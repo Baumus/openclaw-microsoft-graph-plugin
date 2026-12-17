@@ -43,7 +43,7 @@ if (restart) {
       env: { OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", TOKENIZERS_PARALLELISM: "false" },
     }).trim().split("\n");
     if (mode === "enforce") {
-      assert.equal(JSON.parse(output.shift())[0].length, 384);
+      assert.equal(JSON.parse(output.shift())[0].length, 1024);
       assert.deepEqual(output, ["EPERM: socket socketpair connect io_uring_setup"]);
     } else assert.deepEqual(output, [mode]);
     console.log("seccomp:", output[0]);

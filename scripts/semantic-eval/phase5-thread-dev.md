@@ -56,3 +56,38 @@ Raw SHA256 420933b2069994c491f12f8d07ec4a0f508276cd3f07288fdde34f4ca12876d1
 Warm50 hybrid 40/40 Hit@5, 37/40 joint; p50 793 ms, p95 1069 ms.
 Safe, zero exact failures. Late: 4270 ms with spawn, 1069 and 1075 ms
 without spawn. Development only, below target.
+
+## Rejected parallel digest and static-only screen
+
+Block experiment 230d4d4 (separate branch), archive SHA256
+96ea8dd52cb9c4461d94aa39852b4595031344b23b95e6aa9146607677386835,
+raw SHA256 175d232c124fb0f7182b3617ccda259d10cd18da703d1b58e0f0f44b58d4601c.
+Six alternating isolated pairs favored blocks (277 vs 376.5 ms median)
+but installed warm50 hybrid had median integrity 596 ms and 22/40 joint,
+40/40 Hit@5. Host load not controlled. Keep serial whole-tree digest.
+
+paired-dict-dev.mjs arguments: historical paired runtime, offline artifacts,
+pinned synthetic vector pool, dictionary runtime. Columns: contextual share,
+dictionary multiplier, Hit@1, Hit@5. At multiplier one, paired: 32/40 first,
+40/40 top five; static alone: 29/40 first, 40/40 top five; contextual alone:
+30/40 first, 35/40 top five. Test static alone installed; missing folder
+context and weaker first rank are risks. No acceptance inputs used.
+
+## Static-only minimum score (development only)
+
+Installed archive be5f1db519be997bdb50ecd3604cd11bc556391606dd617d01d6a120b6bc6c83,
+warm50 hybrid, original floor .20: 27/40 first, 34/40 top five, 33/40
+joint; p50 713 ms, p95 901 ms. Exact 2/2; no recorded disclosures or
+false completeness. The paired-dict-dev screen above omitted the floor.
+
+Run from repository root: node scripts/semantic-eval/static-floor-dev.mjs
+with the verified static runtime directory as its sole argument. On 10k
+synthetic titles and 40 development queries, retaining the .20 floor
+for numeric conflicts, with the .15 conflict penalty unchanged:
+- .20: 27 first, 34 top five, 99 total surviving candidates.
+- .15: 28 first, 37 top five, 211 candidates.
+- .10: 29 first, 40 top five, 489 candidates.
+
+This approximation uses JS quantization and excludes lexical promotion
+and Graph verification. Survivors are not returned results or HTTP counts.
+Check verification cost, false suggestions and timing in installed runs.

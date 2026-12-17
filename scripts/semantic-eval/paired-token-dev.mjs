@@ -19,7 +19,11 @@ assert.equal(names.length, 10000);
 assert.equal(cases.length, 40);
 assert(cases.every(([, targets]) => targets.length && targets.every(i => i >= 0)));
 const source = readFileSync(new URL("../../src/onedrive-semantic.ts", import.meta.url), "utf8");
-const prefix = source.split("const worker = String.raw`")[1].split("tok = tokenizers.")[0];
+const prefix = source.split("const worker = String.raw`")[1].split("import numpy as np")[0] + String.raw`
+import numpy as np, onnxruntime as rt, tokenizers
+if (np.__version__,rt.__version__,tokenizers.__version__) != ("2.5.5","1.32.0","0.23.3"): raise ValueError()
+rt.disable_telemetry_events()
+`;
 assert(prefix.includes("sc.seccomp_load(ctx)") && prefix.endsWith("rt.disable_telemetry_events()\n"));
 const dir=process.argv[4];
 import { createHash } from "node:crypto";

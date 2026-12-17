@@ -371,11 +371,11 @@ downloads on startup or search.
 
 The release manifest in src/onedrive-semantic-release.ts fixes HTTPS URLs,
 size ceilings and whole-file SHA-256 for Astral standalone CPython 3.12.16
-(PSF and bundled components), PyPI NumPy (BSD and bundled notices), ONNX
-Runtime (MIT), tokenizers (Apache-2.0), flatbuffers (Apache-2.0), packaging
-(Apache-2.0 or BSD), protobuf (BSD), and the Apache-2.0 model below.
-Hashes cover wheel notices, Python LICENSE, the tokenizer upstream license
-and the revision's model card. No pip, Hub SDK, dependency resolution or
+(PSF and bundled components), PyPI NumPy (BSD and bundled notices),
+tokenizers (Apache-2.0), the static model below and Ubuntu's trans-de-en
+1.9-7 dictionary. Setup extracts dictionary data from the pinned archive
+without installing the package or executing its scripts. The derived
+terms.txt contains public vocabulary only. No pip, Hub SDK, dependency resolution or
 user metadata in requests. Distribution hosts see normal HTTPS transport
 metadata. Budget ~200 MiB transfer and at least 600 MiB free per setup.
 Requires a trusted Linux x86-64 AVX2 host, glibc >=2.28, GNU tar/gzip,
@@ -393,8 +393,8 @@ can leave ignored .install-* directories; remove offline. Upgrades leave old
 directories intact; revert the plugin to select its old pin. On verification
 failure disable managed inference, remove the affected semantic-<digest>
 directory offline and explicitly provision again. No automatic repair.
-For an offline check on the supported Linux host, place all 11 public
-manifest files under their exact listed names (including MODEL.md and
+For an offline check on the supported Linux host, place all seven public
+manifest files under their exact listed names (including ding.deb and
 tokenizer-LICENSE) in .build245. Use Node with native TypeScript stripping
 and a private temporary directory under a trusted, non-group-writable home.
 From the repository root with dependencies installed:
@@ -428,17 +428,21 @@ host is stopped; neither package installation nor search
 downloads models or dependencies.
 
 1. Prepare a dedicated operator-controlled Python virtual environment with
-   NumPy 2.5.5, ONNX Runtime CPU 1.32.0 and tokenizers 0.23.3 from reviewed
+   NumPy 2.5.5 and tokenizers 0.23.3 from reviewed
    wheels. Set the host environment variable `MS_GRAPH_SEMANTIC_PYTHON` to
    its absolute Python executable path. The interpreter, packages, environment
    and their parent directories must not be writable by agents or other
    untrusted users. Deny network egress for the interpreter.
-2. From [multilingual MiniLM L12 v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/tree/e8f8c211226b894fcb81acc59f3b34ba3efd5f42)
-   (Apache-2.0, revision `e8f8c211226b894fcb81acc59f3b34ba3efd5f42`),
+2. From [static-similarity-mrl-multilingual-v1](https://huggingface.co/sentence-transformers/static-similarity-mrl-multilingual-v1/tree/b68f4122911bcffcd6e1f695f2d99cd6788972d8)
    stage two regular files in a private read-only directory. Set
    `MS_GRAPH_SEMANTIC_MODEL` to its absolute path. Verify SHA-256:
-   - `onnx/model_quint8_avx2.onnx` as `model.onnx`: `98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f`
-   - `tokenizer.json`: `2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8`
+   - `onnx/model_int8.onnx`: `9eaf678438a0c2669e7388e90fd8ef25c3138dd3155cb0d62fd8114760405a3a`
+   - `0_StaticEmbedding/tokenizer.json` as `static.json`: `11aaf894a4ccf3d95e8830e27c0f8152791fbbff2b988e29a265580b86edd216`
+
+   Use the basenames model_int8.onnx and static.json directly under
+   the model directory. Earlier MiniLM files are incompatible; retain
+   them separately for rollback. Legacy provisioning does not load the
+   managed dictionary.
 3. Set plugin option `oneDriveSemanticSearch: true` and restart. Use a
    location and query without an explicit mode or exhaustive flag. Explicit
    modes and deterministic `findAll: true` never use the worker.
@@ -454,7 +458,7 @@ Enabling this feature authorizes local derived-vector persistence within
 the reviewed catalog boundary. The first scoped search prepares missing
 document vectors on demand, after sync has committed a usable projection.
 An additive SQLite table in the same v2 database stores AES-256-GCM sealed
-384-dimensional Float32 vectors under separate revision-derived keys.
+1,024-dimensional signed int8 vectors under separate revision-derived keys.
 Only the validated projection defines membership. Reuse requires the same
 grant, credentials, policy, binding, encoder revision, drive/item, parent,
 version, modification time, name and logical alias. Deleting a snapshot
@@ -465,7 +469,7 @@ scores or provider responses. A private in-memory cursor binds a criteria
 digest and ordered positions to the generation; no model work on resume.
 
 Limits: 25,000 scoped physical files, 50,000 cached rows per root database
-across grants (about 75 MiB encrypted payload plus SQLite/index/journal
+across grants (about 51 MiB encrypted payload for new rows plus SQLite/index/journal
 overhead). Each initial request prepares at most 12 chunks of 96 documents
 within a 12-second inference budget and the operation deadline. Completed
 chunks survive interruption. Unfinished coverage, over-budget scopes or
@@ -478,16 +482,21 @@ time, 4 CPU seconds, 1536 MiB address space and single-thread CPU execution
 per child. Keep host and child inside the same private boundary; keep
 sensitive data out of application diagnostics. Verify artifacts in memory. Pass only logical titles
 (filename stem then nearest folders first) or a separate query via stdin.
-At most 512 UTF-16 units and 64 tokens per text. Run each input independently
-to isolate dynamic quantization. Use masked mean pooling and normalization.
+At most 512 UTF-16 units and 64 tokens per text. Only the stem is embedded;
+folder context is passed in the title frame but ignored by the encoder.
+The worker reads a fixed quantized table from the hash-verified model
+without running an ONNX graph. It averages token vectors and normalizes
+the result. Documents are compacted to signed bytes; queries are not.
 No bodies, tokens, Graph identifiers or service configuration go to the model.
 
 Exact logical path, filename and stem take precedence. Below those tiers,
 add lexical evidence (2 divided by 2 plus the lexical penalty, i.e.
-`2 / (2 + penalty)`) and cosine similarity if at least 0.30. After admission,
-subtract 0.15 from semantic-only suggestions whose filename stem has different
-ordered decimal digit runs than the query (including leading zeros and empty
-sequences). Ignore folders and extensions for this comparison. The adjustment
+`2 / (2 + penalty)`) and cosine similarity. When loaded, the public dictionary
+adds 0.10 per matching query group (maximum 0.20). For semantic-only
+suggestions subtract 0.15 if ordered decimal digit runs in the stem
+differ from the query (including leading zeros and empty sequences).
+Require a final score of at least 0.20 for these conflicts and 0.10
+otherwise. Ignore folders and extensions for this comparison. The adjustment
 depends only on this hit and query, never on sibling counts. Keep every
 lexical match and every qualifying suggestion, without a relative rank or
 top-K cutoff. Break ties by lexical quality, path and physical identity.

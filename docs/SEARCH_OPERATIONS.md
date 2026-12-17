@@ -58,7 +58,10 @@ grant, choose **Check search index** for the agent, then **Enable search
 index**. The grant must permit reading descendants. Do not expand a grant
 just to use the index. No manual Python, model, key, backup or sync setup
 is needed. Only explicit enablement downloads the pinned public runtime
-and model. Inference stays local; the download does not send filenames.
+and model plus a German–English dictionary. Inference stays local; the
+download does not send filenames. After a model change, explicitly provision
+the new runtime before expecting semantic results. Old vectors are not
+reused for a different encoder. Keep the old runtime for rollback.
 
 - **Preparing**: wait for the automatic check. If polling ends, check again.
 - **Ready**: a synthetic semantic check passed and an authorized session

@@ -12,7 +12,7 @@ import { checkArchiveEntries, checkOutages, stageArchive } from "./phase5-pins.m
 
 const [, , action, split, output, archive, source] = process.argv;
 const dir = import.meta.dirname;
-const model = artifacts.find(([name]) => name === "model.onnx")[2];
+const model = artifacts.find(([name]) => name === "model_int8.onnx")[2];
 const rules = digest(readFileSync(join(dir, "phase5-score.mjs")));
 
 function run() {

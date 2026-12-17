@@ -39,7 +39,7 @@ it("sends input only over stdin and rejects concurrent workers", async () => {
   });
   await expect(run()).rejects.toThrow("semantic_unavailable");
   expect(spawn).toHaveBeenCalledTimes(1);
-  const vectors = [Array(1408).fill(0.01)];
+  const vectors = [Array(1024).fill(0.01)];
   child.stdout.write(JSON.stringify(vectors));
   child.emit("close", 0);
   expect(await first).toEqual(vectors);
@@ -65,7 +65,7 @@ function scoped() {
   const scope = { lifetime: lifetime.signal };
   const { child, controller } = fixture();
   const run = () => embedLocal(["synthetic"], controller.signal, "/python", "/model", "/packages", scope);
-  const rows = [Array(1408).fill(0.01)];
+  const rows = [Array(1024).fill(0.01)];
   const reply = (seq: number, retire = false) => child.stdout.write(JSON.stringify([seq, retire, rows]) + "\n");
   return { child, controller, lifetime, run, rows, reply };
 }
@@ -95,7 +95,7 @@ it("never lends a resident process to a different scope or a one-shot check", as
   }
   const check = fixture();
   const pending = check.run();
-  check.child.stdout.write(JSON.stringify([Array(1408).fill(1)]));
+  check.child.stdout.write(JSON.stringify([Array(1024).fill(1)]));
   check.child.emit("close", 0);
   await pending;
   expect(spawn).toHaveBeenCalledTimes(3);
@@ -126,10 +126,10 @@ it.skipIf(process.platform !== "linux" || process.arch !== "x64" ||
       const w = fixture();
       vi.spyOn(await import("./onedrive-dictionary.js"),"loadDictionary").mockResolvedValueOnce(undefined);
       const infer = managedSemanticEmbed(root, lifetime.signal);
-      vi.mocked(runtimeDigest).mockResolvedValueOnce("0ff89815f252e973f8eff6608bfd9aa80910e8cedecd84cfb2ef30ad80106347")
+      vi.mocked(runtimeDigest).mockResolvedValueOnce("aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af")
         .mockResolvedValue("invalid");
       w.child.stdin.once("data", () =>
-        w.child.stdout.write(JSON.stringify([0, false, [Array(1408).fill(1)]]) + "\n"));
+        w.child.stdout.write(JSON.stringify([0, false, [Array(1024).fill(1)]]) + "\n"));
       await infer(["first"], w.controller.signal);
       if (reason === "permissions") await chmod(root, 0o755);
       const input = vi.spyOn(w.child.stdin, "write");
