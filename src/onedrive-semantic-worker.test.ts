@@ -169,13 +169,13 @@ it.skipIf(!fixtureRoot)("matches real offline one-shot and resident vectors", as
   } finally {
     lifetime.abort();
     const processes = vi.mocked(spawn).mock.results.filter(r => r.type === "return").map(r => r.value);
-    expect(processes.length).toBeGreaterThan(0);
     await vi.waitFor(() => {
       for (const child of processes) {
         expect(child.exitCode != null || child.signalCode != null).toBe(true);
       }
     }, { timeout: 3000 });
   }
+  expect(spawn).toHaveBeenCalled();
 }, 120000);
 
 it("requires a managed lifetime and limits dual inputs before spawning", async () => {
@@ -208,21 +208,25 @@ it.skipIf(!fixtureRoot)("reaps the real offline worker on in-flight scope revoca
   const { managedSemanticEmbed: realEmbed } = await import("./onedrive-semantic-setup.js");
   const lifetime = new AbortController();
   const infer = realEmbed(fixtureRoot!, lifetime.signal);
+  const pending = infer(["query: synthetic"], AbortSignal.timeout(10000))
+    .then(() => null, (error: unknown) => error);
   try {
-    const pending = expect(infer(["query: synthetic"], AbortSignal.timeout(10000)))
-      .rejects.toThrow("semantic_unavailable");
-    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1), { timeout: 5000, interval: 10 });
+    await Promise.race([
+      vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1), { timeout: 5000, interval: 10 }),
+      pending.then(() => { throw Error("offline inference settled before in-flight revocation"); }),
+    ]);
     const child = vi.mocked(spawn).mock.results[0].value;
     expect(child.pid).toBeGreaterThan(0);
     expect(child.exitCode).toBeNull();
     expect(child.signalCode).toBeNull();
     lifetime.abort();
-    await pending;
+    expect(await pending).toMatchObject({ message: "semantic_unavailable" });
     await vi.waitFor(() => expect(child.signalCode).toBe("SIGKILL"), { timeout: 3000 });
     await expect(infer(["query: synthetic"], AbortSignal.timeout(10000)))
       .rejects.toThrow("semantic_unavailable");
     expect(spawn).toHaveBeenCalledTimes(1);
   } finally {
     lifetime.abort();
+    await pending;
   }
 }, 15000);
