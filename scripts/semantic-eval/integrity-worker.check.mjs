@@ -15,6 +15,14 @@ test("worker checks the whole tree and releases its slot after cancellation", as
   writeFileSync(model, "abc");
   const expected = await runtimeDigest(root, signal);
   assert.equal(await check(root, signal), expected);
+  for (let i = 0; i < 16; ++i) {
+    writeFileSync(model, String(i));
+    assert.equal(await check(root, signal), await runtimeDigest(root, signal));
+  }
+  const other = mkdtempSync(join(tmpdir(), "graph-other-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  assert.equal(await check(other, signal), await runtimeDigest(other, signal));
+  assert.equal(await check(root, signal), await runtimeDigest(root, signal));
   const controller = new AbortController();
   const pending = check(root, controller.signal);
   await assert.rejects(check(root, signal), /semantic_unavailable/);
