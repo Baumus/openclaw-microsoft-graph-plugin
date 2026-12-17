@@ -170,7 +170,7 @@ distinct title terms during shortlist selection. Compact averages the two
 unit vectors without renormalizing, checks equivalence to the two-dot
 score and compares rounding at fixed scales 127 and 32767 on that
 baseline shortlist. All-files instead embeds every document twice in
-serial batches of 16 documents per isolated CPU worker, with no static admission filter, reporting
+serial batches of 8 documents per isolated CPU worker, with no static admission filter, reporting
 Hit@1/5/32. Scale 0 is the unquantized reference. Stable ties in this
 control use corpus order rather than static rank. Bytes are raw matrix
 sizes only, peak KiB is maximum sampled worker high water excluding Node,
@@ -194,3 +194,17 @@ These are aggregate counts, not proof of identical ordering. The initial
 screen used typed arrays. The compact screen now exercises an explicit
 little-endian Int16 row (1,536 bytes; 15,360,000 bytes for 10k before
 encryption and metadata). No persistent schema or product change.
+
+Use early-folder guarded in place of baseline compact to run the filename
+index on the same corpus. Include the lexical bonus, numeric mismatch
+penalty for nonliteral hits, admission floors and path/name/stem priority
+before truncation. Preserve that priority on rerank (not the soft bonus).
+This is a candidate screen, not proof of exact-control completeness.
+The 16-document full-corpus run ended with SIGKILL before its first
+progress marker; cause unknown. Halve the inputs per process without
+changing CPU limits, per-input inference, or the document population.
+
+Early-folder compact (base / siblings): unquantized and Int16 both
+60,76 / 51,76; Int8 56,75 / 44,73. These runs used the original
+typed-array implementation. Guarded base with explicit Int16 codec:
+63,76 (same counts as unquantized); Int8 58,75.

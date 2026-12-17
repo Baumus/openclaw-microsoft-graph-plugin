@@ -1,3 +1,5 @@
+import { guardedShortlist, compareGuarded } from "./guarded-dev.mjs";
+import { filenameIndex } from "../../src/onedrive-filename-index.ts";
 import { packDual, scoreDual } from "./dual-vector.mjs";
 // Offline development screen only. No installed state or held-out input.
 import assert from "node:assert/strict";
@@ -141,9 +143,21 @@ if (process.argv[3] === "depth") {
       "ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e");
     const earlyFolder = process.argv[10] === "early-folder" ? .05 : 0;
     const common = process.argv[10] === "discount-common" ? .05 : 0;
-    const shortlist = base.map(row => row.map(h => ({h, score: h.title + earlyFolder*h.folder - common*penalty[h.i] + h.bonus -
-      (h.mismatch ? .15 : 0)})).sort((a,b) => b.score-a.score ||
-      a.h.name.localeCompare(b.h.name) || a.h.i-b.h.i).slice(0,32));
+    const guarded = process.argv[11] === "guarded";
+    const find = guarded && filenameIndex([...data.files].map(([id, {item, path}], i) => ({
+      identity: { drive: item.parentReference.driveId, item: id },
+      kind: "file", name: item.name, aliases: [path], i,
+    })));
+    const shortlist = base.map((row, j) => {
+      if (guarded) {
+        const hits = find("filename_candidates", cases[j][0], "", {});
+        assert.equal(hits.length, names.length);
+        return guardedShortlist(hits, row, earlyFolder, digits(cases[j][0]));
+      }
+      return row.map(h => ({h, score: h.title + earlyFolder*h.folder - common*penalty[h.i] + h.bonus -
+        (h.mismatch ? .15 : 0)})).sort((a,b) => b.score-a.score ||
+        a.h.name.localeCompare(b.h.name) || a.h.i-b.h.i).slice(0,32);
+    });
     const before = shortlist.map(row => row.findIndex(x=>x.h.relevant));
     const report = (model, weight, ranks) => {
       assert.equal(ranks.length, cases.length);
@@ -235,11 +249,11 @@ for text in json.load(sys.stdin):
         const start=performance.now(), matrix=new Float32Array(names.length*768);
         for(let i=0;i<names.length;i+=16){
           const batch=names.slice(i,i+16).flatMap((name,j)=>[prefix+name,prefix+passage({i:i+j,name})]);
-          const rows=encodeBatch(batch);
+          const rows=[...encodeBatch(batch.slice(0,16)),...encodeBatch(batch.slice(16))];
           for(let j=0;j<rows.length;j+=2){
             for(let k=0;k<768;k++)matrix[(i+j/2)*768+k]=(rows[j].v[k]+rows[j+1].v[k])/2;
           }
-          if((i+16)%1000===0)console.log("embedded",i+16);
+          if((i+16)%400===0)console.log("embedded",i+16);
         }
         const buildSec=(performance.now()-start)/1000;
         const qs=[];
@@ -299,7 +313,7 @@ for text in json.load(sys.stdin):
         const dot=t=>vectors.get(prefix+t).reduce((s,x,k)=>s+x*q[k],0);
         return row.map(({h,score})=>({h,score,context:dot(passage(h)),title:dual?dot(h.name):0}));
       });
-      if (process.argv[11] === "compact") {
+      if (guarded || process.argv[11] === "compact") {
         assert(dual);
         // Average unit vectors without renormalizing: the mean dot product
         // is the equal-weight dual score. Compare direct fixed-point storage.
@@ -307,7 +321,7 @@ for text in json.load(sys.stdin):
           const rows = new Map();
           const ranks = sims.map((row,j) => {
             const q = vectors.get(texts[j]);
-            return row.map(({h,context,title}) => {
+            return row.map(({h,context,title}, index) => {
               if (!rows.has(h.i)) {
                 const a = vectors.get(prefix+h.name), b = vectors.get(prefix+passage(h));
                 const mean = a.map((x,k)=>(x+b[k])/2);
@@ -316,8 +330,8 @@ for text in json.load(sys.stdin):
               }
               const value = scale === 32767 ? scoreDual(rows.get(h.i), q) : rows.get(h.i).reduce((sum,x,k)=>sum+x*q[k],0)/(scale||1);
               if (!scale) assert(Math.abs(value-(context+title)/2)<1e-10);
-              return {h,value};
-            }).sort((a,b)=>b.value-a.value).slice(0,5).findIndex(x=>x.h.relevant);
+              return {h,value,priority:shortlist[j][index].priority ?? 2};
+            }).sort(compareGuarded).slice(0,5).findIndex(x=>x.h.relevant);
           });
           report("compact", scale, ranks);
         }
