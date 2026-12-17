@@ -96,3 +96,46 @@ Append single for independent pair inference or batch folder for
 immediate folder plus title (base only; rotation folder names are
 artificial). Use one query/process for these higher-cost variants to
 stay inside the same CPU ceiling.
+
+Folder context (base): Hit@5 59/66/70/69, ms 160/232/282.
+This misses the development threshold even excluding all other costs.
+
+## Shortlist-only E5 Base
+
+Use Xenova/multilingual-e5-base revision
+1ec9243030a27d1a115d5c340572074c125b58b2 with tokenizer.json
+and onnx/model_quantized.onnx by basename in a separate directory.
+The tokenizer has the same SHA-256 as the cross-encoder tokenizer.
+The script checks both pins inside the isolated worker.
+
+    node scripts/semantic-eval/density-dev.mjs "$static" depth base "$paired" "$e5base" e5base
+    node scripts/semantic-eval/density-dev.mjs "$static" depth rotate "$paired" "$e5base" e5base
+
+Independent forward passes, 16 inputs/process, mean pooling and L2
+normalization. Only compute title vectors for the union of static
+top-32 lists. This saves experiment time, not an index design. The
+query timing excludes model startup, title embeddings, integrity,
+storage, verification and ranking. Add the weighted static score to
+E5 cosine; rows give static multiplier, Hit@1 and Hit@5 out of 80.
+
+Single-pair cross inference on base: 60/66/71/68 Hit@5 and
+244/321/406 ms. E5 Base with asymmetric prefixes gives 73/73/70/68/68
+on base and 68/69/63/60/57 on rotate, using 202 and 360 distinct
+title strings respectively. Query p50/p95 were 12/19 and 13/22 ms
+under concurrent development load. Appending symmetric uses query:
+on both sides; appending asymmetric folder or symmetric folder uses
+immediate folder context on base or siblings. Report transitions from static
+top five; outside counts targets absent from the top 32. Dictionary
+rows weight just the translation bonus and numeric penalty, not static
+cosine. No changes to the installed ranking.
+
+Asymmetric folder on base: 75/73/70/69/68. Symmetric title-only on
+base: 58/68/69/68/67. To avoid a spurious signal from synthetic
+rotation directory names when evaluating folder context, use:
+
+    node scripts/semantic-eval/density-dev.mjs "$static" depth siblings "$paired" "$e5base" e5base asymmetric folder
+
+Like rotate, but the first shift inherits the prefix source directory
+and the second shift the suffix source directory. The folder string
+cannot distinguish the original from all recombinations. Neither profile
+is independent acceptance evidence.
