@@ -240,3 +240,12 @@ without the mock's partial_failure marker and at least two HTTP envelopes.
 The mock injects 403 starting at the second envelope. A generic error or
 a request that never reached injection is not evidence of this outage.
 This check does not change the frozen scoring formula or exclude trials.
+
+For paired encoders retain a companion pin report alongside the benchmark:
+`node scripts/semantic-eval/package-runtime-pins.mjs "$TARBALL" > pins.json`.
+Use a trusted local archive and its corresponding checkout. Compare the
+archive hash with the benchmark report before citing either. The frozen
+report's model field identifies MiniLM only. The companion checks for
+presence of expected download URLs, filenames, hashes and the runtime
+tree pin in the shipped bundle; it cannot establish which code executed
+or replace installed-route and runtime integrity tests.
