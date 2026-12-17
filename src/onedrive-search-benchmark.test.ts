@@ -436,13 +436,21 @@ it("accepts terminal punctuation in ranked location prose without permitting wil
     await f.call({ mode, query }, "invalid_search");
 });
 
-it("binds automatic question continuations to terminal punctuation", async () => {
-  const f = fixture("semantic");
-  await replay(f, exact, wantedExact);
+it.each([undefined, "filename_ranked"] as const)("binds question continuations to terminal punctuation: %s", async mode => {
+  const f = mode ? fixture("catalog", [
+    { id: "one", filename: "Travel report.txt", path: "/Scope/Travel report.txt", access: "allowed" },
+    { id: "two", filename: "Travel reports.txt", path: "/Scope/Travel reports.txt", access: "allowed" },
+  ]) : fixture("semantic");
+  if (mode) await replay(f, { query: "Travel report.txt", findAll: true });
+  else await replay(f, exact, wantedExact);
   encode.mockImplementation(async texts => texts.map(() => vector(0)));
-  const params = { query: "Where is the report?", limit: 1 };
+  encode.mockClear();
+  const params = { ...(mode ? { mode } : {}), query: mode ? "Travel report?" : "Where is the report?", limit: 1 };
   const first = await f.call(params);
-  expect(first.semantic_available).toBe(true);
+  if (mode) {
+    expect(first.ranking_available).toBe(true);
+    expect(encode).not.toHaveBeenCalled();
+  } else expect(first.semantic_available).toBe(true);
   expect(first.items).toHaveLength(1);
   expect(first.continuation).toBeTruthy();
   const next = { ...params, continuation: first.continuation };
