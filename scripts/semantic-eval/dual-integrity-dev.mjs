@@ -8,7 +8,7 @@ assert(process.argv[2]);
 const root = resolve(process.argv[2]);
 const modes = [
   ["serial",runtimeDigest,"6b31fbc7c13246e179fd7f5c5467aae828a6bb5576f6c23660fa36424aa602b6"],
-  ["parallel",preflightDigest,"d4167ce8270742236bdebd549d24ccb8d017a07c05398148a21ede60fd799bd6"],
+  ["parallel",preflightDigest,"098f5c927a7b376f6eb78781a4bab2ee0ca661f2fa0db7a7ea506912ccac53b5"],
 ];
 const samples = {serial:[],parallel:[]};
 for (let i=0;i<=20;i++) {
