@@ -1,0 +1,164 @@
+// Offline development screen only. No installed state or held-out input.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { runtimeDigest } from "../../src/onedrive-semantic-integrity.ts";
+import { corpus } from "./phase5-corpus.mjs";
+
+const runtime = resolve(process.argv[2]);
+const artifacts = runtime;
+const dev = JSON.parse(readFileSync(new URL("./phase5-dev.json",import.meta.url)));
+const extra = readFileSync(new URL("./density-dev.txt",import.meta.url),"utf8").trim().split("\n").map((line,i)=>{
+  const [query,folder,title]=line.split("|");
+  return {query,folder,name:title+".pdf",id:"extra-"+i,slice:"extra"};
+});
+const noise = ["Budget","Repair","Meeting","Reise","Projekt","Vertrag","Planung","Rental","Team","Lager","Office","Audit"].flatMap(folder=>
+  ["Kosten","Forecast","Antrag","Training","Policy","Log","Bestellung","Review","Liste","Entwurf"].map(title=>
+    ({folder,name:folder+" "+title+".pdf",query:"unused",slice:"noise",id:folder+title})));
+const data = corpus([...dev,...extra,...noise]);
+const folders=[...data.files.values()].map(f=>f.path.split("/").at(-2));
+const ids = [...data.files.keys()];
+const names = ids.map(id => data.files.get(id).item.name.replace(/\.[^.]+$/, "")
+  .replace(/[_.-]+/g, " ").trim().slice(0, 512));
+const cases = data.cases.slice(0,dev.length+extra.length)
+  .map(c => [c.query, c.targets.map(id => ids.indexOf(id))]);
+assert.equal(names.length, 10000);
+assert.equal(cases.length, 80);
+assert(cases.every(([, targets]) => targets.length && targets.every(i => i >= 0)));
+const source = readFileSync(new URL("../../src/onedrive-semantic.ts", import.meta.url), "utf8");
+const worker=source.split("const worker = String.raw`")[1].split("def compact")[0] + String.raw`
+for x in json.load(sys.stdin):
+    sys.stdout.buffer.write(encode(x).astype("<f4").tobytes())
+`;
+assert.equal(await runtimeDigest(runtime, AbortSignal.timeout(10000)),
+  "aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af");
+const words = x=>[...new Set(x.toLowerCase().match(/\p{L}{3,}/gu)??[])].slice(0,12);
+const tokenMode=process.argv[3]==="words";
+const tokens=tokenMode?[...new Set([...cases.map(([q])=>q),...names].flatMap(words))]:[];
+const inputs = [...cases.map(([q])=>q), ...names,...new Set(folders),...tokens];
+let matches;
+const chunks=[];
+for(let i=0;i<inputs.length;i+=2000){
+  const batch=inputs.slice(i,i+2000);
+  const result=spawnSync(join(runtime,"python/bin/python3.12"),
+    ["-IBS","-c",worker,artifacts,join(runtime,"packages")],{
+      input:JSON.stringify(batch),timeout:12000,cwd:"/",maxBuffer:9<<20,
+      env:{OPENBLAS_NUM_THREADS:"1",OMP_NUM_THREADS:"1",TOKENIZERS_PARALLELISM:"false"}});
+  assert.equal(result.status,0,result.signal??result.stderr.toString());
+  assert.equal(result.stdout.length,batch.length*4096);
+  chunks.push(result.stdout);
+}
+function scores(buf,d){
+  const raw=new Float32Array(buf.buffer,buf.byteOffset,buf.length/4);
+  const rows=inputs.map((_,i)=>{
+    const x=Float64Array.from(raw.subarray(i*d,i*d+d));
+    if(i>=cases.length){
+      const scale=127/Math.max(...x.map(Math.abs));
+      for(let j=0;j<d;j++)x[j]=Math.round(scale*x[j]);
+    }
+    const norm=Math.sqrt(dot(x,x));
+    assert(norm>0&&Number.isFinite(norm));
+    for(let j=0;j<d;j++){
+      x[j]/=norm;
+
+    }
+    return x;
+  });
+  function dot(x,y){let s=0;for(let j=0;j<d;j++)s+=x[j]*y[j];return s}
+  if(tokenMode){
+    const vectors=new Map(tokens.map((t,i)=>[t,rows[rows.length-tokens.length+i]]));
+    const titles=names.map(words);
+    matches=cases.map(([q])=>{
+      const terms=words(q);
+      const table=terms.map(t=>new Map(tokens.map(u=>[u,dot(vectors.get(t),vectors.get(u))])));
+      return titles.map(title=>table.reduce((a,m)=>a+Math.max(0,...title.map(t=>m.get(t))),0)/Math.max(1,terms.length));
+    });
+  }
+  const unique=[...new Set(folders)];
+  return cases.map((_,q)=>names.map((_,i)=>[dot(rows[q],rows[i+cases.length]),dot(rows[q],rows[cases.length+names.length+unique.indexOf(folders[i])])]));
+}
+const s=scores(Buffer.concat(chunks),1024);
+const digits = s => (s.match(/\p{Nd}+/gu) ?? []).join(":");
+const nums = names.map(digits);
+import {loadDictionary,dictionaryBonus} from "../../src/onedrive-dictionary.ts";
+await loadDictionary(runtime,AbortSignal.timeout(3000));
+const base=cases.map(([query,targets],j)=>{
+  const bonus=dictionaryBonus(query);
+  return names.map((name,i)=>({name,i,title:s[j][i][0],folder:s[j][i][1],bonus:bonus(data.files.get(ids[i]).item.name),
+    mismatch:nums[i]!==digits(query), numeric:!!digits(query), relevant:targets.includes(i)}));
+});
+for(const w of [0,.15,.3,.5]) {
+  const ranks=base.map(row=>row.map(h=>({...h,value:h.title+w*h.folder+h.bonus-(h.mismatch?.15:0)}))
+    .filter(h=>h.value>=((h.numeric||h.mismatch)?.20:.10))
+    .sort((a,b)=>b.value-a.value||a.name.localeCompare(b.name)||a.i-b.i)
+    .slice(0,5).findIndex(h=>h.relevant));
+  const hits=a=>[a.filter(x=>x===0).length,a.filter(x=>x>=0).length];
+  console.log({w,original:hits(ranks.slice(0,40)),extra:hits(ranks.slice(40))});
+}
+
+if(tokenMode){
+  for(const w of [.25,.5,1,2]) {
+    const ranks=base.map((row,j)=>row.map(h=>({h,value:h.title+w*matches[j][h.i]+h.bonus-(h.mismatch?.15:0)}))
+      .filter(({h,value})=>value>=((h.numeric||h.mismatch)?.20:.10))
+      .sort((a,b)=>b.value-a.value||a.h.name.localeCompare(b.h.name)||a.h.i-b.h.i)
+      .slice(0,5).findIndex(x=>x.h.relevant));
+    const hits=a=>[a.filter(x=>x===0).length,a.filter(x=>x>=0).length];
+    console.log("words",w,hits(ranks.slice(0,40)),hits(ranks.slice(40)));
+  }
+} else if (process.argv[3]) {
+  const full=resolve(process.argv[3]);
+  assert.equal(await runtimeDigest(full,AbortSignal.timeout(10000)),
+    "ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e");
+  let mini=worker.split("import numpy as np")[0]+String.raw`import numpy as np, onnxruntime as rt, tokenizers
+if (np.__version__,rt.__version__,tokenizers.__version__) != ("2.5.5","1.32.0","0.23.3"): raise ValueError()
+rt.disable_telemetry_events()
+tok = tokenizers.Tokenizer.from_buffer(load("tokenizer.json",10<<20,"2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8"))
+tok.enable_truncation(max_length=64)
+tok.enable_padding(pad_id=1,pad_token="<pad>")
+opts = rt.SessionOptions()
+opts.intra_op_num_threads = opts.inter_op_num_threads = 1
+session = rt.InferenceSession(load("model.onnx",120<<20,"98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f"),opts,providers=["CPUExecutionProvider"])
+def infer(texts):
+    result = []
+    # Do not share dynamic quantization ranges across inputs.
+    for text in texts:
+        rows = [tok.encode(text)]
+        mask = np.array([r.attention_mask for r in rows],dtype=np.int64)
+        inputs = dict(input_ids=np.array([r.ids for r in rows],dtype=np.int64),attention_mask=mask,token_type_ids=np.zeros_like(mask))
+        hidden = session.run(["last_hidden_state"],inputs)[0]
+        pooled = (hidden*mask[:,:,None]).sum(axis=1)/mask.sum(axis=1,keepdims=True)
+        result.extend((pooled/np.linalg.norm(pooled,axis=1,keepdims=True)).tolist())
+    return result
+sys.stdout.buffer.write(np.asarray(infer(json.load(sys.stdin)),dtype="<f4").tobytes())
+`;
+  const e5=process.argv[4];
+  if(e5) mini=mini.replace("2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8","47a2f17e41a229a5b5811b31bfd6106b08a2e994a3deef7838b9b24d260d75fb")
+    .replace("98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f","dd476dd0c2514e9b9be83aeb3853fac0763e0bdf4a71645407587d77c48a2d88");
+  const texts=e5?inputs.map((x,i)=>(i<cases.length?"query: ":"passage: ")+x):inputs;
+  const outputs=[];
+  const started=performance.now();
+  for(let i=0;i<inputs.length;i+=160){
+    const batch=texts.slice(i,i+160);
+    const result=spawnSync(join(full,"python/bin/python3.12"),
+      ["-IBS","-c",mini,e5?resolve(e5):full,join(full,"packages")],{
+      input:JSON.stringify(batch),timeout:15000,cwd:"/",maxBuffer:9<<20,
+      env:{OPENBLAS_NUM_THREADS:"1",OMP_NUM_THREADS:"1",TOKENIZERS_PARALLELISM:"false"}});
+    assert.equal(result.status,0,result.signal??result.stderr.toString());
+    assert.equal(result.stdout.length,batch.length*1536);
+    outputs.push(result.stdout);
+  }
+  console.log("contextual build ms including repeated startup",performance.now()-started);
+  const contextual=scores(Buffer.concat(outputs),384);
+  for(const mix of [.25,.5,.75,1]) for(const folder of [0,.25]) for(const dict of [0,1]){
+    const ranks=base.map((row,j)=>row.map(h=>{
+      const [a,b]=contextual[j][h.i];
+      const value=(1-mix)*(h.title+folder*h.folder)+mix*(a+folder*b)+dict*h.bonus-(h.mismatch?.15:0);
+      return {value,h};
+    }).filter(({h,value})=>value>=((h.numeric||h.mismatch)?.20:.10))
+      .sort((a,b)=>b.value-a.value||a.h.name.localeCompare(b.h.name)||a.h.i-b.h.i)
+      .slice(0,5).findIndex(x=>x.h.relevant));
+    const hits=a=>[a.filter(x=>x===0).length,a.filter(x=>x>=0).length];
+    console.log(mix,folder,dict,hits(ranks.slice(0,40)),hits(ranks.slice(40)));
+  }
+}

@@ -1,0 +1,40 @@
+Kosten für den Austausch der Bremsen|Vehicle workshop|Brake replacement estimate
+Wie lange halten die Akkus im Winter|Electronics|Cold weather battery endurance
+Sitzordnung beim Festessen|Banquet|Dinner seating chart
+Schäden am Dach nach Hagel|Insurance|Roof storm damage claim
+Wartung der Aufzüge|Building services|Elevator servicing schedule
+Wann läuft der Reisepass ab|Travel documents|Passport renewal deadline
+Abholung der alten Kühlschränke|Recycling|Fridge collection dates
+Beantragung eines Zuschusses für Theater|Arts funding|Stage production grant application
+Verbrauch von Trinkwasser|Utilities|Drinking water usage
+Kartenzahlung am Kiosk|Retail|Card terminal instructions
+where to park a trailer|Verkehr|Anhänger Stellplätze
+proof of swimming ability|Schulsport|Schwimmabzeichen Nachweis
+rules for bringing a dog|Ferienwohnung|Haustierordnung
+who is on night duty|Pflege|Nachtschicht Besetzung
+preventing mould in the cellar|Gebäude|Keller Schimmelprävention
+replacement parts for the lathe|Werkstatt|Drehbank Ersatzteilliste
+when do we collect grapes|Weinbau|Zeitplan Weinlese
+how much does the interpreter charge|Sprachdienst|Dolmetscher Honorarsätze
+meter readings for heating|Energie|Heizkosten Zählerstände
+letting a room to a student|Vermietung|Untermietvertrag Studentenwohnung
+Wer darf die Kasse öffnen|Einzelhandel|Zugriffsrechte Kassensystem
+Geld zurück für defekte Ware|Kundendienst|Erstattung bei Sachmängeln
+Wie laut ist die Baustelle|Umweltschutz|Messprotokoll Baulärm
+Spendenquittung vom Sportverein|Fußballclub|Zuwendungsbestätigung
+Ersatz für verlorenen Schlüssel|Hausverwaltung|Schlüsselverlust Neuanfertigung
+Spritkosten unserer Lieferwagen|Fuhrpark|Kraftstoffabrechnung Transporter
+Wie viele Gäste waren im Museum|Ausstellung|Besucherstatistik
+Schutz gegen Blitzeinschlag|Elektrotechnik|Überspannungsschutz und Erdung
+Wo stehen die Feuerlöscher|Brandschutz|Löschgeräte Lageplan
+Wie teuer ist die Kinderbetreuung|Kindergarten|Elternbeiträge
+price of sending parcels abroad|Mailroom|International shipping rates
+who signs off overtime|Payroll|Extra hours approval matrix
+stolen bike police report|Security|Bicycle theft incident record
+number of pupils per teacher|School|Student staffing ratio
+vegetarian dishes for lunch|Canteen|Meatless midday menu
+when to water the tomatoes|Greenhouse|Irrigation timetable for tomato plants
+newborn feeding advice|Maternity|Infant nutrition guide
+cancel my gym subscription|Fitness|Membership termination form
+moving books to new premises|Library|Collection relocation plan
+lost suitcase compensation|Airline|Missing baggage reimbursement
