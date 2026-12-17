@@ -17,14 +17,23 @@ export function instrument(source) {
     line + ' return ' + clock + '("catalog", () => phase5Access(scope, update, inspect)); }\nfunction phase5Access(scope, update, inspect) {');
   replace(/await runtimeDigest\(dir, signal\)(?= !== release\))/g, () =>
     'await ' + clock + '("integrity", () => runtimeDigest(dir, signal))');
-  replace(/return (embedLocal\(texts, signal, .*?, packages.*?\));|return (embedLocal\(texts, signal, join\d*\(dir, interpreter\).*?\));/g,
+  const dual = source.includes("function rankDual(");
+  if (dual) {
+    replace(/return await (embedLocal\(\s+texts,\s+signal,\s+join\d*\(dir, interpreter\),\s+dir,\s+join\d*\(dir, "packages"\),\s+scope \?\? \{ lifetime: once.signal \},\s+true\s+\));/g,
+      (_, call) => 'return await ' + clock + '("embedding", () => ' + call + ');');
+    replace(/rankDual\(candidates, vectors, unit\d*\(rows\[0\]\)\)/g,
+      call => clock + '("scoring", () => ' + call + ')');
+    replace(/return hits\.map\(\(hit, i\) => \{([^{}]*?const value = scoreDual[\s\S]*?)\}\)\.sort\((.*?)\)\.map\(\(x\) => x.hit\);/g,
+      (_, body, cmp) => 'const scored = hits.map((hit, i) => {' + body + '}); return ' + clock + '("sorting", () => scored.sort(' + cmp + ')).map((x) => x.hit);');
+    replace(/missing\d*\.sort\(\(i, j\).*?\);/g, call => clock + '("sorting", () => ' + call.slice(0,-1) + ');');
+  } else replace(/return (embedLocal\(texts, signal, .*?, packages.*?\));|return (embedLocal\(texts, signal, join\d*\(dir, interpreter\).*?\));/g,
     (_, a, b) => 'return ' + clock + '("embedding", () => ' + (a ?? b) + ');');
   // Resident-worker preparation can overlap preflight. Stage times
   // are not additive; the gate still measures the entire invocation.
   if (source.includes("hasIdleSemanticWorker")) {
     replace(/await ((?:runtimeDigest|preflightDigest)\(dir, check\d*\))(?= === (?:release|parallelRelease)\))/g, (_, call) =>
       'await ' + clock + '("integrity", () => ' + call + ')');
-    replace(/return (embedLocal\(texts, AbortSignal\.any\(\[check\d*, deadline\]\), .*?scope\));/g,
+    replace(/return (embedLocal\(texts, AbortSignal\.any\(\[check\d*, deadline\]\), .*?scope(?:, true)?\));/g,
       (_, call) => 'return ' + clock + '("embedding", () => ' + call + ');');
   }
   // Time the barrier, not the sum of overlapping per-hit durations.
@@ -32,7 +41,7 @@ export function instrument(source) {
     'await ' + clock + '("verification", () => ' + call + ')');
   replace(/const candidates = (host\.cached\.find\(.*?\));/g, (_, call) =>
     'const candidates = ' + clock + '("scoring", () => ' + call + ');');
-  for (const pattern of [/\[\.\.\.hits\.values\(\)\]\.sort\(.*?\);/g, /fused\.sort\(.*?\);/g, /missing\d*\.sort\(.*?\);/g])
+  for (const pattern of [/\[\.\.\.hits\.values\(\)\]\.sort\(.*?\);/g, /fused\.sort\(.*?\);/g, /missing\d*\.sort\(\(a, b\).*?\);/g])
     replace(pattern, call => clock + '("sorting", () => ' + call.slice(0, -1) + ');');
   // Keep the original loop and its early returns in their enclosing function.
   replace(/(const fused = \[\];)([\s\S]*?)(?=globalThis\.__graph251\("sorting")/g,

@@ -265,3 +265,13 @@ then completed 96 rows and returned the expected first hit after another
 4,988 ms (14 embedding calls total including interrupted work and query).
 Progress per invocation is machine-dependent. This tests resumption, not
 warm latency, durable persistence or the qualification corpus.
+
+Managed package lifecycle (057b051, development only): archive SHA256
+938cc3d000098e93f4ab0463607f783426f97a496455d4423aefb1429a9c4227,
+previous 8638b68 archive 30bb5c2de227638a091865f4f38dbdc9a1adac95802aa44deafe74708077e3a6.
+Run SEARCH_247_PREVIOUS="$old" SEARCH_247_FEED=confirmed node scripts/semantic-eval/installed-search.mjs "$archive" "$artifacts"
+with offline dependencies, mocked downloads and synthetic Graph.
+Initial ready: 10 artifacts, one scan. Rollback preserved managed state;
+restart ready: zero downloads and scans. Both catalog canaries passed with
+1564-byte sealed rows. Revocation, disable, purge and old-package exact
+search after purge passed. This does not cover live distribution.
