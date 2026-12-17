@@ -337,3 +337,26 @@ Across 35 combinations none exceeded 38/40. Signal 1 at .25 improved
 for latency misses. This synthetic offline matrix uses a transient shared
 word table for computation only, not a proposed persistent index. No
 installed latency or safety claim. Do not change runtime or vector pins.
+
+### Static hybrid int8 screen (dev only, base 71b3cb6)
+
+Same static pins, host and dictionary SHA-256 as above; no dictionary
+distributed. Run from repository root:
+flock "$LOCK" node scripts/semantic-eval/static-hybrid-dev.mjs "$RUNTIME" "$ARTIFACTS" "$DICTIONARY"
+
+Use 1024-wide stem embeddings. For each document scale max absolute
+component to 127, round to signed bytes and renormalize after decoding.
+Queries remain floating point. This simulates 1024 raw bytes per stored
+row versus 1536 today, not an installed storage or RSS measurement.
+Keep filenameIndex ordering for ties and lexical tiers. Require nonnegative
+raw similarity for semantic admission and add .10 per aligned dictionary
+match (cap two) before cutoff. Columns: numeric mismatch penalty, bonus,
+cutoff, semantic first, semantic top five, stress rank (0 miss), absent
+suggestions. At both penalties .15/.35 and cutoffs 0/.10: 29/40 first,
+40/40 top five, **stress miss and five absent suggestions**. Two broader
+scratch runs were killed; bounded four-row comparison reproduced without
+raising limits. The unquantized stem-only comparison with .10 bonus
+and .10 minimum *raw* similarity reached only 38/40; do not attribute
+the gain to quantization. No wall-clock gate, live checks or held-out run.
+Do not promote without stress recovery, negative-control analysis,
+artifact licensing/provisioning and a versioned protected rebuild.
