@@ -233,3 +233,10 @@ expense query ranked the English rail expense title first on three calls:
 query was encoded on reuse. This is not a managed install, an encrypted
 restart, or a Graph test. In particular, worker recycling can incur another
 cold start; these two warm timings do not establish the latency gate.
+
+Append recycle to repeat the identical warm synthetic query 80 more
+times without bypassing worker retirement. Observed p95 19 ms, max
+2056 ms, 2/80 at or above 1000 ms, after a 2143 ms initial call.
+This measures repeated-query tail cost, not 80 independent queries.
+The two slow calls are consistent with retirement at 32 frames; the
+test does not attribute process startup separately. No failures removed.

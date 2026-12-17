@@ -36,4 +36,16 @@ try {
     assert.equal(result.hits[0].item.identity.item,"1");
     assert.equal(calls,n+2);
   }
+  if (process.argv[4] === "recycle") {
+    const times=[];
+    for (let i=0;i<80;i++) {
+      const start=performance.now();
+      const result=await dualRank(query,hits,controller.signal,embed,cache);
+      times.push(performance.now()-start);
+      assert.equal(result.available,true);
+      assert.equal(result.hits[0].item.identity.item,"1");
+    }
+    times.sort((a,b)=>a-b);
+    console.log({n:times.length,p95:times[75],max:times[79],late:times.filter(t=>t>=1000).length});
+  }
 } finally {controller.abort();}
