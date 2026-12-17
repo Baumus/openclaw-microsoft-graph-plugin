@@ -248,6 +248,12 @@ if (!phase) {
       break qualification;
     }
     await checkHit("holiday itinerary", "semantic_suggestion");
+    // Outside timed trials; inspect only this synthetic scope, never key material.
+    const { checkCatalog } = await import("./catalog-canary.mjs");
+    const scopeId = createHash("sha256").update(JSON.stringify([accountId, rootLabel, agentId])).digest("hex");
+    checkCatalog(join(stateDir, "onedrive-catalog-" + scopeId),
+      [...files.map(file => file.name), "holiday itinerary"]);
+    console.log({ phase, catalogCanary: "passed" });
     assert(launches > 0, "expected managed local inference in each process");
     const ready = await rpc("status");
     assert.equal(ready.status, confirmed ? "ready" : "degraded", JSON.stringify(ready));

@@ -183,6 +183,14 @@ version without cleanup as a compatibility probe only. It must leave the
 managed files unchanged and return no semantic suggestions. Reopening the
 candidate must reuse the runtime and return a semantic hit. Finally disable,
 purge, verify disabled and check ordinary search on the previous version.
+
+The lifecycle probe (not timed trials) checks the disposable scope immediately
+after the initial semantic hit and again after restart. Expect one SQLite
+database with populated snapshot and vector payloads. The probe rejects the
+synthetic filenames or query in catalog filenames or raw file bytes (UTF-8
+and UTF-16LE), including sidecars. It does not inspect sibling keys. Passing
+only rules out these literal markers, not every possible disclosure or
+encoding. Retain separate authenticated encryption and tamper tests.
 Only the final, cleaned downgrade is the documented operator procedure.
 
 See the [Phase 5 development baseline](phase5-baseline.md). For CLI checks use a disposable HOME, OPENCLAW_HOME, OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH; never point the pinned CLI at a real profile.
