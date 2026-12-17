@@ -5,7 +5,7 @@ import { managedSemanticEmbed } from "./onedrive-semantic-setup.js";
 import { safeDriveItem } from "./graph.js";
 import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { catalogReadScope, rememberCatalogRead, catalogVectors, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
-import { checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog } from "./onedrive-sync.js";
+import { checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, inspectDiscoveryWindow } from "./onedrive-sync.js";
 import { embedLocal, hybridRank, semanticRevision, type DiscoveryHit } from "./onedrive-semantic.js";
 import { filenameIndex } from "./onedrive-filename-index.js";
 import type { AllowedRoot } from "./policy.js";
@@ -270,7 +270,8 @@ export async function catalogSearch(api: object, request: {
       },
     };
     const reader = catalogReadScope(scope, host.cached, true);
-    const status = inspectOneDriveCatalog(reader).status;
+    const inspect = discovery && !cursor && !request.probe ? inspectDiscoveryWindow : inspectOneDriveCatalog;
+    const status = inspect(reader).status;
     if (request.probe && status !== "fresh") return;
     if (status !== "fresh" && !cursor) {
       const refreshed = await syncOneDriveCatalog(scope, { token, signal });
