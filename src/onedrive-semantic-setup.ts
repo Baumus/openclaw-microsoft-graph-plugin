@@ -10,7 +10,7 @@ import { discardSemanticWorker, hasIdleSemanticWorker, embedLocal } from "./oned
 
 const interpreter = "python/bin/python3.12";
 const pythonHash = "5ff15141db8d01de88f025dbc6679e20c0676a5851bcc8a09aec25ae9959d00e";
-const release = "4d4828125b580644755dc7ec4cc59ef2fe8522d349eb461e843bfce256bd72b2";
+const release = "ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e";
 const run = promisify(execFile);
 
 // The caller supplies a dedicated, existing 0700 directory, never agent input.

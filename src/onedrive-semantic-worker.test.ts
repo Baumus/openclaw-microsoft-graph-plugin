@@ -39,7 +39,7 @@ it("sends input only over stdin and rejects concurrent workers", async () => {
   });
   await expect(run()).rejects.toThrow("semantic_unavailable");
   expect(spawn).toHaveBeenCalledTimes(1);
-  const vectors = [Array(384).fill(0.01)];
+  const vectors = [Array(1408).fill(0.01)];
   child.stdout.write(JSON.stringify(vectors));
   child.emit("close", 0);
   expect(await first).toEqual(vectors);
@@ -65,7 +65,7 @@ function scoped() {
   const scope = { lifetime: lifetime.signal };
   const { child, controller } = fixture();
   const run = () => embedLocal(["synthetic"], controller.signal, "/python", "/model", "/packages", scope);
-  const rows = [Array(384).fill(0.01)];
+  const rows = [Array(1408).fill(0.01)];
   const reply = (seq: number, retire = false) => child.stdout.write(JSON.stringify([seq, retire, rows]) + "\n");
   return { child, controller, lifetime, run, rows, reply };
 }
@@ -95,7 +95,7 @@ it("never lends a resident process to a different scope or a one-shot check", as
   }
   const check = fixture();
   const pending = check.run();
-  check.child.stdout.write(JSON.stringify([Array(384).fill(1)]));
+  check.child.stdout.write(JSON.stringify([Array(1408).fill(1)]));
   check.child.emit("close", 0);
   await pending;
   expect(spawn).toHaveBeenCalledTimes(3);
@@ -125,10 +125,10 @@ it.skipIf(process.platform !== "linux" || process.arch !== "x64" ||
     try {
       const w = fixture();
       const infer = managedSemanticEmbed(root, lifetime.signal);
-      vi.mocked(runtimeDigest).mockResolvedValueOnce("4d4828125b580644755dc7ec4cc59ef2fe8522d349eb461e843bfce256bd72b2")
+      vi.mocked(runtimeDigest).mockResolvedValueOnce("ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e")
         .mockResolvedValue("invalid");
       w.child.stdin.once("data", () =>
-        w.child.stdout.write(JSON.stringify([0, false, [Array(384).fill(1)]]) + "\n"));
+        w.child.stdout.write(JSON.stringify([0, false, [Array(1408).fill(1)]]) + "\n"));
       await infer(["first"], w.controller.signal);
       if (reason === "permissions") await chmod(root, 0o755);
       const input = vi.spyOn(w.child.stdin, "write");
@@ -154,7 +154,7 @@ it.skipIf(!fixtureRoot)("matches real offline one-shot and resident vectors", as
   const warm = realEmbed(fixtureRoot!, lifetime.signal);
   try {
     for (const count of [1, 96]) {
-      const inputs = Array.from({ length: count }, (_, i) => "synthetic project file " + i);
+      const inputs = Array.from({ length: count }, (_, i) => "synthetic project file " + i + (count > 1 ? "\0folder" : ""));
       let reference: number[][] | undefined;
       for (const infer of [cold, cold, cold, warm, warm, warm, warm, warm]) {
         const launches = vi.mocked(spawn).mock.calls.length;

@@ -34,4 +34,6 @@ export const artifacts = [
   ["tokenizer-LICENSE",
     "https://raw.githubusercontent.com/huggingface/tokenizers/v0.23.3/LICENSE",
     "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4", 1],
+  ["static.json","https://huggingface.co/sentence-transformers/static-similarity-mrl-multilingual-v1/resolve/b68f4122911bcffcd6e1f695f2d99cd6788972d8/0_StaticEmbedding/tokenizer.json","11aaf894a4ccf3d95e8830e27c0f8152791fbbff2b988e29a265580b86edd216",10],
+  ["model_int8.onnx","https://huggingface.co/sentence-transformers/static-similarity-mrl-multilingual-v1/resolve/b68f4122911bcffcd6e1f695f2d99cd6788972d8/onnx/model_int8.onnx","9eaf678438a0c2669e7388e90fd8ef25c3138dd3155cb0d62fd8114760405a3a",120],
 ] as const;

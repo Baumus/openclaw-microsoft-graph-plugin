@@ -3,12 +3,13 @@ import { managedSemanticEmbed } from "./onedrive-semantic-setup.js";
 
 const fake = vi.hoisted(() => ({
   idle: vi.fn(() => true), discard: vi.fn(), dispatch: vi.fn(async () => [[1]]),
-  digest: vi.fn(async () => "4d4828125b580644755dc7ec4cc59ef2fe8522d349eb461e843bfce256bd72b2"),
+  digest: vi.fn(async () => "ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e"),
 }));
 vi.mock("./onedrive-semantic.js", () => ({
   hasIdleSemanticWorker: fake.idle, discardSemanticWorker: fake.discard, embedLocal: fake.dispatch,
 }));
 vi.mock("./onedrive-semantic-integrity.js", () => ({ runtimeDigest: fake.digest }));
+vi.mock("./onedrive-integrity-preflight.js", () => ({ preflightDigest: fake.digest }));
 vi.mock("node:fs/promises", async original => ({
   ...await original<typeof import("node:fs/promises")>(),
   readFile: async () => " avx2 ", lstat: async () => ({ uid: 0, mode: 0o700, isDirectory: () => true }),
@@ -64,11 +65,11 @@ it.each(["cold", "retired", "reused", "warm"] as const)("rechecks catalog during
   }
   if (route === "retired") {
     fake.idle.mockReturnValueOnce(false);
-    fake.digest.mockResolvedValueOnce("4d4828125b580644755dc7ec4cc59ef2fe8522d349eb461e843bfce256bd72b2");
+    fake.digest.mockResolvedValueOnce("ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e");
   }
   fake.digest.mockImplementationOnce(async () => {
     live = false;
-    return "4d4828125b580644755dc7ec4cc59ef2fe8522d349eb461e843bfce256bd72b2";
+    return "ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e";
   });
   await expect(run(["synthetic"], f.deadline.signal, () => live)).rejects.toThrow("semantic_unavailable");
   expect(live).toBe(false);

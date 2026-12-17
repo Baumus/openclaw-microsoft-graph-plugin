@@ -24,7 +24,7 @@ export function checkCatalog(directory, markers) {
       for (const table of ["snapshots", "semantic_rows"]) {
         // GCM: 12-byte nonce, nonempty ciphertext, 16-byte tag.
         // The pinned encoder stores 384 float32 values per vector.
-        const size = table === "semantic_rows" ? "= 1564" : "> 28";
+        const size = table === "semantic_rows" ? "= 1436" : "> 28";
         const row = db.prepare(
           "SELECT count(*) AS n, count(*) FILTER (WHERE typeof(payload)='blob' AND length(payload) " +
           size + ") AS valid FROM " + table

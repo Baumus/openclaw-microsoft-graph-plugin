@@ -1,6 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { closeSync, lstatSync, openSync, realpathSync, unlinkSync } from "node:fs";
-import { endianness } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { Type, type Static } from "typebox";
@@ -309,7 +308,7 @@ export function readOneDriveCatalog(scope: CatalogAccess): CatalogSnapshot | und
 // alias per item, never a query, and never expose the cached vector itself.
 type VectorEntry = {
   revision: string; encoder: string; path: string; key: string;
-  verified?: { written: string; payload: Buffer; vector: Float32Array };
+  verified?: { written: string; payload: Buffer; vector: Int8Array };
 };
 const indexedVectors = new WeakMap<CatalogSnapshot["items"][number], VectorEntry>();
 
@@ -323,7 +322,7 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
       requireSafe(data.sync && !data.sync.running && data.sync.started <= now &&
         now - data.sync.started < catalogFreshMs && routesAllowed(scope, data.sync.units) &&
         current({ items: data.items, targets: data.targets }));
-      const secret = mac(scope.key, ["semantic-f32le", revision, encoder]);
+      const secret = mac(scope.key, ["semantic-dual-i8-v1", revision, encoder]);
       if (!entries.length) for (const { item, path } of candidates) {
         let entry = indexedVectors.get(item);
         if (!entry || entry.revision !== revision || entry.encoder !== encoder || entry.path !== path) {
@@ -338,7 +337,7 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
     });
   return {
     read() {
-      const vectors = new Map<number, Float32Array>();
+      const vectors = new Map<number, Int8Array>();
       requireSafe(transactRows((db, slot, secret) => {
         db.exec(`CREATE TABLE IF NOT EXISTS semantic_rows (
           slot TEXT NOT NULL, fingerprint TEXT PRIMARY KEY, written INTEGER NOT NULL, payload BLOB NOT NULL
@@ -348,13 +347,12 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
           BEGIN DELETE FROM semantic_rows WHERE slot=OLD.slot; END;`);
         const now = Date.now();
         db.prepare("DELETE FROM semantic_rows WHERE written<=? OR written>?").run(now - day, now);
-        const littleEndian = endianness() === "LE";
         // One private result buffer per search, not one allocation per hit.
-        const result = new Float32Array(entries.length * 384);
+        const result = new Int8Array(entries.length * 1408);
         const accept = (i: number, row: Record<string, unknown>) => {
           const entry = entries[i];
           const { key, verified } = entry;
-          const output = result.subarray(i * 384, (i + 1) * 384);
+          const output = result.subarray(i * 1408, (i + 1) * 1408);
           requireSafe(row.payload instanceof Uint8Array);
           const bytes = Buffer.from(row.payload.buffer, row.payload.byteOffset, row.payload.byteLength);
           const written = String(row.written);
@@ -368,10 +366,9 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
           cipher.setAuthTag(bytes.subarray(-16));
           const plain = cipher.update(bytes.subarray(12, -16));
           // GCM emits no trailing plaintext. Authenticate before exposing any
-          // vector, then copy the persisted f32le bytes without per-float reads.
-          requireSafe(cipher.final().length === 0 && plain.length === 384 * 4);
-          if (!littleEndian) plain.swap32();
-          const vector = new Float32Array(384);
+          // vector, then copy the persisted signed bytes without conversion.
+          requireSafe(cipher.final().length === 0 && plain.length === 1408);
+          const vector = new Int8Array(1408);
           new Uint8Array(vector.buffer).set(plain);
           entry.verified = { written, payload: bytes, vector };
           output.set(vector);
@@ -383,13 +380,13 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
           "SELECT count(*) AS n FROM semantic_rows WHERE slot=?").get(slot)?.n) <= entries.length * 2;
         if (dense) {
           const positions = new Map(entries.map(({ key }, i) => [key, i]));
-          const scan = db.prepare("SELECT fingerprint,written,payload FROM semantic_rows WHERE slot=? AND length(payload)=1564");
+          const scan = db.prepare("SELECT fingerprint,written,payload FROM semantic_rows WHERE slot=? AND length(payload)=1436");
           for (const row of scan.iterate(slot)) {
             const i = typeof row.fingerprint === "string" ? positions.get(row.fingerprint) : undefined;
             if (i !== undefined) accept(i, row);
           }
         } else {
-          const get = db.prepare("SELECT written,payload FROM semantic_rows WHERE slot=? AND fingerprint=? AND length(payload)=1564");
+          const get = db.prepare("SELECT written,payload FROM semantic_rows WHERE slot=? AND fingerprint=? AND length(payload)=1436");
           for (const [i, { key }] of entries.entries()) {
             const row = get.get(slot, key);
             if (row) accept(i, row);
@@ -398,7 +395,7 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
       }));
       return vectors;
     },
-    write(rows: Map<number, Float32Array>) {
+    write(rows: Map<number, Int8Array>) {
       return transactRows((db, slot, secret) => {
         const now = Date.now();
         // Bound all grants together; evict oldest derived data, never metadata.
@@ -408,9 +405,8 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
         const put = db.prepare("INSERT OR REPLACE INTO semantic_rows VALUES(?,?,?,?)");
         for (const [i, vector] of rows) {
           const key = entries[i]?.key;
-          requireSafe(key && vector.length === 384);
-          const plain = Buffer.alloc(384 * 4);
-          vector.forEach((value, j) => plain.writeFloatLE(value, j * 4));
+          requireSafe(key && vector.length === 1408);
+          const plain = Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength);
           const nonce = randomBytes(12);
           const cipher = createCipheriv("aes-256-gcm", secret, nonce);
           cipher.setAAD(Buffer.from(key + ":" + now));

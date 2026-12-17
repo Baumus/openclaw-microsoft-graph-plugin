@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { filenameIndex } from "./onedrive-filename-index.js";
 import { embedLocal, hybridRank, maxSemanticFiles } from "./onedrive-semantic.js";
 
-const unit = (index: number) => Array.from({ length: 384 }, (_, i) => Number(i === index));
+const unit = (index: number) => Array.from({ length: 1408 }, (_, i) => Number(i === index || i === 384 + index));
 const signal = new AbortController().signal;
 const query = "trip.pdf";
 const candidates = filenameIndex(["trip.pdf", "holiday.pdf", "other.pdf", "trip.csv", "old.pdf"].map((name, i) => ({
@@ -12,9 +12,9 @@ const candidates = filenameIndex(["trip.pdf", "holiday.pdf", "other.pdf", "trip.
 })))("filename_candidates", query, "scope", { directOnly: true, fileExtension: "pdf", modifiedAfter: new Date(500).toISOString() });
 
 it("embeds only scoped logical titles and ranks exact before cross-language suggestions", async () => {
-  const embed = vi.fn(async (texts: string[]) => texts.map(t => unit(t === query || t === "holiday scope" ? 0 : 1)));
+  const embed = vi.fn(async (texts: string[]) => texts.map(t => unit(t === query || t === "holiday\0scope" ? 0 : 1)));
   const result = await hybridRank(query, candidates, signal, embed);
-  expect(embed.mock.calls.map(([texts]) => texts)).toEqual([["trip scope", "holiday scope", "other scope"], [query]]);
+  expect(embed.mock.calls.map(([texts]) => texts)).toEqual([["trip\0scope", "holiday\0scope", "other\0scope"], [query]]);
   expect(result.available).toBe(true);
   expect(result.hits.map(h => [h.path, h.semantic])).toEqual([["scope/trip.pdf", undefined], ["scope/holiday.pdf", true]]);
 });
@@ -39,8 +39,8 @@ it("has no semantic cutoff and removing a non-disclosed record cannot reorder su
     ...candidates[1], key: String(i), path: "file" + i + ".pdf", score: i < 4 ? i + 2 : Infinity,
   }));
   const embed = async (texts: string[]) => texts.map(text => {
-    const x = text === "topic" ? 1 : 0.4 + Number(text.slice(4)) / 50;
-    return [x, Math.sqrt(1 - x * x), ...unit(0).slice(2)];
+    const x = text === "topic" ? 1 : 0.4 + Number(text.split("\0")[0].slice(4)) / 50;
+    return unit(0).map((_, i) => i === 0 || i === 384 ? Math.round(100*x) : i === 1 || i === 385 ? Math.round(100*Math.sqrt(1-x*x)) : 0).map(v => text.includes("\0") ? v : v/100);
   });
   const rank = async (items: typeof rows) => (await hybridRank("topic", items, signal, embed)).hits.map(h => h.key);
   const all = await rank(rows);
@@ -57,7 +57,7 @@ it("keeps path, filename and stem precedence with stable alias and physical-key 
     for (const q of ["work/memo.pdf", "memo.pdf", "memo"]) {
       const hits = find("filename_candidates", q, "", {});
       const result = await hybridRank(q, hits, signal, async texts =>
-        texts.map(t => unit(t.startsWith("memo work") ? 1 : 0)));
+        texts.map(t => unit(t.startsWith("memo\0work") ? 1 : 0)));
       const ids = result.hits.map(h => h.item.identity.item);
       expect(ids[0]).toBe("0");
       if (q === "memo") expect(ids[1]).toBe("1");
@@ -74,7 +74,7 @@ it("discounts conflicting number runs without excluding strong or low-scoring su
     const hits = find("filename_candidates", q, "", {});
     const result = await hybridRank(q, hits, signal, async texts => texts.map(text => {
       const x = text === q ? 1 : text.startsWith("E ") ? 0.75 : text.startsWith("A ") ? 0.50 : 0.40;
-      return [x, Math.sqrt(1 - x * x), ...unit(0).slice(2)];
+      return unit(0).map((_, i) => i === 0 || i === 384 ? Math.round(100*x) : i === 1 || i === 385 ? Math.round(100*Math.sqrt(1-x*x)) : 0).map(v => text.includes("\0") ? v : v/100);
     }));
     expect(result.hits.every(hit => hit.semantic)).toBe(true);
     return result.hits.map(hit => hit.item.name);
@@ -104,4 +104,33 @@ it("retains lexical hits on unavailable, corrupt, cancelled or oversized inferen
   await hybridRank(query, candidates, AbortSignal.abort(), unused);
   expect(unused).not.toHaveBeenCalled();
   await expect(embedLocal([query], signal, "relative", "relative")).rejects.toThrow("semantic_unavailable");
+});
+
+it("rejects framing injection before inference", async () => {
+  const infer = vi.fn();
+  const fallback = { available: false, hits: [candidates[0]] };
+  expect(await hybridRank("trip\0folder", candidates, signal, infer)).toEqual(fallback);
+  const malformed = [candidates[0], { ...candidates[1], path: "scope/bad\0name.pdf" }];
+  expect(await hybridRank(query, malformed, signal, infer)).toEqual(fallback);
+  expect(infer).not.toHaveBeenCalled();
+});
+
+it("rejects corrupt or incomplete paired rows before storing a batch", async () => {
+  for (const invalid of [unit(0).slice(0, 384), unit(0).fill(0, 384), unit(0).fill(0, 0, 384),
+    ...[-128, 128, NaN, 0.5].map(x => unit(0).fill(x, 1, 2))]) {
+    const cache = { read: () => new Map<number, Int8Array>(), write: vi.fn(), current: () => true };
+    const infer = async (texts: string[]) => texts.map((_, i) => i === 1 ? invalid : unit(0));
+    expect(await hybridRank(query, candidates, signal, infer, cache))
+      .toEqual({ available: false, hits: [candidates[0]] });
+    expect(cache.write).not.toHaveBeenCalled();
+  }
+});
+
+it("requires both query channels to be independently normalized", async () => {
+  for (const offset of [0, 384]) {
+    const infer = async (texts: string[]) => texts.map(t => t === query
+      ? unit(0).fill(0, offset, offset + 1) : unit(0));
+    expect(await hybridRank(query, candidates, signal, infer))
+      .toEqual({ available: false, hits: [candidates[0]] });
+  }
 });

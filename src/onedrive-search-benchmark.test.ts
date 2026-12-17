@@ -189,7 +189,7 @@ function fixture(mode: Mode, candidates?: Candidate[], installed?: Pick<typeof i
       // loader must verify this exact release on every document/query batch.
       const runtime = join(directory, "onedrive-semantic-runtime");
       mkdirSync(runtime, { mode: 0o700 });
-      cpSync(managedFixture, join(runtime, "semantic-4d4828125b580644755dc7ec4cc59ef2fe8522d349eb461e843bfce256bd72b2"),
+      cpSync(managedFixture, join(runtime, "semantic-ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e"),
         { recursive: true, verbatimSymlinks: true });
       writeFileSync(join(directory, "onedrive-search-" + hash), "managed", { mode: 0o600, flag: "wx" });
     }
@@ -272,7 +272,7 @@ const exact = { query: name(0), findAll: true, limit: 10 };
 const nested = { ...exact, relativePath: "Shared/Nested" };
 const wantedExact = new Map([...oracle].filter(([, paths]) => paths[0].endsWith("/" + name(0))));
 const wantedDeep = new Map([["deep-0", ["Shared/Nested/" + name(0)]]]);
-const vector = (n: number) => Array.from({ length: 384 }, (_, i) => Number(i === n));
+const vector = (n: number) => Array.from({ length: 1408 }, (_, i) => Number(i === n || i === 384 + n));
 
 it.each(["live", "catalog", "semantic", "disabled"] as const)("replays the frozen oracle: %s", async mode => {
   const f = fixture(mode);
@@ -476,7 +476,7 @@ it.each(["live", "catalog", "semantic"] as const)("keeps counts and rankings inv
 it("labels synthetic nonliteral suggestions and embeds only the selected branch", async () => {
   const f = fixture("semantic");
   await replay(f, exact, wantedExact);
-  encode.mockImplementation(async texts => texts.map(t => vector(t === "summer" || t.startsWith("Atlas 1 ") ? 0 : 1)));
+  encode.mockImplementation(async texts => texts.map(t => vector(t === "summer" || t.startsWith("Atlas 1\0") ? 0 : 1)));
   const offset = f.requests.length;
   const result = await f.call({ query: "summer", relativePath: "Shared/Nested" });
   assertNested(f, f.requests.slice(offset), true, true);
@@ -826,7 +826,7 @@ it.runIf(process.env.SEARCH_222_BENCH === "1").each(managedFixture !== undefined
       }
     });
   } else encode.mockImplementation(timed(async texts => texts.map(t =>
-    vector(t === query || (match === "semantic_suggestion" && t === "Readiness Shelf49") ? 0 : 1))));
+    vector(t === query || (match === "semantic_suggestion" && t === "Readiness\0Shelf49") ? 0 : 1))));
   const start = performance.now();
   const f = fixture("semantic", candidates, { default: entry, manageOneDriveCatalog }, undefined, managedFixture);
   f.fault.delay = delay;
