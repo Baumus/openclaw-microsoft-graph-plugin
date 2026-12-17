@@ -35,10 +35,23 @@ export async function dualRank(query: string, candidates: DiscoveryHit[], signal
     const missing = candidates.flatMap((_,i) => vectors.has(i) ? [] : [i]);
     missing.sort((i,j) => candidates[i].key < candidates[j].key ? -1 :
       candidates[i].key > candidates[j].key ? 1 : 0);
-    for (let start=0; start<missing.length && start<96; start+=8) {
+    for (let start=0, step=0; start<missing.length && step<12; step++) {
       if (!current()) return denied;
-      const indices = missing.slice(start,start+8);
-      const rows = await embed(indices.flatMap(i => passages(candidates[i].path)), deadline);
+      // Long inputs can exhaust a fresh worker's CPU quota before its
+      // first response. Bound work without increasing dispatches or time.
+      const indices: number[] = [], texts: string[] = [];
+      let units = 0;
+      while (indices.length < 8 && start < missing.length) {
+        const i = missing[start];
+        const pair = passages(candidates[i].path);
+        const cost = Math.min(96,pair[0].length) + Math.min(96,pair[1].length);
+        if (units + cost > 768) break;
+        units += cost;
+        indices.push(i);
+        texts.push(...pair);
+        start++;
+      }
+      const rows = await embed(texts, deadline);
       if (!current()) return denied;
       if (rows.length !== indices.length*2) return fallback;
       const batch = new Map(indices.map((i,j) => {

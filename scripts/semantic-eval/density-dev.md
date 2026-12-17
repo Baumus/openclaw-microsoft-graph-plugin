@@ -287,3 +287,20 @@ fixture work. First pair 462/277 ms; an earlier unpaired serial first
 read took 3451 ms. Not an isolated cold benchmark, not end-to-end.
 Resident workers already use parallel preflight; these differences cannot
 be subtracted from warm search latency. No change to verification policy.
+
+### Clean dependency install and long input development check
+
+5a9018b archive 70209093ead877fc43988ac5154398593734b0a592b02aaaf95810bfe0d40640
+(Node 26.15.0, npm 11.21.3): repeat the lifecycle command above with
+SEARCH_247_CLEAN=1 and this archive. Fresh npm dependencies, local pinned
+artifacts and mocked Graph: baseline, initial ready (10 artifacts, one scan),
+rollback, restart ready (zero downloads/scans) and clean all passed.
+
+Subsequent change, not covered by that archive:
+node scripts/semantic-eval/dual-worker-dev.mjs "$runtime" "$runtime" stress
+on the managed E5 directory. Two runs of long synthetic inputs returned
+unavailable at 8 documents per fresh dispatch, successful at 4/2/1.
+With the length heuristic, dualRank completed all eight in two document
+dispatches and one query. This approximates cost by capped UTF-16 length,
+not actual token count. Neither the 12-dispatch document cap nor worker
+limits change. This is not a guarantee of progress under all loads.

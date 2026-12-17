@@ -4,11 +4,11 @@ import { filenameIndex } from "./onedrive-filename-index.js";
 
 const signal = new AbortController().signal;
 const axis = (n: number) => Array.from({length:768},(_,i)=>Number(i===n));
-function setup(count=3) {
+function setup(count=3, folder="travel") {
   const hits = filenameIndex(Array.from({length:count},(_,i)=>{
     const name = i ? `report-${i}.pdf` : "trip.pdf";
     return {name, identity:{drive:"d",item:String(i)}, parent:{drive:"d",item:"root"},
-      version:"v1", modifiedAt:1, kind:"file" as const, aliases:["scope/travel/"+name]};
+      version:"v1", modifiedAt:1, kind:"file" as const, aliases:["scope/"+folder+"/"+name]};
   }))("filename_candidates","trip.pdf","scope",{});
   const stored = new Map<number, Int8Array>();
   const cache = {current:vi.fn(()=>true),read:()=>new Map(stored),
@@ -71,4 +71,16 @@ it("suppresses weak numeric mismatches but retains orthogonal exact hits",async(
     return [x,Math.sqrt(1-x*x),...axis(0).slice(2)];
   }));
   expect((await run()).hits.map(h=>h.item.name)).toEqual(["trip.pdf","report-2.pdf"]);
+});
+
+it("reduces long batches without exceeding twelve dispatches",async()=>{
+  const {run,stored,embed}=setup(97,"a b c d ".repeat(24)+"end");
+  const result=await run();
+  expect(result.available).toBe(false);
+  expect(embed).toHaveBeenCalledTimes(12);
+  expect(stored.size).toBeLessThan(96);
+  expect(stored.size).toBeGreaterThanOrEqual(48);
+  for(const [texts] of embed.mock.calls){
+    expect(texts.reduce((n,t)=>n+Math.min(96,t.length),0)).toBeLessThanOrEqual(768);
+  }
 });
