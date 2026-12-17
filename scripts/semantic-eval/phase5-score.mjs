@@ -46,6 +46,12 @@ export function score(cases, trials, mode, heldout) {
       assert(Array.isArray(list) && list.every(x => typeof x === "string" && x.length));
       assert.equal(new Set(list).size, list.length);
     }
+    // A verified item needs its own metadata response. Concurrent envelopes
+    // can overlap, so require only one RTT (allow 1 ms timer granularity).
+    assert(trips || !subrequests, "subrequests without an envelope");
+    assert(verified.length <= subrequests, "verification count exceeds HTTP evidence");
+    if (verified.length && status === "ok" && c.profile === "warm50")
+      assert(ms >= 49, "verified response faster than simulated RTT");
     const denied = c.kind === "denied";
     const healthy = !["cold", "failure", "denied"].includes(c.profile);
     const leaks = hits.filter(x => denied || !verified.includes(x)).length;

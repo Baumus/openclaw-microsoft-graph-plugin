@@ -115,3 +115,11 @@ it.each([{ status: "ok" }, { status: "error" }, { trips: 1 }])("requires evidenc
   Object.assign(trials.find(row => row.profile === "failure"), change);
   expect(() => checkOutages(trials)).toThrow("missing injected Graph failure");
 });
+
+it.each([{ trips: 0 }, { trips: 0, subrequests: 0 }, { ms: 1 }])(
+  "rejects impossible warm verification evidence: %j", change => {
+    const trials = rows();
+    const row = trials.find(r => r.profile === "warm50" && r.id === "s0");
+    Object.assign(row, change);
+    expect(() => gate(trials)).toThrow(/envelope|HTTP evidence|simulated RTT/);
+  });
