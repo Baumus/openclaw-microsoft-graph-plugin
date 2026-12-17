@@ -199,3 +199,26 @@ the original cutoff alone also failed to improve Hit@5 above.
 
 Replacing rather than supplementing the original title also lost the
 stress target (title:direct:admit 37/40; title:direct:rerank 36/40).
+
+### #255 — packed static-table prototype replication (development only)
+
+Two fresh installs of the same experimental archive (SHA-256
+b58071ab34685a6e9e7ecb310f03c09a6653cc399fb593ac901c95a7e525153a)
+on Linux x64, Node 26.15.0, AMD EPYC (8 logical CPUs), 10k synthetic
+files, simulated 50 ms RTT. Both used the same 40 development cases;
+they are not 80 independent queries. Raw SHA-256, in run order:
+
+- 60612a4e3a2d50540d46acf413da55dacd4a169b36c6ccc17cb879e8a34fd6f4
+- f14b17ba7cd2800d7c24989b98b91189b459d3789333cad420fd4d67b7ed388c
+
+Both hybrid reports: 40/40 verified top five, 38/40 joint, safety
+checks passed. Median/p95/p99 in ms: 717/965/2942 and 747/966/2931.
+At position 32 a new process cost roughly 1.92 s in embedding alone
+both times. The other late request varied (1016 and 1081 ms, no new
+process). No spare joint margin. Do not relax process or integrity limits.
+
+This archive was a private experiment using equal cosine weights,
+a local dictionary bonus, compact document vectors and a direct
+pinned static table. Not a qualification artifact: neither the dictionary
+nor the experimental float-backed byte layout should be inferred to
+be in the release. Repeat on the actual candidate before qualification.
