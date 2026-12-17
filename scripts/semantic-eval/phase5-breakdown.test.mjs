@@ -52,14 +52,14 @@ test("aggregate ranks separate late and unverified hits and do not emit labels",
 
 test("resource reporting allowlists measurements and rejects partial or foreign samples", () => {
   const values = { nodeKiB: 10, workerKiB: 30, indexBytes: 500 };
-  const part = { ...values, model: "minilm", trials: ["private"] };
+  const part = { ...values, model: "managed-e5", trials: ["private"] };
   expect(resources([{}, {}])).toBeNull();
   const base = { ...part, model: "lexical", workerKiB: null };
   expect(resources([base, base], "lexical").restart).toEqual({ ...values, workerKiB: null });
   expect(() => resources([base, part], "lexical")).toThrow();
   expect(() => resources([part, { ...part, workerKiB: null }])).toThrow();
   expect(resources([part, part])).toEqual({ cold: values, restart: values });
-  for (const invalid of [{}, { ...part, model: "e5" }, { ...part, workerKiB: 0 },
+  for (const invalid of [{}, { ...part, model: "minilm" }, { ...part, model: "e5" }, { ...part, workerKiB: 0 },
     { ...part, indexBytes: null }, { ...part, nodeKiB: 1.5 }])
     expect(() => resources([part, invalid])).toThrow();
 });

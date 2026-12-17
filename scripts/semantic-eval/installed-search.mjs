@@ -115,7 +115,7 @@ if (!phase) {
   const bench = split && (await import("./phase5-installed.mjs")).benchmark(split, mode, root, entryUrl);
   // Only an explicit development comparison can select the E5 adapter.
   const metrics = bench &&
-    (await import("./compare-probe.mjs")).observe(comparison || (mode === "hybrid" ? "minilm" : "lexical"), entryUrl, stateDir);
+    (await import("./compare-probe.mjs")).observe(comparison || (mode === "hybrid" ? "managed-e5" : "lexical"), entryUrl, stateDir);
   const downloads = [], unexpected = [];
   let scans = 0, graph = 0, verified = 0, launches = 0;
   globalThis.fetch = async (input, init = {}) => {

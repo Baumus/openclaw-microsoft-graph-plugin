@@ -67,7 +67,7 @@ export function resources(parts, mode = "hybrid") {
   const fields = ["nodeKiB", "workerKiB", "indexBytes"];
   if (parts.every(p => fields.every(k => p[k] === undefined))) return null;
   const [cold, restart] = parts.map(p => {
-    assert.equal(p.model, mode === "hybrid" ? "minilm" : "lexical");
+    assert.equal(p.model, mode === "hybrid" ? "managed-e5" : "lexical");
     return Object.fromEntries(fields.map(k => {
       if (mode === "lexical" && k === "workerKiB" && p[k] === null) return [k, null];
       assert(Number.isSafeInteger(p[k]) && p[k] > 0);
