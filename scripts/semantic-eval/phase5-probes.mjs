@@ -21,10 +21,10 @@ export function instrument(source) {
   if (dual) {
     replace(/return await (embedLocal\(\s+texts,\s+signal,\s+join\d*\(dir, interpreter\),\s+dir,\s+join\d*\(dir, "packages"\),\s+scope \?\? \{ lifetime: once.signal \},\s+true\s+\));/g,
       (_, call) => 'return await ' + clock + '("embedding", () => ' + call + ');');
-    replace(/rankDual\(candidates, vectors, unit\d*\(rows\[0\]\)\)/g,
+    replace(/rankDual\(candidates, vectors, unit\d*\(rows\[0\]\)(?:, minimum\d*)?\)/g,
       call => clock + '("scoring", () => ' + call + ')');
-    replace(/return hits\.map\(\(hit, i\) => \{([^{}]*?const value = scoreDual[\s\S]*?)\}\)\.sort\((.*?)\)\.map\(\(x\) => x.hit\);/g,
-      (_, body, cmp) => 'const scored = hits.map((hit, i) => {' + body + '}); return ' + clock + '("sorting", () => scored.sort(' + cmp + ')).map((x) => x.hit);');
+    replace(/return hits\.map\(\(hit, i\) => \{([^{}]*?const value = scoreDual[\s\S]*?)\}\)((?:\.filter\(.*?\))?)\.sort\((.*?)\)\.map\(\(x\) => x.hit\);/g,
+      (_, body, filter, cmp) => 'const scored = hits.map((hit, i) => {' + body + '})' + filter + '; return ' + clock + '("sorting", () => scored.sort(' + cmp + ')).map((x) => x.hit);');
     replace(/missing\d*\.sort\(\(i, j\).*?\);/g, call => clock + '("sorting", () => ' + call.slice(0,-1) + ');');
   } else replace(/return (embedLocal\(texts, signal, .*?, packages.*?\));|return (embedLocal\(texts, signal, join\d*\(dir, interpreter\).*?\));/g,
     (_, a, b) => 'return ' + clock + '("embedding", () => ' + (a ?? b) + ');');

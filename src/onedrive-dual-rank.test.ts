@@ -40,7 +40,7 @@ it("resumes a bounded build without ranking a partial projection",async()=>{
   expect(first.hits).toHaveLength(1);
   expect(stored.size).toBe(96);
   expect(embed.mock.calls.every(([texts])=>texts.length===16)).toBe(true);
-  expect((await run()).hits).toHaveLength(97);
+  expect((await run()).hits.map(h=>h.item.name)).toEqual(["trip.pdf","report-2.pdf"]);
   expect(stored.size).toBe(97);
 });
 
@@ -61,4 +61,14 @@ it("never commits a batch with a malformed vector",async()=>{
   embed.mockImplementationOnce(async texts=>texts.map((_,i)=>axis(i===5?-1:0)));
   expect((await run()).available).toBe(false);
   expect(cache.write).not.toHaveBeenCalled();
+});
+
+it("suppresses weak numeric mismatches but retains orthogonal exact hits",async()=>{
+  const {run,embed}=setup();
+  embed.mockImplementation(async texts=>texts.map(t=>{
+    if (t.startsWith("query: ")) return axis(0);
+    const x=t.endsWith("report 1") ? .30 : t.endsWith("report 2") ? .40 : 0;
+    return [x,Math.sqrt(1-x*x),...axis(0).slice(2)];
+  }));
+  expect((await run()).hits.map(h=>h.item.name)).toEqual(["trip.pdf","report-2.pdf"]);
 });

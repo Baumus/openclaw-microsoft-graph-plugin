@@ -29,7 +29,8 @@ export function scoreDual(bytes: Buffer, query: ArrayLike<number>) {
 // Rank the complete eligible projection. A top-K prefilter would let an
 // unrelated item change which surviving records receive contextual scores.
 export function rankDual<T extends {score: number}>(hits: readonly T[],
-  vectors: ReadonlyMap<number, Int8Array>, query: ArrayLike<number>) {
+  vectors: ReadonlyMap<number, Int8Array>, query: ArrayLike<number>,
+  minimum: (hit:T) => number = () => .10) {
   if (vectors.size !== hits.length || query.length !== dimensions)
     throw Error("semantic_unavailable");
   let norm = 0;
@@ -43,5 +44,5 @@ export function rankDual<T extends {score: number}>(hits: readonly T[],
     const bytes = Buffer.from(row.buffer, row.byteOffset, row.byteLength);
     const value = scoreDual(bytes, query);
     return {hit, value, priority: Math.min(hit.score, 2)};
-  }).sort((a,b) => a.priority - b.priority || b.value - a.value).map(x => x.hit);
+  }).filter(({hit,value}) => Number.isFinite(hit.score) || value >= minimum(hit)).sort((a,b) => a.priority - b.priority || b.value - a.value).map(x => x.hit);
 }

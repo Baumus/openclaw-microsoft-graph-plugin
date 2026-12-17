@@ -1,3 +1,4 @@
+import { digits, stem } from "./onedrive-filename-index.js";
 import { packDual, rankDual } from "./onedrive-dual-vector.js";
 import { maxSemanticFiles, type DocumentCache, type Embed, type DiscoveryHit } from "./onedrive-semantic.js";
 
@@ -52,7 +53,10 @@ export async function dualRank(query: string, candidates: DiscoveryHit[], signal
     const rows = await embed(["query: " + query], deadline);
     if (!current()) return denied;
     if (rows.length !== 1) return fallback;
-    const hits = rankDual(candidates,vectors,unit(rows[0])).map(h =>
+    // Keep the existing nonliteral floor and numeric mismatch penalty.
+    const numbers = digits(query);
+    const minimum = (hit: DiscoveryHit) => numbers !== digits(stem(hit.item.name)) ? .35 : numbers ? .20 : .10;
+    const hits = rankDual(candidates,vectors,unit(rows[0]),minimum).map(h =>
       Number.isFinite(h.score) ? h : {...h,semantic:true as const});
     return current() ? {available:true,hits} : denied;
   } catch {
