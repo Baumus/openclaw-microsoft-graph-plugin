@@ -32,3 +32,23 @@ mean of each query word's best nonnegative title-word cosine. Use up to
 12 unique letter sequences of length >=3 per input. Weights .25 / .5 /
 1 / 2 yielded 62 / 63 / 61 / 58 top-five hits. No improvement over the
 static baseline. This is a synthetic-only word pool, not a shipping cache.
+
+## Additional development results
+
+Replace the paired directory with clean for a fixed DE/EN function-word
+filter on the embedded query (not the dictionary input), coverage for
+the harmonic mean of both directions of the words screen, or diagnose
+for development-only target ranks. Clean: 63/63/64/61 at the same
+folder weights. Coverage: 62/63/62/60 at the same word weights.
+All 17 baseline misses ranked below fifth before thresholding, and
+all had sufficient scores for admission. Lowering the floor cannot
+recover those top-five hits.
+
+MiniLM with dictionary, no folder, half contextual: 25/33 and 30/34
+(first/top-five), i.e. 55/67 of 80, tying the best MiniLM top-five
+count. E5 Small at .75 contextual, .25 folder, no dictionary: 22/31
+and 27/37, i.e. 49/68 of 80. E5 prefixes query and passage separately.
+The 16 mixtures per encoder are exploratory, not independent evidence.
+Neither justifies shipping a larger runtime: even the best observed
+top-five result is 85% before verification and latency. No change to
+the release decision or product. Future qualification needs fresh cases.

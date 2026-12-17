@@ -34,9 +34,15 @@ for x in json.load(sys.stdin):
 assert.equal(await runtimeDigest(runtime, AbortSignal.timeout(10000)),
   "aae8e21d3037b17c7d8ac143a2ff4108e0b10d6bbc97f9ae0a7fd1966816a2af");
 const words = x=>[...new Set(x.toLowerCase().match(/\p{L}{3,}/gu)??[])].slice(0,12);
-const tokenMode=process.argv[3]==="words";
+const tokenMode=["words","coverage"].includes(process.argv[3]);
 const tokens=tokenMode?[...new Set([...cases.map(([q])=>q),...names].flatMap(words))]:[];
-const inputs = [...cases.map(([q])=>q), ...names,...new Set(folders),...tokens];
+const cleanMode=process.argv[3]==="clean";
+const stop=new Set("a an and are at can do does for from how i in is it my of on the to we when where which who with den dem der des die das ein eine einen einer für im in am an auf bei von zu zum zur mit und als wie wo was wann wer ist sind werden wird ich mein meine".split(" "));
+function clean(q) {
+  const reduced=q.split(/\s+/).filter(w=>!stop.has(w.toLowerCase())).join(" ");
+  return reduced || q;
+}
+const inputs = [...cases.map(([q])=>cleanMode?clean(q):q), ...names,...new Set(folders),...tokens];
 let matches;
 const chunks=[];
 for(let i=0;i<inputs.length;i+=2000){
@@ -72,6 +78,11 @@ function scores(buf,d){
     matches=cases.map(([q])=>{
       const terms=words(q);
       const table=terms.map(t=>new Map(tokens.map(u=>[u,dot(vectors.get(t),vectors.get(u))])));
+      if(process.argv[3]==="coverage")return titles.map(title=>{
+        const precision=title.reduce((a,t)=>a+Math.max(0,...table.map(m=>m.get(t))),0)/Math.max(1,title.length);
+        const recall=table.reduce((a,m)=>a+Math.max(0,...title.map(t=>m.get(t))),0)/Math.max(1,terms.length);
+        return 2*precision*recall/Math.max(1e-8,precision+recall);
+      });
       return titles.map(title=>table.reduce((a,m)=>a+Math.max(0,...title.map(t=>m.get(t))),0)/Math.max(1,terms.length));
     });
   }
@@ -88,6 +99,18 @@ const base=cases.map(([query,targets],j)=>{
   return names.map((name,i)=>({name,i,title:s[j][i][0],folder:s[j][i][1],bonus:bonus(data.files.get(ids[i]).item.name),
     mismatch:nums[i]!==digits(query), numeric:!!digits(query), relevant:targets.includes(i)}));
 });
+if(process.argv[3]==="diagnose"){
+  for(const [j,row] of base.entries()){
+    const sorted=row.map(h=>({...h,value:h.title+h.bonus-(h.mismatch?.15:0)}))
+      .sort((a,b)=>b.value-a.value||a.name.localeCompare(b.name)||a.i-b.i);
+    const rank=sorted.findIndex(h=>h.relevant)+1;
+    const target=sorted[rank-1];
+    if(rank>5||target.value<((target.mismatch||target.numeric)?.2:.1)){
+      console.log(j+1,cases[j][0],"->",target.name,rank,target.value.toFixed(3),"vs",sorted[0].name);
+    }
+  }
+  process.exit(0);
+}
 for(const w of [0,.15,.3,.5]) {
   const ranks=base.map(row=>row.map(h=>({...h,value:h.title+w*h.folder+h.bonus-(h.mismatch?.15:0)}))
     .filter(h=>h.value>=((h.numeric||h.mismatch)?.20:.10))
@@ -104,9 +127,9 @@ if(tokenMode){
       .sort((a,b)=>b.value-a.value||a.h.name.localeCompare(b.h.name)||a.h.i-b.h.i)
       .slice(0,5).findIndex(x=>x.h.relevant));
     const hits=a=>[a.filter(x=>x===0).length,a.filter(x=>x>=0).length];
-    console.log("words",w,hits(ranks.slice(0,40)),hits(ranks.slice(40)));
+    console.log(process.argv[3],w,hits(ranks.slice(0,40)),hits(ranks.slice(40)));
   }
-} else if (process.argv[3]) {
+} else if (process.argv[3] && !cleanMode) {
   const full=resolve(process.argv[3]);
   assert.equal(await runtimeDigest(full,AbortSignal.timeout(10000)),
     "ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e");
