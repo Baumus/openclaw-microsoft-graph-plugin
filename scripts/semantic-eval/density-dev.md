@@ -139,3 +139,22 @@ Like rotate, but the first shift inherits the prefix source directory
 and the second shift the suffix source directory. The folder string
 cannot distinguish the original from all recombinations. Neither profile
 is independent acceptance evidence.
+
+### Dual-view development comparison
+
+    for p in base siblings; do
+      node scripts/semantic-eval/density-dev.mjs "$static" depth "$p" "$paired" "$e5base" e5base asymmetric dual > "$p-dual.log"
+      node scripts/semantic-eval/density-dev.mjs "$static" depth "$p" "$paired" "$e5base" e5base asymmetric dual early-folder > "$p-early.log"
+    done
+    node scripts/semantic-eval/density-check.mjs base-dual.log siblings-dual.log base-early.log siblings-early.log
+
+Title share is the fraction of E5 similarity from title alone; the rest
+uses folder / title. Early-folder adds 0.05 times static folder cosine
+before selecting 32 candidates (also affects the fused score but not
+dictionary-only weighting). The depth diagnostics preceding shortlist
+remain title-based. Compare dictionary rows to isolate admission effects
+from score changes; shortlist order can still break ties. The checker
+requires one baseline and 50 variants per log, then prints model, weight,
+minimum Hit@5 count and per-log counts in argument order. It checks
+aggregate transitions, not file provenance or unique query identities.
+These are repeated views of the same 80 queries, not independent samples.

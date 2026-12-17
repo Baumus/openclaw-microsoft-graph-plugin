@@ -138,7 +138,8 @@ if (process.argv[3] === "depth") {
     const full = resolve(process.argv[5]);
     assert.equal(await runtimeDigest(full, AbortSignal.timeout(10000)),
       "ed243b6df45c7a9c9f3f859e723e37c1a1840f228920ec28c85222b3ac35de1e");
-    const shortlist = base.map(row => row.map(h => ({h, score: h.title + h.bonus -
+    const earlyFolder = process.argv[10] === "early-folder" ? .05 : 0;
+    const shortlist = base.map(row => row.map(h => ({h, score: h.title + earlyFolder*h.folder + h.bonus -
       (h.mismatch ? .15 : 0)})).sort((a,b) => b.score-a.score ||
       a.h.name.localeCompare(b.h.name) || a.h.i-b.h.i).slice(0,32));
     const before = shortlist.map(row => row.findIndex(x=>x.h.relevant));
@@ -197,11 +198,12 @@ for text in json.load(sys.stdin):
     v=h[0].mean(axis=0)
     print(json.dumps([(time.perf_counter()-start)*1000,(v/np.linalg.norm(v)).tolist()],allow_nan=False))
 `;
-      const folderContext = process.argv[9] === "folder";
+      const dual = process.argv[9] === "dual";
+      const folderContext = dual || process.argv[9] === "folder";
       if (folderContext) assert(["base","siblings"].includes(process.argv[4]));
       const passage = h => folderContext ? folders[h.i] + " / " + h.name : h.name;
       const prefix = process.argv[8] === "symmetric" ? "query: " : "passage: ";
-      const titles = [...new Set(shortlist.flatMap(row=>row.map(x=>passage(x.h))))];
+      const titles = [...new Set(shortlist.flatMap(row=>row.flatMap(({h})=>dual?[h.name,passage(h)]:[passage(h)])))];
       const texts = [...cases.map(([q])=>"query: "+q),...titles.map(t=>prefix+t)];
       const vectors = new Map(), times=[];
       for(let i=0;i<texts.length;i+=16){
@@ -223,14 +225,19 @@ for text in json.load(sys.stdin):
       }
       times.sort((a,b)=>a-b);
       console.log("unique titles, query p50/p95 ms",titles.length,times[39],times[75]);
-      for(const mode of ["fused","dictionary"]) for(const weight of [0,.25,.5,1,2]){
-        const ranks=shortlist.map((row,j)=>{
-          const q=vectors.get(texts[j]);
-          return row.map(({h,score})=>({h,value:weight*(mode==="fused"?score:h.bonus-(h.mismatch?.15:0))+
-            vectors.get(prefix+passage(h)).reduce((s,x,k)=>s+x*q[k],0)}))
-            .sort((a,b)=>b.value-a.value).slice(0,5).findIndex(x=>x.h.relevant);
-        });
-        report("e5base-"+mode, weight, ranks);
+      const sims = shortlist.map((row,j)=>{
+        const q=vectors.get(texts[j]);
+        const dot=t=>vectors.get(prefix+t).reduce((s,x,k)=>s+x*q[k],0);
+        return row.map(({h,score})=>({h,score,context:dot(passage(h)),title:dual?dot(h.name):0}));
+      });
+      for (const share of dual ? [0,.25,.5,.75,1] : [0]) {
+        for(const mode of ["fused","dictionary"]) for(const weight of [0,.25,.5,1,2]){
+          const ranks=sims.map(row=>row.map(({h,score,context,title})=>({h,
+            value:weight*(mode==="fused"?score:h.bonus-(h.mismatch?.15:0))+
+              (1-share)*context+share*title}))
+            .sort((a,b)=>b.value-a.value).slice(0,5).findIndex(x=>x.h.relevant));
+          report("e5base-"+mode+(dual?"-title"+share:""), weight, ranks);
+        }
       }
       process.exit(0);
     }
