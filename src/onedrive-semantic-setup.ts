@@ -12,7 +12,7 @@ const interpreter = "python/bin/python3.12";
 const pythonHash = "5ff15141db8d01de88f025dbc6679e20c0676a5851bcc8a09aec25ae9959d00e";
 const release = "6b31fbc7c13246e179fd7f5c5467aae828a6bb5576f6c23660fa36424aa602b6";
 // SHA-256 of ordered lowercase model, remainder and Python tree digests.
-const parallelRelease = "d4167ce8270742236bdebd549d24ccb8d017a07c05398148a21ede60fd799bd6";
+const parallelRelease = "098f5c927a7b376f6eb78781a4bab2ee0ca661f2fa0db7a7ea506912ccac53b5";
 const run = promisify(execFile);
 
 // The caller supplies a dedicated, existing 0700 directory, never agent input.
