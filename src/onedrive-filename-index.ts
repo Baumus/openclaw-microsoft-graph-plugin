@@ -24,9 +24,9 @@ function near(a: string, b: string) {
 }
 
 function form(value: string, query: boolean) {
-  const words = tokens(value);
+  const words = tokens(value), stemWords = tokens(stem(value));
   return { words: query ? [...new Set(words)] : words, joined: words.join(""),
-    stem: tokens(stem(value)).join("") };
+    stemWords, stem: stemWords.join("") };
 }
 
 function prepare(value: string, query = false) {
@@ -43,6 +43,17 @@ function matches(words: string[], term: string, numbered: boolean) {
   return false;
 }
 
+// Join only adjacent stem tokens, never folder boundaries or the file extension.
+function compound(words: string[], term: string) {
+  if (term.length < 6) return false;
+  for (let i = 1; i < words.length; i++) {
+    const left = words[i - 1], right = words[i];
+    if (left.length >= 3 && right.length >= 3 && left.length + right.length === term.length &&
+        term.startsWith(left) && term.endsWith(right)) return true;
+  }
+  return false;
+}
+
 // For partial matches, prefer filename evidence over directory-only hits,
 // then the fraction of distinct query terms covered within each tier.
 function contextual(name: Parts["primary"], folder: Parts["primary"], query: Parts["primary"], numbered: boolean) {
@@ -51,7 +62,7 @@ function contextual(name: Parts["primary"], folder: Parts["primary"], query: Par
   if (name.joined === query.joined || name.stem === query.joined) return 3;
   let filename = 0, context = 0, missing = 0, unmatched = "";
   for (const term of wanted) {
-    if (matches(words, term, numbered)) filename++;
+    if (matches(words, term, numbered) || compound(name.stemWords, term)) filename++;
     else if (matches(folder.words, term, numbered)) context++;
     else {
       if (term.length < 4 || /^\p{Nd}/u.test(term)) return Infinity;

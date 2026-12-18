@@ -186,3 +186,18 @@ describe("ranked filename quality", () => {
     expect(find("filename_ranked", "Bravo Delta")).toEqual(["one"]);
   });
 });
+
+it("matches adjoining compound parts inside longer stems, not across gaps, identifiers or extensions", () => {
+  const find = search([
+    file("split", "Old Water-Filter Manual.pdf"),
+    file("gap", "Water New Filter.pdf"),
+    file("suffix", "Old Water.filter"),
+    file("short", "Old AB Filter.pdf"),
+    file("year", "Water Filter 2024.pdf"),
+  ]);
+  expect(find("filename_ranked", "waterfilter manual")).toEqual(["split"]);
+  expect(find("filename_ranked", "waterfilter")).toEqual(["split", "year"]);
+  expect(find("filename_ranked", "abfilter")).toEqual([]);
+  expect(find("filename_ranked", "waterfilter 2023")).toEqual([]);
+  expect(find("filename_exact", "waterfilter")).toEqual([]);
+});
