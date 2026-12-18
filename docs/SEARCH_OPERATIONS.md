@@ -3,6 +3,14 @@ A shortcut is not a grant: keep the current caller, account,
 delegated OneDrive read access, allowed root, shortcut policy and folder
 instruction checks. Never widen access to recover a missing result.
 
+## Upgrading from a model-enabled build
+
+The legacy `oneDriveSemanticSearch` boolean is accepted but ignored, even
+when true. No model or worker is needed. The upgrade does not automatically
+delete old model files. Keep the existing catalog opt-in and authorization
+settings. Start a fresh query rather than reusing an old page token.
+Use the shipped tool instructions; no separate agent skill is required.
+
 ## Search and verify
 
 Use one location from capabilities and one query for the first page:

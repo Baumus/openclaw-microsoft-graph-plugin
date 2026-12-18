@@ -9,10 +9,10 @@ import entry, { beforeMicrosoftGraphToolCall, callerCapabilities, lifecycleResul
 import { planPolicyToolReconciliation } from "./control-ui-tool-exposure.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 
-function runtime(policy = graphPolicyFixture(), agentId = "main") {
+function runtime(policy = graphPolicyFixture(), agentId = "main", legacy: { oneDriveSemanticSearch?: boolean } = {}) {
   const factories: Array<(context: any) => any> = [];
   const hooks: Record<string, (...args: any[]) => any> = {};
-  entry.register({ pluginConfig: { enabled: true, policy }, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: (name: string, handler: any) => { hooks[name] = handler; }, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
+  entry.register({ pluginConfig: { enabled: true, policy, ...legacy }, registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: (name: string, handler: any) => { hooks[name] = handler; }, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } } as any);
   const context = { agentId, sessionId: "agent-usability" };
   const tools = Object.fromEntries(factories.map((factory) => { const tool = factory(context); return [tool.name, tool]; }));
   return { tools, hooks, context };
@@ -440,4 +440,15 @@ it.each(["onedrive_update", "outlook_calendar_write", "outlook_contacts_write", 
   });
   expect(lifecycleResult(name, { ok: false, error: "item_conflict" })).toMatchObject({ writeStatus: "conflict", mutationApplied: false });
   expect(lifecycleResult(name, { ok: false, error: "access_denied" })).toMatchObject({ writeStatus: "failed", mutationApplied: false });
+});
+
+it("keeps the same model-free search contract when upgrading a legacy opt-in", () => {
+  const clean = runtime().tools.onedrive_search;
+  const upgraded = runtime(undefined, "main", { oneDriveSemanticSearch: true }).tools.onedrive_search;
+  expect(upgraded.description).toEqual(clean.description);
+  expect(upgraded.parameters).toEqual(clean.parameters);
+  expect(upgraded.parameters.properties.variants).toMatchObject({
+    minItems: 1, maxItems: 4, items: { minLength: 1, maxLength: 200 },
+  });
+  expect(upgraded.description).not.toMatch(/embedding|semantic_suggestion|model download/i);
 });
