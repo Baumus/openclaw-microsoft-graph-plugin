@@ -1,0 +1,50 @@
+Depot K7 Nachtbusse|Umlaufplan.xlsx|de,context
+Rail Dispatch Procedures|Checklist - Train stranded between stations.pdf|en,paraphrase,nested-shortcut
+Markttunnel Sperrung|Lageskizze Ersatzhaltestelle.pdf|de,context
+Fährterminal Fahrgastanalyse|Wartezeiten an den Zugangssperren 2024.pptx|de,translation
+Straßenbahnleitstelle Streiktag|Schichtübergabebuch.docx|de,context
+Airport Ground Equipment|Tug and towbar compatibility matrix.xlsx|en,paraphrase
+Alte Talbrücke Schwertransport|Freigabe.pdf|de,context,repetitive,nested-shortcut
+Route Q82 Driver Notices|Memo - Bypassing the loop when empty.docx|en,paraphrase
+West Level Crossing|Near miss analysis.xlsx|en,translation
+Cargo Apron Winter Operations|Snowplow priority zones.pdf|en,context
+Gründung Pfeiler P17|Bohrkernbericht.pdf|de,context
+Bypass Earthworks|Cut and fill volumes.xlsx|en,paraphrase,nested-shortcut
+Radweg Stützwand|Statische Berechnung.pdf|de,context
+Untere Schleusenkammer|Betonierkarte.pdf|de,translation
+BA C Straßenbau|Aufmaß Bordsteinabsenkungen.xlsx|de,abbreviation
+New Sewer Tunnel Monitoring|Surface settlement readings above tunnel.xlsx|en,paraphrase
+Fahrbahnfugensanierung|LV.xlsx|de,abbreviation,context,nested-shortcut
+Flood Relief Culvert|Hydraulic modelling report.pdf|en,context
+Bridge Abutment Repairs|Crack photos before grout injection.zip|en,translation
+Precast Stair Installation|Approved lift plan - Stair flights.pdf|en,paraphrase
+Lastenaufzug TÜV|Prüfbericht aktuell.pdf|de,context
+Block D HVAC|AHU filter replacement schedule.xlsx|en,abbreviation,paraphrase,nested-shortcut
+Brandschutztüren Begehung|Mängelliste.xlsx|de,context
+Dachdeckerangebote|Abdichtung der Dachfensteranschlüsse.pdf|de,translation
+Umkleiden Legionellenuntersuchung|Protokoll.pdf|de,context,repetitive
+Entrance Revolving Door|Maintenance guide - Reset procedure.pdf|en,paraphrase
+Werkstattgebäude Zutrittsverwaltung|Schließplan.xlsx|de,context,nested-shortcut
+Canteen Energy Survey|Thermal images - Window heat loss.zip|en,paraphrase
+Underground Garage Lighting|Work order - Recurring outages.pdf|en,translation
+Old Boiler Room|Asbestos register 2025.xlsx|en,context
+Netzbetrieb Trafo TX-43|Schaltauftrag zur Freischaltung.pdf|de
+New Gas Main Commissioning|Pressure test certificate.pdf|en,context,nested-shortcut
+Wassernetz Verlustanalyse|Nachtverluste je Messzone.xlsx|de,paraphrase
+Glasfaser Montagehandbuch|Spleißen in überfluteten Kabelkleinschächten.pdf|de,translation
+Südquartier Fernwärmeübergabestation|Fließschema.pdf|de,context
+Wastewater Treatment Plant|Sludge disposal by weight in tonnes.xlsx|en,paraphrase
+Trinkwasserversorgung|Notfallplan Chlorungsausfall.pdf|de,paraphrase,nested-shortcut
+Wind Farm Grid Operations|Spring grid overload - Curtailment log.xlsx|en,context
+Pumping Station New Electricity Meter|Acceptance certificate.pdf|en,translation,context
+Yard B Storm Drain|CCTV inspection.mp4|en,abbreviation,context
+Retouren defekte Lithiumakkus|Packanweisung.pdf|de,context
+Cold Chain Consignment ZV-608|Temp excursion report.pdf|en,abbreviation,context,nested-shortcut
+Lagerplanung|Regalbelegung - Reservierte Sperrgutplätze.pdf|de,paraphrase
+Missing Pump Seals Crate|Signed POD.pdf|en,abbreviation,context
+Mehrwegpaletten Inventur 2023|Bestandsdifferenzen.xlsx|de,paraphrase,context
+Zollagentur Keramiklager|Verbindliche Zolltarifauskunft.pdf|de,translation
+Rampe 4 Wareneingang|Zeitfenster Lkw-Anlieferungen.xlsx|de,abbreviation,nested-shortcut
+Bulk Cement Transport|Rail vs road cost comparison.xlsx|en,abbreviation
+Ladungssicherung Schulung|Stahlcoils fachgerecht verzurren.pptx|de,paraphrase
+Paketretouren|Ablaufdiagramm bei unlesbaren Barcodes.pdf|de,translation

@@ -1,0 +1,24 @@
+Besprechungsraum Verkabelung|Skizze Dosenzuordnung zum Patchfeld.vsdx|de,context
+Checkout Incidents|Postmortem - Message Queue Saturation and Checkout Outage.pdf|en,paraphrase,nested-shortcut
+Mainboard QLX-72|Kompatible RAM-Module.xlsx|de,context,paraphrase
+Mobile App Release Rollback|Checklist.docx|en,context,repetitive
+UPS Battery Tests 2024|Test Report.pdf|en,translation,context
+Warehouse Wireless Survey|WiFi Dead Zone Heatmap.png|en,paraphrase
+Notebookwechsel|VPN-Zugang neu einrichten.pdf|de,paraphrase,nested-shortcut
+Log Storage Planning|2025 Capacity Forecast.xlsx|en
+Testrechner Hardwaredefekte|CPU-Sockel verbogener Pin.jpg|de,context
+Bandlaufwerk|Spickzettel zur Bedeutung der Status-LEDs.pdf|de,translation,abbreviation
+Serverbereitschaft Ostern|Schichtplan.xlsx|de,context
+PKI Operations|TLS Cert Renewal Tracker.xlsx|en,abbreviation,nested-shortcut
+Buchhaltungsdatenbank - Letzter Backup-Restore|Protokoll.docx|de,typo,context,repetitive
+Workstation Benchmarks|GPU Render Time Comparison - Both Workstations.pdf|en,paraphrase
+Firewall-Regel Drucknetz an Scanserver|Freigabe.pdf|de,context
+Niederlassungen Netzwerk|Diagramm DNS-Weiterleitung zwischen Standorten.vsdx|de,translation
+Reception Silent Mini-PC|BOM.xlsx|en,translation,abbreviation,context,nested-shortcut
+K8s Node Maintenance|Pre-Maintenance Node Drain Runbook.md|en,abbreviation
+Laborkameras|Reservierte DHCP-Adressen.xlsx|de,typo,context
+ZQP-418 Cracked Laptop Screens|Vendor Quote - Display Replacement.pdf|en,context,paraphrase
+CI-Build-Pipeline|Migration auf selbst gehostete Runner.pptx|de,abbreviation,paraphrase
+VoIP Troubleshooting|Calls Dropping After 30 Seconds.pcapng|en,nested-shortcut
+NAS unter dem Schreibtisch|Notiz Lüfterkurven.txt|de,context
+Betriebsübergabe|Maßnahmen bei doppeltem nächtlichem Rechnungslauf.docx|de,translation,paraphrase

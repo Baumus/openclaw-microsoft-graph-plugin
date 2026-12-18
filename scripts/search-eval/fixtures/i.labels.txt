@@ -1,0 +1,51 @@
+Schläge hinter der alten Mühle|Fruchtfolgeplan.xlsx|de,context
+Tomato tunnels|Drip irrigation cost comparison.xlsx|en,context,nested-shortcut
+Spring barley harvest 2023|Lab results - protein content.xlsx|en,translation,context
+Sheep health|Foot rot identification - illustrated pocket guide.pdf|en,paraphrase
+Kartoffellager Umbau|Skizze Lüftungskanäle.pdf|de,context
+Orchard QP-71|Organic inspection report - signed.pdf|en,context
+Imkerei Herbstbehandlung|Varroabehandlung - Aufzeichnungen.xlsx|de,typo,nested-shortcut
+Sätechnik|Anleitung zum Abdrehen der Sämaschine.pdf|de,translation,paraphrase
+Feldversuch Kleeuntersaat|Auswertung.xlsx|de,context,repetitive
+Badger tunnel - night camera|Contact sheet.pdf|en,context
+Amphibienschutz|Lageplan Schutzzäune an der Kreisstraße.pdf|de,paraphrase
+Juvenile crane - first migration|GPS tracks export.gpx|en,abbreviation,context,nested-shortcut
+Uhu Brutplatz UX-4|Beringungsbogen.pdf|de,context
+Igelstation - vorzeitig aus dem Winterschlaf erwacht|Pflegeprotokoll.docx|de,translation,context
+Fledermausmonitoring|Nächtlicher Aktivitätsverlauf.png|de,paraphrase
+Wolf genetics|Field protocol - scat sampling for DNA analysis.pdf|en,abbreviation
+Biberkartierung|Bei Hochwasser verlassene Biberburgen.xlsx|de,nested-shortcut
+Spring amphibian survey|Frog call recordings - audio index.xlsx|en,context
+Nordhang Käferholz|Polterliste.xlsx|de,context
+Arbeitsschutz Forst|Sicherheitsunterweisung Windwurfaufarbeitung.pptx|de,translation,paraphrase
+Weißtannenverjüngung|Verbissvergleich innerhalb und außerhalb des Gatters.xlsx|de,paraphrase
+Block ZF-82|LiDAR CHM - canopy height.tif|en,abbreviation,context,nested-shortcut
+Waldkalkung 2021|Förderantrag.pdf|de,context
+Pine barrens|Prescribed burn plan - firebreaks marked.pdf|en,context
+Gehölzbestimmung|Rotbuche und Hainbuche im Winter unterscheiden.pdf|de
+Holzernte Nachkontrolle|Prüfliste Mindestmenge stehendes Totholz.pdf|de,translation,paraphrase
+Sommerdeichöffnung|Fotodokumentation vorher und nachher.pdf|de,context,nested-shortcut
+Eelgrass plug planting|Dive log.pdf|en,context
+Wattwurmerfassung - letztes Transekt|Zähltabelle Individuen je m².xlsx|de,context,abbreviation
+Coastal monitoring|Foredune cross sections after winter storms.pdf|en
+Port lighting|Impact assessment - effects on seabirds.pdf|en,translation,context
+Mussel tissue analysis|Microplastic counts - lab worksheet.xlsx|en,context,nested-shortcut
+Salzwiesenbeweidung|Besprechungsprotokoll.docx|de,context
+Oyster reef restoration|Site map with no-anchor zones.pdf|en,context
+Ästuar Monitoring|Salzgehalt bei Ebbe und Flut.png|de
+Rain gauge - recurring blockages|Maintenance log.xlsx|en,typo,context
+Weather radar June 2022|Hailstorm track - radar images.zip|en,translation,context,nested-shortcut
+Aviation weather|METAR cloud codes - laminated quick reference.pdf|en,abbreviation,paraphrase
+Messmast Passhöhe|Windrose.png|de,context
+Fog case studies|Valley fog persisting beyond noon.pdf|en,paraphrase
+Radiosondenaufstieg RS-X93|Rohdaten.csv|de,context
+Dürrevortrag|Diagramm monatliche Sonnenstunden.png|de,translation,context,nested-shortcut
+Unwetterwarnungen|Warnkriterien gefrierender Regen.pdf|de
+Exploratory drilling|Borehole log - basalt beneath clay.pdf|en
+Granatglimmerschiefer|Dünnschliff-Fotoatlas.pdf|de,typo,context
+Erdbebenschwarm 2019|Herdflächenlösungen.pdf|de,translation,context
+Höhlenvermessung|Höhlenplan mit Höhenkoten beider Schächte.pdf|de,paraphrase,nested-shortcut
+River terrace gravels|Grain size distribution curves.pdf|en,context
+Stillgelegter Steinbruch|Exkursionsführer Ammonitenbänke.pdf|de,context
+Landslide monitoring|Monitoring report with inclinometer readings.pdf|en
+Zircon U-Pb dating|Results table.xlsx|en,translation,abbreviation,context

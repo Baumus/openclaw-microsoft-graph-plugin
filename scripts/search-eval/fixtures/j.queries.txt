@@ -1,0 +1,50 @@
+Umlaufplan Nachtbusse Depot K7|Nachtbus Umläufe Betriebshof K7|night bus rotation schedule depot K7|Fahrzeugumlauf Nachtverkehr Depot K7
+dispatcher checklist train stuck between stations|stranded train between stations dispatch checklist|Checkliste Fahrdienstleiter Zug zwischen Bahnhöfen liegengeblieben|train stalled between stations dispatcher procedure
+Skizze Ersatzhaltestelle gesperrter Markttunnel|Lageplan Ersatzhaltestelle Markttunnelsperrung|temporary bus stop sketch Markttunnel closure|Haltestellenverlegung Markttunnel Sperrung Skizze
+ferry gate passenger waiting times 2024 slides|ferry terminal gate wait times presentation 2024|Wartezeiten Fahrgäste Fährzugänge Präsentation 2024|passenger queues ferry gates slide deck 2024
+Schichtübergabebuch Straßenbahnleitstelle Streiktag|Übergabeprotokoll Tramleitstelle Streiktag|tram control room shift handover log strike day|Schichtbuch Leitstelle Straßenbahn Streik
+airport tug towbar compatibility chart|aircraft tug towbar compatibility matrix|Kompatibilitätstabelle Schleppstangen Flughafenschlepper|airport tow tractors towbar fitment guide
+Freigabe Schwertransport alte Talbrücke|Genehmigung Schwerlasttransport alte Talbrücke|heavy haul permit old valley bridge|Überfahrtsfreigabe alte Talbrücke Schwertransport
+route Q82 empty loop skip driver memo|Q82 driver notice bypass empty loop|Fahrerinfo Linie Q82 leere Schleife auslassen|Q82 empty loop omission rules memo
+Auswertung Beinaheunfälle Bahnübergang West|Analyse Beinaheunfälle BÜ West|near miss analysis West level crossing|Sicherheitsauswertung kritische Situationen Bahnübergang West
+cargo apron snowplow priority map|snow clearance priority plan cargo apron|Räumprioritäten Frachtvorfeld Winterdienst Karte|cargo ramp snow removal priority zones
+Bohrkernbericht Gründung Pfeiler P17|Bohrkernuntersuchung Fundament Pfeiler P17|core drilling report pier P17 foundation|Bohrkernanalyse Pfeilergründung P17
+bypass earthworks cut and fill quantities|bypass excavation embankment volume schedule|Erdmengen Abtrag Auftrag Umgehungsstraße|cut fill volume balance bypass earthworks
+statische Berechung Stützwand Radweg|statische Berechnung Stützwand Radweg|structural calculations cycle path retaining wall|Standsicherheitsnachweis Stützmauer Radweg
+concrete pour card lower lock chamber|lower lock chamber concreting record|Betonierkarte untere Schleusenkammer|concrete placement sheet lower lock chamber
+Aufmaß Bordsteinabsenkungen Bauabschnitt C|Aufmaßblatt abgesenkte Bordsteine BA C|dropped kerb measurements construction section C|Mengenermittlung Bordabsenkungen Bauabschnitt C
+settlement readings above new sewer tunnel|ground settlement monitoring new sewer tunnel|Setzungsmessungen über neuem Abwassertunnel|surface subsidence survey new sewer tunnel
+Leistungsverzeichnis Sanierung Fahrbahnfugen|LV Instandsetzung Fahrbahnfugen|bill of quantities pavement joint rehabilitation|Ausschreibung Fahrbahnfugensanierung Leistungsverzeichnis
+hydraulic model report flood relief culvert|flood relief culvert hydraulic modelling study|Modellbericht Hydraulik Hochwasserentlastungsdurchlass|hydraulic simulation report flood bypass culvert
+Fotos Risse Widerlager vor Verpressen|Fotodokumentation Widerlagerrisse vor Injektion|abutment crack photos before grouting|Rissbilder Widerlager vor Rissverpressung
+approved lifting plan precast stair flights|approved crane lift plan precast stair installation|freigegebener Hebeplan Fertigteiltreppenläufe|precast stair flight erection approved rigging plan
+letzter TÜV-Bericht Lastenaufzug|aktuellster TÜV-Prüfbericht Lastenaufzug|latest TÜV inspection report freight elevator|TÜV Lastenaufzug letzte Prüfung
+AHU filter change schedule block D|block D AHU filter replacement calendar|AHU Filterwechselplan Block D|AHU maintenance schedule filters building D
+Mängelliste Begehung Brandschutztüren|Brandschutztüren Begehungsprotokoll Mängel|fire door inspection defect list|Mängelübersicht Kontrolle Feuerschutztüren
+roofer quote skylight sealing|roofing contractor estimate skylight perimeter sealing|Angebot Dachdecker Abdichtung Dachfenster|skylight flashing resealing roofing quotation
+Protokoll Legionellenprobe Umkleiden|Legionellenprüfung Umkleideräume Laborbericht|Legionella sampling report changing rooms|Prüfprotokoll Legionellen Umkleidebereiche
+maintenace instructions revolving entrance door reset|maintenance instructions revolving entrance door reset|Wartungsanleitung Karusselltür Eingang zurücksetzen|revolving entry door reset service guide
+Schließplan Werkstattgebäude|Schließanlage Werkstattgebäude Schlüsselplan|workshop building locking plan|Schließmatrix Werkstattgebäude
+thermal images heat loss canteen windows|canteen window heat leakage thermography|Wärmebilder Wärmeverluste Kantinenfenster|infrared survey canteen window heat loss
+Arbeitsauftrag Tiefgaragenbeleuchtung wiederholte Ausfälle|Störungsauftrag Beleuchtung Tiefgarage fällt ständig aus|work order recurring underground garage lighting failures|Reparaturauftrag Tiefgarage wiederkehrende Lichtausfälle
+asbestos register old boiler room 2025|old boiler room asbestos inventory 2025|Asbestkataster alter Heizraum 2025|asbestos survey register old boiler house 2025
+Schaltauftrag Freischaltung Trafo TX-43|Freischaltauftrag Transformator TX-43|switching order transformer isolation TX-43|Schaltanweisung Trafo TX-43 spannungsfrei schalten
+pressure test certificate new gas main|new gas pipeline pressure testing certificate|Druckprüfbescheinigung neue Gashauptleitung|gas main pressure test approval new installation
+Tabelle nächtliche Wasserverluste je Messzone|Nachtverluste Wasser Messzonen Übersicht|nighttime water loss by metering zone spreadsheet|Wasserverlust nachts nach Messbezirk Tabelle
+crew guide fiber splicing flooded handholes|fiber optic splice instructions waterlogged handholes|Montageanleitung Glasfaserspleißen überflutete Kabelschächte|field guide fibre splicing flooded access chambers
+Fließschema Fernwärmeübergabestation Südquartier|Hydraulikschema Fernwärmestation Südquartier|district heating transfer station flow diagram Südquartier|Anlagenschema Wärmeübergabestation Südquartier
+treatment plant sludge disposal tonnages spreadsheet|sewage plant sludge disposal weight table|Kläranlage Klärschlammentsorgung Tonnagen Tabelle|wastewater plant sludge disposal tonnes worksheet
+Notfallplan Ausfall Trinkwasserchlorung|Störfallplan Chlorung Trinkwasser ausgefallen|drinking water chlorination failure emergency plan|Alarmplan Ausfall Chlorungsanlage Trinkwasser
+wind farm curtailment log spring grid overload|spring grid congestion wind farm output reduction log|Abregelungsprotokoll Windpark Netzüberlastung Frühjahr|wind farm dispatch restrictions spring network overload records
+Abnahmebescheinigung neuer Stromzähler Pumpwerk|Abnahmeprotokoll Stromzählerwechsel Pumpwerk|new electricity meter acceptance certificate pumping station|Abnahmenachweis neuer Elektrozähler Pumpstation
+CCTV inspection video storm drain yard B|yard B storm sewer CCTV survey footage|CCTV Inspektionsvideo Regenwasserkanal unter Hof B|stormwater drain CCTV recording beneath yard B
+Packanweisung Rückversand defekte Lithiumakkus|Verpackungsvorschrift Retoure beschädigte Lithiumakkus|packing instructions return shipment defective lithium batteries|Rücktransport defekter Lithiumakkus Verpackungsanleitung
+cold chain temp excursion report consignment ZV-608|temperature deviation report cold chain shipment ZV-608|Kühlkette Temperaturabweichung Bericht Sendung ZV-608|consignment ZV-608 cold chain temperature breach record
+Lagerplan reservierte Regale Sperrgut|Regalbelegungsplan Sperrgut reservierte Lagerplätze|warehouse layout reserved racks bulky goods|Lagerübersicht Sperrgutregale Reservierung
+signed POD missing crate pump seals|missing pump seals crate signed POD receipt|unterschriebener POD vermisste Kiste Pumpendichtungen|signed proof of delivery POD missing pump seal crate
+Inventurdiferenzen Mehrwegpaletten 2023|Inventurdifferenzen Mehrwegpaletten 2023|returnable pallet inventory discrepancies 2023|Bestandsabweichungen Mehrwegpaletten Inventur 2023
+customs broker tariff classification ruling ceramic bearings|ceramic bearings customs agent tariff determination|Zollagent Zolltarifauskunft Keramiklager|broker customs classification decision ceramic bearings
+Zeitfensterliste Lkw-Anlieferungen Rampe vier|Anlieferzeitfenster Lkw Rampe vier|truck delivery time slots ramp four|Rampenbelegungsplan Rampe vier Lkw-Anlieferung
+bulk cement rail versus road cost comparison|bulk cement transport costs train vs truck|Kostenvergleich loser Zement Schiene Straße|rail road freight cost analysis bulk cement
+Schulungsfolie richtiges Verzurren Stahlcoils|Ladungssicherung Stahlcoils Zurrtechnik Schulungsfolie|steel coil lashing training slide|Unterweisungsfolie Stahlcoils fachgerecht verzurren
+returns flowchart parcels unreadable barcodes|parcel returns process diagram illegible barcodes|Retourenflussdiagramm Pakete unlesbare Barcodes|unscannable barcode parcel return workflow chart

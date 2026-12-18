@@ -1,0 +1,50 @@
+Mathe Bruchrechnen|AB Pizzastücke und Bruchteile.pdf|de,abbreviation
+Grade 8 Oral History Podcasts|Grading Rubric.docx|en,context,nested-shortcut
+Klasse 4b Fahrradprüfung|Elternbrief.pdf|de,context
+Chemie Kristallzüchtung|Versuchsanleitung Salzkristalle.pdf|de,translation
+Abitur 2025 Klausuren|Sitzplan.xlsx|de,context
+ESL Weather Vocabulary|Weather Flashcards.pdf|en,abbreviation,paraphrase
+Fachkonferenz Deutsch|Protokoll zur neuen Lektüreliste.docx|de,nested-shortcut
+School Library|How to Recognize Untrustworthy Sources.pdf|en,paraphrase
+Test Anxiety Workshop|Presentation Slides.pptx|en,translation,context
+Python Loops Quiz PY7B|Answer Key.pdf|en,context
+Halbmarathon Vorbereitung|Trainingsplan letzte 14 Tage.xlsx|de,paraphrase
+U12 Football Tactics|Defending Corner Kicks Diagram.png|en,nested-shortcut
+Schwimmen Brust Kippwende|Beobachtungsbogen.pdf|de,context
+Volleyball Zuspiel|Videoanalyse Beinarbeit am Netz.mp4|de,translation
+Bogenschießen Einsteiger|Zuggewichte Tabelle.xlsx|de,paraphrase
+Tennis Doubles|Serve Signals Courtside Pocket Card.pdf|en,paraphrase
+Bouldering Hand Care|How to Tape Your Fingers.pdf|en,translation,nested-shortcut
+Junior Fencing Camp 2024|Warmup Routine.pdf|en,context
+Basketball Freiwürfe|Auswertungsbogen Trefferquote.xlsx|de,context
+Rowing Coaching Notes|Correcting a Delayed Catch.docx|en,paraphrase
+Tauschring Vereinsrecht|Satzung mit Zeitguthabenregelung.pdf|de
+Repair Café Soldering Bench|Volunteer Rota.xlsx|en,context,nested-shortcut
+Gemeinschaftsgarten Hochbeete|Belegungsplan.xlsx|de,context
+Stadtteilchor Mitgliederwerbung|Flyer Neue Stimmen gesucht.pdf|de,translation,paraphrase
+Bücherflohmarkt 2023|Abrechnung.xlsx|de,context
+Camera Club Portrait Exhibition|Model Release Form.pdf|en,context
+Theatergruppe Kostümfundus|Inventarliste.xlsx|de,context,repetitive,nested-shortcut
+Club Chess Cup|Round 3 Pairings.pdf|en
+Club Accessibility Ramp|Grant Application Draft.docx|en,translation,context
+Beekeepers Association|Newsletter - How to Catch a Swarm.pdf|en
+Wandertouren|Wanderkarte Abkürzung am alten Steinbruch.pdf|de
+First Overnight Kayak Trip|Packing List.pdf|en,context,nested-shortcut
+Häkeln Amigurumi|Häkelanleitung Kleiner Fuchs.pdf|de,typo
+Astronomie August|Sternkarte zum Sternschnuppenstrom.pdf|de,translation
+Zeltlager Lagerfeuerküche|Rezept Stockbrot ohne Hefe.pdf|de
+Pirate Treasure Hunt in the Park|Clue Booklet.pdf|en,context
+Drachenbau|Bauskizze Lenkdrachen.png|de,paraphrase,nested-shortcut
+Pottery Glazes|Glaze Test Log GL-42.xlsx|en
+Ukulele Basics|Quick Tuning Guide.pdf|en,translation
+Family Game Night|Printable Score Sheets.pdf|en,paraphrase
+Frühstücksbuffet|Allergentabelle.xlsx|de,context
+Front Desk Shift Handover|Broken Key Card Encoder Notes.docx|en,nested-shortcut
+Hochzeiten Getränkepauschale|Kostenkalkulation.xlsx|de,context
+Housekeeping Pet-Friendly Rooms|Room Turnover Checklist.pdf|en,typo,context
+Galadinner runde Tische|Sitzplan.xlsx|de,context,repetitive
+Gästeservice Flughafentransfer|FAQ zu verspäteten Shuttles.pdf|de,translation,abbreviation
+Reservierung Gruppenbuchungen|Vorlage Stornobestätigung.docx|de,typo,nested-shortcut
+Wine Cellar House Wines|Stocktake Sheet.xlsx|en,context
+Barista Training|Espresso Machine Portafilter Cleaning Guide.pdf|en,translation
+Guest Relations Rooftop Bar|Sample Reply to Noise Complaints.docx|en,context
