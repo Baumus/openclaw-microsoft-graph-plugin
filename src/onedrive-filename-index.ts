@@ -152,6 +152,14 @@ export function filenameIndex(items: Item[]) {
             score = Math.min(score, candidate);
           }
           if (!Number.isFinite(score) && pooled && !file.numbers) {
+            // A whole single-word stem and a different direct parent are stronger
+            // than arbitrary folder tokens. Never pool evidence across aliases.
+            const anchor = file.primary.stemWords[0];
+            if (file.primary.stemWords.length === 1 && pooled.has(anchor) && !folder.numbers &&
+                accents(stem(file.value)) === anchor) {
+              const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
+              if (parent !== anchor && pooled.has(parent)) score = 13;
+            }
             let first: string | undefined;
             for (const word of file.primary.stemWords) {
               if (!pooled.has(word)) continue;

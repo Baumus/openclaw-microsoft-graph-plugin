@@ -235,3 +235,19 @@ it("requires a separate literal anchor for split compounds across variants", () 
   expect(run("electronics repair estimate")).toEqual(["joined", "split"]);
   expect(run("electronics main estimate")).not.toContain("overlap");
 });
+
+it("pairs a complete stem with a distinct direct parent only within the selected alias", () => {
+  const find = filenameIndex([
+    file("target", "Repairs.pdf", ["Site/Küche", "Other/Warehouse"]),
+    file("ancestor", "Repairs.pdf", ["Site/Küche/Storage"]),
+    file("duplicate", "Repairs.pdf", ["Site/Repairs"]),
+    file("partial", "Repairs extra.pdf", ["Site/Küche"]),
+    file("year", "Repairs.pdf", ["Site/2025/Küche"]),
+  ]);
+  const run = (folder: string) => find("filename_ranked", folder + " records archive", "Site", {},
+    ["repairs document copy"]).map(hit => hit.item.identity.item);
+  expect(run("Kuche")).toEqual(["target"]);
+  expect(run("Kuche storage")).toContain("ancestor");
+  expect(run("Warehouse")).toEqual([]);
+  expect(run("Küche 2024")).toEqual([]);
+});
