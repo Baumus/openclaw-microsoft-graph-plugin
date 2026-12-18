@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import { createHash, createHmac } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+import { benchmark } from "./phase5-installed.mjs";
+
+// Internal child: never load the checkout's dist or ambient account state.
+const [, , phase, split, mode] = process.argv;
+const home = process.cwd();
+assert.match(home, /^\/tmp\/installed-search-[a-zA-Z0-9]{6}$/);
+assert.equal(process.env.HOME, home);
+assert(["initial", "restart"].includes(phase));
+const stateDir = join(home, "state");
+const archive = join(home, "node_modules", "@baumus/openclaw-microsoft-graph");
+const credentialVaultKey = readFileSync(join(home, "fixture.key"), "utf8");
+const initial = phase === "initial";
+const lifecycle = split === "lifecycle";
+const confirmed = !lifecycle || mode === "confirmed";
+async function run() {
+  const { graphPolicyFixture } = await import("../../src/fixtures/graph-access-policy.ts");
+  const { createVaultCredential } = await import("../../src/credential-vault.ts");
+  const policy = graphPolicyFixture();
+  const root = policy.services.onedrive.allowed_roots[0];
+  delete root.agents_instructions;
+  Object.assign(root, { drive_id: "A", item_id: "a", shortcut_bindings: [] });
+  const accountId = "work", agentId = "fixture-reader", rootLabel = root.label;
+  const context = { agentId, sessionId: "test-session", sessionKey: "fixture-key" };
+  if (initial) {
+    const account = join(stateDir, "plugin-data", "microsoft-graph", "accounts", accountId);
+    mkdirSync(account, { recursive: true, mode: 0o700 });
+    await createVaultCredential(account, { clientId: "fixture", tenant: "common",
+      refreshToken: "fixture-only", scopes: ["Files.Read", "offline_access"] }, credentialVaultKey);
+  }
+
+  const stamp = { eTag: "v1", lastModifiedDateTime: "2026-03-01T00:00:00Z" };
+  const folder = { ...stamp, id: "a", name: "Documents", folder: {}, parentReference: { driveId: "A", id: "parent" } };
+  const files = ["vacation plans.pdf", "inventory.xlsx"].map((name, i) =>
+    ({ ...stamp, name, id: "f" + i, file: {}, parentReference: { driveId: "A", id: "a" } }));
+  const base = "/v1.0/drives/A/items/a";
+  const entryUrl = pathToFileURL(join(archive, "dist/index.js")).href;
+  const bench = !lifecycle && benchmark(split, mode, root);
+  let listings = 0, scans = 0, graph = 0, verified = 0, unexpected = 0, launches = 0;
+  channel("child_process").subscribe(() => launches++);
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input.url ?? input);
+    if (url.href === "https://login.microsoftonline.com/common/oauth2/v2.0/token") {
+      assert.equal(new URLSearchParams(init.body).get("refresh_token"), "fixture-only");
+      if (bench) await bench.oauth();
+      return Response.json({ access_token: "fixture-access", expires_in: 3600 });
+    }
+    const path = decodeURIComponent(url.pathname);
+    if (url.origin === "https://graph.microsoft.com" && (init.method ?? "GET") === "GET") {
+      graph++;
+      assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture-access");
+      if (bench) {
+        const response = await bench.graph(url);
+        if (response) return response;
+      } else {
+        if (path === base) return Response.json(folder);
+        if (path === base + "/delta") {
+          scans++;
+          return Response.json({ value: files, "@odata.deltaLink": url.origin + base + "/delta?token=done" });
+        }
+        if (path === base + "/children") {
+          listings++;
+          return Response.json({ value: files });
+        }
+        for (const file of files) if (path === base + ":/" + file.name + ":") {
+          verified++;
+          return Response.json(file);
+        }
+      }
+    }
+    unexpected++;
+    throw Error("unrecognized offline request");
+  };
+
+  const { default: entry } = await import(entryUrl);
+  let setup, tool;
+  const noop = () => {};
+  entry.register({
+    runtime: { state: { resolveStateDir: () => stateDir } },
+    pluginConfig: { enabled: true, credentialVaultKey, accounts: { work: policy } },
+    registerGatewayMethod(name, handler, options) {
+      if (name === "microsoft-graph.search.setup") {
+        assert.equal(options.scope, "operator.admin");
+        setup = handler;
+      }
+    },
+    registerTool(factory) {
+      const t = (typeof factory === "function" ? factory : factory.create)(context);
+      if (t.name === "onedrive_search") tool = t;
+    },
+    on: noop, logger: { info: noop, warn: noop, error: noop },
+  });
+  const rpc = async action => {
+    const replies = [];
+    await setup({ params: { action, accountId, rootLabel, agentId }, respond: (...args) => replies.push(args) });
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0][0], true);
+    return replies[0][1];
+  };
+  const search = async query => (await tool.execute("search", { location: "Documents", query, findAll: false })).details;
+  const scopeId = createHash("sha256").update(JSON.stringify([accountId, rootLabel, agentId])).digest("hex");
+  const catalog = join(stateDir, "onedrive-catalog-" + scopeId);
+  const grant = root.agents[agentId].permissions;
+  const exact = async () => {
+    const before = graph;
+    const result = await search(files[0].name);
+    assert.equal(result.items?.[0]?.id, "f0", "expected exact hit");
+    assert(graph > before);
+    return result.freshness === "catalog_snapshot";
+  };
+  if (initial) {
+    assert.equal((await rpc("status")).status, "disabled");
+    if (lifecycle) assert.equal(await exact(), false);
+    listings = 0;
+    assert.equal((await rpc("enable")).status, "preparing");
+    if (confirmed) {
+      // Only for the synthetic feed; never use against a real catalog.
+      const proof = [root, ...root.shortcut_bindings].map(target =>
+        createHmac("sha256", readFileSync(catalog + ".key")).update(JSON.stringify([
+          "subtree-v1", accountId, rootLabel, agentId, "A", "a", target.drive_id, target.item_id,
+        ])).digest("hex")).join("\n");
+      writeFileSync(catalog + ".subtree-v1", proof + "\n", { mode: 0o600, flag: "wx" });
+    }
+  }
+  let evidence;
+  if (bench) {
+    evidence = await bench.run({ initial, tool, grant });
+  } else {
+    assert.equal(await exact(), true);
+    assert(verified > 0);
+    assert.equal(scans, confirmed && initial ? 1 : 0);
+    assert.equal(listings, !confirmed && initial ? 1 : 0);
+    const ready = await rpc("status");
+    assert.equal(ready.status, confirmed ? "ready" : "degraded");
+    evidence = { phase, ready, scans, listings, verified, liveDefault: initial, reused: !initial };
+  }
+  const storage = readdirSync(catalog);
+  let storageBytes = 0;
+  for (const name of storage) {
+    const path = join(catalog, name);
+    storageBytes += statSync(path).size;
+    const bytes = readFileSync(path);
+    for (const marker of lifecycle ? files.map(f => f.name) : ["Archive-123.txt", "QZ-472.pdf"]) {
+      assert(!bytes.includes(marker) && !bytes.includes(Buffer.from(marker, "utf16le")), "plaintext catalog");
+    }
+  }
+  const dbs = storage.filter(name => name.endsWith(".sqlite"));
+  assert.equal(dbs.length, 1);
+  const db = new DatabaseSync(join(catalog, dbs[0]), { readOnly: true, defensive: true });
+  try {
+    assert(db.prepare("SELECT count(*) AS n FROM snapshots WHERE typeof(payload)='blob' AND length(payload)>28").get().n > 0);
+  } finally { db.close(); }
+  if (lifecycle && !initial) {
+    grant.read = false;
+    const prior = graph;
+    assert.equal((await rpc("status")).status, "degraded");
+    assert.equal((await search(files[0].name)).items, undefined);
+    assert.equal(graph, prior);
+    assert.equal((await rpc("disable")).status, "disabled");
+    grant.read = true;
+    assert.equal(await exact(), false);
+    assert.equal((await rpc("purge")).status, "disabled");
+    const marker = "onedrive-search-" + scopeId;
+    assert.deepEqual(readdirSync(stateDir).filter(name => /^onedrive-(catalog|search)-/.test(name)), [marker]);
+    assert.equal(readFileSync(join(stateDir, marker), "utf8"), "disabled");
+    assert.equal((await rpc("status")).status, "disabled");
+    assert.equal(await exact(), false);
+    Object.assign(evidence, { revoked: true, disabled: true, purged: true, liveRollback: true });
+  }
+  assert.equal(unexpected, 0, "unexpected HTTP request");
+  assert.equal(launches, 0, "unexpected child process");
+  writeFileSync(join(home, phase + ".json"), JSON.stringify({ ...evidence, storageBytes, graph, launches }),
+    { flag: "wx", mode: 0o600 });
+}
+await run();
