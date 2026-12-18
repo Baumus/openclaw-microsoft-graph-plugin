@@ -266,3 +266,20 @@ it("breaks mixed ties by complete literal stem coverage without dropping qualifi
     expect(hits.map(hit => hit.item.identity.item)).toEqual(["all", "a", "b", "repeat", "extra", "folder"]);
   }
 });
+
+it("does not let variants drop, reorder or substitute primary numeric constraints", () => {
+  const find = filenameIndex([
+    file("correct", "Rechnung 007 2025.pdf"),
+    file("old", "Rechnung 007 2024.pdf"),
+    file("short", "Rechnung 7 2025.pdf"),
+    file("reversed", "Rechnung 2025 007.pdf"),
+  ]);
+  const run = (variants: string[]) =>
+    find("filename_ranked", "invoice 007 2025", "", {}, variants).map(hit => hit.item.identity.item);
+  expect(run(["Rechnung", "Rechnung 007 2024", "Rechnung 7 2025", "Rechnung 2025 007"])).toEqual(["correct"]);
+  const years = filenameIndex([file("old", "Rechnung 2024.pdf"), file("new", "Rechnung 2025.pdf")]);
+  expect(years("filename_ranked", "invoice 2025", "", {}, ["Rechnung", "Rechnung 2024"])).toEqual([]);
+  expect(years("filename_ranked", "invoice 2025", "", {}, ["Rechnung 2025"]).map(h => h.path))
+    .toEqual(["Rechnung 2025.pdf"]);
+  expect(run(["Rechnung", "Rechnung 007 2025"])).toEqual(["correct"]);
+});

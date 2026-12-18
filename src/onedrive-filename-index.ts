@@ -130,7 +130,11 @@ export function filenameIndex(items: Item[]) {
   return (mode: string, query: string, path: string, filters: Filters, variants: string[] = []) => {
     const q = fold(query), prefix = path ? path + "/" : "";
     const ranked = mode === "filename_ranked";
-    const terms = ranked ? [...new Set([q, ...variants.map(fold)])].map(term => prepare(term, true)) : [];
+    // A translated or abbreviated variant must not drop or change primary digit runs.
+    const requiredDigits = ranked ? digits(q) : "";
+    const terms = ranked ? [...new Set([q, ...variants.map(fold)])]
+      .filter(term => !requiredDigits || digits(term) === requiredDigits)
+      .map(term => prepare(term, true)) : [];
     // Last resort: combine distinct literal stem words from different formulations.
     // Never reinterpret paths, numeric constraints or short identifiers as optional.
     const pooled = terms.length > 1 && terms.every(t => !t.numbers && !t.value.includes("/") &&
