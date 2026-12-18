@@ -186,7 +186,7 @@ it("resolves only the session-visible location and reads the returned nested pat
   const capabilities = (await registry.get("microsoft_graph_capabilities").execute("caps", {})).details;
   expect(capabilities).toMatchObject({ accountId: "work", locations: [{ location: "Documents", rootLabel: root.label }] });
   expect(JSON.stringify(capabilities)).not.toContain("other");
-  const params = { location: "Documents", query: name(0), relativePath: "Shared/Nested",
+  const params = { location: "Documents", query: name(0), mode: "filename_exact", relativePath: "Shared/Nested",
     fileExtension: "TXT", modifiedAfter: "2026-03-01T00:00:00Z", modifiedBefore: "2026-04-01T00:00:00Z" };
   expect((await before({ toolName: "onedrive_search", params }, context))?.block).toBeFalsy();
   const search = registry.get("onedrive_search");
@@ -207,8 +207,8 @@ it("returns a first page from location + query alone on an ordinary unpinned gra
   const search = registry.get("onedrive_search");
   const params = { location: "Documents", query: "Atlas" };
   const { details } = await search.execute("first", params);
-  expect(details).toMatchObject({ ok: true, match_satisfied: true, match_basis: "filename",
-    match_rule: "filename_contains", freshness: "live_not_snapshot" });
+  expect(details).toMatchObject({ ok: true, match_satisfied: true, match_basis: "filename_and_path",
+    match_rule: "filename_ranked", freshness: "live_not_snapshot" });
   expect(details.items).toHaveLength(5);
   expect(details.items.every((item: any) => item.relative_path.startsWith("Local/"))).toBe(true);
   expect(graph.traffic.every(path => path.startsWith("/drives/home/"))).toBe(true);
@@ -227,7 +227,10 @@ it("separates a throttled empty location from a complete miss", async () => {
     items: [], scan_complete: false, noResults: false, nextAction: expect.stringMatching(/wait/i),
   });
   vi.stubGlobal("fetch", graph.fetcher);
-  expect((await search.execute("miss", params)).details).toMatchObject({
+  expect((await search.execute("ranked-miss", params)).details).toMatchObject({
+    items: [], scan_complete: false, noResults: false, coverage: { status: "partial" },
+  });
+  expect((await search.execute("miss", { ...params, mode: "filename_contains" })).details).toMatchObject({
     accountId: "work", items: [], scan_complete: true, noResults: true, coverage: { exhausted: "enumeration" },
   });
 });
