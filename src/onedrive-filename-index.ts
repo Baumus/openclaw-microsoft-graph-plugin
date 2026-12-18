@@ -12,6 +12,7 @@ export const digits = (s: string) => (s.match(/\p{Nd}+/gu) ?? []).join(":");
 
 // At most one insertion, deletion, substitution or adjacent transposition.
 function near(a: string, b: string) {
+  if (Math.abs(a.length - b.length) > 2) return false;
   const x = [...a], y = [...b];
   if (Math.min(x.length, y.length) < 4 || Math.abs(x.length - y.length) > 1) return false;
   let i = 0;
@@ -22,55 +23,60 @@ function near(a: string, b: string) {
     (x[i] === y[i + 1] && x[i + 1] === y[i] && x.slice(i + 2).join("") === y.slice(i + 2).join(""));
 }
 
-function rank(name: string, q: string) {
-  if (name === q) return 0;
-  if (digits(q) && digits(name) !== digits(q)) return Infinity;
-  if (stem(name) === q) return 1;
-  if (name.includes(q)) return 2;
-  let best = Infinity;
-  for (const normalize of [accents, transliterate]) {
-    const wanted = tokens(normalize(q));
-    if (!wanted.length) continue;
-    for (const value of [name, stem(name)]) {
-      const actual = tokens(normalize(value));
-      if (actual.join("") === wanted.join("")) return 3;
-      if (actual.length !== wanted.length) continue;
-      const a = actual.sort(), b = [...wanted].sort();
-      if (a.join(" ") === b.join(" ")) best = Math.min(best, 4);
-      // Cancel equal tokens as a multiset: an edit can change sort position.
-      let left = 0, right = 0;
-      const extra: string[] = [], missing: string[] = [];
-      while (left < a.length && right < b.length && extra.length <= 1 && missing.length <= 1) {
-        if (a[left] === b[right]) { left++; right++; }
-        else if (a[left] < b[right]) extra.push(a[left++]);
-        else missing.push(b[right++]);
-      }
-      if (extra.length + a.length - left === 1 && missing.length + b.length - right === 1 &&
-          near(extra[0] ?? a[left], missing[0] ?? b[right])) best = Math.min(best, 5);
-    }
-  }
-  return best;
+function form(value: string, query: boolean) {
+  const words = tokens(value);
+  return { words: query ? [...new Set(words)] : words, joined: words.join(""),
+    stem: tokens(stem(value)).join("") };
 }
 
-// A folder can supply context, but never a hit on its own. Preserve
-// complete numeric identifiers; allow one edit in a long filename token.
-function contextual(name: string, alias: string, q: string) {
-  const folder = alias.slice(0, Math.max(0, alias.lastIndexOf("/")));
-  if (digits(q) && digits(name) !== digits(q) && digits(folder + "/" + name) !== digits(q)) return Infinity;
-  const wanted = tokens(transliterate(q));
-  const words = tokens(transliterate(name));
-  const parents = tokens(transliterate(folder));
-  let filename = false, edited = false, context = false;
-  for (const word of wanted) {
-    const matches = (part: string) => part === word ||
-      (word.length >= 3 && !digits(word) && part.includes(word));
-    if (words.some(matches)) filename = true;
-    else if (parents.some(matches)) context = true;
-    else if (!edited && !digits(word) && words.some(part => !digits(part) && near(part, word))) {
-      edited = filename = true;
-    } else return Infinity;
+function prepare(value: string, query = false) {
+  const plain = accents(value), alternate = transliterate(value);
+  const primary = form(plain, query);
+  return { value, numbers: digits(value), primary, alternate: plain === alternate ? primary : form(alternate, query) };
+}
+type Parts = ReturnType<typeof prepare>;
+
+function matches(words: string[], term: string, numbered: boolean) {
+  for (const word of words) {
+    if (word === term || (term.length >= (numbered ? 4 : 3) && word.includes(term) && !/^\p{Nd}/u.test(term))) return true;
   }
-  return filename ? 6 + Number(context) + 2 * Number(edited) : Infinity;
+  return false;
+}
+
+// For partial matches, prefer filename evidence over directory-only hits,
+// then the fraction of distinct query terms covered within each tier.
+function contextual(name: Parts["primary"], folder: Parts["primary"], query: Parts["primary"], numbered: boolean) {
+  const { words } = name, wanted = query.words;
+  if (!wanted.length) return Infinity;
+  if (name.joined === query.joined || name.stem === query.joined) return 3;
+  let filename = 0, context = 0, missing = 0, unmatched = "";
+  for (const term of wanted) {
+    if (matches(words, term, numbered)) filename++;
+    else if (matches(folder.words, term, numbered)) context++;
+    else {
+      if (term.length < 4 || /^\p{Nd}/u.test(term)) return Infinity;
+      missing++;
+      unmatched = term;
+    }
+  }
+  if (!missing) return !context ? 5 : filename ? 6 : 7;
+  if (missing === 1 && words.some(word => !/^\p{Nd}/u.test(word) && near(word, unmatched))) return 10;
+  const evidence = filename + context;
+  return evidence >= 2 ? 8 + Number(!filename) + missing / wanted.length : Infinity;
+}
+
+function rank(name: Parts, folder: Parts, query: Parts) {
+  const q = query.value;
+  if (name.value === q) return 0;
+  if (query.numbers && query.numbers !== name.numbers &&
+      query.numbers !== (folder.numbers && name.numbers ? folder.numbers + ":" + name.numbers :
+        folder.numbers || name.numbers)) return Infinity;
+  if (stem(name.value) === q) return 1;
+  if (!query.numbers && name.value.includes(q) && (q.length >= 4 || !query.primary.words.length)) return 2;
+  const score = contextual(name.primary, folder.primary, query.primary, !!query.numbers);
+  if (name.primary === name.alternate && folder.primary === folder.alternate && query.primary === query.alternate)
+    return score;
+  return Math.min(score, contextual(name.alternate, folder.alternate, query.alternate, !!query.numbers));
 }
 
 function post(map: Map<string, Item[]>, key: string, item: Item) {
@@ -82,9 +88,18 @@ function post(map: Map<string, Item[]>, key: string, item: Item) {
 export function filenameIndex(items: Item[]) {
   const names = new Map<string, Item[]>(), stems = new Map<string, Item[]>();
   const grams = new Map<string, Item[]>();
+  const metadata = new Map<string, Parts>();
+  function parts(value: string) {
+    let entry = metadata.get(value);
+    if (!entry) {
+      entry = prepare(fold(value));
+      metadata.set(value, entry);
+    }
+    return entry;
+  }
   const files = items.filter(item => item.kind === "file");
   for (const item of files) {
-    const name = fold(item.name);
+    const name = parts(item.name).value;
     post(names, name, item);
     post(stems, stem(name), item);
     const seen = new Set<string>();
@@ -97,28 +112,35 @@ export function filenameIndex(items: Item[]) {
   return (mode: string, query: string, path: string, filters: Filters, variants: string[] = []) => {
     const q = fold(query), prefix = path ? path + "/" : "";
     const ranked = mode === "filename_ranked";
-    const terms = [...new Set([q, ...variants.map(fold)])];
+    const terms = ranked ? [...new Set([q, ...variants.map(fold)])].map(term => prepare(term, true)) : [];
     const candidates = mode === "filename_exact" ? names.get(q) : mode === "filename_stem" ? stems.get(stem(q))
       : mode === "filename_contains" && q.length >= 3 ? grams.get(q.slice(0, 3)) : files;
     const hits = new Map<string, { item: Item; path: string; score: number; key: string }>();
     for (const item of candidates ?? []) {
-      const name = fold(item.name);
+      const file = parts(item.name), name = file.value;
       if ((filters.fileExtension && !name.endsWith("." + filters.fileExtension)) ||
           (filters.modifiedAfter && item.modifiedAt < Date.parse(filters.modifiedAfter)) ||
           (filters.modifiedBefore && item.modifiedAt >= Date.parse(filters.modifiedBefore)) ||
           (mode === "filename_contains" && !name.includes(q))) continue;
-      const key = JSON.stringify([item.identity.drive, item.identity.item]);
-      const scores = ranked ? terms.map(term => term.includes("/") ? Infinity : rank(name, term)) : [];
       for (const alias of item.aliases) {
         if (!alias.startsWith(prefix) || (filters.directOnly && alias.slice(prefix.length).includes("/"))) continue;
+        let score = name === q ? 0 : 1;
+        if (ranked) {
+          score = Infinity;
+          const folder = parts(alias.slice(0, Math.max(0, alias.lastIndexOf("/"))));
+          for (const term of terms) {
+            // Compare data only. Never resolve a path derived from the query.
+            const candidate = term.value.includes("/")
+              ? fold(alias) === term.value.replace(/^\//, "") ? -1 : Infinity
+              : rank(file, folder, term);
+            score = Math.min(score, candidate);
+          }
+          if (!Number.isFinite(score)) continue;
+        }
+        const key = JSON.stringify([item.identity.drive, item.identity.item]);
         const prior = hits.get(key);
-        // Compare data only. Never resolve a path derived from the query.
-        const score = ranked ? Math.min(...terms.map((term, i) => {
-          if (term.includes("/")) return fold(alias) === term.replace(/^\//, "") ? -1 : Infinity;
-          return Number.isFinite(scores[i]) ? scores[i] : contextual(name, fold(alias), term);
-        })) : name === q ? 0 : 1;
         if (prior && (prior.score < score || (prior.score === score && alias >= prior.path))) continue;
-        if (Number.isFinite(score)) hits.set(key, { item, path: alias, score, key });
+        hits.set(key, { item, path: alias, score, key });
       }
     }
     const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;

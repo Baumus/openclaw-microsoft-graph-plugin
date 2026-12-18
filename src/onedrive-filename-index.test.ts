@@ -108,10 +108,51 @@ describe("ranked filename quality", () => {
     const find = filenameIndex([file("a", "Annual-InvoiceSummary.pdf", ["Other", "Finance"]),
       file("b", "Annual-InvoiceSummary.pdf", ["Other"]), file("c", "Unrelated.pdf", ["Finance"])]);
     expect(find("filename_ranked", "finance inv summary", "", {})).toEqual([
-      expect.objectContaining({ path: "Finance/Annual-InvoiceSummary.pdf" })]);
+      expect.objectContaining({ path: "Finance/Annual-InvoiceSummary.pdf" }),
+      expect.objectContaining({ path: "Other/Annual-InvoiceSummary.pdf" })]);
     expect(find("filename_ranked", "finance annula", "", {})).toHaveLength(1);
     expect(find("filename_ranked", "finance annula", "Other", {})).toEqual([]);
-    expect(find("filename_ranked", "finance", "", {})).toEqual([]);
+    expect(find("filename_ranked", "finance", "", {}).map(hit => hit.item.identity.item)).toEqual(["a", "c"]);
+    expect(find("filename_ranked", "finance", "Other", {})).toEqual([]);
+  });
+
+  it("orders path, name, stem, all terms, mixed, folder, partial and one edit across variants", () => {
+    const find = filenameIndex([
+      file("edit", "annual accounts reviev.pdf"),
+      file("partial", "annual accounts.pdf"),
+      file("folder", "Final.pdf", ["Annual Accounts Review"]),
+      file("mixed", "Review.pdf", ["Annual Accounts"]),
+      file("all", "Review_Annual-Accounts notes.pdf"),
+      file("stem", "Annual Accounts Review.pdf"),
+      file("exact", "Annual Accounts Review"),
+      file("path", "Summary.pdf", ["Z"]),
+    ]);
+    const result = find("filename_ranked", "annual accounts review", "", {}, ["/z/summary.pdf"]);
+    expect(result.map(hit => hit.item.identity.item)).toEqual([
+      "path", "exact", "stem", "all", "mixed", "folder", "partial", "edit",
+    ]);
+  });
+
+  it("finds folder-only evidence in repetitive archives with stable authorized ties", () => {
+    const rows = Array.from({ length: 30 }, (_, i) =>
+      file(String(i), "Final.pdf", ["Example Co/Annual Accounts/" + (2000 + i)]));
+    rows.push(file("copy", "Final.pdf", ["Excluded", "Example Co/Annual Accounts/2024/Z"]));
+    for (const input of [rows, [...rows].reverse()]) {
+      const find = filenameIndex(input);
+      const hits = find("filename_ranked", "2024 annual accounts example co", "Example Co", {});
+      expect(hits.map(hit => hit.path)).toEqual([
+        "Example Co/Annual Accounts/2024/Final.pdf", "Example Co/Annual Accounts/2024/Z/Final.pdf",
+      ]);
+    }
+  });
+
+  it("joins compounds but does not drop short identifiers, years or duplicate partial evidence", () => {
+    const find = search([file("compound", "Heat-map.pdf"), file("other", "XY-2023 Annual Accounts.pdf")]);
+    expect(find("filename_ranked", "heatmap")).toEqual(["compound"]);
+    expect(find("filename_ranked", "Y-2023 Annual Accounts")).toEqual([]);
+    expect(find("filename_ranked", "XZ-2023 Annual Accounts")).toEqual([]);
+    expect(find("filename_ranked", "XY-2024 Annual Accounts")).toEqual([]);
+    expect(find("filename_ranked", "annual annual missing")).toEqual([]);
   });
   it("orders exact, stem, substring, normalized, reordered and one-edit matches before path", () => {
     const find = search([
