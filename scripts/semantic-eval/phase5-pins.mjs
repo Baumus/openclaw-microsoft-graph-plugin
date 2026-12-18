@@ -56,6 +56,7 @@ export function checkQualificationPin(split, pins = splits) {
   const retired = new Set([
     "03c496b76f784a950a232bafd5a05382f4cf9d75c7b9e248165dab9f33a06477",
     "b045502d22c16d6f9989a0386d0f229b13f4ed19fed60c7641265650b7093b64",
+    "2f843f9cbe42b4cc9060e0f63f722ad8eaf92945c5192a89bd878cc50957a10e",
   ]);
   const matches = pins.filter(([name]) => name === split);
   assert(matches.length === 1 && matches[0][1] >= 200 &&
