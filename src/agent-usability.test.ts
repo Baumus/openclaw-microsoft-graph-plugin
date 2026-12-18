@@ -400,6 +400,8 @@ describe("discovery-first OneDrive journey", () => {
     const tools = getToolPluginMetadata(entry)!.tools;
     const search = tools.find(tool => tool.name === "onedrive_search")!;
     expect(search.description).toMatch(/onedrive_list.*relativePath/);
+    expect(search.description).toMatch(/filename_exact.*filename_ranked.*synonyms, abbreviations, translations.*variants in the same onedrive_search call.*names, numbers, years and scope/);
+    expect(search.parameters).toMatchObject({ properties: { variants: { minItems: 1, maxItems: 4 } } });
     expect(search.description).toMatch(/filename_exact.*filename_contains.*full_text/);
     expect(search.description).toMatch(/empty partial page is not a confirmed miss/);
     expect(search.description).toMatch(/unchanged criteria and cursor.*without that cursor/);

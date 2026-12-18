@@ -1,10 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { manageOneDriveSearchStorage, protectedBytes } from "./onedrive-search-storage.js";
-import { managedSemanticEmbed, provisionSemanticRuntime } from "./onedrive-semantic-setup.js";
-import { packDual, scoreDual } from "./onedrive-dual-vector.js";
-
 export type SearchScope = { stateDir: string; account: string; agent: string; root: string };
 type Api = {
   registerGatewayMethod(name: string, handler: (ctx: {
@@ -15,7 +12,6 @@ type Api = {
 type Status = { status: "disabled" | "preparing" | "ready" | "degraded";
   protection?: "private-key" | "system-bound"; reason?: string };
 const unavailable = (reason: string): Status => ({ status: "degraded", reason });
-export const runtimeRoot = (base: string) => join(base, "onedrive-semantic-runtime");
 function marker({ stateDir, account, agent, root }: SearchScope) {
   const id = createHash("sha256").update(JSON.stringify([account, root, agent])).digest("hex");
   return join(stateDir, "onedrive-search-" + id);
@@ -35,8 +31,6 @@ function safeBase(base: string) {
   return true;
 }
 
-// Absence preserves pre-setup installations. A damaged marker never opts
-// back into either managed inference or the legacy environment interpreter.
 export function searchMode(scope: SearchScope): "legacy" | "disabled" | "managed" | "invalid" {
   try {
     if (!safeBase(scope.stateDir)) return "invalid";
@@ -55,34 +49,22 @@ function setMode(scope: SearchScope, mode: "disabled" | "managed") {
   renameSync(temp, path);
 }
 
-async function selfTest(base: string, signal: AbortSignal) {
-  const rows = await managedSemanticEmbed(runtimeRoot(base))(
-    ["query: holiday itinerary", "passage: vacation plans"], signal);
-  return rows.length === 2 && rows.every(row => row.length === 768 &&
-    Math.abs(row.reduce((n,x) => n+x*x,0)-1) < .001) &&
-    scoreDual(packDual(rows[1],rows[1]),rows[0]) > .1;
-}
-
 export function registerSearchSetup(api: Api, stateDir: () => string,
   authorize: (scope: SearchScope) => string, probe: (scope: SearchScope) => Promise<boolean>,
   stop: (scope: SearchScope) => boolean) {
   const checking = new Set<string>();
-  const jobs = new Map<string, AbortController>();
-  const failures = new Map<string, string>();
   async function run(scope: SearchScope, action: string): Promise<Status> {
     const { stateDir: base } = scope;
     if (!safeBase(base)) return unavailable("unsafe_storage");
     const id = marker(scope);
     // Administrative cleanup must still work after an account or grant is revoked.
     if (action === "disable" || action === "purge") {
-      jobs.get(id)?.abort();
-      failures.delete(id);
       setMode(scope, "disabled");
       // Revoke first. In-flight consumers must observe that change and leave
       // their critical sections before an operator can retry destructive cleanup.
       const idle = stop(scope);
       if (action === "purge") {
-        if (!idle || jobs.has(id) || checking.has(id)) return unavailable("busy");
+        if (!idle || checking.has(id)) return unavailable("busy");
         if (manageOneDriveSearchStorage(scope, "purge").status !== "disabled") return unavailable("purge_failed");
         // Keep the opt-out: an absent marker would restore legacy routing.
       }
@@ -90,7 +72,7 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
     }
     const revision = authorize(scope);
     const current = () => stateDir() === base && authorize(scope) === revision;
-    if (jobs.has(id) || checking.has(id)) return { status: "preparing" };
+    if (checking.has(id)) return { status: "preparing" };
     const mode = searchMode(scope);
     if (mode === "invalid") return unavailable("unsafe_storage");
     if (action === "status" && mode !== "managed") return { status: "disabled" };
@@ -102,25 +84,11 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
     if (storage.status !== "enabled") return unavailable("storage_unavailable");
     const { protection } = storage;
     if (action === "enable") {
-      const root = runtimeRoot(base);
-      if (!lstatSync(root, { throwIfNoEntry: false })) mkdirSync(root, { mode: 0o700 });
-      const job = new AbortController();
       setMode(scope, "managed");
-      jobs.set(id, job);
-      failures.delete(id);
-      const signal = AbortSignal.any([job.signal, AbortSignal.timeout(180000)]);
-      void provisionSemanticRuntime(root, true, signal).then(result => {
-        if (!job.signal.aborted && !result.ready) failures.set(id, result.reason);
-      }).catch(() => {
-        if (!job.signal.aborted) failures.set(id, "setup_failed");
-      }).finally(() => jobs.delete(id));
       return { status: "preparing", protection };
     }
-    const failure = failures.get(id);
-    if (failure) return { status: "degraded", protection, reason: failure };
     checking.add(id);
     try {
-      if (!await selfTest(base, AbortSignal.timeout(15000))) return { ...unavailable("semantic_unavailable"), protection };
       if (!current() || searchMode(scope) !== "managed") return unavailable("access_denied");
       const ready = await probe(scope);
       if (!current() || searchMode(scope) !== "managed") return unavailable("access_denied");

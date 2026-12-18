@@ -1,6 +1,5 @@
 import { searchMode } from "./onedrive-search-setup.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync, chmodSync, mkdirSync, symlinkSync, writeFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,30 +16,16 @@ vi.mock("./credential.js", async actual => ({
   ...await actual<typeof import("./credential.js")>(),
   tokenForAuthorizedOperation: vi.fn(async () => "test-only"),
 }));
-const vector = (index = 0) => Array.from({ length: 1024 }, (_, i) => Number(i === index));
-const encode = vi.hoisted(() => vi.fn(async (texts: string[]) => texts.map(() => vector())));
-vi.mock("./onedrive-semantic.js", async actual => {
-  const local = await actual<typeof import("./onedrive-semantic.js")>();
-  return { ...local, embedLocal: encode };
-});
-const managedEncode = vi.hoisted(() => vi.fn(async (texts: string[]) => texts.map(() => vector().slice(0,768))));
-const provisionRuntime = vi.hoisted(() => vi.fn(async () => ({ ready: true, reused: false })));
-vi.mock("./onedrive-semantic-setup.js", () => ({
-  managedSemanticEmbed: () => managedEncode, provisionSemanticRuntime: provisionRuntime,
-}));
 const dirs: string[] = [];
 afterEach(() => {
   instructions.clear();
   tpm.mockReset();
-  encode.mockReset();
-  managedEncode.mockReset();
-  provisionRuntime.mockReset();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
 });
 
-function fixture(enabled = true, aliases = false, installed = false, semantic = false,
+function fixture(enabled = true, aliases = false, installed = false,
   legacy?: { label: string; storageAccount?: string; unpinned?: boolean }) {
   const policy = graphPolicyFixture();
   const root = policy.services.onedrive.allowed_roots[0];
@@ -119,7 +104,7 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
       if (name === "microsoft-graph.search.setup") setup = handler;
     },
     ...(installed ? { runtime: { state: { resolveStateDir: () => stateDir } } } : {}),
-    pluginConfig: { enabled: true, oneDriveSemanticSearch: semantic, ...(legacy
+    pluginConfig: { enabled: true, ...(legacy
       ? { policy, accounts: { legacy: policy } } : { accounts: { work: policy } }) },
     registerTool(factory: any) {
       const t = (typeof factory === "function" ? factory : factory.create)(context);
@@ -136,84 +121,24 @@ function fixture(enabled = true, aliases = false, installed = false, semantic = 
   return { run, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
 
-// #254: exercise the registered tool and encrypted warm snapshot, not an
-// inferred count from a timing trace. No model or external provider.
-it.skipIf(!process.env.GRAPH_VERIFY_BENCH)("measures warm verification waves", async () => {
-  const f = fixture(true, true, true, true);
-  provision(f, ["A", "B"]);
-  const pin = f.root.shortcut_bindings![0];
-  f.root.shortcut_bindings = [{ ...pin, path: "Links/Shared" }];
-  const link = { ...f.edges[0], parentReference: { driveId: "A", id: "links" } };
-  const links = { ...f.edges[0], id: "links", name: "Links", remoteItem: undefined };
-  const folder = { ...links, id: "cab", name: "Cabinet" };
-  for (const file of f.files) file.parentReference = { driveId: "A", id: folder.id };
-  const original = fetch;
-  let active = 0, peak = 0, requests = 0, profile = 0, sample = 0;
-  vi.stubGlobal("fetch", async (input: string) => {
-    const url = new URL(input);
-    const path = decodeURIComponent(url.pathname.slice(5));
-    const nth = ++requests;
-    peak = Math.max(peak, ++active);
-    try {
-      if (profile) await new Promise(resolve => setTimeout(resolve, profile > 0 ? profile :
-        10 + (sample * 31 + nth * 43) % 81));
-      if (path.endsWith("/delta")) return Response.json({
-        value: path.includes("/A/") ? [links, link, folder, ...f.files] : [],
-        "@odata.deltaLink": url.origin + url.pathname + "?token=done",
-      });
-      if (path.endsWith(":/Links:")) return Response.json(links);
-      if (path.endsWith(":/Shared:")) return Response.json(link);
-      if (path.endsWith(":/Cabinet:")) return Response.json(folder);
-      const file = f.files.find(row => path === "/drives/A/items/cab:/" + row.name + ":");
-      return file ? Response.json(file) : original(input);
-    } finally { active--; }
-  });
-  const params = { findAll: false, query: "summer", limit: 5 };
-  const first = await f.run(params);
-  expect(first).toMatchObject({ freshness: "catalog_snapshot", semantic_available: true, truncated: true });
-  expect(first.items).toHaveLength(5);
-  for (profile of [20, 50, 100, -1]) {
-    const times = [];
-    for (sample = 0; sample < 20; sample++) {
-      requests = peak = 0;
-      const start = performance.now();
-      const page = await f.run(params);
-      times.push(performance.now() - start);
-      expect(page.items).toEqual(first.items);
-      expect(page.continuation).toBeTruthy();
-      expect(active).toBe(0);
-    }
-    console.log(JSON.stringify({ profile, requests, peak, n: times.length,
-      p95: Math.round(times.sort((a, b) => a - b)[18]) }));
-  }
-}, 180_000);
-
 it("enables scoped managed search without a config flag and requires live complete coverage", async () => {
   const f = fixture(true, false, true);
   provision(f, ["A"]);
   expect(await f.rpc("status")).toEqual([true, { status: "disabled" }]);
   expect((await f.rpc("enable", { path: "/synthetic" }))[0]).toBe(false);
   expect((await f.rpc("enable", { agentId: "other" }))[1].status).toBe("degraded");
-  expect(provisionRuntime).not.toHaveBeenCalled();
-  expect(await f.rpc("enable")).toEqual([true, { status: "preparing", protection: "private-key" }]);
-  expect(provisionRuntime).toHaveBeenCalledWith(join(f.stateDir, "onedrive-semantic-runtime"), true, expect.any(AbortSignal));
+  const params = { findAll: false, query: "Müller" };
+  expect((await f.rpc("enable"))[1].status).toBe("preparing");
   expect((await f.rpc("status"))[1].status).toBe("degraded");
-  const params = { findAll: false, query: "travel" };
-  expect(await f.run(params)).toMatchObject({ semantic_available: true, items: expect.arrayContaining([
-    expect.objectContaining({ match_type: "semantic_suggestion" }),
-  ]) });
-  expect(encode).not.toHaveBeenCalled();
+  expect(await f.run(params)).toMatchObject({ ranking_available: true, scan_complete: false });
   expect(await f.rpc("status")).toEqual([true, { status: "ready", protection: "private-key" }]);
-  managedEncode.mockImplementationOnce(async texts => texts.map((_,i) => vector(i).slice(0,768)));
-  expect((await f.rpc("status"))[1].reason).toBe("semantic_unavailable");
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301000);
   expect((await f.rpc("status"))[1].status).toBe("degraded");
-  expect(provisionRuntime).toHaveBeenCalledTimes(1);
   f.root.agents["fixture-reader"].permissions.read = false;
   expect((await f.rpc("status"))[1].status).toBe("degraded");
   expect(await f.rpc("disable")).toEqual([true, { status: "disabled" }]);
   f.root.agents["fixture-reader"].permissions.read = true;
-  expect((await f.run(params)).semantic_available).not.toBe(true);
+  expect((await f.run(params)).ranking_available).not.toBe(true);
   expect(await f.rpc("purge")).toEqual([true, { status: "disabled" }]);
   expect(searchMode({ ...f.binding, stateDir: f.stateDir })).toBe("disabled");
   expect(readdirSync(f.stateDir).some(name => name.startsWith("onedrive-catalog-"))).toBe(false);
@@ -223,22 +148,6 @@ it("rejects a writable ancestor before storage creation", async () => {
   const f = fixture(false, false, true);
   chmodSync(join(f.stateDir, ".."), 0o770);
   expect((await f.rpc("enable"))[1].reason).toBe("unsafe_storage");
-  expect(provisionRuntime).not.toHaveBeenCalled();
-});
-
-it("revokes immediately but refuses purge until inference has drained", async () => {
-  const f = fixture(true, false, true);
-  await f.rpc("enable");
-  let purge: unknown;
-  managedEncode.mockImplementationOnce(async texts => {
-    purge = await f.rpc("purge");
-    return texts.map(() => vector());
-  });
-  const result = await f.run({ findAll: false, query: "travel" });
-  expect(purge).toEqual([true, { status: "degraded", reason: "busy" }]);
-  expect(result.items).toBeUndefined();
-  expect(await f.rpc("purge")).toEqual([true, { status: "disabled" }]);
-  expect(searchMode({ ...f.binding, stateDir: f.stateDir })).toBe("disabled");
 });
 
 it("refuses a previously pinned store with a raw key and never claims failed cleanup", async () => {
@@ -246,7 +155,6 @@ it("refuses a previously pinned store with a raw key and never claims failed cle
   const pin = join(f.binding.directory, "protection");
   writeFileSync(pin, "tpm2", { mode: 0o600 });
   expect((await f.rpc("enable"))[1]).toEqual({ status: "degraded", reason: "storage_unavailable" });
-  expect(provisionRuntime).not.toHaveBeenCalled();
   writeFileSync(join(f.binding.directory, "unexpected"), "synthetic");
   expect((await f.rpc("purge"))[1]).toEqual({ status: "degraded", reason: "purge_failed" });
 });
@@ -254,116 +162,26 @@ it("refuses a previously pinned store with a raw key and never claims failed cle
 it("creates private storage and never treats partial children as complete", async () => {
   const f = fixture(false, false, true);
   expect((await f.rpc("enable"))[1].status).toBe("preparing");
-  expect((await f.run({ findAll: false, query: "travel" })).semantic_available).toBe(true);
+  expect((await f.run({ findAll: false, query: "travel" })).ranking_available).toBe(true);
   expect((await f.rpc("status"))[1].reason).toBe("catalog_not_ready");
   f.restart();
-  expect((await f.run({ findAll: false, query: "travel" })).semantic_available).toBe(true);
-  expect(provisionRuntime).toHaveBeenCalledTimes(1);
+  expect((await f.run({ findAll: false, query: "travel" })).ranking_available).toBe(true);
 });
-
-it("scopes default discovery before inference and bypasses it for deterministic modes", async () => {
-  const { run } = fixture(true, true, true, true);
-  const params = { findAll: false, query: "travel", relativePath: "Shared", fileExtension: "csv" };
-  expect(await run(params)).toMatchObject({ semantic_available: true, scan_complete: false,
-    items: [{ id: "f6", match_type: "semantic_suggestion" }] });
-  expect(encode.mock.calls.map(([texts]) => texts)).toEqual([["Müller 007\0Shared"], ["travel"]]);
-  await run({ ...params, findAll: true });
-  await run({ ...params, mode: "filename_ranked" });
-  expect(encode).toHaveBeenCalledTimes(2);
-});
-
-it("discards moved hits and rechecks access after inference", async () => {
-  const { run, move, root } = fixture(true, false, true, true);
-  const params = { findAll: false, query: "travel" };
-  expect((await run(params)).semantic_available).toBe(true);
-  move();
-  expect((await run(params)).items).toEqual([]);
-  expect(encode).toHaveBeenCalledTimes(3);
-  const next = fixture(true, false, true, true);
-  encode.mockImplementationOnce(async texts => {
-    next.root.agents["fixture-reader"].permissions.read = false;
-    return texts.map(() => vector());
-  });
-  expect(await next.run(params)).toMatchObject({ ok: false });
-  expect(encode).toHaveBeenCalledTimes(4);
-});
-
-it("pages all hybrid ties once and exposes identical results and diagnostics with excluded siblings", async () => {
-  async function collect(extra: boolean) {
-    const f = fixture(true, true, true, true);
-    for (let i = 0; i < 12; i++)
-      f.files.push({ ...f.files[0], id: "n" + i, name: "Report-" + i + ".txt" });
-    if (extra) for (let i = 0; i < 30; i++)
-      f.files.push({ ...f.files[0], id: "x" + i, name: "Report-" + i + ".pdf" });
-    encode.mockClear();
-    const params = { findAll: false, relativePath: "Shared", query: "summary", fileExtension: "txt", limit: 3 };
-    const pages = [];
-    let continuation: string | undefined;
-    do {
-      const page = await f.run({ ...params, ...(continuation ? { continuation } : {}) });
-      expect(page).toMatchObject({ semantic_available: true, scan_complete: false, freshness: "catalog_snapshot" });
-      continuation = page.continuation;
-      pages.push({ ...page, continuation: !!continuation });
-      expect(pages.length).toBeLessThanOrEqual(7);
-    } while (continuation);
-    const ids = pages.flatMap(p => p.items.map((row: { id: string }) => row.id));
-    expect(ids.sort()).toEqual(f.files.filter(row => row.name.endsWith(".txt")).map(row => row.id).sort());
-    expect(encode).toHaveBeenCalledTimes(2);
-    return { pages, inputs: encode.mock.calls.map(([texts]) => texts) };
-  }
-  expect(await collect(true)).toEqual(await collect(false));
-});
-
-it("resumes a semantic cursor without any further inference", async () => {
-  const { run } = fixture(true, false, true, true);
-  const params = { findAll: false, limit: 1 };
-  const page = await run(params);
-  expect(page.items[0].match_type).toBe("exact");
-  expect(page.continuation).toBeTruthy();
-  encode.mockRejectedValueOnce(Error("offline"));
-  expect(await run({ ...params, continuation: page.continuation })).toMatchObject({
-    semantic_available: true, items: [{ id: expect.any(String) }] });
-  expect(encode).toHaveBeenCalledTimes(2);
-});
-
-it.each([96, 97, 1000])("finds late semantic hits in %i nested files with bounded Graph cost", async count => {
-  const { files, run, calls, slow } = fixture(true, true, true, true);
-  const sample = files[0];
-  files.length = 0;
-  for (let i = 0; i < count; i++) files.push({ ...sample, id: "doc" + i, name: "record" + String(i).padStart(4, "0") + ".pdf" });
-  const last = files[count - 1].name.slice(0, -4);
-  encode.mockImplementation(async texts => texts.map(t => vector(t === "summer" || t.startsWith(last) ? 0 : 1)));
-  const params = { findAll: false, relativePath: "Shared", query: "summer", limit: 1 };
-  slow();
-  const start = performance.now();
-  expect(await run(params)).toMatchObject({ semantic_available: true,
-    items: [{ id: "doc" + (count - 1), match_type: "semantic_suggestion" }] });
-  expect(performance.now() - start).toBeLessThan(4000);
-  expect(calls.length).toBeLessThanOrEqual(32);
-  expect(encode.mock.calls.flatMap(([texts]) => texts)).toHaveLength(count + 1);
-  calls.length = 0;
-  encode.mockClear();
-  expect(await run(params)).toMatchObject({ semantic_available: true,
-    items: [{ id: "doc" + (count - 1), match_type: "semantic_suggestion" }] });
-  expect(encode.mock.calls.map(([texts]) => texts)).toEqual([["summer"]]);
-  expect(calls.length).toBeLessThanOrEqual(20);
-}, 10000);
 
 it.each(["SHARED/MÜLLER-007.txt", "/SHARED/MU\u0308LLER-007.txt"])("compares %s without resolving the raw query", async query => {
-  const { run, calls } = fixture(true, true, true, true);
+  const { run, calls } = fixture(true, true, true);
   const params = { findAll: false, query, limit: 1 };
-  encode.mockRejectedValueOnce(Error("busy"));
-  expect(await run(params)).toMatchObject({ semantic_available: false,
+  expect(await run(params)).toMatchObject({ ranking_available: true,
     items: [{ relative_path: "Shared/Müller-007.txt", match_type: "exact" }] });
   expect(await run({ ...params, mode: "filename_ranked" })).toMatchObject({
     items: [{ relative_path: "Shared/Müller-007.txt" }] });
-  expect(await run(params)).toMatchObject({ semantic_available: true,
+  expect(await run(params)).toMatchObject({ ranking_available: true,
     items: [{ relative_path: "Shared/Müller-007.txt", match_type: "exact" }] });
   expect(calls.some(p => p.includes("SHARED") || p.includes("/search("))).toBe(false);
 });
 
 it("does not use a leading slash to escape the selected folder or bypass filename validation", async () => {
-  const { run, calls } = fixture(true, true, true, true);
+  const { run, calls } = fixture(true, true, true);
   const params = { findAll: false, query: "/Shared/Müller-007.txt" };
   for (const query of ["/", "//Shared/file.txt", "/Shared//file.txt", "/Shared/../file.txt", "/Shared/"])
     expect(await run({ ...params, query })).toMatchObject({ error: "invalid_search" });
@@ -372,86 +190,23 @@ it("does not use a leading slash to escape the selected folder or bypass filenam
   expect(await run({ ...params, findAll: true })).toMatchObject({ error: "invalid_search" });
   expect(calls).toEqual([]);
   expect(await run({ ...params, relativePath: "Mirror", mode: "filename_ranked" })).toMatchObject({ items: [] });
-  const result = await run({ ...params, relativePath: "Mirror", limit: 1 });
-  expect(result).toMatchObject({ semantic_available: true,
-    items: [{ relative_path: expect.stringMatching(/^Mirror\//), match_type: "semantic_suggestion" }] });
+  expect(await run({ ...params, relativePath: "Mirror", limit: 1 })).toMatchObject({ items: [] });
 });
 
-it.each(["purge", "rebuild"] as const)("rejects an in-flight vector batch after %s", async operation => {
-  const { run, binding } = fixture(true, false, true, true);
-  encode.mockImplementationOnce(async texts => {
-    manageOneDriveCatalog(binding, operation);
-    return texts.map(() => vector());
-  });
-  expect((await run({ findAll: false, query: "summer" })).semantic_available).not.toBe(true);
-  expect(encode).toHaveBeenCalledTimes(1);
-});
-
-it.each([0, 512])("seals vectors, rejects warm tampering and removes rows on rebuild (%i extra)", async extra => {
-  const { run, binding, files } = fixture(true, false, true, true);
-  for (let i = 0; i < extra; i++) files.push({ ...files[0], id: "extra" + i, name: "extra" + i + ".pdf" });
-  const params = { findAll: false, query: "private synthetic query" };
-  expect((await run(params)).semantic_available).toBe(true);
-  const file = join(binding.directory, readdirSync(binding.directory).find(f => f.endsWith(".sqlite"))!);
-  const bytes = readFileSync(file);
-  expect(bytes.includes(params.query)).toBe(false);
-  expect(bytes.includes(files[0].name)).toBe(false);
-  const db = new DatabaseSync(file);
-  try {
-    const count = () => db.prepare("SELECT count(*) AS n FROM semantic_rows").get()?.n;
-    expect(count()).toBe(files.length);
-    // Populate and reuse the authenticated read cache before tampering.
-    expect((await run(params)).semantic_available).toBe(true);
-    expect((await run(params)).semantic_available).toBe(true);
-    db.exec("UPDATE semantic_rows SET written=written-1");
-    expect((await run(params)).semantic_available).toBe(false);
-    db.exec("UPDATE semantic_rows SET written=written+1");
-    expect((await run(params)).semantic_available).toBe(true);
-    db.exec("UPDATE semantic_rows SET payload=zeroblob(1052)");
-    expect((await run(params)).semantic_available).toBe(false);
-    expect(manageOneDriveCatalog(binding, "rebuild")).toBe("enabled");
-    expect(count()).toBe(0);
-  } finally { db.close(); }
-});
-
-it("does not publish partial vectors and resumes only the missing batch", async () => {
-  const { run, files } = fixture(true, false, true, true);
-  for (let i = files.length; i < 97; i++) files.push({ ...files[0], id: "n" + i, name: "note" + i + ".txt" });
-  encode.mockImplementationOnce(async texts => texts.map(() => vector())).mockRejectedValueOnce(Error("busy"));
-  const params = { findAll: false, query: "summer" };
-  expect(await run(params)).toMatchObject({ semantic_available: false, items: [] });
-  encode.mockClear();
-  expect((await run(params)).semantic_available).toBe(true);
-  expect(encode.mock.calls.map(([texts]) => texts.length)).toEqual([1, 1]);
-});
-
-it("discards the entire semantic page when the live lookahead changes", async () => {
-  const { run, files } = fixture(true, false, true, true);
-  const params = { findAll: false, query: "summer", limit: 1 };
+it("discards the entire ranked page when the live lookahead changes", async () => {
+  const { run, files } = fixture(true, false, true);
+  const params = { findAll: false, query: "txt", variants: ["csv"], limit: 1 };
   const page = await run(params);
   const second = await run({ ...params, continuation: page.continuation });
   files.find(f => f.id === second.items[0].id)!.eTag = "changed";
   const result = await run(params);
   expect(result.items).toEqual([]);
   expect(result.continuation).toBeUndefined();
-  expect(result.semantic_available).not.toBe(true);
-});
-
-it("does not reuse vectors across session grants, credentials or rebuilt snapshots", async () => {
-  const { run, context, binding } = fixture(true, false, true, true);
-  const params = { findAll: false, query: "summer" };
-  for (const change of [() => {}, () => { context.sessionKey = "other-session"; },
-    () => { vi.mocked(tokenForAuthorizedOperation).mockResolvedValueOnce("other-token"); },
-    () => { manageOneDriveCatalog(binding, "rebuild"); }]) {
-    change();
-    encode.mockClear();
-    expect((await run(params)).semantic_available).toBe(true);
-    expect(encode.mock.calls.map(([texts]) => texts.length)).toEqual([8, 1]);
-  }
+  expect(result.ranking_available).not.toBe(true);
 });
 
 it("rejects a warm cursor after a same-time rebuild with changed metadata", async () => {
-  const { run, files, binding } = fixture(true, false, true, true);
+  const { run, files, binding } = fixture(true, false, true);
   vi.spyOn(Date, "now").mockReturnValue(Date.now());
   const params = { findAll: false, limit: 1 };
   await run(params);
@@ -459,29 +214,62 @@ it("rejects a warm cursor after a same-time rebuild with changed metadata", asyn
   expect(page.continuation).toBeTruthy();
   files[7].eTag = "v2";
   expect(manageOneDriveCatalog(binding, "rebuild")).toBe("enabled");
-  expect((await run(params)).semantic_available).toBe(true);
-  encode.mockClear();
+  expect((await run(params)).ranking_available).toBe(true);
   const next = await run({ ...params, continuation: page.continuation });
   expect(next.items ?? []).toEqual([]);
   expect(next.continuation).toBeUndefined();
-  expect(encode).not.toHaveBeenCalled();
 });
 
-it("rejects stale semantic continuation without inference", async () => {
-  const { run } = fixture(true, false, true, true);
-  const params = { findAll: false, query: "summer", limit: 1 };
+it("rejects stale ranked continuation", async () => {
+  const { run } = fixture(true, false, true);
+  const params = { findAll: false, query: "txt", variants: ["csv"], limit: 1 };
   const page = await run(params);
   expect(page.continuation).toBeTruthy();
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301000);
   const next = await run({ ...params, continuation: page.continuation });
   expect(next.items ?? []).toEqual([]);
-  expect(encode).toHaveBeenCalledTimes(2);
+});
+
+it("unions variants once, prioritizes exact names, and binds order, filters and page size", async () => {
+  const f = fixture(true, true, true);
+  const params = { findAll: false, query: "Müller", variants: ["Müller-008.txt", "Müller", "Mueller"],
+    relativePath: "Shared", fileExtension: "txt", limit: 1 };
+  let page = await f.run(params);
+  expect(page).toMatchObject({ items: [{ id: "f7", match_type: "exact" }], scan_complete: false });
+  expect(page.continuation).toBeTruthy();
+  for (const change of [{ variants: [...params.variants].reverse() }, { variants: ["Müller"] },
+    { limit: 2 }, { fileExtension: "csv" }, { relativePath: "Mirror" }])
+    expect(await f.run({ ...params, ...change, continuation: page.continuation })).toMatchObject({ ok: false });
+  const ids = new Set<string>();
+  for (let i = 0; i < 10; i++) {
+    expect(page.items[0].relative_path).toMatch(/^Shared\/.*\.txt$/);
+    expect(ids.has(page.items[0].id)).toBe(false);
+    ids.add(page.items[0].id);
+    if (!page.continuation) break;
+    page = await f.run({ ...params, continuation: page.continuation });
+  }
+  expect(ids.size).toBeGreaterThan(2);
+  expect(page.continuation).toBeUndefined();
+  expect(f.calls.some(path => path.includes("/search("))).toBe(false);
+});
+
+it("rejects malformed or incompatible variants before Graph and never silently drops terms", async () => {
+  const f = fixture(false, false, true);
+  const params = { findAll: false, variants: ["alias"] };
+  for (const change of [{ variants: [] }, { variants: Array(5).fill("a") }, { variants: [" "] },
+    { variants: [123] }, { variants: ["../x"] }, { variants: ["a".repeat(201)] }, { limit: 0 },
+    { mode: "provider" }, { mode: "full_text" }, { mode: "filename_exact" }, { findAll: true }])
+    expect(await f.run({ ...params, ...change })).toMatchObject({ ok: false });
+  expect(f.calls).toEqual([]);
+  expect(await f.run(params)).toMatchObject({ items: [], scan_complete: false,
+    coverage: { terminal_reason: "catalog_unavailable" } });
+  expect(f.calls).toEqual([]);
 });
 
 const ranked = { mode: "filename_ranked", findAll: false, limit: 1 };
 
 function managedFixture() {
-  const fixtureState = fixture(true, true, true, true);
+  const fixtureState = fixture(true, true, true);
   const { root, context } = fixtureState;
   root.agents_instructions = "trusted";
   const discover = async (directory: string, acknowledge = true) => {
@@ -498,7 +286,7 @@ function managedFixture() {
 }
 
 function trustedLegacyFixture() {
-  const f = fixture(true, false, true, true, { label: "legacy_root" });
+  const f = fixture(true, false, true, { label: "legacy_root" });
   delete f.root.shortcut_bindings;
   f.root.path = "/Library";
   f.root.agents_instructions = "trusted";
@@ -522,7 +310,6 @@ it("gates unbound legacy children and resumed hits on every session instruction 
     coverage: { terminal_reason: "catalog_unavailable" } });
   expect(f.calls).toContain("/drives/A/items/a/children");
   expect(f.calls).not.toContain("/drives/A/items/f0/children");
-  expect(encode).not.toHaveBeenCalled();
   await f.discover("Local");
   const page = await f.run(ranked);
   expect(page).toMatchObject({ freshness: "catalog_snapshot" });
@@ -580,7 +367,6 @@ it("serves a pinned folder only with fresh confirmed root absence", async () => 
   f.calls.length = 0;
   expect(await f.run(search)).toMatchObject({ ok: false });
   expect(f.calls.some(path => path.endsWith("/children"))).toBe(false);
-  expect(encode).not.toHaveBeenCalled();
 });
 
 it("requires execution acknowledgement even for ranked rootLabel without location", async () => {
@@ -589,7 +375,6 @@ it("requires execution acknowledgement even for ranked rootLabel without locatio
   const params = { ...ranked, location: undefined, rootLabel: root.label, accountId: "work" };
   expect(JSON.stringify(await run(params))).toContain("onedrive_agents_instructions_required");
   expect(calls).toEqual([]);
-  expect(encode).not.toHaveBeenCalled();
 });
 
 it("keeps operator opt-in subordinate to trusted session preflight", async () => {
@@ -598,19 +383,16 @@ it("keeps operator opt-in subordinate to trusted session preflight", async () =>
   await f.discover("Shared");
   const params = { findAll: false, relativePath: "Shared", query: "travel" };
   expect((await f.run(params)).coverage.terminal_reason).toBe("catalog_unavailable");
-  expect(managedEncode).not.toHaveBeenCalled();
   await f.discover("Mirror");
-  expect((await f.run(params)).semantic_available).toBe(true);
+  expect((await f.run(params)).ranking_available).toBe(true);
   instructions.clearSession(f.context.sessionId);
   f.calls.length = 0;
   expect((await f.rpc("status"))[1].status).toBe("degraded");
   expect(f.calls.some(path => path.endsWith("/children"))).toBe(false);
-  managedEncode.mockClear();
   expect((await f.run(params)).ok).toBe(false);
-  expect(managedEncode).not.toHaveBeenCalled();
 });
 
-it("checks both logical aliases before shared children sync or inference, even with confirmed feeds", async () => {
+it("checks both logical aliases before shared children sync, even with confirmed feeds", async () => {
   const f = managedFixture();
   provision(f, ["A", "B"]);
   await f.discover("Shared");
@@ -618,16 +400,15 @@ it("checks both logical aliases before shared children sync or inference, even w
   expect(await f.run(params)).toMatchObject({ items: [], scan_complete: false,
     coverage: { terminal_reason: "catalog_unavailable" } });
   expect(f.calls).toEqual([]);
-  expect(encode).not.toHaveBeenCalled();
   await f.discover("Mirror");
-  expect(await f.run(params)).toMatchObject({ freshness: "catalog_snapshot", semantic_available: true });
+  expect(await f.run(params)).toMatchObject({ freshness: "catalog_snapshot", ranking_available: true });
   expect(f.calls.filter(p => p === "/drives/B/items/b/children")).toHaveLength(1);
   expect(f.deltaQueries).toEqual([]);
   expect(await f.run({ ...ranked, relativePath: "Mirror" })).toMatchObject({
     freshness: "catalog_snapshot", items: [{ relative_path: "Mirror/Müller-007.txt" }] });
 });
 
-it("blocks a nested folder missing on the second alias before listing it or embedding", async () => {
+it("blocks a nested folder missing on the second alias before listing it", async () => {
   const f = managedFixture();
   await f.discover("Shared/Nested");
   await f.discover("Mirror");
@@ -635,7 +416,6 @@ it("blocks a nested folder missing on the second alias before listing it or embe
   expect(await f.run({ findAll: false })).toMatchObject({ items: [], scan_complete: false });
   expect(f.calls).toContain("/drives/B/items/b/children");
   expect(f.calls.some(p => p.includes("Nested") || p.includes("/f0/children"))).toBe(false);
-  expect(encode).not.toHaveBeenCalled();
 });
 
 it("rechecks alias chains on continuation after session cache loss", async () => {
@@ -648,17 +428,15 @@ it("rechecks alias chains on continuation after session cache loss", async () =>
   await f.discover("Shared");
   expect(await f.run({ ...ranked, continuation: page.continuation })).toMatchObject({
     items: [], coverage: { terminal_reason: "catalog_changed" } });
-  expect(encode).not.toHaveBeenCalled();
 });
 
-it("blocks stale instructions before inference and disclosure", async () => {
+it("blocks stale instructions before disclosure", async () => {
   const f = managedFixture();
   await f.discover("Shared");
   await f.discover("Mirror");
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS + 1);
   expect(await f.run({ findAll: false })).toMatchObject({ ok: false });
   expect(f.calls.some(p => p.endsWith("/children"))).toBe(false);
-  expect(encode).not.toHaveBeenCalled();
 });
 
 it("does not treat root acknowledgement as acceptance of a local nested instruction", async () => {
@@ -672,26 +450,13 @@ it("does not treat root acknowledgement as acceptance of a local nested instruct
   expect(await f.run({ findAll: false })).toMatchObject({ items: [], scan_complete: false });
   expect(f.calls).toContain("/drives/A/items/a/children");
   expect(f.calls.some(p => p.includes("Local") || p.includes("/local/children"))).toBe(false);
-  expect(encode).not.toHaveBeenCalled();
-});
-
-it("stops before query inference when the document batch loses instruction readiness", async () => {
-  const f = managedFixture();
-  await f.discover("Shared");
-  await f.discover("Mirror");
-  encode.mockImplementationOnce(async texts => {
-    instructions.clearSession(f.context.sessionId);
-    return texts.map(() => vector());
-  });
-  expect(await f.run({ findAll: false })).toMatchObject({ items: [], scan_complete: false });
-  expect(encode).toHaveBeenCalledTimes(1);
 });
 
 it("joins only in-flight ancestors and restores input order after reversed replies", async () => {
   const f = managedFixture();
   await f.discover("Shared");
   await f.discover("Mirror");
-  const params = { findAll: false, query: "summer", limit: 5 };
+  const params = { findAll: false, query: "txt", variants: ["csv"], limit: 5 };
   const expected = await f.run(params);
   expect(expected.items).toHaveLength(5);
   const original = fetch;
@@ -722,7 +487,7 @@ it.each(["missing", "duplicate", "malformed", "mixed", "throttle", "retry", "abo
     const f = managedFixture();
     await f.discover("Shared");
     await f.discover("Mirror");
-    const params = { findAll: false, query: "summer", limit: 7 };
+    const params = { findAll: false, query: "txt", variants: ["csv"], limit: 7 };
     const first = await f.run(params);
     expect(first.items).toHaveLength(7);
     const original = fetch;
@@ -782,7 +547,7 @@ it("retries only the throttled GET and retains deterministic ranking", async () 
 });
 
 it("does not bypass failed pin preflight with an unmanaged live walk", async () => {
-  const f = fixture(true, true, true, true);
+  const f = fixture(true, true, true);
   const original = fetch;
   const paths: string[] = [];
   vi.stubGlobal("fetch", async (input: string) => {
@@ -840,7 +605,6 @@ it("stops after policy revocation on a trusted alias", async () => {
   await f.discover("Mirror");
   f.revokeOnHit();
   expect(await f.run({ findAll: false })).toMatchObject({ ok: false });
-  expect(encode).not.toHaveBeenCalled();
 });
 
 function provision({ binding }: ReturnType<typeof fixture>, drives: string[],
@@ -943,7 +707,7 @@ it.each([
   ["filename_stem", "Müller-007"],
   ["filename_contains", "ller-007"],
 ])("uses installed %s only for a verified positive", async (mode, query) => {
-  const { run, calls, move } = fixture(true, false, true, true);
+  const { run, calls, move } = fixture(true, false, true);
   const params = { mode, query, findAll: false, fileExtension: "txt", limit: 1 };
   for (const cold of [true, false]) {
     calls.length = 0;
@@ -956,7 +720,6 @@ it.each([
     expect(calls.filter(p => p.includes(":/"))).toHaveLength(1);
     expect(calls).toHaveLength(cold ? 5 : 2);
   }
-  expect(encode).not.toHaveBeenCalled();
   expect(await run({ ...params, findAll: true })).toMatchObject({ freshness: "live_not_snapshot" });
   move();
   expect(await run(params)).toMatchObject({ freshness: "live_not_snapshot", items: [] });
@@ -1080,7 +843,6 @@ it("requires both managed aliases for deterministic lookup and resume", async ()
   expect(page).toMatchObject({ freshness: "catalog_snapshot", items: [{ id: "f6" }] });
   expect(page.continuation).toBeTruthy();
   expect(f.deltaQueries).toEqual([]);
-  expect(encode).not.toHaveBeenCalled();
   instructions.clearSession(f.context.sessionId);
   await f.discover("Shared");
   f.calls.length = 0;
@@ -1140,7 +902,7 @@ it("chooses private protection only on first setup when TPM verification fails",
 });
 
 it.each(["private-key", "system-bound"])("provisions %s for read-only search and fails closed on loss", async protection => {
-  const { binding, calls, run, restart, root } = fixture(false, false, true, true);
+  const { binding, calls, run, restart, root } = fixture(false, false, true);
   const scope = { stateDir: binding.directory, account: binding.account, root: binding.root, agent: binding.agent };
   let key: Buffer | undefined;
   if (protection === "system-bound") tpm.mockImplementation((action, _, input) => {
@@ -1216,7 +978,7 @@ it("isolates installed sessions and keeps legacy rootLabel searches live", async
 
 it.each(["legacy_a", "legacy_b", "legacy_c", "legacy_d", "legacy_e"])(
   "uses an independently provisioned installed legacy root %s", async label => {
-    const { run } = fixture(true, false, true, false, { label });
+    const { run } = fixture(true, false, true, { label });
     const first = await run(ranked);
     expect(first).toMatchObject({ ok: true, freshness: "catalog_snapshot", items: [{ id: "f0" }] });
     expect(first).not.toHaveProperty("accountId");
@@ -1228,13 +990,13 @@ it.each(["legacy_a", "legacy_b", "legacy_c", "legacy_d", "legacy_e"])(
 );
 
 it("does not share installed provisioning with a named account called legacy", async () => {
-  const { run } = fixture(true, false, true, false, { label: "legacy_root", storageAccount: "legacy" });
+  const { run } = fixture(true, false, true, { label: "legacy_root", storageAccount: "legacy" });
   expect(await run(ranked)).toMatchObject({ freshness: "live_not_snapshot" });
   expect(await run({ ...ranked, accountId: "legacy" })).toMatchObject({ freshness: "catalog_snapshot" });
 });
 
 it("keeps a provisioned legacy dynamic drive root out of the catalog", async () => {
-  const { run } = fixture(true, false, true, false, { label: "legacy_root", unpinned: true });
+  const { run } = fixture(true, false, true, { label: "legacy_root", unpinned: true });
   expect(await run(ranked)).toMatchObject({ freshness: "live_not_snapshot" });
 });
 
@@ -1379,23 +1141,23 @@ it("keeps live fallback when disabled and does not claim complete ranking", asyn
 });
 
 it("refreshes near expiry for new discovery only, preserving the existing cursor", async () => {
-  const state = fixture(true, false, true, true);
+  const state = fixture(true, false, true);
   provision(state, ["A"]);
   const { run, deltaQueries } = state;
   const now = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-  const params = { findAll: false, query: "summer", limit: 1 };
+  const params = { findAll: false, query: "txt", variants: ["csv"], limit: 1 };
   const page = await run(params);
   expect(page.continuation).toBeTruthy();
   expect(deltaQueries).toHaveLength(1);
   clock.mockReturnValue(now + 284_999);
-  expect((await run(params)).semantic_available).toBe(true);
+  expect((await run(params)).ranking_available).toBe(true);
   expect(deltaQueries).toHaveLength(1);
   clock.mockReturnValue(now + 285_000);
   const next = await run({ ...params, continuation: page.continuation });
   expect(next.freshness).toBe("catalog_snapshot");
   expect(next.items).toHaveLength(1);
   expect(deltaQueries).toHaveLength(1);
-  expect((await run(params)).semantic_available).toBe(true);
+  expect((await run(params)).ranking_available).toBe(true);
   expect(deltaQueries.slice(1)).toEqual(["?token=done"]);
 });

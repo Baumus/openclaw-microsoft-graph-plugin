@@ -66,7 +66,7 @@ on-demand search integration below.
 
 **Require privacy review before enabling persistence**, separately for each
 named account and allowed root. Treat names, path segments, relationships,
-versions, vectors and opaque sync positions as confidential. Review the
+versions and opaque sync positions as confidential. Review the
 purpose, scope, host isolation, key custody, expiry and disposal plan. Do not
 put this state in an agent workspace, memory or diagnostics. Backup and sync
 exclusions are recommended, not required. Do not persist bodies, extracted text, instructions, queries, tokens,
@@ -93,7 +93,7 @@ const state = manageOneDriveCatalog(storage, "status");
   checks the local store and key, not individual ciphertext, grants or freshness.
 - Only `enable` initializes a missing database. Its authenticated marker is the
   persistent opt-in for that pair. Never derive enablement from a tool call.
-- `rebuild` discards every agent's snapshot, vectors and checkpoints in that
+- `rebuild` discards every agent's snapshot and checkpoints in that
   pair atomically, retaining opt-in. Repopulation requires a separate authorized
   sync. It cannot enable a disabled pair.
 - `disable` and `purge` both remove the database and rollback journal, even
@@ -108,7 +108,7 @@ keyed slot/revision digests, write times and AES-256-GCM sealed snapshots.
 Sizes, timing and activity are not hidden. Each replacement uses a fresh nonce
 and a key derived from the authorization context. The 0600 database and DELETE
 journal contain no plaintext payloads; SQLite temporary tables stay in memory.
-No standalone index, vector or cursor files. Host hardening is optional (see
+No standalone index, or cursor files. Host hardening is optional (see
 [search operations](SEARCH_OPERATIONS.md#optional-setup)). GCM does not defend against replay of an old valid volume image.
 Use fresh grant epochs after recovery and never restore stale snapshots.
 
@@ -171,7 +171,7 @@ explicit opt-in only, the trusted host calls the package export
 Use the canonical private runtime state directory (0700, trusted ancestors),
 exact account ID (storage-only `@legacy` for policy-only), root **label** and
 agent ID. Serialize management per tuple; never take paths or keys from tools.
-This API neither grants access nor changes policy, configuration or model setup.
+This API neither grants access nor changes policy, configuration.
 Report the returned protection to the operator when status is `enabled`:
 
 - `system-bound`: a random 32-byte key wrapped by the existing Linux
@@ -183,7 +183,7 @@ Report the returned protection to the operator when status is `enabled`:
 - `private-key`: if that round trip is unavailable on first creation, a
   separate random 32-byte owner-only sibling `.key`. Existing private-key
   installs retain their original protection. Copying both data and usable key
-  can expose metadata and vectors. Exclude the whole catalog (including
+  can expose metadata. Exclude the whole catalog (including
   journals, WAL/SHM and temporary files) and all siblings from backup and sync
   where possible. No exclusion is set, checked or guaranteed.
 
@@ -295,7 +295,7 @@ A changed effective feed set invalidates the session snapshot, checkpoints
 and cursors together on use; offline rebuild also clears dormant sessions
 before any prior confirmation is restored.
 
-**Optional embedding alternative.** After enabling the exact named account/root pair, a trusted embedding host
+**Optional embedding alternative.** After enabling the exact named account/root pair, a trusted external host
 can call the package export before registering the plugin on the same API object:
 
 ```js
@@ -325,11 +325,11 @@ shortcuts; unbound drive roots remain excluded. Both use children only:
 Delta cannot preflight arbitrary descendants. Execution checks the requested
 chain outside the drive slot. Inside it, require current session/agent/root-pin
 cache readiness for every logical directory, including each alias of a shared
-target, before accepting progress, indexing, embedding, returning hits or
+target, before accepting progress, indexing, returning hits or
 resuming. Instruction sources remain local; no receipts enter storage.
 Managed non-exhaustive catalog failures (including deterministic misses) end partial rather than
 falling through to recursive live traversal. Legacy policy-only roots can use installed
-catalogs with separate offline provisioning; embedding host bindings remain
+catalogs with separate offline provisioning; external host bindings remain
 named-account only. Cold or stale rounds attempt
 the bounded sync above. Incomplete, unavailable or unverifiable data falls
 back to live search; an invalidated catalog cursor ends partial instead of
@@ -341,9 +341,9 @@ Exact, final-extension stem and literal substring use NFC and en-US lowercase.
 The transient index uses name/stem postings and verified substring candidates.
 One decrypted index per host may remain in memory until the snapshot expires
 (up to five minutes); the encrypted snapshot and grant are checked on each use.
-Explicit `filename_ranked` and optional hybrid discovery additionally consider separator, accent,
+Explicit `filename_ranked` and automatic catalog discovery additionally consider separator, accent,
 limited Latin transliteration, token order and one edit in a token of four
-or more characters. Numeric runs including leading zeros must agree. Exact
+or more characters. When specified, numeric runs including leading zeros must agree. Exact
 names sort first, then match quality, logical path and physical identity.
 Folder, direct-child, extension and time filters precede physical deduplication;
 an exact eligible root-relative logical path wins before filename and stem,
@@ -355,160 +355,26 @@ ranked search reports partial literal results, never a complete ranked miss.
 Provider and full-text modes do not use this index. Roll back by stopping
 the host, removing the binding, and disabling/purging as above.
 
-#### Offline semantic discovery
+#### Discovery criteria
 
-**Managed runtime API (#245, setup wiring separate).** After authorization and
-explicit operator opt-in only, call `provisionSemanticRuntime(root, true, signal?)`
-from the plugin bundle. Supply an existing dedicated service-owned 0700
-absolute directory outside the catalog with trusted non-writable ancestors.
-Never accept paths from agents. Only a `ready: true` result passes the
-synthetic inference probe. Use `managedSemanticEmbed(root)` as the Embed
-argument for dualRank, including after restart. It never downloads or
-uses environment-selected Python. Gate both APIs on the operator setting;
-the API alone does not change policy, configure storage or register an action.
-On failure retain basic search; expose only the returned reason. Do not retry
-downloads on startup or search.
+Use `filename_exact` for known names. With an enabled encrypted catalog,
+automatic location discovery and `filename_ranked` combine exact matches,
+word fragments, one-edit tolerance and folder context. A root-relative path
+is compared exactly (NFC, case-insensitive), never used as a request route.
+For topical searches the agent can supply up to four additional filename
+terms of 1–200 characters (synonyms, abbreviations or translations) in
+`variants` alongside `query`. Preserve names, numbers, years and scope.
 
-The release manifest in src/onedrive-semantic-release.ts fixes HTTPS URLs,
-size ceilings and whole-file SHA-256 for Astral standalone CPython 3.12.16
-(PSF and bundled components), PyPI NumPy (BSD and bundled notices),
-tokenizers (Apache-2.0), ONNX Runtime, flatbuffers, packaging, protobuf,
-and the quantized Xenova multilingual-e5-base model and tokenizer.
-No pip, Hub SDK, dependency resolution or
-user metadata in requests. Distribution hosts see normal HTTPS transport
-metadata. The offline test measured ~357 MiB of
-artifacts and ~491 MiB installed on disk. Allow at least 1 GiB free for
-staging, plus space for catalogs, journals and older runtimes.
-Requires a trusted Linux x86-64 AVX2 host, glibc >=2.28, GNU tar/gzip,
-system libraries including libseccomp.so.2 and kernel filter support.
-Before inference imports the worker installs an inherited seccomp filter
-denying socket creation, connect and io_uring setup, and requires an EPERM
-socket probe. This is network isolation, not a filesystem sandbox. Root,
-the service uid, system tools and OS libraries must be trusted; do not
-grant agents filesystem writes as that uid.
-
-Setup stages privately, verifies interpreter bytes before extracting wheels,
-then checks the complete sorted path/content digest before every inference.
-Only successful setup renames into a digest-specific directory. Interruptions
-can leave ignored .install-* directories; remove offline. Upgrades leave old
-directories intact; revert the plugin to select its old pin. On verification
-failure disable managed inference, remove the affected semantic-<digest>
-directory offline and explicitly provision again. No automatic repair.
-For an offline check on the supported Linux host, place all ten public
-manifest files under their exact listed names (including model_quantized.onnx and
-tokenizer-LICENSE) in .build245. Use Node with native TypeScript stripping
-and a private temporary directory under a trusted, non-group-writable home.
-From the repository root with dependencies installed:
-
-```sh
-npm run build
-(
-  set -eu
-  export TMPDIR="$(mktemp -d "$HOME/graph245-probe.XXXXXXXX")"
-  test -n "$TMPDIR"
-  trap 'rmdir "$TMPDIR"' EXIT
-  node scripts/semantic-eval/provision.mjs .build245
-)
+```json
+{"location":"Example Workspace","query":"invoice 2026","variants":["Rechnung 2026","INV 2026"],"fileExtension":"pdf"}
 ```
 
-The probe replays local files instead of fetching, verifies restart and
-tamper rejection, and captures the built worker's managed invocation.
-A separate test harness replays that worker with synthetic input, verifies
-EPERM for socket, socketpair, connect and io_uring_setup without a network
-destination, and simulates missing libseccomp and filter load failure before
-inference imports. It does not validate network delivery, catalog storage
-or the setup UI.
+All terms share one scope and filters; the plugin adds no terms. Exact paths
+and names precede approximate matches. A physical file appears once. Repeat
+the same variants in order, filters and limit when paging. Without a usable
+catalog, variant or path discovery returns partial coverage, not a confirmed
+miss. For deterministic matching omit variants and use `findAll: true`.
 
-**Legacy operator-managed path (existing configuration):**
-
-Disabled by default. Enable only on a trusted Linux x86-64 AVX2 host with
-the protected catalog above. No Microsoft permission changes. For managed opt-in see
-[OneDrive search operations](SEARCH_OPERATIONS.md#optional-setup).
-The following manual steps apply only to legacy provisioning while the
-host is stopped; neither package installation nor search
-downloads models or dependencies.
-
-1. Prepare a dedicated operator-controlled Python virtual environment with
-   NumPy 2.5.5 and tokenizers 0.23.3 from reviewed
-   wheels. Set the host environment variable `MS_GRAPH_SEMANTIC_PYTHON` to
-   its absolute Python executable path. The interpreter, packages, environment
-   and their parent directories must not be writable by agents or other
-   untrusted users. Deny network egress for the interpreter.
-2. From [static-similarity-mrl-multilingual-v1](https://huggingface.co/sentence-transformers/static-similarity-mrl-multilingual-v1/tree/b68f4122911bcffcd6e1f695f2d99cd6788972d8)
-   stage two regular files in a private read-only directory. Set
-   `MS_GRAPH_SEMANTIC_MODEL` to its absolute path. Verify SHA-256:
-   - `onnx/model_int8.onnx`: `9eaf678438a0c2669e7388e90fd8ef25c3138dd3155cb0d62fd8114760405a3a`
-   - `0_StaticEmbedding/tokenizer.json` as `static.json`: `11aaf894a4ccf3d95e8830e27c0f8152791fbbff2b988e29a265580b86edd216`
-
-   Use the basenames model_int8.onnx and static.json directly under
-   the model directory. Earlier MiniLM files are incompatible; retain
-   them separately for rollback. These files do not provision managed E5.
-3. Set plugin option `oneDriveSemanticSearch: true` and restart. Use a
-   location and query without an explicit mode or exhaustive flag. Explicit
-   modes and deterministic `findAll: true` never use the worker.
-
-Discovery uses the current authorized snapshot (under five minutes old),
-not instantaneous remote revocation knowledge. Check the root, pins and
-requested folder live. Filter aliases before physical deduplication and
-scoring. Re-resolve every returned path and one lookahead live; discard
-the page on any discrepancy. Recheck the grant and snapshot generation
-before disclosure. No full-corpus Graph verification on warm searches.
-
-Enabling this feature authorizes local derived-vector persistence within
-the reviewed catalog boundary. The first scoped search prepares missing
-document vectors on demand, after sync has committed a usable projection.
-An additive SQLite table in the same v2 database stores AES-256-GCM sealed
-768-dimensional signed int16 vectors (managed) or 1,024-dimensional
-signed int8 vectors (legacy) under separate format and revision keys.
-Only the validated projection defines membership. Reuse requires the same
-grant, credentials, policy, binding, encoder revision, drive/item, parent,
-version, modification time, name and logical alias. Deleting a snapshot
-deletes its derived rows. Old fingerprints cannot score changed documents;
-expired or future rows are pruned on cache access (24-hour retention).
-No incompatible schema migration. No stored query text, query vectors,
-scores or provider responses. A private in-memory cursor binds a criteria
-digest and ordered positions to the generation; no model work on resume.
-
-Limits: 25,000 scoped physical files, up to 50,000 cached rows per root database
-across grants (about 51 MiB encrypted payload for new rows plus SQLite/index/journal
-overhead; larger managed rows reduce the row count). Each initial request
-prepares at most 12 chunks of 8 documents for E5 or 96 per chunk for legacy
-within a 12-second inference budget and the operation deadline. Completed
-chunks survive interruption. Unfinished coverage, over-budget scopes or
-unavailable workers give lexical ranking only; a later fresh search can
-resume preparation. No semantic ranking of a partially prepared set.
-Narrow the scope to reduce cold-start cost.
-
-One concurrent inference child per module, minimal environment, no shell,
-5 s per dispatch, 4 cumulative CPU seconds and 1536 MiB address space per
-child. Keep host and child inside the same private boundary. Keep sensitive
-data out of diagnostics. No bodies, credentials, Graph identifiers or
-service configuration go to the model.
-
-Managed E5 uses ONNX CPU inference (one intra-op thread, one inter-op).
-It embeds the normalized filename stem and a second view with the immediate
-parent folder, each prefixed with passage: and limited to 512 UTF-16 units
-and 96 tokens. It averages the two unit vectors without renormalizing,
-then quantizes to little-endian int16. The query: prefix leaves 505 UTF-16
-units for the query. Rank by dot product within filename priority tiers.
-Keep lexical matches. Semantic-only minimums are 0.10 without digits,
-0.20 with matching digit runs, 0.35 with mismatched runs. These are not
-calibrated relevance thresholds: in a synthetic probe, car scored 0.872
-against Automobil but also 0.779 against Banane. Verify suggestions rather
-than assuming that a returned file answers the question.
-
-Legacy inference uses a static table, not ONNX execution. It embeds only
-the stem, combining similarity with lexical evidence and a numeric mismatch
-penalty. Both routes prioritize exact names and stems, without a relative
-top-K cutoff. Stable ties retain the filename index order.
-Label semantic-only hits `match_type: semantic_suggestion`. Scores are not
-probabilities. Coverage is always partial. Unavailable inference reports
-`semantic_available: false`; an invalidated cursor ends partial.
-
-**Rollback:** stop all consumers, remove the option and both environment
-variables, and remove dedicated artifacts if no longer used. Rebuild the
-catalog to discard vectors and metadata, or disable/purge for live-only
-search, before restarting. Disabling inference alone does not erase data.
 
 #### Trusted integration contract
 
@@ -529,7 +395,7 @@ freshness, relevance or absence.
 
 One transaction replaces a bounded (16 MiB JSON) snapshot: drive/item keys,
 physical parent edges, logical aliases, names, kinds, versions, timestamps,
-optional local vectors and per-target observation, coverage and opaque
+per-target observation, coverage and opaque
 checkpoint (only the token, never a provider URL). Snapshots expire 24 hours after
 replacement; reads never extend expiry. Expired rows are removed on next
 data access. Idle files remain until maintenance: arrange offline purge for

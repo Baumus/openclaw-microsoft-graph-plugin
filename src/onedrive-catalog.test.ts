@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   manageOneDriveCatalog as manage, readOneDriveCatalog as read, replaceOneDriveCatalog as save,
-  catalogVectors, loadCatalogProgress, saveCatalogProgress, catalogReadScope, rememberCatalogRead, type CatalogAccess, type CatalogSnapshot,
+  loadCatalogProgress, saveCatalogProgress, catalogReadScope, rememberCatalogRead, type CatalogAccess, type CatalogSnapshot,
 } from "./onedrive-catalog.js";
 
 let scope: CatalogAccess;
@@ -15,7 +15,7 @@ const identity = { drive: "drive-a", item: "item-a" };
 const fixture: CatalogSnapshot = {
   items: [{
     identity, parent: { drive: "drive-b", item: "parent" }, name: "Synthetic.xlsx", kind: "file",
-    aliases: ["Example/Synthetic.xlsx", "Other/Synthetic.xlsx"], version: "v1", modifiedAt: 123, vector: [1, 0],
+    aliases: ["Example/Synthetic.xlsx", "Other/Synthetic.xlsx"], version: "v1", modifiedAt: 123,
   }],
   targets: [{ identity, observedAt: 234, coverage: "partial", checkpoint: "synthetic-cursor" }],
 };
@@ -38,6 +38,12 @@ function populate() {
   expect(read(scope)).toEqual(fixture);
   return join(scope.directory, readdirSync(scope.directory)[0]);
 }
+
+it("refuses retired derived fields on writes without replacing the existing catalog", () => {
+  populate();
+  expect(save(scope, { ...fixture, items: [{ ...fixture.items[0], vector: [1] }] })).toBe(false);
+  expect(read(scope)).toEqual(fixture);
+});
 
 function searchReader() {
   return catalogReadScope({ ...scope, anchor: identity, grant: () => "root", contains: () => true });
@@ -337,56 +343,4 @@ it("rebuild clears derived data and disable purges all slots and checkpoints", (
   expect(manage(scope, "disable")).toBe("disabled");
   expect(save(scope, fixture)).toBe(false);
   expect(readdirSync(scope.directory)).toEqual([]);
-});
-
-it("isolates equal-width embeddings by encoder and alias across warm reuse and rollback", () => {
-  populate();
-  expect(saveCatalogProgress(scope, { ...fixture, sync: { started: Date.now(), running: false, units: [{
-    identity, mode: "root", phase: "done", routes: [{ path: "" }], observedAt: Date.now(),
-    delta: "synthetic-delta", trail: [], folders: [], rows: [],
-  }] } })).toBe(true);
-  const reader = searchReader();
-  const item = loadCatalogProgress(reader)!.items[0];
-  const cache = (encoder: string, alias: number) =>
-    catalogVectors(reader, encoder, [{ item, path: item.aliases[alias] }], () => true);
-  for (const [encoder, alias, value] of [["a", 0, 1], ["b", 0, 2], ["a", 1, 3]] as const) {
-    const rows = cache(encoder, alias);
-    expect(rows.read().size).toBe(0);
-    expect(rows.write(new Map([[0, new Int8Array(1024).fill(value)]]))).toBe(true);
-    expect(rows.read().get(0)?.[0]).toBe(value);
-  }
-  const dual = () => catalogVectors(reader, "a", [{ item, path: item.aliases[0] }], () => true, "dual-i16le");
-  expect(dual().read().size).toBe(0);
-  expect(dual().write(new Map([[0, new Int8Array(1024)]]))).toBe(false);
-  const bytes = new Int8Array(1536).fill(-7);
-  expect(dual().write(new Map([[0, bytes]]))).toBe(true);
-  const result = dual().read().get(0)!;
-  expect(result).toEqual(bytes);
-  result.fill(0);
-  expect(dual().read().get(0)).toEqual(bytes);
-  expect(cache("a", 0).read().get(0)?.[0]).toBe(1);
-  expect(cache("b", 0).read().get(0)?.[0]).toBe(2);
-});
-
-it("maps dense dual rows by fingerprint after reordering and isolates warm buffers", () => {
-  populate();
-  const items = Array.from({ length: 512 }, (_, i) => ({
-    ...fixture.items[0], identity: { drive: identity.drive, item: String(i) },
-    name: i + ".xlsx", aliases: ["Example/" + i + ".xlsx"],
-  }));
-  expect(saveCatalogProgress(scope, { ...fixture, items, sync: { started: Date.now(), running: false, units: [{
-    identity, mode: "root", phase: "done", routes: [{ path: "" }], observedAt: Date.now(),
-    delta: "synthetic-delta", trail: [], folders: [], rows: [],
-  }] } })).toBe(true);
-  const reader = searchReader();
-  const candidates = loadCatalogProgress(reader)!.items.map(item => ({ item, path: item.aliases[0] }));
-  const cache = () => catalogVectors(reader, "dual", candidates, () => true, "dual-i16le");
-  expect(cache().read().size).toBe(0);
-  expect(cache().write(new Map(candidates.map((_, i) => [i, new Int8Array(1536).fill(i % 127)])))).toBe(true);
-  const first = cache().read();
-  expect(first.size).toBe(512);
-  first.get(0)!.fill(-1);
-  candidates.reverse();
-  const reversed = cache().read();
-  expect(candidates.every((_, i) => reversed.get(i)?.[0] === (511 - i) % 127)).toBe(true);
 });

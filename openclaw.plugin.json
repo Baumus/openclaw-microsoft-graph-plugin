@@ -65,7 +65,7 @@
       "oneDriveSemanticSearch": {
         "type": "boolean",
         "default": false,
-        "description": "Use explicitly provisioned offline multilingual filename and path suggestions for default catalog discovery."
+        "description": "Deprecated compatibility option. Ignored."
       },
       "enabled": {
         "type": "boolean",
@@ -1044,7 +1044,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/c4ad7177c7164368437f52bd558a3f876e1f79581a31e6f3568283c0ad678d0d/index.js"
+    "entry": "dist/control-ui/b06313dbe791e54b8b5790acf7d6c9c7038e573fedb0549a156d5a6317afeb97/index.js"
   },
   "contracts": {
     "tools": [

@@ -24,7 +24,7 @@ function near(a: string, b: string) {
 
 function rank(name: string, q: string) {
   if (name === q) return 0;
-  if (digits(name) !== digits(q)) return Infinity;
+  if (digits(q) && digits(name) !== digits(q)) return Infinity;
   if (stem(name) === q) return 1;
   if (name.includes(q)) return 2;
   let best = Infinity;
@@ -52,6 +52,27 @@ function rank(name: string, q: string) {
   return best;
 }
 
+// A folder can supply context, but never a hit on its own. Preserve
+// complete numeric identifiers; allow one edit in a long filename token.
+function contextual(name: string, alias: string, q: string) {
+  const folder = alias.slice(0, Math.max(0, alias.lastIndexOf("/")));
+  if (digits(q) && digits(name) !== digits(q) && digits(folder + "/" + name) !== digits(q)) return Infinity;
+  const wanted = tokens(transliterate(q));
+  const words = tokens(transliterate(name));
+  const parents = tokens(transliterate(folder));
+  let filename = false, edited = false, context = false;
+  for (const word of wanted) {
+    const matches = (part: string) => part === word ||
+      (word.length >= 3 && !digits(word) && part.includes(word));
+    if (words.some(matches)) filename = true;
+    else if (parents.some(matches)) context = true;
+    else if (!edited && !digits(word) && words.some(part => !digits(part) && near(part, word))) {
+      edited = filename = true;
+    } else return Infinity;
+  }
+  return filename ? 6 + Number(context) + 2 * Number(edited) : Infinity;
+}
+
 function post(map: Map<string, Item[]>, key: string, item: Item) {
   const list = map.get(key);
   if (list) list.push(item);
@@ -73,10 +94,10 @@ export function filenameIndex(items: Item[]) {
       seen.add(gram);
     }
   }
-  return (mode: string, query: string, path: string, filters: Filters) => {
+  return (mode: string, query: string, path: string, filters: Filters, variants: string[] = []) => {
     const q = fold(query), prefix = path ? path + "/" : "";
-    const ranked = mode === "filename_ranked" || mode === "filename_candidates";
-    const logicalPath = ranked && q.includes("/") ? q.replace(/^\//, "") : undefined;
+    const ranked = mode === "filename_ranked";
+    const terms = [...new Set([q, ...variants.map(fold)])];
     const candidates = mode === "filename_exact" ? names.get(q) : mode === "filename_stem" ? stems.get(stem(q))
       : mode === "filename_contains" && q.length >= 3 ? grams.get(q.slice(0, 3)) : files;
     const hits = new Map<string, { item: Item; path: string; score: number; key: string }>();
@@ -87,14 +108,17 @@ export function filenameIndex(items: Item[]) {
           (filters.modifiedBefore && item.modifiedAt >= Date.parse(filters.modifiedBefore)) ||
           (mode === "filename_contains" && !name.includes(q))) continue;
       const key = JSON.stringify([item.identity.drive, item.identity.item]);
-      const base = ranked ? rank(name, q) : name === q ? 0 : 1;
+      const scores = ranked ? terms.map(term => term.includes("/") ? Infinity : rank(name, term)) : [];
       for (const alias of item.aliases) {
         if (!alias.startsWith(prefix) || (filters.directOnly && alias.slice(prefix.length).includes("/"))) continue;
         const prior = hits.get(key);
         // Compare data only. Never resolve a path derived from the query.
-        const score = logicalPath && fold(alias) === logicalPath ? -1 : base;
+        const score = ranked ? Math.min(...terms.map((term, i) => {
+          if (term.includes("/")) return fold(alias) === term.replace(/^\//, "") ? -1 : Infinity;
+          return Number.isFinite(scores[i]) ? scores[i] : contextual(name, fold(alias), term);
+        })) : name === q ? 0 : 1;
         if (prior && (prior.score < score || (prior.score === score && alias >= prior.path))) continue;
-        if (Number.isFinite(score) || mode === "filename_candidates") hits.set(key, { item, path: alias, score, key });
+        if (Number.isFinite(score)) hits.set(key, { item, path: alias, score, key });
       }
     }
     const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;

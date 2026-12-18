@@ -104,6 +104,15 @@ it("filters aliases before physical deduplication and orders ties independently 
 });
 
 describe("ranked filename quality", () => {
+  it("uses only eligible folder context alongside filename fragments and one typo", () => {
+    const find = filenameIndex([file("a", "Annual-InvoiceSummary.pdf", ["Other", "Finance"]),
+      file("b", "Annual-InvoiceSummary.pdf", ["Other"]), file("c", "Unrelated.pdf", ["Finance"])]);
+    expect(find("filename_ranked", "finance inv summary", "", {})).toEqual([
+      expect.objectContaining({ path: "Finance/Annual-InvoiceSummary.pdf" })]);
+    expect(find("filename_ranked", "finance annula", "", {})).toHaveLength(1);
+    expect(find("filename_ranked", "finance annula", "Other", {})).toEqual([]);
+    expect(find("filename_ranked", "finance", "", {})).toEqual([]);
+  });
   it("orders exact, stem, substring, normalized, reordered and one-edit matches before path", () => {
     const find = search([
       file("swap", "Müller Prjoect.txt", ["A"]),

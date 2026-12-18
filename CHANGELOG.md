@@ -11,7 +11,7 @@
 ## 3.53.0-rc.1
 
 - Search OneDrive by authorized location, follow eligible nested shortcuts and resume partial searches with the same criteria. Reuse verified paths for reads without widening access.
-- Add an optional encrypted metadata catalog, typo-tolerant filename ranking and offline multilingual suggestions based on filenames and paths. The catalog and semantic discovery are off by default.
+- Add an optional encrypted metadata catalog with exact path and filename matching, typo tolerance, folder context and bounded caller-supplied variants. Verify results live and keep discovery partial.
 
 ## 3.52.0
 

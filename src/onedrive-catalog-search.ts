@@ -1,13 +1,10 @@
-import { dualRank, dualRevision } from "./onedrive-dual-rank.js";
 import { createHash, createHmac } from "node:crypto";
 import { installedStorage, protectedBytes } from "./onedrive-search-storage.js";
-import { runtimeRoot, searchMode, type SearchScope } from "./onedrive-search-setup.js";
-import { managedSemanticEmbed } from "./onedrive-semantic-setup.js";
+import { searchMode, type SearchScope } from "./onedrive-search-setup.js";
 import { safeDriveItem } from "./graph.js";
 import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
-import { catalogReadScope, rememberCatalogRead, catalogVectors, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
+import { catalogReadScope, rememberCatalogRead, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
 import { checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, inspectDiscoveryWindow } from "./onedrive-sync.js";
-import { embedLocal, hybridRank, semanticRevision, type DiscoveryHit } from "./onedrive-semantic.js";
 import { filenameIndex } from "./onedrive-filename-index.js";
 import type { AllowedRoot } from "./policy.js";
 
@@ -22,33 +19,13 @@ type Host = {
   bindings: Binding[];
   busy: Set<string>;
   sessions?: Map<string, { sessionKey: string; sessionId: string }>;
-  worker?: { id: string; sessionId: string; life: AbortController; infer: ReturnType<typeof managedSemanticEmbed> };
   cached?: { generation: string; context: string; items: CatalogSnapshot["items"]; targets: CatalogSnapshot["targets"]; find: ReturnType<typeof filenameIndex>; timer: NodeJS.Timeout };
 };
 const hosts = new WeakMap<object, Host>();
 
-function retire(host: Host) {
-  host.worker?.life.abort();
-  host.worker = undefined;
-}
-export function shutdownCatalogWorker(api: object) {
-  const host = hosts.get(api);
-  if (host) retire(host);
-}
-function scopedInference(host: Host, runtime: string, generation: string, sessionId: string) {
-  const id = digest([runtime, generation]);
-  if (host.worker?.id !== id) {
-    retire(host);
-    const life = new AbortController();
-    host.worker = { id, sessionId, life, infer: managedSemanticEmbed(runtime, life.signal) };
-  }
-  return host.worker.infer;
-}
-
 // Host-only, before registration. No policy predicates or credentials from tool arguments.
 export function bindOneDriveCatalogSearch(api: object, bindings: Binding[]) {
   const host = hosts.get(api) ?? { bindings: [], busy: new Set<string>() };
-  retire(host);
   if (host.cached) clearTimeout(host.cached.timer);
   host.cached = undefined;
   host.bindings = bindings;
@@ -66,14 +43,12 @@ export function stopCatalogSession(api: object, scope: SearchScope) {
   const host = hosts.get(api);
   if (!host) return false;
   host.sessions?.delete(sessionSlot(scope));
-  retire(host);
   if (host.cached) clearTimeout(host.cached.timer);
   host.cached = undefined;
   return !host.busy.has(JSON.stringify([scope.account, scope.root]));
 }
 export function endCatalogSession(api: object, sessionId: string) {
   const host = hosts.get(api);
-  if (host?.worker?.sessionId === sessionId) retire(host);
   const sessions = host?.sessions;
   if (sessions) for (const [key, session] of sessions) if (session.sessionId === sessionId) sessions.delete(key);
 }
@@ -82,7 +57,7 @@ export function catalogMode(api: object, account: string | undefined, agent: str
   return stateDir && agent ? searchMode({ stateDir, account: account ?? "@legacy", agent, root }) : "legacy";
 }
 
-export type CatalogCursor = { generation: string; offset: number; order?: string; positions?: number[] };
+export type CatalogCursor = { generation: string; offset: number; order?: string };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 // Only policy supplies identities. An offline confirmation cannot name a new route.
@@ -123,7 +98,7 @@ export async function catalogSearch(api: object, request: {
   probe?: (ready: boolean) => void;
   blockLiveFallback?: () => void;
   instructionReady?: (directory: string) => boolean;
-  root: AllowedRoot; path: string; query: string; mode: string; filters: Parameters<ReturnType<typeof filenameIndex>>[3];
+  root: AllowedRoot; path: string; query: string; variants?: string[]; mode: string; filters: Parameters<ReturnType<typeof filenameIndex>>[3];
   discovery?: boolean; limit: number; exhaustive: boolean; cursor?: CatalogCursor; token: string; signal: AbortSignal;
 }) {
   const { agent, account: routedAccount, sessionId, root, path, token, signal, cursor } = request;
@@ -142,7 +117,6 @@ export async function catalogSearch(api: object, request: {
   const account = routedAccount ?? "@legacy";
   const mode = catalogMode(api, account, agent, root.label);
   if (mode === "disabled" || mode === "invalid") return;
-  const runtime = mode === "managed" ? runtimeRoot(host.stateDir!()) : undefined;
   const bindings = host.bindings.filter(b => b.account === account && b.agent === agent &&
     b.sessionId === sessionId && b.root === root.label);
   const discovery = request.discovery && !request.exhaustive;
@@ -164,7 +138,6 @@ export async function catalogSearch(api: object, request: {
     return;
   }
   host.busy.add(lock);
-  const preparation = new AbortController();
   try {
     const anchor = { drive: root.drive_id, item: root.item_id };
     const pins = root.shortcut_bindings ?? [];
@@ -188,9 +161,6 @@ export async function catalogSearch(api: object, request: {
       currentBinding() && request.current() &&
       (!managed || (!blocked && [...directories].every(ready)));
     if (!authorized()) return;
-    const warm = runtime && discovery && !cursor && !request.probe && host.worker?.sessionId === sessionId
-      ? host.worker : undefined;
-    const prepared = warm?.infer.prepare?.(AbortSignal.any([signal, preparation.signal]), authorized);
     // Force strict segment names and reject any unbound shortcut at every depth.
     const strict = { ...root, shortcut_bindings: pins };
     // Recheck before each segment and every transport retry. Preserve
@@ -309,6 +279,7 @@ export async function catalogSearch(api: object, request: {
       host.cached = { generation, context, items: data.items, targets: data.targets, find, timer };
       rememberCatalogRead(reader, host.cached);
     }
+    type DiscoveryHit = ReturnType<ReturnType<typeof filenameIndex>>[number];
     const verifyOne = async (hit: DiscoveryHit, pending: Map<string, Promise<unknown>>, valid: () => boolean) => {
       if (!valid()) return;
       const { ref, metadata } = await resolve(hit.path, pending, valid);
@@ -331,59 +302,20 @@ export async function catalogSearch(api: object, request: {
       }));
       return failed ? undefined : results;
     };
-    const candidates = host.cached.find(discovery ? "filename_candidates" : request.mode, request.query, path, request.filters);
-    // A snapshot miss cannot establish absence. Page positives through the
-    // same live verification (including lookahead) as ranked results.
-    const encoder = runtime ? dualRevision : semanticRevision;
     if (request.probe) {
-      // No sync or inference on operator polling. Require the complete, current
-      // projection, not just the filtered candidates of the last successful hit.
-      if (runtime && candidates.length && data.targets.every(t => t.coverage === "complete") &&
-          catalogVectors(reader, encoder, candidates, matches, runtime ? "dual-i16le" : "static-i8").read().size === candidates.length && current())
-        request.probe(true);
+      if (data.targets.every(t => t.coverage === "complete") && current()) request.probe(true);
       return;
     }
-    if (runtime && discovery && request.sessionKey && !cursor && authorized()) {
+    if (mode === "managed" && discovery && request.sessionKey && !cursor && authorized()) {
       const sessions = host.sessions ??= new Map();
       const slot = sessionSlot({ stateDir: host.stateDir!(), account, agent, root: root.label });
       sessions.set(slot, { sessionId, sessionKey: request.sessionKey });
     }
-    if (deterministic && !candidates.length) return;
-    let hits: DiscoveryHit[] = candidates;
-    let available = false;
-    let order: string | undefined;
-    let positions = cursor?.positions;
-    if (discovery) {
-      if (cursor) {
-        // Only the private, criteria-bound continuation store owns these indices.
-        available = positions !== undefined;
-        hits = positions ? positions.map(i => {
-          const hit = candidates[i];
-          return Number.isFinite(hit.score) ? hit : { ...hit, semantic: true };
-        }) : candidates.filter(hit => Number.isFinite(hit.score));
-      } else {
-        const cache = catalogVectors(reader, encoder, candidates, matches, runtime ? "dual-i16le" : "static-i8");
-        const infer = runtime ? scopedInference(host, runtime, generation, sessionId) : undefined;
-        const embed: typeof embedLocal = (texts, deadline) => {
-          if ((runtime || managed) && !current()) throw Error("access_denied");
-          if (!infer) return embedLocal(texts, deadline);
-          return (prepared && warm?.infer === infer ? prepared : infer)(texts, deadline, current);
-        };
-        ({ hits, available } = await (runtime ? dualRank : hybridRank)(request.query, candidates, signal, embed, { ...cache, current }));
-        // A known filename already has a scoped answer. Keep every lexical
-        // hit, but don't page and live-check unrelated vector neighbors.
-        // Freeze that selection in the continuation, not just the first page.
-        if (request.mode === "filename_exact" && hits.some(hit => hit.score === 0)) {
-          hits = hits.filter(hit => !hit.semantic);
-        }
-        if (available) {
-          const indices = new Map(candidates.map((hit, i) => [hit.key, i]));
-          positions = hits.map(hit => indices.get(hit.key)!);
-        }
-        if (!current()) return;
-      }
-      order = digest([encoder, available, hits.map(hit => [hit.key, hit.path, hit.semantic])]);
-    }
+    const hits = host.cached.find(discovery ? "filename_ranked" : request.mode,
+      request.query, path, request.filters, request.variants);
+    if (!hits.length && (deterministic || (installed && discovery && !request.variants &&
+        request.mode === "filename_exact"))) return;
+    const order = digest(hits.map(hit => [hit.key, hit.path, hit.score]));
     if (cursor && cursor.order !== order) return;
     const offset = cursor?.offset ?? 0;
     const items = [];
@@ -394,7 +326,7 @@ export async function catalogSearch(api: object, request: {
       const wave = page.slice(start, start + width);
       const verified = await verifyWave(wave);
       if (!verified) {
-        if (discovery) {
+        if (discovery || request.mode === "filename_ranked") {
           request.blockLiveFallback?.();
           if (current()) forgetCatalogProgress(scope);
         }
@@ -403,7 +335,7 @@ export async function catalogSearch(api: object, request: {
       }
       for (const [i, hit] of wave.entries()) {
         if (items.length < request.limit) items.push({ ...safeDriveItem(root, verified[i]), parent: null, relative_path: hit.path,
-          ...(discovery ? { match_type: hit.semantic ? "semantic_suggestion" : hit.score <= 0 ? "exact" : "lexical" } : {}) });
+          ...(discovery || request.mode === "filename_ranked" ? { match_type: hit.score <= 0 ? "exact" : "lexical" } : {}) });
       }
     }
     if (!current()) return;
@@ -413,23 +345,19 @@ export async function catalogSearch(api: object, request: {
     const hasChildren = installed && data.targets.some(({ identity }) => !capable(identity.drive, identity.item));
     return {
       items, scan_complete: !partial && !more, truncated: more, match_satisfied: next > 0,
-      ...(request.mode === "filename_ranked" ? { ranking_available: true } : {}),
-      ...(discovery ? { ranking_available: true, semantic_available: available,
-        match_basis: available ? "filename_and_path" : "filename", match_rule: available ? "hybrid" : "filename_ranked" }
+      ...(discovery || request.mode === "filename_ranked" ? { ranking_available: true,
+        match_basis: "filename_and_path", match_rule: "filename_ranked" }
         : { match_basis: "filename", match_rule: request.mode }), freshness: "catalog_snapshot",
       coverage: { relative_path: path, includes_descendants: !request.filters.directOnly,
         status: partial || more ? "partial" : "complete", scope: "catalog_snapshot",
         ...(partial && !more ? { terminal_reason: hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}) },
-      ...(more ? { continuationState: { catalog: { generation, offset: next, order, positions } } } : {}),
+      ...(more ? { continuationState: { catalog: { generation, offset: next, order } } } : {}),
     };
   } catch {
     signal.throwIfAborted();
     return;
   } finally {
-    preparation.abort();
     host.busy.delete(lock);
-    // A changed runtime grant is a denial, not permission to traverse
-    // using the old root and token as a fallback.
-    if (!request.current()) { retire(host); throw Error("access_denied"); }
+    if (!request.current()) throw Error("access_denied");
   }
 }

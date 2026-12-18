@@ -227,7 +227,7 @@ export function inspectOneDriveCatalog(scope: SyncAccess) {
   return inspectWindow(scope, 0);
 }
 
-// Reserve the 12s inference deadline plus live verification headroom.
+// Reserve headroom for live verification before snapshot expiry.
 // Only a scheduling hint: all reads still enforce the original hard expiry.
 export function inspectDiscoveryWindow(scope: SyncAccess) {
   return inspectWindow(scope, 15_000);

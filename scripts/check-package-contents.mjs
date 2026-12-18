@@ -15,7 +15,6 @@ const expected = [
   "assets/ICON_PROVENANCE.md",
   "assets/icon.png",
   "dist/index.js",
-  "dist/onedrive-integrity-worker.js",
   "docs/ACCOUNT_ACCESS.md",
   "docs/ARCHITECTURE.md",
   "docs/SETUP.md",

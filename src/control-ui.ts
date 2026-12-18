@@ -2086,7 +2086,7 @@ class ConfigurationPage {
           panel.timer = setTimeout(() => void run("status", remaining - 1), 5000);
         this.render();
       };
-      // Cover the 180 s provisioning deadline plus one final status read.
+      // Poll bounded setup status only.
       await run(action, action === "enable" || action === "status" ? 37 : 0);
     };
     const check = this.action((de ? "Suchindex prüfen: " : "Check search index: ") + agentName, () => void request("status"), "ghost");
@@ -2113,8 +2113,8 @@ class ConfigurationPage {
       : "The catalog is not ready. Have this agent run a normal authorized OneDrive search in this folder, then check the status again."));
     if (result) {
       append(section, el("p", "", de
-        ? "Der Suchindex wird lokal verschlüsselt gespeichert. Beim Download der öffentlichen Laufzeitumgebung werden keine Datei- oder Ordnernamen gesendet."
-        : "The encrypted search index is stored locally. The public runtime download sends no file or folder names."));
+        ? "Der Suchindex wird lokal verschlüsselt gespeichert. Er enthält Metadaten, keine Dateiinhalte."
+        : "The encrypted search index is stored locally. It contains metadata, not file contents."));
       append(section, el("p", "mg-hint", de
         ? "Privaten Schlüssel getrennt vom Backup aufbewahren. Bei TPM-Bindung reicht ein vollständiges Systembackup allein nicht zum Entschlüsseln. Gleichwertiger Zugriff auf dem Originalsystem bleibt ein Risiko."
         : "Keep the private key separate from backups. With TPM protection, a full system backup alone cannot unlock the index. Equivalent access on the original host remains a risk."));
@@ -2198,6 +2198,9 @@ class ConfigurationPage {
       const settings = el("div", "mg-folder-settings");
       const instructions = el("section");
       append(instructions, el("h4", "mg-folder-heading", "Arbeitsanweisungen"));
+      append(instructions, el("p", "mg-hint", currentLocale() === "de"
+        ? "Agentenanweisung: Bei bekanntem Dateinamen mit filename_exact suchen, bei genauem Pfad ab dem freigegebenen Ordner mit filename_ranked. Bei thematischen Anfragen selbst aus dem Auftragskontext wenige passende Varianten bilden (Synonyme, Abkürzungen, ggf. Übersetzungen) und als variants im selben onedrive_search-Aufruf übergeben. Namen, Nummern, Jahre und Suchbereich beibehalten."
+        : "For a known filename use filename_exact; for an exact root-relative path use filename_ranked with the path as query. For topical requests derive a few relevant variants yourself from task context (synonyms, abbreviations, translations when useful); pass them together in variants in the same onedrive_search call. Preserve names, numbers, years and scope."));
       this.renderInstructionsControl(instructions, root, index);
       const shortcuts = el("section");
       append(shortcuts, el("h4", "mg-folder-heading", "Verknüpfte Unterordner"));

@@ -173,12 +173,19 @@ export function routesAllowed(scope: CatalogAccess, units: CatalogUnit[]) {
   } catch { return false; }
 }
 
-function decode(bytes: Buffer): CatalogSnapshot {
+function decode(bytes: Buffer, writing = false): CatalogSnapshot {
   requireSafe(bytes.length <= maxBytes);
   const data = JSON.parse(bytes.toString("utf8"));
   requireSafe(valid.Check(data));
   const seen = new Set<string>();
-  for (const { identity } of data.items) {
+  for (const item of data.items) {
+    // Older authenticated snapshots remain readable. Do not propagate
+    // obsolete derived data into projections or accept it in new writes.
+    if ("vector" in item) {
+      requireSafe(!writing);
+      delete item.vector;
+    }
+    const { identity } = item;
     const key = JSON.stringify([identity.drive, identity.item]);
     requireSafe(!seen.has(key));
     seen.add(key);
@@ -244,9 +251,7 @@ function authenticatedSnapshot(scope: CatalogAccess, revision: string, secret: B
   return data;
 }
 
-type SnapshotReader = (db: DatabaseSync, data: CatalogSnapshot, slot: string, revision: string) => void;
-
-function access(scope: CatalogAccess, update?: CatalogSnapshot, inspect?: SnapshotReader) {
+function access(scope: CatalogAccess, update?: CatalogSnapshot) {
   try {
     const { file, present, digest } = location(scope);
     if (!present) return;
@@ -265,7 +270,7 @@ function access(scope: CatalogAccess, update?: CatalogSnapshot, inspect?: Snapsh
       if (scope.authorized() !== true) return forget();
       if (update !== undefined) {
         const bytes = Buffer.from(JSON.stringify(update));
-        if (scope.authorized(decode(bytes)) !== true) return forget();
+        if (scope.authorized(decode(bytes, true)) !== true) return forget();
         const nonce = randomBytes(12);
         const cipher = createCipheriv("aes-256-gcm", secret, nonce);
         cipher.setAAD(Buffer.from(String(now)));
@@ -281,7 +286,6 @@ function access(scope: CatalogAccess, update?: CatalogSnapshot, inspect?: Snapsh
       const payload = Buffer.from(row.payload.buffer, row.payload.byteOffset, row.payload.byteLength);
       const data = authenticatedSnapshot(scope, revision, secret, String(row.written), payload);
       if (scope.authorized(data) !== true) return forget();
-      inspect?.(db, data, slot, revision);
       return data;
     });
   } catch { return undefined; }
@@ -298,135 +302,6 @@ export function readOneDriveCatalog(scope: CatalogAccess): CatalogSnapshot | und
   const now = Date.now();
   if (!routesAllowed(scope, data.sync.units) || data.sync.running || data.sync.started > now || now - data.sync.started >= catalogFreshMs) return;
   return { items: data.items, targets: data.targets };
-}
-
-// Optional additive v2 cache. Deleting a snapshot (including rebuild, expiry
-// and grant invalidation) also deletes derived rows, even in older v2 readers.
-// Rows are reusable only by exact fingerprint; membership is never read from
-// this table. The authenticated current projection is the sole manifest.
-// Bound to the lifetime of frozen filename-index items. Keep at most one
-// alias per item, never a query, and never expose the cached vector itself.
-type VectorEntry = {
-  format: string; revision: string; encoder: string; path: string; key: string;
-  verified?: { written: string; payload: Buffer; vector: Int8Array };
-};
-const indexedVectors = new WeakMap<CatalogSnapshot["items"][number], VectorEntry>();
-
-export function catalogVectors(scope: SyncAccess, encoder: string,
-  candidates: { item: CatalogSnapshot["items"][number]; path: string }[],
-  current: (snapshot: CatalogSnapshot) => boolean,
-  format: "static-i8" | "dual-i16le" = "static-i8") {
-  // Opaque signed bytes; preserve the original key derivation on rollback.
-  const width = format === "dual-i16le" ? 1536 : 1024;
-  const domain = format === "dual-i16le" ? "semantic-dual-i16le-v1" : "semantic-static-i8-v1";
-  const entries: VectorEntry[] = [];
-  const transactRows = (run: (db: DatabaseSync, slot: string, secret: Buffer) => void) =>
-    !!access(scope, undefined, (db, data, slot, revision) => {
-      const now = Date.now();
-      requireSafe(data.sync && !data.sync.running && data.sync.started <= now &&
-        now - data.sync.started < catalogFreshMs && routesAllowed(scope, data.sync.units) &&
-        current({ items: data.items, targets: data.targets }));
-      const secret = mac(scope.key, [domain, revision, encoder]);
-      if (!entries.length) for (const { item, path } of candidates) {
-        let entry = indexedVectors.get(item);
-        if (!entry || entry.format !== format || entry.revision !== revision || entry.encoder !== encoder || entry.path !== path) {
-          const key = mac(secret, [item.identity, item.parent, item.version, item.modifiedAt, item.name, path]).toString("hex");
-          entry = { format, revision, encoder, path, key };
-          if (searchReads.has(scope) && Object.isFrozen(item) && Object.isFrozen(item.identity) && Object.isFrozen(item.parent))
-            indexedVectors.set(item, entry);
-        }
-        entries.push(entry);
-      }
-      run(db, slot, secret);
-    });
-  return {
-    read() {
-      const vectors = new Map<number, Int8Array>();
-      requireSafe(transactRows((db, slot, secret) => {
-        db.exec(`CREATE TABLE IF NOT EXISTS semantic_rows (
-          slot TEXT NOT NULL, fingerprint TEXT PRIMARY KEY, written INTEGER NOT NULL, payload BLOB NOT NULL
-        ) STRICT;
-        CREATE INDEX IF NOT EXISTS semantic_slot ON semantic_rows(slot);
-        CREATE TRIGGER IF NOT EXISTS semantic_delete AFTER DELETE ON snapshots
-          BEGIN DELETE FROM semantic_rows WHERE slot=OLD.slot; END;`);
-        const now = Date.now();
-        db.prepare("DELETE FROM semantic_rows WHERE written<=? OR written>?").run(now - day, now);
-        // One private result buffer per search, not one allocation per hit.
-        const result = new Int8Array(entries.length * width);
-        const accept = (i: number, stamp: unknown, payload: unknown) => {
-          const entry = entries[i];
-          const { key, verified } = entry;
-          const output = result.subarray(i * width, (i + 1) * width);
-          requireSafe(payload instanceof Uint8Array);
-          const written = String(stamp);
-          if (verified && verified.written === written && verified.payload.equals(payload)) {
-            output.set(verified.vector);
-            vectors.set(i, output);
-            return;
-          }
-          const bytes = Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
-          const cipher = createDecipheriv("aes-256-gcm", secret, bytes.subarray(0, 12));
-          cipher.setAAD(Buffer.from(key + ":" + stamp));
-          cipher.setAuthTag(bytes.subarray(-16));
-          const plain = cipher.update(bytes.subarray(12, -16));
-          // GCM emits no trailing plaintext. Authenticate before exposing any
-          // vector, then copy the persisted signed bytes without conversion.
-          requireSafe(cipher.final().length === 0 && plain.length === width);
-          const vector = new Int8Array(width);
-          new Uint8Array(vector.buffer).set(plain);
-          entry.verified = { written, payload: bytes, vector };
-          output.set(vector);
-          vectors.set(i, output);
-        };
-        // For dense projections avoid thousands of random B-tree probes.
-        // Never derive membership from storage; ignore unrelated fingerprints.
-        const dense = entries.length >= 512 && Number(db.prepare(
-          "SELECT count(*) AS n FROM semantic_rows WHERE slot=?").get(slot)?.n) <= entries.length * 2;
-        if (dense) {
-          const positions = new Map(entries.map(({ key }, i) => [key, i]));
-          const scan = db.prepare("SELECT fingerprint,written,payload FROM semantic_rows WHERE slot=? AND length(payload)=?");
-          scan.setReturnArrays(true);
-          for (const [fingerprint, written, payload] of scan.iterate(slot, width + 28) as unknown as Iterable<unknown[]>) {
-            const i = typeof fingerprint === "string" ? positions.get(fingerprint) : undefined;
-            if (i !== undefined) accept(i, written, payload);
-          }
-        } else {
-          const get = db.prepare("SELECT written,payload FROM semantic_rows WHERE slot=? AND fingerprint=? AND length(payload)=?");
-          for (const [i, { key }] of entries.entries()) {
-            const row = get.get(slot, key, width + 28);
-            if (row) accept(i, row.written, row.payload);
-          }
-        }
-      }));
-      return vectors;
-    },
-    write(rows: Map<number, Int8Array>) {
-      return transactRows((db, slot, secret) => {
-        const now = Date.now();
-        // Bound all grants together; evict oldest derived data, never metadata.
-        const count = Number(db.prepare("SELECT count(*) AS n FROM semantic_rows").get()?.n);
-        // Preserve the prior maximum payload budget even with mixed formats.
-        const limit = 50_000;
-        requireSafe(rows.size * (width + 28) <= limit * (1024 + 28));
-        let excess = count + rows.size - limit;
-        if ((count + rows.size) * (1536 + 28) > limit * (1024 + 28)) {
-          const large = Number(db.prepare("SELECT count(*) AS n FROM semantic_rows WHERE length(payload)=1564").get()?.n);
-          excess += Math.ceil((large + (width === 1536 ? rows.size : 0)) * 512 / 1052);
-        }
-        if (excess > 0) db.prepare("DELETE FROM semantic_rows WHERE rowid IN (SELECT rowid FROM semantic_rows ORDER BY written,rowid LIMIT ?)").run(excess);
-        const put = db.prepare("INSERT OR REPLACE INTO semantic_rows VALUES(?,?,?,?)");
-        for (const [i, vector] of rows) {
-          const key = entries[i]?.key;
-          requireSafe(key && vector instanceof Int8Array && vector.byteLength === width);
-          const plain = Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength);
-          const nonce = randomBytes(12);
-          const cipher = createCipheriv("aes-256-gcm", secret, nonce);
-          cipher.setAAD(Buffer.from(key + ":" + now));
-          put.run(slot, key, now, Buffer.concat([nonce, cipher.update(plain), cipher.final(), cipher.getAuthTag()]));
-        }
-      });
-    },
-  };
 }
 
 export function forgetCatalogProgress(scope: CatalogAccess) {
