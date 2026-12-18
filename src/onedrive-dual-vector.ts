@@ -1,3 +1,6 @@
+import { endianness } from "node:os";
+
+const littleEndian = endianness() === "LE";
 // One row per document, little endian, no per-row norm.
 const dimensions = 768;
 export function packDual(title: ArrayLike<number>, context: ArrayLike<number>) {
@@ -38,8 +41,16 @@ function checkedComponents(input: ArrayLike<number>) {
   return values;
 }
 
-function scoreDualChecked(bytes: Buffer, values: Float64Array) {
+function scoreDualChecked(bytes: Buffer | Int16Array, values: Float64Array) {
   let sum = 0;
+  if (bytes instanceof Int16Array) {
+    for (let i = 0; i < dimensions; i++) {
+      const component = bytes[i];
+      if (component === -32768) throw Error("semantic_unavailable");
+      sum += component * values[i];
+    }
+    return sum / 32767;
+  }
   for (let i = 0; i < dimensions; i++) {
     const component = bytes.readInt16LE(i * 2);
     if (component === -32768) throw Error("semantic_unavailable");
@@ -66,7 +77,10 @@ export function rankDual<T extends {score: number}>(hits: readonly T[],
     const row = vectors.get(i);
     if (!(row instanceof Int8Array) || row.byteLength !== dimensions * 2)
       throw Error("semantic_unavailable");
-    const bytes = Buffer.from(row.buffer, row.byteOffset, row.byteLength);
+    // Native views require aligned little-endian storage. Keep the wire format portable.
+    const bytes = littleEndian && row.byteOffset % 2 === 0
+      ? new Int16Array(row.buffer, row.byteOffset, dimensions)
+      : Buffer.from(row.buffer, row.byteOffset, row.byteLength);
     const value = scoreDualChecked(bytes, components);
     // Subtract the empty E5 prompt only for ordering, never for admission.
     const admitted = Number.isFinite(hit.score) ? value : adjust(hit, value);

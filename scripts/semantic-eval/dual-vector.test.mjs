@@ -53,3 +53,18 @@ test("rejects incomplete, misplaced and malformed rows or non-unit queries", () 
     expect(() => rankDual(hits, rows, x)).toThrow();
   expect(() => rankDual(hits, new Map([[0,new Int8Array(1536)]]), axis(-1))).toThrow();
 });
+
+test("aligned and unaligned views respect offsets, neutral scores and invalid components", () => {
+  const x = axis(0), y = axis(767);
+  const hits = [{score:Infinity,id:0}, {score:Infinity,id:1}];
+  for (const offset of [1, 2]) {
+    const rows = new Map(hits.map(({id}) => {
+      const row = new Int8Array(1540).subarray(offset, offset + 1536);
+      row.set(packDual(x, id ? x : y));
+      return [id, row];
+    }));
+    expect(rankDual(hits, rows, x, undefined, y)).toEqual([hits[1],hits[0]]);
+    rows.get(0).set([0,-128], 1534);
+    expect(() => rankDual(hits, rows, x, undefined, y)).toThrow("semantic_unavailable");
+  }
+});
