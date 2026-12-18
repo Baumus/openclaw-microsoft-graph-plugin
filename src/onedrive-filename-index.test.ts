@@ -201,3 +201,22 @@ it("matches adjoining compound parts inside longer stems, not across gaps, ident
   expect(find("filename_ranked", "waterfilter 2023")).toEqual([]);
   expect(find("filename_exact", "waterfilter")).toEqual([]);
 });
+
+it("combines distinct stem terms only as a last resort for unconstrained ranked variants", () => {
+  const find = filenameIndex([
+    file("combined", "Turbine alignment.pdf", ["Site"]),
+    file("strong", "Rotor alignment guide.pdf", ["Site"]),
+    file("duplicate", "Turbine turbine.pdf", ["Site"]),
+    file("wrong-folder", "Turbine alignment.pdf", ["Other"]),
+    file("numbered", "Turbine alignment 2024.pdf", ["Site"]),
+    file("extension", "Turbine.alignment", ["Site"]),
+  ]);
+  const run = (query: string, variant: string, mode = "filename_ranked", filters = {}) =>
+    find(mode, query, "Site", filters, [variant]).map(hit => hit.item.identity.item);
+  const a = "turbine service schedule", b = "rotor alignment guide";
+  expect(run(a, b)).toEqual(["strong", "combined"]);
+  expect(run(a, b, "filename_exact")).toEqual([]);
+  expect(run(a, b, "filename_ranked", { fileExtension: "xlsx" })).toEqual([]);
+  for (const suffix of [" XY", " 2023", "/manual"])
+    expect(run(a + suffix, b + suffix)).toEqual([]);
+});

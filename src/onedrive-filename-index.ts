@@ -124,6 +124,11 @@ export function filenameIndex(items: Item[]) {
     const q = fold(query), prefix = path ? path + "/" : "";
     const ranked = mode === "filename_ranked";
     const terms = ranked ? [...new Set([q, ...variants.map(fold)])].map(term => prepare(term, true)) : [];
+    // Last resort: combine distinct literal stem words from different formulations.
+    // Never reinterpret paths, numeric constraints or short identifiers as optional.
+    const pooled = terms.length > 1 && terms.every(t => !t.numbers && !t.value.includes("/") &&
+      t.primary.words.every(w => w.length >= 4))
+      ? new Set(terms.flatMap(t => t.primary.words)) : undefined;
     const candidates = mode === "filename_exact" ? names.get(q) : mode === "filename_stem" ? stems.get(stem(q))
       : mode === "filename_contains" && q.length >= 3 ? grams.get(q.slice(0, 3)) : files;
     const hits = new Map<string, { item: Item; path: string; score: number; key: string }>();
@@ -145,6 +150,17 @@ export function filenameIndex(items: Item[]) {
               ? fold(alias) === term.value.replace(/^\//, "") ? -1 : Infinity
               : rank(file, folder, term);
             score = Math.min(score, candidate);
+          }
+          if (!Number.isFinite(score) && pooled && !file.numbers) {
+            let first: string | undefined;
+            for (const word of file.primary.stemWords) {
+              if (!pooled.has(word)) continue;
+              if (first && word !== first) {
+                score = 11;
+                break;
+              }
+              first = word;
+            }
           }
           if (!Number.isFinite(score)) continue;
         }

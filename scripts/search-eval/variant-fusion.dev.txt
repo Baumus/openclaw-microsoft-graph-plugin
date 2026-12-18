@@ -1,0 +1,20 @@
+Energie|Lastprofil Vergleich.xlsx|Lastprofil Verbrauch monatlich|Strombedarf Vergleich Übersicht
+Dachanlage|Wechselrichter Austausch.pdf|Wechselrichter Reparatur Kosten|Solaranlage Austausch Anleitung
+Utilities|Meter calibration.pdf|electricity meter servicing|instrument calibration schedule
+Audit|Supplier review.xlsx|supplier compliance checklist|vendor review records
+Werkstatt|Fräse Wartung.pdf|Fräse Inspektion Termin|Maschine Wartung Intervall
+Finance|Treasury exposure.xlsx|treasury currency risk|exchange exposure analysis
+Vertrieb|Kundenbindung Auswertung.pdf|Kundenbindung Maßnahmen Bericht|Treueprogramm Auswertung Analyse
+Plant|Conveyor alignment.docx|conveyor belt inspection|roller alignment guide
+Safety|Evacuation routes.pdf|evacuation emergency drill|escape routes diagram
+Personal|Schichtplan Freigabe.pdf|Schichtplan Änderung Antrag|Dienstplan Freigabe Übersicht
+Packaging|Carton compression.pdf|carton stacking limits|container compression tests
+Gebäudetechnik|Aufzug Notruf.pdf|Aufzug Störung Hilfe|Fahrstuhl Notruf Anleitung
+Werkstatt|Drehbank schmieren.pdf|Drehbank schmieren|Lathe lubrication
+Solar|Einspeisevertrag.pdf|Netzbetreiber Vergütung|solar tariff
+Sicherheit|Brandschutz Unterweisung.pdf|Brandschutzunterweisung|Brandschutz Schulung
+Plant|Pump seal replacement.pdf|pump seal replacement|Dichtung Pumpe
+Utilities|Water pressure test.pdf|water pressure test|Druckprüfung Wasser
+Treasury|FX-07 limits.xlsx|FX-07 limits|FX-07 Grenzen
+Support|Phone tree.pdf|emergency contacts|Telefonkette
+Fuhrpark|Leasing Rückgabe.pdf|Leasing Rückgabe|vehicle return
