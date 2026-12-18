@@ -251,3 +251,18 @@ it("pairs a complete stem with a distinct direct parent only within the selected
   expect(run("Warehouse")).toEqual([]);
   expect(run("Küche 2024")).toEqual([]);
 });
+
+it("breaks mixed ties by complete literal stem coverage without dropping qualified siblings", () => {
+  const rows = [
+    file("all", "Annual Audit Harbor Notes.pdf"),
+    file("extra", "Annual Audit Appendix.pdf", ["Harbor"]),
+    file("repeat", "Annual Annual.pdf", ["Harbor Audit"]),
+    file("b", "Audit Annual.pdf", ["Harbor"]),
+    file("a", "Annual Audit.pdf", ["Harbor"]),
+    file("folder", "Final.pdf", ["Harbor Annual Audit"]),
+  ];
+  for (const input of [rows, [...rows].reverse()]) {
+    const hits = filenameIndex(input)("filename_ranked", "harbor audit annual", "", {});
+    expect(hits.map(hit => hit.item.identity.item)).toEqual(["all", "a", "b", "repeat", "extra", "folder"]);
+  }
+});

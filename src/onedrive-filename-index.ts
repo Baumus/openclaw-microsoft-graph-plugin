@@ -70,7 +70,14 @@ function contextual(name: Parts["primary"], folder: Parts["primary"], query: Par
       unmatched = term;
     }
   }
-  if (!missing) return !context ? 5 : filename ? 6 : 7;
+  if (!missing) {
+    if (!context) return 5;
+    if (!filename) return 7;
+    // Within mixed matches prefer stems explained entirely by literal query words.
+    // Keep siblings with extra qualifiers and preserve path order for equal evidence.
+    return name.stemWords.length === filename && name.stemWords.every(word => wanted.includes(word)) &&
+      new Set(name.stemWords).size === filename ? 5.5 : 6;
+  }
   if (missing === 1 && words.some(word => !/^\p{Nd}/u.test(word) && near(word, unmatched))) return 10;
   const evidence = filename + context;
   return evidence >= 2 ? 8 + Number(!filename) + missing / wanted.length : Infinity;
