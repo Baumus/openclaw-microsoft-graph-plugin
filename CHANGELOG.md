@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.53.0-rc.4
+
+- Rank agent-supplied filename and folder variants without inference. Verify authorized results live and preserve partial coverage on scoped fallback.
+
 ## 3.53.0-rc.3
 
 - Support opt-in catalogs for trusted policy-only recursive subfolders without implicit shortcut access. Keep per-directory instruction checks and clarify optional host defenses.
