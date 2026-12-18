@@ -50,12 +50,15 @@ export function checkArchiveEntries(path) {
   for (const style of controlUi.styles ?? []) required(style);
 }
 
-// #255: this split was disclosed before subsequent development.
+// #255: prior qualification attempts count even if combined scoring failed.
 export function checkQualificationPin(split, pins = splits) {
   if (split !== "heldout") return;
-  const retired = "03c496b76f784a950a232bafd5a05382f4cf9d75c7b9e248165dab9f33a06477";
+  const retired = new Set([
+    "03c496b76f784a950a232bafd5a05382f4cf9d75c7b9e248165dab9f33a06477",
+    "b045502d22c16d6f9989a0386d0f229b13f4ed19fed60c7641265650b7093b64",
+  ]);
   const matches = pins.filter(([name]) => name === split);
   assert(matches.length === 1 && matches[0][1] >= 200 &&
-    /^[a-f0-9]{64}$/.test(matches[0][2]) && matches[0][2] !== retired,
+    /^[a-f0-9]{64}$/.test(matches[0][2]) && !retired.has(matches[0][2]),
     "retired qualification split or invalid pin; freeze fresh independent cases");
 }

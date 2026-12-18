@@ -44,8 +44,9 @@ test("the scoring CLI loads the managed model and rejects mismatched dev evidenc
 
 test("rejects retired, missing, undersized and duplicate qualification pins", () => {
   const retired = ["heldout", 200, "03c496b76f784a950a232bafd5a05382f4cf9d75c7b9e248165dab9f33a06477"];
+  const priorAttempt = ["heldout", 200, "b045502d22c16d6f9989a0386d0f229b13f4ed19fed60c7641265650b7093b64"];
   const fresh = ["heldout", 200, "a".repeat(64)];
-  for (const pins of [[retired], [], [["heldout",199,fresh[2]]], [fresh,fresh]]) {
+  for (const pins of [[retired], [priorAttempt], [], [["heldout",199,fresh[2]]], [fresh,fresh]]) {
     assert.throws(() => checkQualificationPin("heldout", pins), /retired qualification split/);
   }
   checkQualificationPin("dev", [retired]);
