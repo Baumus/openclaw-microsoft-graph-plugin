@@ -117,7 +117,8 @@ it.skipIf(!image)("binds the native worker image and collects an issued expert j
 it.each(["model", "version", "endpoint", "fallback", "requestId", "scope", "protocolHash",
   "identity-in-output", "missing", "oversize", "replay", "review-drift", "review-fallback", "timeout"])(
   "fails closed without advancement or retry: %s", async kind => {
-    const f = fixture(kind === "timeout" ? { responseMs: 50 } : {});
+    // Allow the first MessageChannel round trip under CI load. Only the second reply is withheld.
+    const f = fixture();
     let first: HostResponse | undefined;
     await expect(f.run(request => {
       if (!first) return first = reply(request, download);

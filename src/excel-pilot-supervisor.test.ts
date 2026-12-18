@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import { bounded } from "../scripts/excel-pilot-supervisor-wire.js";
 import { supervise, type Pilot, type Session } from "../scripts/excel-pilot-supervisor.js";
 
@@ -122,6 +123,9 @@ it("does not promote a reviewer-supplied unsupported success", async () => {
       expect(file.data!.subarray(0, 2).toString()).toBe("PK");
       await store.read("new.xlsx");
     });
+    // The collector rejects submit and finish in the same integer millisecond.
+    // Cross a real clock tick even on fast runners before testing the review.
+    await delay(3);
     return Buffer.from("unsupported claim");
   }, async () => ({ receipt: "read", hardStops: [], claim: null, questions: [] }));
   expect(result.stopped).toBe(true);

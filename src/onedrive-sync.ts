@@ -224,12 +224,22 @@ export function checkCatalogDirectories(units: CatalogUnit[], paths: (identity: 
 }
 
 export function inspectOneDriveCatalog(scope: SyncAccess) {
+  return inspectWindow(scope, 0);
+}
+
+// Reserve headroom for live verification before snapshot expiry.
+// Only a scheduling hint: all reads still enforce the original hard expiry.
+export function inspectDiscoveryWindow(scope: SyncAccess) {
+  return inspectWindow(scope, 15_000);
+}
+
+function inspectWindow(scope: SyncAccess, reserve: number) {
   const status = manageOneDriveCatalog(scope, "status");
   if (status !== "enabled") return { status };
   const state = loadCatalogProgress(scope)?.sync;
   if (!state || !routesAllowed(scope, state.units)) return { status: "missing" };
   const now = Date.now();
-  const fresh = (at: number) => at <= now && now - at < catalogFreshMs;
+  const fresh = (at: number) => at <= now && now - at < catalogFreshMs - reserve;
   return {
     status: state.running ? "rebuilding" : fresh(state.started) ? "fresh" : "stale",
     units: state.units.map(unit => ({

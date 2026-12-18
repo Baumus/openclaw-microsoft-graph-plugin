@@ -58,7 +58,7 @@
     "test:ui:outlook": "node scripts/check-outlook-package.mjs --browser",
     "test:ui:browser": "node scripts/check-instructions-ui-browser.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "build": "npm run typecheck && esbuild src/index.ts --bundle --platform=node --format=esm --target=node24 --packages=external --outfile=dist/index.js",
+    "build": "npm run typecheck && esbuild src/index.ts --bundle --platform=node --format=esm --target=node24 --packages=external --outdir=dist",
     "plugin:build": "npm run build && openclaw plugins build --root . --entry ./dist/index.js",
     "plugin:build:check": "openclaw plugins build --check --root . --entry ./dist/index.js",
     "plugin:validate": "openclaw plugins validate --json --root . --entry ./dist/index.js",

@@ -104,6 +104,56 @@ it("filters aliases before physical deduplication and orders ties independently 
 });
 
 describe("ranked filename quality", () => {
+  it("uses only eligible folder context alongside filename fragments and one typo", () => {
+    const find = filenameIndex([file("a", "Annual-InvoiceSummary.pdf", ["Other", "Finance"]),
+      file("b", "Annual-InvoiceSummary.pdf", ["Other"]), file("c", "Unrelated.pdf", ["Finance"])]);
+    expect(find("filename_ranked", "finance inv summary", "", {})).toEqual([
+      expect.objectContaining({ path: "Finance/Annual-InvoiceSummary.pdf" }),
+      expect.objectContaining({ path: "Other/Annual-InvoiceSummary.pdf" })]);
+    expect(find("filename_ranked", "finance annula", "", {})).toHaveLength(1);
+    expect(find("filename_ranked", "finance annula", "Other", {})).toEqual([]);
+    expect(find("filename_ranked", "finance", "", {}).map(hit => hit.item.identity.item)).toEqual(["a", "c"]);
+    expect(find("filename_ranked", "finance", "Other", {})).toEqual([]);
+  });
+
+  it("orders path, name, stem, all terms, mixed, folder, partial and one edit across variants", () => {
+    const find = filenameIndex([
+      file("edit", "annual accounts reviev.pdf"),
+      file("partial", "annual accounts.pdf"),
+      file("folder", "Final.pdf", ["Annual Accounts Review"]),
+      file("mixed", "Review.pdf", ["Annual Accounts"]),
+      file("all", "Review_Annual-Accounts notes.pdf"),
+      file("stem", "Annual Accounts Review.pdf"),
+      file("exact", "Annual Accounts Review"),
+      file("path", "Summary.pdf", ["Z"]),
+    ]);
+    const result = find("filename_ranked", "annual accounts review", "", {}, ["/z/summary.pdf"]);
+    expect(result.map(hit => hit.item.identity.item)).toEqual([
+      "path", "exact", "stem", "all", "mixed", "folder", "partial", "edit",
+    ]);
+  });
+
+  it("finds folder-only evidence in repetitive archives with stable authorized ties", () => {
+    const rows = Array.from({ length: 30 }, (_, i) =>
+      file(String(i), "Final.pdf", ["Example Co/Annual Accounts/" + (2000 + i)]));
+    rows.push(file("copy", "Final.pdf", ["Excluded", "Example Co/Annual Accounts/2024/Z"]));
+    for (const input of [rows, [...rows].reverse()]) {
+      const find = filenameIndex(input);
+      const hits = find("filename_ranked", "2024 annual accounts example co", "Example Co", {});
+      expect(hits.map(hit => hit.path)).toEqual([
+        "Example Co/Annual Accounts/2024/Final.pdf", "Example Co/Annual Accounts/2024/Z/Final.pdf",
+      ]);
+    }
+  });
+
+  it("joins compounds but does not drop short identifiers, years or duplicate partial evidence", () => {
+    const find = search([file("compound", "Heat-map.pdf"), file("other", "XY-2023 Annual Accounts.pdf")]);
+    expect(find("filename_ranked", "heatmap")).toEqual(["compound"]);
+    expect(find("filename_ranked", "Y-2023 Annual Accounts")).toEqual([]);
+    expect(find("filename_ranked", "XZ-2023 Annual Accounts")).toEqual([]);
+    expect(find("filename_ranked", "XY-2024 Annual Accounts")).toEqual([]);
+    expect(find("filename_ranked", "annual annual missing")).toEqual([]);
+  });
   it("orders exact, stem, substring, normalized, reordered and one-edit matches before path", () => {
     const find = search([
       file("swap", "Müller Prjoect.txt", ["A"]),
@@ -135,4 +185,101 @@ describe("ranked filename quality", () => {
     const find = search([file("one", "Dravo Delta.txt"), file("two", "Dravo Della.txt")]);
     expect(find("filename_ranked", "Bravo Delta")).toEqual(["one"]);
   });
+});
+
+it("matches adjoining compound parts inside longer stems, not across gaps, identifiers or extensions", () => {
+  const find = search([
+    file("split", "Old Water-Filter Manual.pdf"),
+    file("gap", "Water New Filter.pdf"),
+    file("suffix", "Old Water.filter"),
+    file("short", "Old AB Filter.pdf"),
+    file("year", "Water Filter 2024.pdf"),
+  ]);
+  expect(find("filename_ranked", "waterfilter manual")).toEqual(["split"]);
+  expect(find("filename_ranked", "waterfilter")).toEqual(["split", "year"]);
+  expect(find("filename_ranked", "abfilter")).toEqual([]);
+  expect(find("filename_ranked", "waterfilter 2023")).toEqual([]);
+  expect(find("filename_exact", "waterfilter")).toEqual([]);
+});
+
+it("combines distinct stem terms only as a last resort for unconstrained ranked variants", () => {
+  const find = filenameIndex([
+    file("combined", "Turbine alignment.pdf", ["Site"]),
+    file("strong", "Rotor alignment guide.pdf", ["Site"]),
+    file("duplicate", "Turbine turbine.pdf", ["Site"]),
+    file("wrong-folder", "Turbine alignment.pdf", ["Other"]),
+    file("numbered", "Turbine alignment 2024.pdf", ["Site"]),
+    file("extension", "Turbine.alignment", ["Site"]),
+  ]);
+  const run = (query: string, variant: string, mode = "filename_ranked", filters = {}) =>
+    find(mode, query, "Site", filters, [variant]).map(hit => hit.item.identity.item);
+  const a = "turbine service schedule", b = "rotor alignment guide";
+  expect(run(a, b)).toEqual(["strong", "combined"]);
+  expect(run(a, b, "filename_exact")).toEqual([]);
+  expect(run(a, b, "filename_ranked", { fileExtension: "xlsx" })).toEqual([]);
+  for (const suffix of [" XY", " 2023", "/manual"])
+    expect(run(a + suffix, b + suffix)).toEqual([]);
+});
+
+it("requires a separate literal anchor for split compounds across variants", () => {
+  const find = filenameIndex([
+    file("joined", "Mainboard repair.pdf"),
+    file("split", "Main Board repair.pdf"),
+    file("gap", "Main old Board repair.pdf"),
+    file("suffix", "Repair Main.board"),
+    file("number", "Main Board repair 2025.pdf"),
+    file("overlap", "Main Board.pdf"),
+  ]);
+  const run = (variant: string) => find("filename_ranked", "mainboard replacement options", "", {}, [variant])
+    .map(hit => hit.item.identity.item);
+  expect(run("electronics repair estimate")).toEqual(["joined", "split"]);
+  expect(run("electronics main estimate")).not.toContain("overlap");
+});
+
+it("pairs a complete stem with a distinct direct parent only within the selected alias", () => {
+  const find = filenameIndex([
+    file("target", "Repairs.pdf", ["Site/Küche", "Other/Warehouse"]),
+    file("ancestor", "Repairs.pdf", ["Site/Küche/Storage"]),
+    file("duplicate", "Repairs.pdf", ["Site/Repairs"]),
+    file("partial", "Repairs extra.pdf", ["Site/Küche"]),
+    file("year", "Repairs.pdf", ["Site/2025/Küche"]),
+  ]);
+  const run = (folder: string) => find("filename_ranked", folder + " records archive", "Site", {},
+    ["repairs document copy"]).map(hit => hit.item.identity.item);
+  expect(run("Kuche")).toEqual(["target"]);
+  expect(run("Kuche storage")).toContain("ancestor");
+  expect(run("Warehouse")).toEqual([]);
+  expect(run("Küche 2024")).toEqual([]);
+});
+
+it("breaks mixed ties by complete literal stem coverage without dropping qualified siblings", () => {
+  const rows = [
+    file("all", "Annual Audit Harbor Notes.pdf"),
+    file("extra", "Annual Audit Appendix.pdf", ["Harbor"]),
+    file("repeat", "Annual Annual.pdf", ["Harbor Audit"]),
+    file("b", "Audit Annual.pdf", ["Harbor"]),
+    file("a", "Annual Audit.pdf", ["Harbor"]),
+    file("folder", "Final.pdf", ["Harbor Annual Audit"]),
+  ];
+  for (const input of [rows, [...rows].reverse()]) {
+    const hits = filenameIndex(input)("filename_ranked", "harbor audit annual", "", {});
+    expect(hits.map(hit => hit.item.identity.item)).toEqual(["all", "a", "b", "repeat", "extra", "folder"]);
+  }
+});
+
+it("does not let variants drop, reorder or substitute primary numeric constraints", () => {
+  const find = filenameIndex([
+    file("correct", "Rechnung 007 2025.pdf"),
+    file("old", "Rechnung 007 2024.pdf"),
+    file("short", "Rechnung 7 2025.pdf"),
+    file("reversed", "Rechnung 2025 007.pdf"),
+  ]);
+  const run = (variants: string[]) =>
+    find("filename_ranked", "invoice 007 2025", "", {}, variants).map(hit => hit.item.identity.item);
+  expect(run(["Rechnung", "Rechnung 007 2024", "Rechnung 7 2025", "Rechnung 2025 007"])).toEqual(["correct"]);
+  const years = filenameIndex([file("old", "Rechnung 2024.pdf"), file("new", "Rechnung 2025.pdf")]);
+  expect(years("filename_ranked", "invoice 2025", "", {}, ["Rechnung", "Rechnung 2024"])).toEqual([]);
+  expect(years("filename_ranked", "invoice 2025", "", {}, ["Rechnung 2025"]).map(h => h.path))
+    .toEqual(["Rechnung 2025.pdf"]);
+  expect(run(["Rechnung", "Rechnung 007 2025"])).toEqual(["correct"]);
 });

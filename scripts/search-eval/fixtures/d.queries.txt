@@ -1,0 +1,24 @@
+Besprechungsraum Dosen Patchfeld Skizze|Besprechungsraum Netzwerkdosen Patchfeld Zuordnung|Konferenzraum Patchplan Anschlussdosen|meeting room network outlets patch panel diagram
+checkout outage message queue full postmortem|checkout failure queue saturation incident report|checkout downtime message queue overflow RCA|Checkout Ausfall volle Nachrichtenwarteschlange Fehleranalyse
+QLX-72 RAM Kompatibilität Tabelle|QLX-72 kompatible Speicherriegel Liste|QLX-72 RAM Freigabeliste|QLX-72 compatible memory modules spreadsheet
+mobile app release rollback checklist|mobile app deployment rollback steps|mobile release recovery checklist|Mobile App Release Rollback Checkliste
+USV Akkutest Prüfbericht 2024|USV Batterieprüfung Protokoll 2024|USV Akkutest Ergebnisse 2024|UPS battery test report 2024
+warehouse WiFi dead spots heat map|warehouse WiFi coverage heatmap|warehouse WiFi signal blind spots map|Lagerhalle WiFi Funklöcher Heatmap
+Laptopwechsel VPN Zugang Anleitung|VPN Neueinrichtung nach Laptoptausch|VPN Einrichtung neuer Laptop|VPN setup guide after laptop replacement
+log storage capacity forecast 2025|log storage growth projection 2025|logging storage capacity planning 2025|Speicherbedarf Logdaten Prognose 2025
+Testkiste CPU Sockel verbogener Pin Foto|Testrechner CPU Sockel beschädigter Pin Bild|Testsystem CPU Sockel Pin verbogen Aufnahme|test machine CPU socket bent pin photo
+tape drive status LEDs cheat sheet|tape drive LED indicators quick reference|tape drive status LED meanings|Bandlaufwerk Status LEDs Kurzübersicht
+Schichtplan Ostern Server Bereitschaftsdienst|Server Rufbereitschaft Ostern Dienstplan|Osterfeiertage Server Bereitschaftsplan|Easter server on-call shift roster
+TLS certificate renewal dates spreadsheet|TLS cert renewal tracker|TLS certificate expiration schedule|TLS Zertifikate Verlängerungstermine Tabelle
+Buchhaltungsdatenbank Bakup Wiederherstellung Protokoll|Buchhaltungsdatenbank Backup Wiederherstellungsversuch Protokoll|Buchhaltung Datenbank Backup Restore Testprotokoll|accounting database backup restore attempt log
+GPU rendering times two workstations benchmark graphs|GPU render time workstation comparison charts|dual workstation GPU rendering benchmark plots|GPU Renderzeiten Vergleich zwei Workstations Diagramme
+Firewall-Regel Drucknetz Scanserver Freigabe|Drucknetz zu Scanserver Firewall Genehmigung|Freigabe Firewall Zugriff Druckernetz Scanserver|printer network to scan server firewall rule approval
+DNS forwarding diagram branch offices|branch office DNS query forwarding map|interbranch DNS forwarder topology|DNS Weiterleitung zwischen Niederlassungen Diagramm
+Stückliste leiser Mini-PC Empfang|Mini-PC Empfang geräuscharme Komponentenliste|Teileliste Silent Mini-PC Rezeption|quiet reception Mini-PC bill of materials
+K8s node drain maintenance runbook|K8s node drain pre-maintenance procedure|K8s maintenance node evacuation guide|K8s Node vor Wartung entleeren Anleitung
+Laborkameras reservierte DHCP-Adresen Übersicht|Laborkameras reservierte DHCP-Adressen Liste|DHCP Reservierungen Laborkameras Übersicht|lab cameras reserved DHCP addresses list
+ZQP-418 vendor quote cracked laptop screen replacement|ZQP-418 laptop display replacement supplier estimate|ZQP-418 damaged laptop screens repair quotation|ZQP-418 Lieferantenangebot Austausch gebrochener Laptopdisplays
+Build-Pipeline eigene Runner Umstellung Folien|Build-Pipeline Migration selbst gehostete Runner Präsentation|CI Build-Pipeline Wechsel eigene Runner Foliensatz|build pipeline self-hosted runner migration slides
+VoIP calls dropping after 30 seconds packet capture|VoIP call disconnect 30 seconds network trace|VoIP 30 second call drop packet dump|VoIP Gesprächsabbruch nach 30 Sekunden Paketmitschnitt
+NAS unterm Schreibtisch Lüfterkurven Notiz|NAS unter Schreibtisch Lüfterprofile Notizen|Schreibtisch NAS Lüftersteuerung Kennlinien|under-desk NAS fan curves notes
+ops handover nightly invoice job runs twice|operations handoff duplicate nightly invoice job procedure|nightly invoice job double execution ops guide|Betriebsübergabe nächtlicher Rechnungslauf doppelte Ausführung

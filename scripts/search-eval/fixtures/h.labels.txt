@@ -1,0 +1,50 @@
+Keramikschale mit Sprung am Fuß|Zustandsprotokoll.pdf|de,context,repetitive
+Moon Tapestries Loans|Loan Agreement - Onward Loan to Third Venue.pdf|en,paraphrase,nested-shortcut
+Innenhof Bronzeplastik|Verankerung Schwerbronze - Entwurf.dwg|de,paraphrase
+Grafikraum Heizungsausfall 2024|Messwerte Luftfeuchtigkeit.xlsx|de,translation,context
+Gemälde Drei Fähren|Stammbaum der Vorbesitzer.pdf|de,context
+Children's Audio Guide|The Fossil Talks Back - Narration Script.docx|en
+Lichtplanung Aquarelle|Maximale Beleuchtungsstärke in Lux.xlsx|de,paraphrase,nested-shortcut
+Glass Birds - Crate MX-72|Packing Diagram.pdf|en,context
+Langer Museumsmittwoch|Besucherbefragung - Auswertung.xlsx|de,context
+Restaurierung Papiermasken|Rezeptur zur Entfernung alter Klebstoffreste.docx|de,translation,paraphrase
+Bühnenumbau Drehbühne|Prüfbericht mit Abnahmeunterschriften.pdf|de,paraphrase
+Act II - Staircase Duel|Blocking Notes.pdf|en,context,nested-shortcut
+Kostümwechsel Wolfsrudel|Schnellumzug der sechs Statisten.xlsx|de,paraphrase
+Banquet Scene Props|Food Props - Edible vs Display Only.xlsx|en,paraphrase
+Stage Management|Prompt Book - Final Scene Fog Cues.pdf|en,translation
+Lighthouse Keeper Casting|Audition Sides.pdf|en,context
+Spielzeit 25-26|Aboverkauf - Abrechnung.xlsx|de,abbreviation,nested-shortcut
+Surtitles - Invented Village Dialect|Approved Glossary.xlsx|en,context
+Kostümschneiderei|Schnittbogen Mantel mit Klappflügeln.pdf|de,paraphrase
+Matinee - Trapdoor Jam|Performance Report.pdf|en,context
+Chamber Music Scores|Two Bassoons and Bicycle Bell - Full Score.pdf|en,translation
+Brass Octet Tech Rider|Stage Plot with Monitor Positions.pdf|en,abbreviation,nested-shortcut
+EP Rechteverwaltung|GEMA-Anteile - Verteilung.xlsx|de,paraphrase
+Small Recital Hall|Piano Tuning Log.xlsx|en,context
+Chorfreizeit|Einwilligung Tonaufnahmen - Blankovorlage.docx|de,paraphrase
+Streichquartett Aufnahmesitzung|Einstellungen Mikrofonvorverstärker.xlsx|de,translation
+Dachkonzert|Kommentierte Setlist mit Zugabenfolge.pdf|de,paraphrase,nested-shortcut
+Album Booklet|Liner Notes - How Our Percussionist Built the Water Drums.docx|en
+Chorproben|Probenplan mit separater Altgruppe.xlsx|de,paraphrase
+Mastering QC|Report - Click Between Tracks 4 and 5.pdf|en,abbreviation
+Meadow Festival Accessibility|Site Map - Accessible Routes from Campsite.pdf|en,translation
+Lantern Weekend Volunteers|Lost Property Rota - After Midnight.xlsx|en,context,nested-shortcut
+Mehrwegbecher 2023|Kalkulation Pfandbecherverluste.xlsx|de,paraphrase
+Floating Stage - Storm Response|Evacuation Checklist.pdf|en,context
+Foodtrucks Nordtor|Standplatzvergabe.xlsx|de,context
+Künstlerunterkunft Alte Mühle|Shuttlefahrplan - Versandfassung.pdf|de,translation
+Bassnacht am Steinbruch|Lärmgutachten.pdf|de,context,nested-shortcut
+Festival Access Control|Wristband Colours - Crew Vendors Backstage Guests.pdf|en
+Festivalelektrik Feld C|Lastenplan Stromverteiler.xlsx|de,context
+Sponsor Recap|Refill Station Photos and Campaign Highlights.pptx|en,paraphrase
+Salt in the Stairwell - Chapter One|Editorial Review with Margin Comments.docx|en,translation,context
+Poetry Collection Cover|Woodcut Rights Clearance Letter.pdf|en,nested-shortcut
+Fotoband Druckvorstufe|Druckbogen mit CMYK-Testfeldern.pdf|de
+Atlas Editions|ISBN Allocation.xlsx|en,context
+Winteranthologie Übersetzerin|Honorarabrechnung.pdf|de,context
+Kochbuch - Fehlende Backofentemperaturen|Korrekturbeileger.pdf|de,translation,context
+Reiseführer Redaktion|Verlagsmemo - Neue Ortsnamenschreibung.docx|de,paraphrase,nested-shortcut
+Mini Comics - Hand Stitching|Bindery Quote.pdf|en,context
+Autumn New Releases - Review Copies|Dispatch List.xlsx|en,translation,context
+EPUB Accessibility|Audit Report - Sidebar Box Reading Order.pdf|en

@@ -3,15 +3,16 @@ import type { CatalogSnapshot } from "./onedrive-catalog.js";
 type Item = CatalogSnapshot["items"][number];
 type Filters = { directOnly?: boolean; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
 const fold = (s: string) => s.normalize("NFC").toLocaleLowerCase("en-US");
-const stem = (s: string) => s.lastIndexOf(".") > 0 ? s.slice(0, s.lastIndexOf(".")) : s;
+export const stem = (s: string) => s.lastIndexOf(".") > 0 ? s.slice(0, s.lastIndexOf(".")) : s;
 const tokens = (s: string): string[] => s.match(/\p{L}+|\p{Nd}+/gu) ?? [];
 const accents = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "");
 const transliterate = (s: string) => accents(s.replaceAll("ä", "ae").replaceAll("ö", "oe")
   .replaceAll("ü", "ue").replaceAll("ß", "ss").replaceAll("ø", "o").replaceAll("æ", "ae"));
-const digits = (s: string) => (s.match(/\p{Nd}+/gu) ?? []).join(":");
+export const digits = (s: string) => (s.match(/\p{Nd}+/gu) ?? []).join(":");
 
 // At most one insertion, deletion, substitution or adjacent transposition.
 function near(a: string, b: string) {
+  if (Math.abs(a.length - b.length) > 2) return false;
   const x = [...a], y = [...b];
   if (Math.min(x.length, y.length) < 4 || Math.abs(x.length - y.length) > 1) return false;
   let i = 0;
@@ -22,34 +23,78 @@ function near(a: string, b: string) {
     (x[i] === y[i + 1] && x[i + 1] === y[i] && x.slice(i + 2).join("") === y.slice(i + 2).join(""));
 }
 
-function rank(name: string, q: string) {
-  if (name === q) return 0;
-  if (digits(name) !== digits(q)) return Infinity;
-  if (stem(name) === q) return 1;
-  if (name.includes(q)) return 2;
-  let best = Infinity;
-  for (const normalize of [accents, transliterate]) {
-    const wanted = tokens(normalize(q));
-    if (!wanted.length) continue;
-    for (const value of [name, stem(name)]) {
-      const actual = tokens(normalize(value));
-      if (actual.join("") === wanted.join("")) return 3;
-      if (actual.length !== wanted.length) continue;
-      const a = actual.sort(), b = [...wanted].sort();
-      if (a.join(" ") === b.join(" ")) best = Math.min(best, 4);
-      // Cancel equal tokens as a multiset: an edit can change sort position.
-      let left = 0, right = 0;
-      const extra: string[] = [], missing: string[] = [];
-      while (left < a.length && right < b.length && extra.length <= 1 && missing.length <= 1) {
-        if (a[left] === b[right]) { left++; right++; }
-        else if (a[left] < b[right]) extra.push(a[left++]);
-        else missing.push(b[right++]);
-      }
-      if (extra.length + a.length - left === 1 && missing.length + b.length - right === 1 &&
-          near(extra[0] ?? a[left], missing[0] ?? b[right])) best = Math.min(best, 5);
+function form(value: string, query: boolean) {
+  const words = tokens(value), stemWords = tokens(stem(value));
+  return { words: query ? [...new Set(words)] : words, joined: words.join(""),
+    stemWords, stem: stemWords.join("") };
+}
+
+function prepare(value: string, query = false) {
+  const plain = accents(value), alternate = transliterate(value);
+  const primary = form(plain, query);
+  return { value, numbers: digits(value), primary, alternate: plain === alternate ? primary : form(alternate, query) };
+}
+type Parts = ReturnType<typeof prepare>;
+
+function matches(words: string[], term: string, numbered: boolean) {
+  for (const word of words) {
+    if (word === term || (term.length >= (numbered ? 4 : 3) && word.includes(term) && !/^\p{Nd}/u.test(term))) return true;
+  }
+  return false;
+}
+
+// Join only adjacent stem tokens, never folder boundaries or the file extension.
+function compound(words: string[], term: string) {
+  if (term.length < 6) return false;
+  for (let i = 1; i < words.length; i++) {
+    const left = words[i - 1], right = words[i];
+    if (left.length >= 3 && right.length >= 3 && left.length + right.length === term.length &&
+        term.startsWith(left) && term.endsWith(right)) return true;
+  }
+  return false;
+}
+
+// For partial matches, prefer filename evidence over directory-only hits,
+// then the fraction of distinct query terms covered within each tier.
+function contextual(name: Parts["primary"], folder: Parts["primary"], query: Parts["primary"], numbered: boolean) {
+  const { words } = name, wanted = query.words;
+  if (!wanted.length) return Infinity;
+  if (name.joined === query.joined || name.stem === query.joined) return 3;
+  let filename = 0, context = 0, missing = 0, unmatched = "";
+  for (const term of wanted) {
+    if (matches(words, term, numbered) || compound(name.stemWords, term)) filename++;
+    else if (matches(folder.words, term, numbered)) context++;
+    else {
+      if (term.length < 4 || /^\p{Nd}/u.test(term)) return Infinity;
+      missing++;
+      unmatched = term;
     }
   }
-  return best;
+  if (!missing) {
+    if (!context) return 5;
+    if (!filename) return 7;
+    // Within mixed matches prefer stems explained entirely by literal query words.
+    // Keep siblings with extra qualifiers and preserve path order for equal evidence.
+    return name.stemWords.length === filename && name.stemWords.every(word => wanted.includes(word)) &&
+      new Set(name.stemWords).size === filename ? 5.5 : 6;
+  }
+  if (missing === 1 && words.some(word => !/^\p{Nd}/u.test(word) && near(word, unmatched))) return 10;
+  const evidence = filename + context;
+  return evidence >= 2 ? 8 + Number(!filename) + missing / wanted.length : Infinity;
+}
+
+function rank(name: Parts, folder: Parts, query: Parts) {
+  const q = query.value;
+  if (name.value === q) return 0;
+  if (query.numbers && query.numbers !== name.numbers &&
+      query.numbers !== (folder.numbers && name.numbers ? folder.numbers + ":" + name.numbers :
+        folder.numbers || name.numbers)) return Infinity;
+  if (stem(name.value) === q) return 1;
+  if (!query.numbers && name.value.includes(q) && (q.length >= 4 || !query.primary.words.length)) return 2;
+  const score = contextual(name.primary, folder.primary, query.primary, !!query.numbers);
+  if (name.primary === name.alternate && folder.primary === folder.alternate && query.primary === query.alternate)
+    return score;
+  return Math.min(score, contextual(name.alternate, folder.alternate, query.alternate, !!query.numbers));
 }
 
 function post(map: Map<string, Item[]>, key: string, item: Item) {
@@ -61,9 +106,18 @@ function post(map: Map<string, Item[]>, key: string, item: Item) {
 export function filenameIndex(items: Item[]) {
   const names = new Map<string, Item[]>(), stems = new Map<string, Item[]>();
   const grams = new Map<string, Item[]>();
+  const metadata = new Map<string, Parts>();
+  function parts(value: string) {
+    let entry = metadata.get(value);
+    if (!entry) {
+      entry = prepare(fold(value));
+      metadata.set(value, entry);
+    }
+    return entry;
+  }
   const files = items.filter(item => item.kind === "file");
   for (const item of files) {
-    const name = fold(item.name);
+    const name = parts(item.name).value;
     post(names, name, item);
     post(stems, stem(name), item);
     const seen = new Set<string>();
@@ -73,28 +127,78 @@ export function filenameIndex(items: Item[]) {
       seen.add(gram);
     }
   }
-  return (mode: string, query: string, path: string, filters: Filters) => {
+  return (mode: string, query: string, path: string, filters: Filters, variants: string[] = []) => {
     const q = fold(query), prefix = path ? path + "/" : "";
-    const ranked = mode === "filename_ranked" || mode === "filename_candidates";
-    const logicalPath = ranked && q.includes("/") ? q.replace(/^\//, "") : undefined;
+    const ranked = mode === "filename_ranked";
+    // A translated or abbreviated variant must not drop or change primary digit runs.
+    const requiredDigits = ranked ? digits(q) : "";
+    const terms = ranked ? [...new Set([q, ...variants.map(fold)])]
+      .filter(term => !requiredDigits || digits(term) === requiredDigits)
+      .map(term => prepare(term, true)) : [];
+    // Last resort: combine distinct literal stem words from different formulations.
+    // Never reinterpret paths, numeric constraints or short identifiers as optional.
+    const pooled = terms.length > 1 && terms.every(t => !t.numbers && !t.value.includes("/") &&
+      t.primary.words.every(w => w.length >= 4))
+      ? new Set(terms.flatMap(t => t.primary.words)) : undefined;
     const candidates = mode === "filename_exact" ? names.get(q) : mode === "filename_stem" ? stems.get(stem(q))
       : mode === "filename_contains" && q.length >= 3 ? grams.get(q.slice(0, 3)) : files;
     const hits = new Map<string, { item: Item; path: string; score: number; key: string }>();
     for (const item of candidates ?? []) {
-      const name = fold(item.name);
+      const file = parts(item.name), name = file.value;
       if ((filters.fileExtension && !name.endsWith("." + filters.fileExtension)) ||
           (filters.modifiedAfter && item.modifiedAt < Date.parse(filters.modifiedAfter)) ||
           (filters.modifiedBefore && item.modifiedAt >= Date.parse(filters.modifiedBefore)) ||
           (mode === "filename_contains" && !name.includes(q))) continue;
-      const key = JSON.stringify([item.identity.drive, item.identity.item]);
-      const base = ranked ? rank(name, q) : name === q ? 0 : 1;
       for (const alias of item.aliases) {
         if (!alias.startsWith(prefix) || (filters.directOnly && alias.slice(prefix.length).includes("/"))) continue;
+        let score = name === q ? 0 : 1;
+        if (ranked) {
+          score = Infinity;
+          const folder = parts(alias.slice(0, Math.max(0, alias.lastIndexOf("/"))));
+          for (const term of terms) {
+            // Compare data only. Never resolve a path derived from the query.
+            const candidate = term.value.includes("/")
+              ? fold(alias) === term.value.replace(/^\//, "") ? -1 : Infinity
+              : rank(file, folder, term);
+            score = Math.min(score, candidate);
+          }
+          if (!Number.isFinite(score) && pooled && !file.numbers) {
+            // A whole single-word stem and a different direct parent are stronger
+            // than arbitrary folder tokens. Never pool evidence across aliases.
+            const anchor = file.primary.stemWords[0];
+            if (file.primary.stemWords.length === 1 && pooled.has(anchor) && !folder.numbers &&
+                accents(stem(file.value)) === anchor) {
+              const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
+              if (parent !== anchor && pooled.has(parent)) score = 13;
+            }
+            let first: string | undefined;
+            for (const word of file.primary.stemWords) {
+              if (!pooled.has(word)) continue;
+              if (first && word !== first) {
+                score = 11;
+                break;
+              }
+              first = word;
+            }
+            // A joined pair must not reuse the literal anchor as one of its halves.
+            if (first && !Number.isFinite(score)) {
+              const words = file.primary.stemWords;
+              for (let i = 1; i < words.length; i++) {
+                const left = words[i - 1], right = words[i];
+                if (left !== first && right !== first && left.length >= 3 && right.length >= 3 &&
+                    pooled.has(left + right)) {
+                  score = 12;
+                  break;
+                }
+              }
+            }
+          }
+          if (!Number.isFinite(score)) continue;
+        }
+        const key = JSON.stringify([item.identity.drive, item.identity.item]);
         const prior = hits.get(key);
-        // Compare data only. Never resolve a path derived from the query.
-        const score = logicalPath && fold(alias) === logicalPath ? -1 : base;
         if (prior && (prior.score < score || (prior.score === score && alias >= prior.path))) continue;
-        if (Number.isFinite(score) || mode === "filename_candidates") hits.set(key, { item, path: alias, score, key });
+        hits.set(key, { item, path: alias, score, key });
       }
     }
     const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;

@@ -1,6 +1,6 @@
 export { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 import { registerSearchSetup, type SearchScope } from "./onedrive-search-setup.js";
-import { shutdownCatalogWorker, attachCatalogHost, catalogMode, catalogSession, endCatalogSession, stopCatalogSession, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
+import { attachCatalogHost, catalogMode, catalogSession, endCatalogSession, stopCatalogSession, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
 export { bindOneDriveCatalogSearch } from "./onedrive-catalog-search.js";
 import { dispatch } from "./routine-dispatch.js";
 import { version, unchanged, verifyBytes, verifyCopy, createCopy, replaceOriginal } from "./routine-drive.js";
@@ -116,7 +116,7 @@ const sandboxUploadSchema = Type.Object({
 
 const Config = Type.Object({
   documentRuntime: Type.Optional(documentConfig),
-  oneDriveSemanticSearch: Type.Optional(Type.Boolean({ default: false, description: "Use explicitly provisioned offline multilingual filename and path suggestions for default catalog discovery." })),
+  oneDriveSemanticSearch: Type.Optional(Type.Boolean({ default: false, description: "Deprecated compatibility option. Ignored." })),
   enabled: Type.Optional(Type.Boolean({ default: false })),
   warningApprovalsRequired: Type.Optional(Type.Boolean({ default: true, description: "Require OpenClaw-native approval for warning-level Microsoft Graph mutations. Missing defaults to true; set false only when policy-authorized warning mutations may proceed without an approval prompt." })),
   credentialVaultKey: Type.Optional(SecretRefOnly),
@@ -915,7 +915,7 @@ export async function openProtectedMediaUploadSource(sourceMediaUri: string, wor
 const TOOL_GUIDANCE: Readonly<Record<string, string>> = {
   microsoft_graph_document_process: documentHelp,
   microsoft_graph_stage_sandbox_upload: "Pass the finished sandbox relativePath under graph-transfer/ and the existing upload target. Returns a same-session one-use sourceMediaUri; use it as attachmentMediaUri for attachments. No Microsoft write or approval occurs until the existing upload tool is called.",
-  onedrive_search: "Start with location + query from capabilities; no library fan-out. Default discovery uses exact filenames or literal fragments and may add ranked matches with local semantic suggestions (match_type: semantic_suggestion); suggestions and misses never prove completeness. Use findAll for all deterministic matches and follow result continuation. Read items[].relative_path with returned root_label and accountId if present. Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, filename_ranked for approximate catalog matches (literal fallback is partial), or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
+  onedrive_search: "Start with location + query from capabilities; no library fan-out. For a known filename use filename_exact; for an exact root-relative path use filename_ranked with the path as query. For topical requests derive a few relevant variants yourself from task context (synonyms, abbreviations, translations when useful); pass them together in variants in the same onedrive_search call. Preserve names, numbers, years and scope. Catalog discovery is partial; suggestions and misses never prove completeness. Use findAll for all deterministic matches and follow result continuation. Read items[].relative_path with returned root_label and accountId if present. Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, filename_ranked for approximate catalog matches (live fallback ranks one children page at a time where allowed; coverage is partial), or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
   onedrive_list: "List direct children of an allowlisted root or exact relative directory. Use returned folder relativePath to narrow onedrive_search; never guess a folder path. Continue only as needed. Trusted AGENTS.md instructions may require acknowledgement first.",
   onedrive_read: "Known OneDrive or SharePoint file/folder status, existence, type, size, last modified, child count, ID or eTag: use mode metadata directly with rootLabel and exact relativePath, without opening it. Use microsoft_graph_capabilities for roots/accounts; clarify ambiguity, never switch. Unknown path: onedrive_list or onedrive_search. For readable content use text (bounded); for SHA-256 use digest (reads bytes); private copy: onedrive_download; rename: onedrive_metadata_update. Null means unknown or inapplicable. Compare IDs only with a prior same-drive observation. Changed eTag proves neither content change nor recursive freshness. Unavailable does not prove deletion. For trusted AGENTS.md use onedrive_agents_instructions separately if required.",
   onedrive_download: "Download any file type from a read-authorized rootLabel and exact relativePath to private media, never inline bytes or a host path. Use list/search if the path is unknown. Download transfers opaque bytes; it does not parse, render, execute, or trust file content. Content reading remains type-restricted; uploading has separate authorization and source-integrity checks. Large transfers may exceed the host's 600-second outer limit; an aborted result may need readback.",
@@ -2166,6 +2166,9 @@ const plugin = defineToolPlugin({
       modifiedAfter: Type.Optional(Type.String({ maxLength: 40, description: "Inclusive lower last-modified bound, ISO 8601 with timezone. Omit relativePath for location-wide filename matching." })),
       modifiedBefore: Type.Optional(Type.String({ maxLength: 40, description: "Exclusive upper last-modified bound, ISO 8601 with timezone. Omit relativePath for location-wide filename matching." })),
       query: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+      variants: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), {
+        minItems: 1, maxItems: 4, description: "Additional filename terms (synonyms, abbreviations or translations) for automatic location or filename_ranked catalog discovery only. Keep the same scope and fixed identifiers.",
+      })),
       mode: Type.Optional(Type.Union([
         Type.Literal("provider"),
         Type.Literal("full_text"),
@@ -2242,7 +2245,7 @@ const plugin = defineToolPlugin({
       });
     };
     const definitions = [
-      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: TOOL_GUIDANCE.onedrive_search, parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, location, findAll, relativePath, query, mode, exhaustive, limit, continuation, directOnly, fileName, fileExtension, modifiedAfter, modifiedBefore, agentsInstructionAck }, signal) => {
+      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: TOOL_GUIDANCE.onedrive_search, parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, location, findAll, relativePath, query, variants, mode, exhaustive, limit, continuation, directOnly, fileName, fileExtension, modifiedAfter, modifiedBefore, agentsInstructionAck }, signal) => {
         const path = normalizeRelativePath(relativePath);
         const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
         if (typeof rootLabel !== "string" || (findAll !== undefined && (typeof findAll !== "boolean" ||
@@ -2251,17 +2254,30 @@ const plugin = defineToolPlugin({
         const automatic = logical && mode === undefined;
         const ranked = mode === "filename_ranked";
         const searchMode = catalogMode(api, accountContext.getStore(), toolContext.agentId, rootLabel);
-        const discovery = automatic && location !== undefined && !(findAll ?? exhaustive) &&
-          (searchMode === "managed" || (searchMode === "legacy" && config.oneDriveSemanticSearch === true));
+        const discovery = automatic && location !== undefined && !(findAll ?? exhaustive);
+        if (variants !== undefined) {
+          if (!(discovery || ranked) || findAll || exhaustive || !Array.isArray(variants) ||
+              variants.length < 1 || variants.length > 4) throw Error("invalid_search");
+          variants = Array.from(variants, value => {
+            if (typeof value !== "string" || value.length > 200) throw Error("invalid_search");
+            return normalizeDriveSearch(value, "filename_contains").query;
+          });
+        }
+        if (typeof query !== "string" || query.length > 200 ||
+            (limit !== undefined && boundedLimit(limit, -1) === -1) ||
+            (directOnly !== undefined && typeof directOnly !== "boolean") ||
+            (fileExtension !== undefined && (typeof fileExtension !== "string" || !/^[a-z0-9]{1,16}$/i.test(fileExtension))) ||
+            [modifiedAfter, modifiedBefore].some(v => v !== undefined && (typeof v !== "string" || !validDate(v))))
+          throw Error("invalid_search");
         const selectedMode = ranked ? "filename_contains" : automatic && normalizeDriveSearch(query).mode === "provider" ? "filename_contains" : mode;
         // A ranked logical-path query is comparison data, never a provider
         // request path. Keep deterministic filename validation unchanged.
         const pathQuery = (discovery || (ranked && !(findAll ?? exhaustive))) &&
           typeof query === "string" && query.includes("/");
-        // A terminal question mark in automatic location prose is literal, not
+        // A terminal question mark in automatic or ranked location prose is literal, not
         // a filename wildcard. Validate the rest, retaining the full query for
-        // matching, embeddings and continuation binding.
-        const question = automatic && location !== undefined && !(findAll ?? exhaustive) &&
+        // matching and continuation binding.
+        const question = (automatic || ranked) && location !== undefined && !(findAll ?? exhaustive) &&
           !pathQuery && selectedMode === "filename_contains" && typeof query === "string" &&
           query.trim().endsWith("?") && /[\p{L}\p{N}]\s+\S/u.test(query) && /[\p{L}\p{N}]\?$/u.test(query.trim());
         const search = pathQuery ? normalizeDriveSearch(query) : normalizeDriveSearch(
@@ -2282,7 +2298,6 @@ const plugin = defineToolPlugin({
         const indexed = search.mode === "provider" || search.mode === "full_text";
         const enumerate = (logical || ranked) && !indexed;
         if ((!path && !enumerate && (directOnly || fileExtension || modifiedAfter || modifiedBefore)) ||
-            (modifiedAfter && !validDate(modifiedAfter)) || (modifiedBefore && !validDate(modifiedBefore)) ||
             (modifiedAfter && modifiedBefore && Date.parse(modifiedAfter) >= Date.parse(modifiedBefore))) throw new Error("invalid_search");
         if (fileName !== undefined && (!path || search.mode !== "full_text" ||
             !fileName.trim() || fileName === "." || fileName === ".." ||
@@ -2290,7 +2305,7 @@ const plugin = defineToolPlugin({
         const filters = { ...(fileName === undefined ? {} : { fileName: fileName.normalize("NFC").toLowerCase() }), ...(directOnly ? { directOnly: true } : {}), fileExtension: fileExtension?.toLowerCase(), modifiedAfter, modifiedBefore };
         const max = boundedLimit(limit, 5);
         const policyDigest = createHash("sha256").update(normalizedCriteria(config.policy)).digest("hex");
-        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, location, findAll, relativePath, query, mode, exhaustive, limit, directOnly, fileName, fileExtension, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: ranked ? mode : search.mode, exhaustive: search.exhaustive, limit: max }));
+        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, location, findAll, relativePath, query, variants, mode, exhaustive, limit, directOnly, fileName, fileExtension, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: ranked ? mode : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation) continuationStore.verify(continuation, binding);
         await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel, location, relativePath: path, agentsInstructionAck }, signal);
@@ -2310,7 +2325,6 @@ const plugin = defineToolPlugin({
           const current = () => {
             const live = api.pluginConfig as RuntimeConfig;
             if (live.enabled !== true || catalogMode(api, account, agent, rootLabel) !== searchMode ||
-                (discovery && searchMode === "legacy" && live.oneDriveSemanticSearch !== true) ||
                 routeToolAccount(live, toolContext, "onedrive_search", account,
                 { rootLabel, location }) !== account) return false;
             const selected = selectAccount(live, account);
@@ -2318,15 +2332,15 @@ const plugin = defineToolPlugin({
             return createHash("sha256").update(normalizedCriteria(selected.policy)).digest("hex") === policyDigest;
           };
           if (!current()) throw Error("access_denied");
-          let managedCatalog = false;
+          let blockLiveFallback = false;
           if (enumerate && (!searchState || searchState.catalog)) {
             const rootPin = root.agents_instructions === "trusted" ? instructionRootPin(root) : undefined;
             const cached = await catalogSearch(api, {
               account, agent, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey,
-              root, token, signal: bounded, path, query: search.query, mode: ranked ? mode : search.mode,
+              root, token, signal: bounded, path, query: search.query, variants, mode: ranked ? mode : search.mode,
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
               current, discovery, exhaustive: search.exhaustive,
-              onManagedCatalog: () => { managedCatalog = true; },
+              blockLiveFallback: () => { blockLiveFallback = true; },
               instructionReady: directory => !!rootPin && !!agent && !!toolContext.sessionId &&
                 oneDriveAgentsSessionCache.cachedAcknowledgement({
                   sessionId: toolContext.sessionId, agentId: agent, rootPin,
@@ -2339,13 +2353,20 @@ const plugin = defineToolPlugin({
               items: [], truncated: false, scan_complete: false, match_satisfied: searchState.catalog.offset > 0,
               coverage: { status: "partial", terminal_reason: "catalog_changed" } };
           }
-          // Never turn a blocked managed catalog into an ungated recursive walk.
-          if (managedCatalog || pathQuery || (root.agents_instructions === "trusted" && (discovery || ranked) && !search.exhaustive))
+          // Never bypass a failed preflight or a managed catalog gate.
+          const liveRank = (discovery || ranked) && !search.exhaustive &&
+            root.agents_instructions !== "trusted" && (root.shortcut_bindings !== undefined || root.path !== "/");
+          if (blockLiveFallback || (!liveRank && (variants || pathQuery)) || (root.agents_instructions === "trusted" && (discovery || ranked) && !search.exhaustive))
             return { ok: true, operation: "search", root_label: rootLabel,
             items: [], truncated: false, scan_complete: false, match_satisfied: false, ranking_available: false,
             coverage: { status: "partial", terminal_reason: "catalog_unavailable" } };
+          const liveFetch: typeof fetch = (input, init) => {
+            if (!current()) throw Error("access_denied");
+            return fetch(input, init);
+          };
           const readBatch = (state: unknown) => enumerate || path || root.shortcut_bindings !== undefined
-            ? searchOneDriveFolder(root, path, search, filters, token, max, state as Record<string, unknown> | undefined, bounded)
+            ? searchOneDriveFolder(root, path, search, liveRank ? { ...filters, liveRank: { variants } } : filters,
+              token, max, state as Record<string, unknown> | undefined, bounded, liveFetch)
             : followsOneDriveShortcuts(root)
             ? searchOneDriveShortcuts(root, search, token, max, state as Record<string, unknown> | undefined, bounded)
             : driveSearchScoped(root, search.query, token, max, state, bounded, undefined, { revalidateResume: true }, search.mode, search.exhaustive);
@@ -2354,24 +2375,27 @@ const plugin = defineToolPlugin({
           const advanceBefore = performance.now() + 2_000;
           const advance = (saved?: SearchProgress) => searchSlice(readBatch, saved, bounded, indexed, max);
           let page = await advance(searchState);
-          for (let remaining = enumerate ? 5 : 1; remaining && !page.items.length && page.scan_complete === false && page.truncated &&
+          for (let remaining = liveRank ? 0 : enumerate ? 5 : 1; remaining && !page.items.length && page.scan_complete === false && page.truncated &&
               page.continuationState && performance.now() < advanceBefore &&
               !bounded.aborted && page.continuation_reason !== "deadline" && page.continuation_reason !== "provider_throttled"; remaining--) {
             bounded?.throwIfAborted();
             page = await advance(page.continuationState);
           }
           if (!current()) throw Error("access_denied");
-          if (ranked) {
+          if (ranked || liveRank) {
             page.scan_complete = false;
+            if (page.coverage) delete page.coverage.exhausted;
             page.coverage = { ...page.coverage, status: "partial",
-              ...(!page.truncated && !page.coverage?.terminal_reason ? { terminal_reason: "ranking_unavailable" } : {}) };
+              ...(!page.truncated && !page.coverage?.terminal_reason ? { terminal_reason: liveRank ? "live_page_ranking" : "ranking_unavailable" } : {}) };
           }
           return { ok: true, operation: "search", root_label: rootLabel, ...searchPage(page),
-            ...(ranked ? { match_rule: "filename_contains", ranking_available: false } : {}),
-            ...(logical ? accountScopedParams({
-              location, match_basis: indexed ? "provider_index" : "filename", match_rule: search.mode,
-              freshness: indexed ? "index_lag_unknown" : "live_not_snapshot",
-            }) : {}) };
+            ...(logical ? accountScopedParams({ location }) : {}),
+            ...(indexed ? { match_basis: "provider_index", match_rule: search.mode,
+              freshness: "index_lag_unknown", completeness: "unknown", match_type: "indexed_candidate", verification: "scope_only" }
+              : liveRank ? { match_basis: "filename_and_path", match_rule: "filename_ranked",
+                verification: "live_metadata", freshness: "live_not_snapshot", ranking_available: true, ranking_scope: "children_page" }
+              : { ...(logical ? { match_basis: "filename", match_rule: search.mode, freshness: "live_not_snapshot" } : {}),
+                ...(ranked ? { match_rule: "filename_contains", ranking_available: false } : {}) }) };
         }, (root) => { if (path && !root.include_descendants) throw new Error("access_denied"); if (continuation) searchState = continuationStore.consumeState(continuation, binding, cursorPath(root)) as SearchProgress; });
       }) }),
       accountTool({ name: "onedrive_list", label: "OneDrive List", optional: true, description: "List direct children to discover an exact folder path for onedrive_search. Continue only as needed.", parameters: listSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_list", listSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath = "", limit, continuation, agentsInstructionAck }, signal) => {
@@ -4909,7 +4933,7 @@ plugin.register = (api) => {
           async (root, token, signal) => {
             let ready = false;
             await catalogSearch(registrationApi, {
-              account: accountId, agent, ...session, root, token, signal, path: "", query: "holiday itinerary",
+              account: accountId, agent, ...session, root, token, signal, path: "", query: "",
               mode: "filename_contains", filters: {}, limit: 1, policyDigest, current,
               discovery: true, exhaustive: false, probe: value => { ready = value; },
               instructionReady: directory => oneDriveAgentsSessionCache.cachedAcknowledgement({
@@ -4949,7 +4973,7 @@ plugin.register = (api) => {
     // if a same/lower-priority hook attempts a later rewrite.
     { priority: Number.MIN_SAFE_INTEGER },
   );
-  api.on("gateway_stop", () => shutdownCatalogWorker(registrationApi));
+
   api.on("session_end", (_event, ctx) => {
     for (const pending of nativeApprovalResolutions.values()) if (pending.sessionId === ctx.sessionId) pending.cancel();
     endCatalogSession(registrationApi, ctx.sessionId);
@@ -4963,7 +4987,7 @@ plugin.register = (api) => {
 };
 
 export default plugin;
-export { provisionSemanticRuntime, managedSemanticEmbed } from "./onedrive-semantic-setup.js";
+
 export { syncOneDriveCatalog, inspectOneDriveCatalog } from "./onedrive-sync.js";
 export { manageOneDriveCatalog, readOneDriveCatalog, replaceOneDriveCatalog } from "./onedrive-catalog.js";
 export { authorizeOperation, authorizeRoot, normalizeRelativePath, validatePolicy } from "./policy.js";

@@ -1,0 +1,24 @@
+Wo ist die Skizze, welche Dose im Besprechungsraum auf welchem Patchfeld landet?
+Find the postmortem on the checkout outage when the message queue filled up.
+Ich brauche die Tabelle mit den passenden RAM-Riegeln fürs Board QLX-72.
+Can you pull up the checklist for rolling back a bad mobile app release?
+Such mir den Prüfbericht vom USV-Akkutest aus 2024 raus.
+Where did we put the heat map showing the WiFi dead spots in the warehouse?
+Hast du die Anleitung, wie man nach dem Laptopwechsel den VPN-Zugang wieder einrichtet?
+I need the 2025 capacity forecast for our log storage.
+Zeig mir bitte das Foto vom verbogenen Pin am CPU-Sockel der Testkiste.
+Find the cheat sheet for reading the status LEDs on the tape drive.
+Wo steht im Schichtplan, wer über Ostern den Bereitschaftsdienst für die Server übernimmt?
+Pull up the spreadsheet tracking renewal dates for our TLS certs.
+Ich suche das Protokoll vom letzten Versuch, die Buchhaltungsdatenbank aus dem Bakup zurückzuholen.
+Do we still have the benchmark graphs comparing GPU rendering times on the two workstations?
+Hol mir mal die Freigabe für die Firewall-Regel vom Drucknetz zum Scanserver.
+Where's the diagram of how DNS lookups get forwarded between the branch offices?
+Ich brauch die Stückliste für den leisen Mini-PC am Empfang.
+Show me the runbook for draining a K8s node before maintenance.
+Such bitte die Übersicht der reservierten DHCP-Adresen für die Laborkameras.
+Can you find the vendor quote for replacing the cracked laptop screens under ticket ZQP-418?
+Gibt es noch die Folien zur Umstellung unserer Build-Pipeline auf eigene Runner?
+I'm looking for the packet capture from when VoIP calls kept dropping after 30 seconds.
+Wo war nochmal die Notiz mit den Lüfterkurven fürs NAS unterm Schreibtisch?
+Find the ops handover doc explaining what to do when the nightly invoice job runs twice.

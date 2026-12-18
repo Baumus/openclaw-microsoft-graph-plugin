@@ -136,20 +136,30 @@ Synthetic `onedrive_search` calls:
 {"location":"Example Workspace","query":"launch","relativePath":"Releases","fileExtension":"xlsx","modifiedAfter":"2026-01-01T00:00:00Z","modifiedBefore":"2027-01-01T00:00:00Z","findAll":true,"limit":10}
 ```
 
-Location searches without a mode match a filename-shaped query exactly or
-otherwise look for a literal substring of the filename (Unicode NFC,
-case-insensitive) by default. With [optional offline semantic discovery](docs/ARCHITECTURE.md#offline-semantic-discovery),
-catalog searches can also rank approximate filenames and suggest related files
-(`match_type: semantic_suggestion`). For example, `Readiness.xlsx` could be a
-suggestion for “launch checklist”, not a literal match. Ranked queries also
-recognize exact root-relative logical paths. Discovery caches encrypted
-document vectors in the reviewed catalog, not queries or bodies. Initial
-searches may rank lexically while the scoped vector set is being prepared.
-Use `findAll: true` for deterministic matches only. Filters also work without
+Use `filename_exact` for known names. With an enabled encrypted catalog,
+automatic location discovery and `filename_ranked` combine exact matches,
+word fragments, one-edit tolerance and folder context. A root-relative path
+is compared exactly (NFC, case-insensitive), never used as a request route.
+For topical searches the agent can supply up to four additional filename
+terms of 1–200 characters (synonyms, abbreviations or translations) in
+`variants` alongside `query`. Preserve names, numbers, years and scope.
+
+```json
+{"location":"Example Workspace","query":"invoice 2026","variants":["Rechnung 2026","INV 2026"],"fileExtension":"pdf"}
+```
+
+All terms share one scope and filters; the plugin adds no terms. Exact paths
+and names precede approximate matches. A physical file appears once within the ranked snapshot.
+Eligible live fallback ranks one authorized children page at a time. It does not
+combine catalog snapshots with live cursors or promise global order. Trusted
+folder checks take precedence; fallback may be unavailable. Repeat
+the same variants in order, filters and limit when paging. Without a usable
+catalog, variant or path discovery returns partial coverage, not a confirmed
+miss. For deterministic matching omit variants and use `findAll: true`.
 a subfolder; modification bounds are inclusive then exclusive. Use verified
 logical paths only. No library fan-out or provider paging is needed.
 
-See [OneDrive search operations](https://github.com/Baumus/openclaw-microsoft-graph-plugin/blob/main/docs/SEARCH_OPERATIONS.md) for setup, freshness, fallback and purging stored metadata and vectors.
+See [OneDrive search operations](https://github.com/Baumus/openclaw-microsoft-graph-plugin/blob/main/docs/SEARCH_OPERATIONS.md) for setup, freshness, fallback and purging stored metadata.
 
 Keep all pages for `findAll`; repeat identical criteria with the newest opaque
 `continuation` while available. A bounded call may return a partial empty page;

@@ -56,6 +56,13 @@ function mount(locale = "de", roots?: Root[], readerName = "Reader", search?: ()
 }
 
 describe("OneDrive local search setup", () => {
+  it.each(["de", "en"])("shows search guidance without changing individual instructions (%s)", async locale => {
+    const h = mount(locale);
+    await h.settle(); h.click(locale === "de" ? "OneDrive-Ordner" : "OneDrive folders"); await h.settle();
+    expect(h.container.textContent).toMatch(/filename_exact.*filename_ranked.*variants.*onedrive_search/);
+    expect(h.container.textContent).toContain(locale === "de" ? "Namen, Nummern, Jahre und Suchbereich" : "names, numbers, years and scope");
+    expect(h.calls.some(c => c.method === "config.patch")).toBe(false);
+  });
   afterEach(() => { vi.useRealTimers(); });
   async function preparing() {
     vi.useFakeTimers();
@@ -137,7 +144,7 @@ describe("OneDrive local search setup", () => {
     const check = "Check search index: Reader";
     expect(calls()).toEqual([]);
     await run(check);
-    for (const text of ["Disabled", "encrypted search index", "public runtime download sends no file or folder names", "private key", "full system backup", "Protection: system-bound"])
+    for (const text of ["Disabled", "encrypted search index", "metadata, not file contents", "private key", "full system backup alone cannot unlock the index", "original host remains a risk", "Protection: system-bound"])
       expect(panel()).toContain(text);
     reply.status = "preparing"; await run("Enable search index");
     expect(panel()).toContain("Preparing");

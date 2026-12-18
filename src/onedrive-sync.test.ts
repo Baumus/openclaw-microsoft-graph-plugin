@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { manageOneDriveCatalog as manage, readOneDriveCatalog as read } from "./onedrive-catalog.js";
-import { syncOneDriveCatalog as sync, inspectOneDriveCatalog as inspect, type SyncAccess } from "./onedrive-sync.js";
+import { syncOneDriveCatalog as sync, inspectOneDriveCatalog as inspect, inspectDiscoveryWindow, type SyncAccess } from "./onedrive-sync.js";
 
 const graph = "https://graph.microsoft.com/v1.0";
 const root = "/drives/A/root/delta";
@@ -224,4 +224,20 @@ it("bounds maintenance, honors 429 across restart, ignores 410 Location and star
   expect((await run()).status).toBe("fresh");
   expect(attempted[3]).toBe(attempted[0]);
   expect(read(access)?.items).toEqual([]);
+});
+
+it("reserves discovery time without changing read expiry or starting I/O", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  manage(access, "enable");
+  replies.push(delta(root, [item("x", "a", "Old")]));
+  expect((await sync(access, opts)).status).toBe("fresh");
+  vi.setSystemTime(Date.now() + 284_999);
+  expect(inspectDiscoveryWindow(access).status).toBe("fresh");
+  vi.setSystemTime(Date.now() + 1);
+  expect(inspectDiscoveryWindow(access).status).toBe("stale");
+  expect(inspect(access).status).toBe("fresh");
+  expect(read(access)?.items).toHaveLength(1);
+  expect(attempted).toHaveLength(1);
+  vi.setSystemTime(Date.now() + 15_000);
+  expect(read(access)).toBeUndefined();
 });

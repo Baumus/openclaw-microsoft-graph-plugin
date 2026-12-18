@@ -1,9 +1,15 @@
-# OneDrive search operations
-
-Start with live search. Neither a catalog nor a model is required. Both are
-off by default. A shortcut is not a grant: keep the current caller, account,
+Start with live search. The local metadata catalog is disabled by default.
+A shortcut is not a grant: keep the current caller, account,
 delegated OneDrive read access, allowed root, shortcut policy and folder
 instruction checks. Never widen access to recover a missing result.
+
+## Upgrading from a model-enabled build
+
+The legacy `oneDriveSemanticSearch` boolean is accepted but ignored, even
+when true. No model or worker is needed. The upgrade does not automatically
+delete old model files. Keep the existing catalog opt-in and authorization
+settings. Start a fresh query rather than reusing an old page token.
+Use the shipped tool instructions; no separate agent skill is required.
 
 ## Search and verify
 
@@ -19,22 +25,34 @@ For deterministic filename matches within a known folder:
 {"location":"Example Workspace","relativePath":"Releases","query":"launch","fileExtension":"xlsx","findAll":true,"limit":5}
 ```
 
-- Without an explicit mode, location search normally matches a filename-shaped
-  query exactly and other text as a literal filename substring. Optional hybrid
-  discovery can add approximate matches. When a filename-shaped query has an
-  exact match in the filtered catalog, automatic discovery keeps all lexical
-  matches but omits semantic-only suggestions across all pages. Filename misses
-  and ordinary text queries still allow semantic suggestions. This does not
-  make snapshot coverage complete. A `semantic_suggestion` is not proof
-  of an exact match or document contents. Use `filename_exact` for a known
-  name, `filename_stem` without the final extension, or `filename_contains`
+Use `filename_exact` for known names. With an enabled encrypted catalog,
+automatic location discovery and `filename_ranked` combine exact matches,
+word fragments, one-edit tolerance and folder context. A root-relative path
+is compared exactly (NFC, case-insensitive), never used as a request route.
+For topical searches the agent can supply up to four additional filename
+terms of 1–200 characters (synonyms, abbreviations or translations) in
+`variants` alongside `query`. Preserve names, numbers, years and scope.
+
+```json
+{"location":"Example Workspace","query":"invoice 2026","variants":["Rechnung 2026","INV 2026"],"fileExtension":"pdf"}
+```
+
+All terms share one scope and filters; the plugin adds no terms. Exact paths
+and names precede approximate matches. A physical file appears once within the ranked snapshot.
+Eligible live fallback ranks one authorized children page at a time. It does not
+combine catalog snapshots with live cursors or promise global order. Trusted
+folder checks take precedence; fallback may be unavailable. Repeat
+the same variants in order, filters and limit when paging. Without a usable
+catalog, variant or path discovery returns partial coverage, not a confirmed
+miss. For deterministic matching omit variants and use `findAll: true`.
+Use `filename_stem` without the final extension, or `filename_contains`
   for a fragment. Use `findAll: true` for deterministic collection, not ranking.
 - **Compatibility:** existing `rootLabel` and optional `accountId` calls still
   work; use them instead of `location`, not alongside it. Omitting both
   `location` and `findAll` preserves legacy automatic routing, which can use
   provider search. Keep existing explicit modes and filename `exhaustive`
   requests; if both flags are supplied, `findAll` and `exhaustive` must agree.
-  Explicit `provider` and `full_text` bypass the catalog and model. Microsoft
+  Explicit `provider` and `full_text` bypass the catalog. Microsoft
   index lag is unknown; even a complete scan cannot establish a body match
   or absence. No document downloads or body indexing are added for discovery.
 - Check `match_satisfied` separately from `scan_complete`, `coverage`,
@@ -52,42 +70,27 @@ For deterministic filename matches within a known folder:
 
 ## Optional setup
 
-On supported Linux x86-64 AVX2 hosts, use the Control UI with operator
+Use the Control UI with operator
 administrator access. Under the named account's applied OneDrive folder
 grant, choose **Check search index** for the agent, then **Enable search
 index**. The grant must permit reading descendants. Do not expand a grant
-just to use the index. No manual Python, model, key, backup or sync setup
-is needed. Only explicit enablement downloads the pinned public runtime
-and model. Inference stays local; the download does not send filenames.
-
-- **Preparing**: wait for the automatic check. If polling ends, check again.
-- **Ready**: a synthetic semantic check passed and an authorized session
-  has fresh complete catalog coverage and vectors. This is not a guarantee
-  that a given search found everything.
-- **Degraded**: try a normal location query from the authorized agent and
-  check again. Searches populate the index in bounded batches. After a
-  restart a new authorized search is needed to establish session context.
-  Children-only coverage stays partial even when semantic hits work.
-  Check `semantic_available` and individual match types; basic search alone
-  does not prove semantic success.
-
-The panel reports system binding or a private key. Copying a private key
-with the catalog can expose the index. Keep keys out of shared backups and
-sync locations where practical. Losing a key or system binding can require
-a rebuild. Disable stops index use; confirm **Delete local index** to remove
-that scope's local data and key, not OneDrive files or the shared runtime.
-If busy, let active operations finish and check again before retrying.
+just to use the index. The index stores encrypted metadata, not content.
+The agent must run an authorized location search to populate it. Status is
+ready only for a current complete catalog in a valid session. Children-only
+coverage stays partial. Old optional runtime files are not used or removed.
+Disabling the catalog stops use; purge is a separate destructive action.
+Retain existing private keys and storage protection when upgrading.
 
 ### Legacy manual setup (not required for Control UI enablement)
 
 Volume encryption, protected swap and disabling core dumps are optional
-host defenses, not prerequisites for the catalog or semantic search. The
+host defenses, not prerequisites for the catalog. The
 plugin does not configure them. Catalog encryption cannot protect against
 an attacker who obtains both the database and its sibling key. Swap and
 crash dumps can contain plaintext metadata or keys.
 
 1. Obtain privacy review per account/root before storing names, relationships,
-   versions, sync positions or derived vectors. Use private local
+   versions, sync positions. Use private local
    storage. Keep state and keys out of workspaces, logs and diagnostics.
    Backup and sync exclusions are recommended, not required or configured.
    Include journals, sidecars and temporary files in any exclusions. Do not retain queries,
@@ -95,7 +98,7 @@ crash dumps can contain plaintext metadata or keys.
 2. The trusted host can [provision storage after authorized opt-in](ARCHITECTURE.md#optional-registered-filename-search-220).
    Check reported protection: `system-bound` needs the original TPM;
    `private-key` uses a separate random key. In either case access to both
-   the data and usable key can expose metadata and vectors. Never replace
+   the data and usable key can expose metadata. Never replace
    lost keys automatically. For legacy manual setup only, stop the Gateway
    and all consumers. As the service owner follow the
    [legacy installation script](ARCHITECTURE.md#optional-registered-filename-search-220)
@@ -138,18 +141,10 @@ crash dumps can contain plaintext metadata or keys.
    Even aliases of one folder need separate discovery. Missing or expired
    chains block the round; an empty partial `catalog_unavailable` or
    `catalog_changed` is not evidence of no matches. Refresh the chains and
-   restart without a cursor. These roots always use children, not Delta. A trusted embedding host may instead
+   restart without a cursor. These roots always use children, not Delta. A trusted external host may instead
    [bind reviewed sessions](ARCHITECTURE.md#optional-registered-filename-search-220)
    before registration with independently authorized subtree Delta feeds for
    the anchor and pins. Never probe a broader feed to test support.
-5. For optional suggestions, separately approve vector storage. With consumers
-   stopped, follow the [pinned worker and artifact checks](ARCHITECTURE.md#offline-semantic-discovery)
-   on a trusted Linux x86-64 AVX2 host. Set `MS_GRAPH_SEMANTIC_PYTHON` and
-   `MS_GRAPH_SEMANTIC_MODEL` to the absolute interpreter and model directory
-   paths, deny interpreter network access, set plugin option
-   `oneDriveSemanticSearch: true` and restart. Use a location with no mode
-   and neither exhaustive flag set true. No automatic model installation,
-   external inference or additional Microsoft permissions.
 
 ## Freshness and recovery
 
@@ -168,24 +163,18 @@ the authorized snapshot and matching rule only.
 | `catalog_snapshot`, terminal `filename_snapshot` | Last deterministic page from confirmed Delta targets. Partial, not proof of completeness. |
 | `catalog_snapshot`, terminal `ranked_discovery` | Installed results remain partial even if every target used confirmed Delta. Discovery is also partial on embedded hosts. For deterministic live traversal on standard installs use `findAll: true`. |
 | Cold, unavailable or unverifiable catalog; unsupported feed | New ordinary queries can fall back to live search. Explicit ranked fallback is partial literal containment with `ranking_available: false`. A ranked slash-separated path is comparison data only; `catalog_unavailable` means no live path traversal. Try a verified folder and filename instead. |
-| `semantic_available: false` on a discovery snapshot | Lexical ranking only. Check local provisioning or narrow the scope. A later new search can prepare more vectors. Hybrid discovery remains partial even when inference succeeds. |
 | `catalog_changed`, expired or rejected cursor | Discard the cursor and start a new result set. Do not splice generations or assume a live resume. |
 | Denial, throttling or outage | Stop on denial. Respect retry delays; sync records a retry time on 429 and resets affected progress on 410. If verification or live access fails, report uncertainty, not a miss. Never serve stale hits to bypass an outage. |
 
-Semantic preparation covers at most 25,000 scoped physical files, up to
-12 batches of 96 documents per initial request within 12 seconds and the
-operation deadline. Completed chunks can survive interruption; incomplete
-sets do not score semantically. The encrypted cache is capped at 50,000 rows
-per root database; pruning on access after 24 hours is not scheduled erasure.
-These are implementation bounds, not production throughput guarantees.
-
 ## Disable, rebuild or purge
+
+Managed purge retains a private per-scope marker containing only `disabled`.
+Do not remove it: absence selects legacy behavior. Re-enable explicitly to
+start managed search again.
 
 Stop all consumers and serialize maintenance. Use the trusted local
 [operator API](ARCHITECTURE.md#local-operator-runbook), never an agent tool.
 
-- **Model off:** remove the option and both environment variables; retire
-  dedicated artifacts if unused. This alone does not delete vectors.
 - **Withdraw or change installed confirmations:** remove the `.subtree-v1`
   sibling, then run keyed `rebuild` with the original protected key. Verify
   `enabled` before optionally recreating the file and restarting. Leave it
@@ -193,13 +182,12 @@ Stop all consumers and serialize maintenance. Use the trusted local
   session snapshot, checkpoints and cursors together on use; offline rebuild
   clears dormant sessions too.
 - **Reset while retaining opt-in:** keyed `rebuild` discards snapshots,
-  checkpoints and vectors in that store. Require `enabled`; a new authorized
+  checkpoints in that store. Require `enabled`; a new authorized
   sync is needed. This is not a way to enable a disabled store.
 - **Host-provisioned storage:** remove the host binding and use
   `manageOneDriveSearchStorage(scope, "purge")` for each tuple; verify
   `disabled`. This works without key access. Inspect failures offline;
-  never convert a TPM store to a private key. Restart without semantic
-  configuration for live-only operation.
+  never convert a TPM store to a private key. Restart for live-only operation.
 - **Legacy manual live only:** remove any host binding and **remove the `.subtree-v1` sibling
   if present before running either disable or purge**. Both operations are
   destructive: they remove the database and rollback journal without needing
@@ -208,7 +196,7 @@ Stop all consumers and serialize maintenance. Use the trusted local
   rotation, account/root removal or downgrade. File deletion is not secure
   erasure. On interruption inspect offline and retry remaining cleanup; on
   `unavailable` or `migration_required` stop and review, never loosen access.
-  Restart without semantic configuration and use a new location query without
+  Restart and use a new location query without
   a cursor; expect `live_not_snapshot` for successful live filename traversal.
 
 See [offline qualification](SEARCH_QUALIFICATION.md) and the
