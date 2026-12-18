@@ -121,7 +121,9 @@ describe("opaque continuation tool integration", () => {
           scan_complete: false, noResults: false, coverage: { status: "partial", terminal_reason: "fallback_step_limit" } });
       } else {
         expect(indexed.size).toBe(95);
-        expect(details).toMatchObject({ ok: true, scan_complete: true, noResults: true, coverage: { status: "complete" } });
+        expect(details).toMatchObject({ ok: true, scan_complete: true, noResults: false,
+          completeness: "unknown", freshness: "index_lag_unknown", match_type: "indexed_candidate",
+          coverage: { status: "complete", exhausted: "provider_index" } });
       }
     } finally { fetchSpy.mockRestore(); }
   });

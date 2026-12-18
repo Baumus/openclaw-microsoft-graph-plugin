@@ -1,3 +1,4 @@
+import { filenameIndex } from "./onedrive-filename-index.js";
 import { advanceLink, type PageTrail } from "./search-page-trail.js";
 import { createHash } from "node:crypto";
 import { debuglog } from "node:util";
@@ -20,7 +21,7 @@ async function shortcutRequest(stage: ShortcutStage, token: string, pathname: st
   }
 }
 type ItemRef = { drive: string; id: string };
-type Cursor = PageTrail & { path: string; observed?: string[]; parent?: string; next?: string; offset?: number; discover?: true; edge?: { id: string; remote?: string; ancestors?: string } };
+type Cursor = PageTrail & { path: string; rankedOrder?: string; observed?: string[]; parent?: string; next?: string; offset?: number; discover?: true; edge?: { id: string; remote?: string; ancestors?: string } };
 type SearchState = { terminal?: string; walkTurn?: boolean; queue: Cursor[]; incomplete: boolean; providerDone?: boolean; providerState?: unknown; matched?: boolean; seen?: string[] };
 
 export function followsOneDriveShortcuts(root: AllowedRoot) {
@@ -672,7 +673,7 @@ export async function searchOneDriveShortcuts(root: AllowedRoot, search: Normali
   };
 }
 
-type FolderSearchFilters = { directOnly?: boolean; fileName?: string; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
+type FolderSearchFilters = { liveRank?: { variants?: string[] }; directOnly?: boolean; fileName?: string; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
 type FolderState = PageTrail & { terminal?: string; target: string; route?: string; bindings?: string; next?: string; seen: string[]; incomplete: boolean; queue: Cursor[]; fallbackPages?: number; indexDone?: boolean; childTurns?: number };
 const MAX_FOLDER_INDEX_FALLBACK_PAGES = 192;
 const MAX_FOLDER_INDEX_STEPS_PER_CALL = 64;
@@ -767,7 +768,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
         current.queue.push({ path: relative, edge });
       } catch { current.incomplete = true; }
     };
-    const accept = (item: any, relativePath: string, key: string) => {
+    const accept = (item: any, relativePath: string, key: string, score?: number) => {
       if (!item.file || seen.has(key)) return;
       if (filters.fileName !== undefined && item.name.normalize("NFC").toLowerCase() !== filters.fileName) return;
       if (filters.fileExtension && !item.name.toLowerCase().endsWith("." + filters.fileExtension)) return;
@@ -778,7 +779,8 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
             (filters.modifiedBefore && ms >= Date.parse(filters.modifiedBefore))) return;
       }
       seen.add(key);
-      items.push(describe(root, item, relativePath));
+      items.push({ ...describe(root, item, relativePath),
+        ...(score === undefined ? {} : { match_type: score <= 0 ? "exact" : "lexical" }) });
     };
     const indexPage = async (scope: typeof target, scopePath: string, phase: "parent_index" | "child_index", next?: string) => {
       const prefix = driveSearchPath({ ...narrowed, drive_id: scope.ref.drive, item_id: scope.ref.id }, search.query);
@@ -932,6 +934,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
       }
     } else {
       for (let pages = 0; pages < 8 && current.queue.length && items.length < limit; pages++) {
+        if (filters.liveRank && items.length) break;
         signal?.throwIfAborted();
         const cursor = current.queue.shift()!;
         let page;
@@ -943,15 +946,63 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
         }
         const discovery = discover(walkRoot, walkCursor(cursor), page);
         current.incomplete ||= discovery.incomplete;
+        // Rank a single bounded children page. Recompute on resume; retain
+        // no hit metadata and never use an unresolved remote facet as a file.
+        let values = discovery.values;
+        const ranking = filters.liveRank;
+        const scores = new Map<string, number>();
+        if (ranking) {
+          const rows = new Map<string, any>();
+          const candidates = values.flatMap(item => {
+            if (!item.file || item.folder || item.remoteItem != null || !segment(item.id)) return [];
+            const alias = qualify([cursor.path, item.name].filter(Boolean).join("/"));
+            if (!withinBounds(current, alias, Infinity)) return [];
+            const modifiedAt = Date.parse(item.lastModifiedDateTime);
+            if ((filters.modifiedAfter || filters.modifiedBefore) && !Number.isFinite(modifiedAt)) {
+              current.incomplete = true;
+              return [];
+            }
+            if (rows.has(alias)) throw Error("invalid_provider_response");
+            rows.set(alias, item);
+            return [{ identity: { drive: page.target.ref.drive, item: item.id },
+              parent: { drive: page.target.ref.drive, item: page.target.ref.id },
+              kind: "file" as const, aliases: [alias], name: item.name, modifiedAt, version: "" }];
+          });
+          const hits = filenameIndex(candidates)("filename_ranked", search.query, path, filters, ranking.variants);
+          const order = createHash("sha256").update(JSON.stringify([
+            values.map(item => [item.id, item.name]), hits.map(hit => [hit.path, hit.key]),
+          ])).digest("base64url");
+          if (cursor.rankedOrder && order !== cursor.rankedOrder) throw Error("invalid_continuation");
+          cursor.rankedOrder = order;
+          values = [...values.filter(item => !item.file && !item.remoteItem?.file), ...hits.map(hit => {
+            scores.set(hit.path, hit.score);
+            return rows.get(hit.path);
+          })];
+        }
         let i = cursor.offset ?? 0;
-        for (; i < discovery.values.length && items.length < limit; i++) {
-          const item = discovery.values[i];
+        for (; i < values.length && (ranking || items.length < limit); i++) {
+          const item = values[i];
           const relative = [cursor.path, item?.name].filter(Boolean).join("/");
           if (!permitted(item, relative)) { current.incomplete = true; continue; }
           const qualified = qualify(relative);
           if (!withinBounds(current, qualified, Infinity)) continue;
           if (!item.remoteItem?.file && (item.folder || item.remoteItem) && !filters.directOnly) {
             if (withinBounds(current, qualified, 255)) enqueueChild(item, relative, page.target);
+          }
+          if (ranking) {
+            const score = scores.get(qualified);
+            if (score === undefined || !item.file || item.remoteItem != null) continue;
+            const key = itemPath({ drive: page.target.ref.drive, id: item.id });
+            if (seen.has(key)) continue;
+            const fresh = await resolveOneDriveShortcutPath(root, qualified, token, signal,
+              measured("hit_verify"), childEdge(item, page.target));
+            if (fresh.pathname !== key || fresh.canonicalName !== item.name || !fresh.metadata.file ||
+                fresh.metadata.folder || fresh.metadata.parentReference.id !== page.target.ref.id ||
+                fresh.metadata.lastModifiedDateTime !== item.lastModifiedDateTime) throw Error("invalid_provider_response");
+            // A ranked offset reveals a further candidate; verify it first.
+            if (items.length >= limit) break;
+            accept(fresh.metadata, qualified, key, score);
+            continue;
           }
           if (!matches(item.name, search)) continue;
           if (!item.remoteItem) accept(item, qualified, itemPath({ drive: page.target.ref.drive, id: item.id }));
@@ -965,10 +1016,11 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
             }
           }
         }
-        if (i < discovery.values.length) current.queue.unshift({ ...cursor, parent: page.prefix, offset: i });
+        if (i < values.length) current.queue.unshift({ ...cursor, parent: page.prefix, offset: i });
         else {
           enqueuePins(discovery.pins, page.target.route);
           advanceLink(cursor, page.next);
+          delete cursor.rankedOrder;
           if (page.next) current.queue.push({ ...cursor, observed: discovery.observed, parent: page.prefix, next: page.next, offset: 0 });
         }
       }

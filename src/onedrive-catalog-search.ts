@@ -246,6 +246,7 @@ export async function catalogSearch(api: object, request: {
     if (request.probe && status !== "fresh") return;
     if (status !== "fresh" && !cursor) {
       const refreshed = await syncOneDriveCatalog(scope, { token, signal });
+      if (refreshed.status === "throttled") request.blockLiveFallback?.();
       if (refreshed.status !== "fresh") return;
     }
     const data = readOneDriveCatalog(reader);
@@ -313,8 +314,10 @@ export async function catalogSearch(api: object, request: {
     }
     const hits = host.cached.find(discovery ? "filename_ranked" : request.mode,
       request.query, path, request.filters, request.variants);
-    if (!hits.length && (deterministic || (installed && discovery && !request.variants &&
-        request.mode === "filename_exact"))) return;
+    // A snapshot miss is not proof of absence. Only a new request can
+    // switch to live traversal; never mix a cursor with another ordering.
+    if (!hits.length && (deterministic || (!managed && (discovery || request.mode === "filename_ranked")) ||
+        (installed && discovery && !request.variants && request.mode === "filename_exact"))) return;
     const order = digest(hits.map(hit => [hit.key, hit.path, hit.score]));
     if (cursor && cursor.order !== order) return;
     const offset = cursor?.offset ?? 0;
@@ -344,7 +347,7 @@ export async function catalogSearch(api: object, request: {
     const partial = installed || discovery;
     const hasChildren = installed && data.targets.some(({ identity }) => !capable(identity.drive, identity.item));
     return {
-      items, scan_complete: !partial && !more, truncated: more, match_satisfied: next > 0,
+      items, verification: "live_metadata", scan_complete: !partial && !more, truncated: more, match_satisfied: next > 0,
       ...(discovery || request.mode === "filename_ranked" ? { ranking_available: true,
         match_basis: "filename_and_path", match_rule: "filename_ranked" }
         : { match_basis: "filename", match_rule: request.mode }), freshness: "catalog_snapshot",

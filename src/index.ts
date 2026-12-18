@@ -915,7 +915,7 @@ export async function openProtectedMediaUploadSource(sourceMediaUri: string, wor
 const TOOL_GUIDANCE: Readonly<Record<string, string>> = {
   microsoft_graph_document_process: documentHelp,
   microsoft_graph_stage_sandbox_upload: "Pass the finished sandbox relativePath under graph-transfer/ and the existing upload target. Returns a same-session one-use sourceMediaUri; use it as attachmentMediaUri for attachments. No Microsoft write or approval occurs until the existing upload tool is called.",
-  onedrive_search: "Start with location + query from capabilities; no library fan-out. For a known filename use filename_exact; for an exact root-relative path use filename_ranked with the path as query. For topical requests derive a few relevant variants yourself from task context (synonyms, abbreviations, translations when useful); pass them together in variants in the same onedrive_search call. Preserve names, numbers, years and scope. Catalog discovery is partial; suggestions and misses never prove completeness. Use findAll for all deterministic matches and follow result continuation. Read items[].relative_path with returned root_label and accountId if present. Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, filename_ranked for approximate catalog matches (literal fallback is partial), or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
+  onedrive_search: "Start with location + query from capabilities; no library fan-out. For a known filename use filename_exact; for an exact root-relative path use filename_ranked with the path as query. For topical requests derive a few relevant variants yourself from task context (synonyms, abbreviations, translations when useful); pass them together in variants in the same onedrive_search call. Preserve names, numbers, years and scope. Catalog discovery is partial; suggestions and misses never prove completeness. Use findAll for all deterministic matches and follow result continuation. Read items[].relative_path with returned root_label and accountId if present. Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, filename_ranked for approximate catalog matches (live fallback ranks one children page at a time where allowed; coverage is partial), or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
   onedrive_list: "List direct children of an allowlisted root or exact relative directory. Use returned folder relativePath to narrow onedrive_search; never guess a folder path. Continue only as needed. Trusted AGENTS.md instructions may require acknowledgement first.",
   onedrive_read: "Known OneDrive or SharePoint file/folder status, existence, type, size, last modified, child count, ID or eTag: use mode metadata directly with rootLabel and exact relativePath, without opening it. Use microsoft_graph_capabilities for roots/accounts; clarify ambiguity, never switch. Unknown path: onedrive_list or onedrive_search. For readable content use text (bounded); for SHA-256 use digest (reads bytes); private copy: onedrive_download; rename: onedrive_metadata_update. Null means unknown or inapplicable. Compare IDs only with a prior same-drive observation. Changed eTag proves neither content change nor recursive freshness. Unavailable does not prove deletion. For trusted AGENTS.md use onedrive_agents_instructions separately if required.",
   onedrive_download: "Download any file type from a read-authorized rootLabel and exact relativePath to private media, never inline bytes or a host path. Use list/search if the path is unknown. Download transfers opaque bytes; it does not parse, render, execute, or trust file content. Content reading remains type-restricted; uploading has separate authorization and source-integrity checks. Large transfers may exceed the host's 600-second outer limit; an aborted result may need readback.",
@@ -2354,12 +2354,19 @@ const plugin = defineToolPlugin({
               coverage: { status: "partial", terminal_reason: "catalog_changed" } };
           }
           // Never bypass a failed preflight or a managed catalog gate.
-          if (blockLiveFallback || variants || pathQuery || (root.agents_instructions === "trusted" && (discovery || ranked) && !search.exhaustive))
+          const liveRank = (discovery || ranked) && !search.exhaustive &&
+            root.agents_instructions !== "trusted" && (root.shortcut_bindings !== undefined || root.path !== "/");
+          if (blockLiveFallback || (!liveRank && (variants || pathQuery)) || (root.agents_instructions === "trusted" && (discovery || ranked) && !search.exhaustive))
             return { ok: true, operation: "search", root_label: rootLabel,
             items: [], truncated: false, scan_complete: false, match_satisfied: false, ranking_available: false,
             coverage: { status: "partial", terminal_reason: "catalog_unavailable" } };
+          const liveFetch: typeof fetch = (input, init) => {
+            if (!current()) throw Error("access_denied");
+            return fetch(input, init);
+          };
           const readBatch = (state: unknown) => enumerate || path || root.shortcut_bindings !== undefined
-            ? searchOneDriveFolder(root, path, search, filters, token, max, state as Record<string, unknown> | undefined, bounded)
+            ? searchOneDriveFolder(root, path, search, liveRank ? { ...filters, liveRank: { variants } } : filters,
+              token, max, state as Record<string, unknown> | undefined, bounded, liveFetch)
             : followsOneDriveShortcuts(root)
             ? searchOneDriveShortcuts(root, search, token, max, state as Record<string, unknown> | undefined, bounded)
             : driveSearchScoped(root, search.query, token, max, state, bounded, undefined, { revalidateResume: true }, search.mode, search.exhaustive);
@@ -2368,24 +2375,27 @@ const plugin = defineToolPlugin({
           const advanceBefore = performance.now() + 2_000;
           const advance = (saved?: SearchProgress) => searchSlice(readBatch, saved, bounded, indexed, max);
           let page = await advance(searchState);
-          for (let remaining = enumerate ? 5 : 1; remaining && !page.items.length && page.scan_complete === false && page.truncated &&
+          for (let remaining = liveRank ? 0 : enumerate ? 5 : 1; remaining && !page.items.length && page.scan_complete === false && page.truncated &&
               page.continuationState && performance.now() < advanceBefore &&
               !bounded.aborted && page.continuation_reason !== "deadline" && page.continuation_reason !== "provider_throttled"; remaining--) {
             bounded?.throwIfAborted();
             page = await advance(page.continuationState);
           }
           if (!current()) throw Error("access_denied");
-          if (ranked) {
+          if (ranked || liveRank) {
             page.scan_complete = false;
+            if (page.coverage) delete page.coverage.exhausted;
             page.coverage = { ...page.coverage, status: "partial",
-              ...(!page.truncated && !page.coverage?.terminal_reason ? { terminal_reason: "ranking_unavailable" } : {}) };
+              ...(!page.truncated && !page.coverage?.terminal_reason ? { terminal_reason: liveRank ? "live_page_ranking" : "ranking_unavailable" } : {}) };
           }
           return { ok: true, operation: "search", root_label: rootLabel, ...searchPage(page),
-            ...(ranked ? { match_rule: "filename_contains", ranking_available: false } : {}),
-            ...(logical ? accountScopedParams({
-              location, match_basis: indexed ? "provider_index" : "filename", match_rule: search.mode,
-              freshness: indexed ? "index_lag_unknown" : "live_not_snapshot",
-            }) : {}) };
+            ...(logical ? accountScopedParams({ location }) : {}),
+            ...(indexed ? { match_basis: "provider_index", match_rule: search.mode,
+              freshness: "index_lag_unknown", completeness: "unknown", match_type: "indexed_candidate", verification: "scope_only" }
+              : liveRank ? { match_basis: "filename_and_path", match_rule: "filename_ranked",
+                verification: "live_metadata", freshness: "live_not_snapshot", ranking_available: true, ranking_scope: "children_page" }
+              : { ...(logical ? { match_basis: "filename", match_rule: search.mode, freshness: "live_not_snapshot" } : {}),
+                ...(ranked ? { match_rule: "filename_contains", ranking_available: false } : {}) }) };
         }, (root) => { if (path && !root.include_descendants) throw new Error("access_denied"); if (continuation) searchState = continuationStore.consumeState(continuation, binding, cursorPath(root)) as SearchProgress; });
       }) }),
       accountTool({ name: "onedrive_list", label: "OneDrive List", optional: true, description: "List direct children to discover an exact folder path for onedrive_search. Continue only as needed.", parameters: listSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_list", listSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath = "", limit, continuation, agentsInstructionAck }, signal) => {

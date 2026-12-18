@@ -138,7 +138,7 @@ it("enables scoped managed search without a config flag and requires live comple
   expect((await f.rpc("status"))[1].status).toBe("degraded");
   expect(await f.rpc("disable")).toEqual([true, { status: "disabled" }]);
   f.root.agents["fixture-reader"].permissions.read = true;
-  expect((await f.run(params)).ranking_available).not.toBe(true);
+  expect(await f.run(params)).toMatchObject({ freshness: "live_not_snapshot", ranking_scope: "children_page" });
   expect(await f.rpc("purge")).toEqual([true, { status: "disabled" }]);
   expect(searchMode({ ...f.binding, stateDir: f.stateDir })).toBe("disabled");
   expect(readdirSync(f.stateDir).some(name => name.startsWith("onedrive-catalog-"))).toBe(false);
@@ -261,9 +261,10 @@ it("rejects malformed or incompatible variants before Graph and never silently d
     { mode: "provider" }, { mode: "full_text" }, { mode: "filename_exact" }, { findAll: true }])
     expect(await f.run({ ...params, ...change })).toMatchObject({ ok: false });
   expect(f.calls).toEqual([]);
-  expect(await f.run(params)).toMatchObject({ items: [], scan_complete: false,
-    coverage: { terminal_reason: "catalog_unavailable" } });
-  expect(f.calls).toEqual([]);
+  expect(await f.run({ ...params, query: "absent", variants: ["Müller-008.txt"], limit: 1 })).toMatchObject({
+    items: [{ id: "f7", match_type: "exact" }], scan_complete: false, verification: "live_metadata",
+    ranking_scope: "children_page", coverage: { terminal_reason: "live_page_ranking" } });
+  expect(f.calls.some(p => p.includes("/search(") || p.endsWith("/delta"))).toBe(false);
 });
 
 const ranked = { mode: "filename_ranked", findAll: false, limit: 1 };
@@ -725,6 +726,57 @@ it.each([
   expect(await run(params)).toMatchObject({ freshness: "live_not_snapshot", items: [] });
 });
 
+it("supplements a ranked snapshot miss once, without searching a second alias", async () => {
+  const f = fixture(true, true, true);
+  expect(await f.run(ranked)).toMatchObject({ freshness: "catalog_snapshot" });
+  f.files.push({ ...f.files[0], id: "new", name: "novel.txt" });
+  f.calls.length = 0;
+  const params = { ...ranked, query: "absent", variants: ["novel.txt"] };
+  const page = await f.run(params);
+  expect(page).toMatchObject({ verification: "live_metadata", freshness: "live_not_snapshot",
+    match_satisfied: true, scan_complete: false, items: [{ id: "new", relative_path: "Shared/novel.txt" }] });
+  expect(f.calls.filter(p => p.endsWith("/children"))).toEqual(["/drives/A/items/a/children", "/drives/B/items/b/children"]);
+  expect(page.continuation).toBeTruthy();
+  expect(await f.run({ ...params, continuation: page.continuation })).toMatchObject({
+    items: [], match_satisfied: true, scan_complete: false, truncated: false });
+});
+
+it("resumes a throttled live hit without bypassing Retry-After or exposing its metadata", async () => {
+  const f = fixture(false);
+  const original = fetch;
+  let attempts = 0;
+  vi.stubGlobal("fetch", async (input: string) => {
+    if (input.includes(":/") && ++attempts === 1)
+      return Response.json({}, { status: 429, headers: { "Retry-After": "120" } });
+    return original(input);
+  });
+  const first = await f.run(ranked);
+  expect(first).toMatchObject({ items: [], continuation_reason: "provider_throttled",
+    match_satisfied: false, scan_complete: false });
+  expect(first.retry_after_ms).toBeGreaterThan(0);
+  const calls = f.calls.length;
+  const next = await f.run({ ...ranked, continuation: first.continuation });
+  expect(next).toMatchObject({ items: [], continuation_reason: "provider_throttled" });
+  expect(f.calls).toHaveLength(calls);
+  expect(attempts).toBe(1);
+});
+
+it("rejects a changed live page before returning a stale offset", async () => {
+  const f = fixture(false);
+  const page = await f.run(ranked);
+  expect(page.continuation).toBeTruthy();
+  f.files.reverse();
+  expect(await f.run({ ...ranked, continuation: page.continuation })).toMatchObject({ ok: false });
+});
+
+it("discards live results when a grant is revoked during verification", async () => {
+  const f = fixture(false);
+  f.revokeOnHit();
+  const result = await f.run(ranked);
+  expect(result.ok).toBe(false);
+  expect(JSON.stringify(result)).not.toContain("Müller");
+});
+
 it("finds a post-snapshot addition live and checks the grant again on indexed hits", async () => {
   const { run, files, revokeOnHit } = fixture(true, false, true);
   const params = { findAll: false };
@@ -928,7 +980,7 @@ it.each(["private-key", "system-bound"])("provisions %s for read-only search and
   if (key) tpm.mockReset();
   else rmSync(join(scope.stateDir, raw()!));
   expect(storage(scope, "enable")).toEqual({ status: "unavailable" });
-  expect(await run(ranked)).toMatchObject({ ranking_available: false });
+  expect(await run(ranked)).toMatchObject({ ranking_scope: "children_page", freshness: "live_not_snapshot" });
   expect(raw()).toBeUndefined();
   if (key) {
     const wrapped = join(scope.stateDir, siblings().find(name => name.endsWith(".tpm2"))!);
@@ -954,7 +1006,7 @@ it("uses installed children discovery without Delta and keeps exhaustive lookup 
   expect(await run({ ...ranked, continuation: first.continuation })).toMatchObject({ match_satisfied: true, scan_complete: false });
   expect(calls.some(p => p.endsWith("/children"))).toBe(false);
   expect(await run({ ...ranked, query: "absent" })).toMatchObject({ items: [], noResults: false,
-    coverage: { status: "partial", terminal_reason: "children_snapshot" } });
+    coverage: { status: "partial", terminal_reason: "live_page_ranking" } });
   expect(await run()).toMatchObject({ freshness: "live_not_snapshot", scan_complete: true });
   expect(await run({ ...ranked, findAll: true })).toMatchObject({ ranking_available: false, scan_complete: false });
   expect(calls.some(p => p.endsWith("/delta"))).toBe(false);
@@ -1023,7 +1075,7 @@ it.each(["missing", "mode", "directory", "symlink", "marker"])("keeps installed 
     symlinkSync("other", key);
   }
   if (fault === "marker") writeFileSync(key, randomBytes(32));
-  expect(await run(ranked)).toMatchObject({ ranking_available: false, freshness: "live_not_snapshot" });
+  expect(await run(ranked)).toMatchObject({ ranking_scope: "children_page", freshness: "live_not_snapshot" });
 });
 
 it("keeps pinned paths case-sensitive and filters before installed alias deduplication", async () => {

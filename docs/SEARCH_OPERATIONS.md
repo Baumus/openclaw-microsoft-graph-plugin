@@ -38,7 +38,10 @@ terms of 1–200 characters (synonyms, abbreviations or translations) in
 ```
 
 All terms share one scope and filters; the plugin adds no terms. Exact paths
-and names precede approximate matches. A physical file appears once. Repeat
+and names precede approximate matches. A physical file appears once within the ranked snapshot.
+Eligible live fallback ranks one authorized children page at a time. It does not
+combine catalog snapshots with live cursors or promise global order. Trusted
+folder checks take precedence; fallback may be unavailable. Repeat
 the same variants in order, filters and limit when paging. Without a usable
 catalog, variant or path discovery returns partial coverage, not a confirmed
 miss. For deterministic matching omit variants and use `findAll: true`.
