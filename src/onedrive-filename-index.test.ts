@@ -220,3 +220,18 @@ it("combines distinct stem terms only as a last resort for unconstrained ranked 
   for (const suffix of [" XY", " 2023", "/manual"])
     expect(run(a + suffix, b + suffix)).toEqual([]);
 });
+
+it("requires a separate literal anchor for split compounds across variants", () => {
+  const find = filenameIndex([
+    file("joined", "Mainboard repair.pdf"),
+    file("split", "Main Board repair.pdf"),
+    file("gap", "Main old Board repair.pdf"),
+    file("suffix", "Repair Main.board"),
+    file("number", "Main Board repair 2025.pdf"),
+    file("overlap", "Main Board.pdf"),
+  ]);
+  const run = (variant: string) => find("filename_ranked", "mainboard replacement options", "", {}, [variant])
+    .map(hit => hit.item.identity.item);
+  expect(run("electronics repair estimate")).toEqual(["joined", "split"]);
+  expect(run("electronics main estimate")).not.toContain("overlap");
+});

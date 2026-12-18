@@ -1,0 +1,8 @@
+Hardware|Main Board repair.pdf|mainboard replacement options|electronics repair estimate
+Garten|Regen Wasser Nutzung.pdf|Regenwasser Sammlung Planung|Betrieb Nutzung Dokumentation
+Factory|Safety checklist audit.xlsx|safety inspection report|checklistaudit records annual
+Boot|Segel Mast Austausch.pdf|Segelmast Schäden Prüfung|Werft Austausch Termin
+Facility|Door Bell setup.pdf|doorbell installation notes|security setup manual
+Bau|Fenster Glas Lieferung.pdf|Fensterglas Bestellung Angebot|Spedition Lieferung Details
+Sales|Show Room design.pdf|showroom opening plan|interior design portfolio
+Werk|Lauf Band Wartung.pdf|Laufband Reparatur Anfrage|Anlage Wartung Vertrag

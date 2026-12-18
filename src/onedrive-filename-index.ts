@@ -161,6 +161,18 @@ export function filenameIndex(items: Item[]) {
               }
               first = word;
             }
+            // A joined pair must not reuse the literal anchor as one of its halves.
+            if (first && !Number.isFinite(score)) {
+              const words = file.primary.stemWords;
+              for (let i = 1; i < words.length; i++) {
+                const left = words[i - 1], right = words[i];
+                if (left !== first && right !== first && left.length >= 3 && right.length >= 3 &&
+                    pooled.has(left + right)) {
+                  score = 12;
+                  break;
+                }
+              }
+            }
           }
           if (!Number.isFinite(score)) continue;
         }

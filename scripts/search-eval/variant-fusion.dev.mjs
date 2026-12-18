@@ -5,12 +5,16 @@ import { filenameIndex } from "../../src/onedrive-filename-index.ts";
 import { corpus } from "./phase5-corpus.mjs";
 import { fixture } from "./fixtures/index.mjs";
 
-const rows = readFileSync(new URL("./variant-fusion.dev.txt", import.meta.url), "utf8").trim().split("\n");
-const challenge = rows.map((row, i) => {
-  const [folder, name, query, ...variants] = row.split("|");
-  return { id: "z" + i, folder, name, query, variants, slice: "dev" };
-});
-for (const input of [challenge, fixture("dev")]) {
+function loadChallenge(filename) {
+  const rows = readFileSync(new URL(filename, import.meta.url), "utf8").trim().split("\n");
+  return rows.map((row, i) => {
+    const [folder, name, query, ...variants] = row.split("|");
+    return { id: "z" + i, folder, name, query, variants, slice: "dev" };
+  });
+}
+const challenge = loadChallenge("./variant-fusion.dev.txt");
+const splitChallenge = loadChallenge("./compound-fusion.dev.txt");
+for (const input of [challenge, splitChallenge, fixture("dev")]) {
   const { files, cases } = corpus(input);
   const find = filenameIndex([...files].map(([id, { item, path }]) => ({
     kind: "file", identity: { drive: item.parentReference.driveId, item: id }, name: item.name, aliases: [path],
