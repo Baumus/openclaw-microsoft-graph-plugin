@@ -349,9 +349,9 @@ Folder, direct-child, extension and time filters precede physical deduplication;
 an exact eligible root-relative logical path wins before filename and stem,
 otherwise the first eligible alias wins. Slash-separated ranked queries
 are compared as data only, never resolved as requests. Without a usable
-catalog such a query returns partial coverage rather than live traversal. Follow the opaque continuation with
+catalog such a query can use bounded page-local live ranking where permitted. Follow the opaque continuation with
 unchanged criteria; there is no top-K cutoff. Without a usable catalog,
-ranked search reports partial literal results, never a complete ranked miss.
+ranked search reports partial results, never a complete ranked miss.
 Provider and full-text modes do not use this index. Roll back by stopping
 the host, removing the binding, and disabling/purging as above.
 
