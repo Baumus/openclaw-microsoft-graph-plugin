@@ -41,3 +41,9 @@ shape and absent plaintext canaries, not cryptographic security. Rollback
 means returning to live search after disable/purge, not installing an older
 binary. No trusted-folder acknowledgement or policy-only root claims; run
 the separate installed regressions in CONTRIBUTING.md. No real state changes.
+
+Both separate preparation probes must confirm a catalog hit before qualification.
+They establish initial readiness, not uninterrupted availability. For warm50
+semantic credit, require catalog provenance on the verified top-five response
+under 1000 ms, not on misses. Errors, empty and live-only responses still count
+against the 95% threshold. Use the original revision for historical scores.

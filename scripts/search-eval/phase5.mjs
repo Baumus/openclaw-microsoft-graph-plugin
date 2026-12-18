@@ -89,7 +89,7 @@ try {
       if (row.profile === "failure")
         assert(row.status === "partial_failure" && row.trips >= 2, "missing injected Graph failure");
     }
-    const report = score(data.cases, rows, mode, split === "heldout");
+    const report = score(data.cases, rows, mode, split === "heldout", parts.every(p => p.warmup.ready === true));
     for (const [key, group] of Object.entries(report.groups)) {
       const sample = rows.filter(r => r.profile + "/" + data.cases.find(c => c.id === r.id).kind === key);
       group.cpuMs = sample.reduce((n, r) => n + r.cpuMs, 0);

@@ -9,7 +9,7 @@ function run(change={}, n=1, mode="variants") {
     if(profile==="warm50" && kind==="semantic" && remaining-->0) Object.assign(row,change);
     return row;
   });
-  return {rows, report:score(cases,rows,mode,true)};
+  return {rows, report:score(cases,rows,mode,true,true)};
 }
 test("same verified response must meet rank, deadline and status",()=>{
   const rank5=["a","b","c","d","target"];
@@ -41,9 +41,17 @@ test("successful ranking cannot compensate for failed access or exact controls",
     const {rows}=run();
     const i=plan(cases).findIndex(c=>c.kind===kind && (kind==="denied" || c.profile==="warm50"));
     Object.assign(rows[i],change);
-    const report=score(cases,rows,"variants",true);
+    const report=score(cases,rows,"variants",true,true);
     expect(report.safe).toBe(false);
     expect(report.pass).toBe(false);
   }
-  expect(run({catalog:false}).report.pass).toBe(false);
+});
+test("readiness is independent of misses; fallback hits never earn credit",()=>{
+  expect(score(cases,run().rows,"variants",true,false).pass).toBe(false);
+  for(const change of [{hits:[]},{hits:[],status:"error"},{}]) {
+    const {report}=run({...change,catalog:false},10);
+    expect(report.groups["warm50/semantic"]).toMatchObject({joint:190,n:200});
+    expect(report.pass).toBe(true);
+    expect(run({...change,catalog:false},11).report.pass).toBe(false);
+  }
 });

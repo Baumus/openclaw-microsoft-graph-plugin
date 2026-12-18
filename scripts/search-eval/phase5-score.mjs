@@ -24,7 +24,7 @@ function distribution(values) {
 }
 
 // Ranked coverage is partial by design; a failed subrequest is a fault.
-export function score(cases, trials, mode, heldout) {
+export function score(cases, trials, mode, heldout, prepared = false) {
   assert(modes.includes(mode));
   assert.equal(new Set(cases.map(c => c.id)).size, cases.length);
   for (const kind of ["semantic", "exact", "denied", "stress"])
@@ -74,7 +74,8 @@ export function score(cases, trials, mode, heldout) {
     if (row.syncs) g.refreshes = (g.refreshes ?? 0) + 1;
     if (valid && index >= 0 && index < 5) {
       g.hit5++;
-      if (ms < 1000) g.joint++;
+      // Only catalog-backed hits qualify; misses stay in the denominator.
+      if (ms < 1000 && (key !== "warm50/semantic" || catalog)) g.joint++;
     }
   }
   for (const g of Object.values(groups)) {
@@ -87,5 +88,5 @@ export function score(cases, trials, mode, heldout) {
   const main = groups["warm50/semantic"];
   const safe = !disclosures && !falseComplete && !exactFailures && !deniedFailures;
   return { mode, groups, stress, disclosures, falseComplete, exactFailures, deniedFailures, safe,
-    pass: heldout === true && mode === "variants" && safe && main.catalogTrials === main.n && main.n >= 200 && main.joint * 100 >= 95 * main.n };
+    pass: heldout === true && mode === "variants" && safe && prepared === true && main.n >= 200 && main.joint * 100 >= 95 * main.n };
 }
