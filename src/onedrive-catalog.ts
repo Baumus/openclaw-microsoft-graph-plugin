@@ -353,20 +353,20 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
         db.prepare("DELETE FROM semantic_rows WHERE written<=? OR written>?").run(now - day, now);
         // One private result buffer per search, not one allocation per hit.
         const result = new Int8Array(entries.length * width);
-        const accept = (i: number, row: Record<string, unknown>) => {
+        const accept = (i: number, stamp: unknown, payload: unknown) => {
           const entry = entries[i];
           const { key, verified } = entry;
           const output = result.subarray(i * width, (i + 1) * width);
-          requireSafe(row.payload instanceof Uint8Array);
-          const bytes = Buffer.from(row.payload.buffer, row.payload.byteOffset, row.payload.byteLength);
-          const written = String(row.written);
-          if (verified && verified.written === written && verified.payload.equals(bytes)) {
+          requireSafe(payload instanceof Uint8Array);
+          const written = String(stamp);
+          if (verified && verified.written === written && verified.payload.equals(payload)) {
             output.set(verified.vector);
             vectors.set(i, output);
             return;
           }
+          const bytes = Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
           const cipher = createDecipheriv("aes-256-gcm", secret, bytes.subarray(0, 12));
-          cipher.setAAD(Buffer.from(key + ":" + row.written));
+          cipher.setAAD(Buffer.from(key + ":" + stamp));
           cipher.setAuthTag(bytes.subarray(-16));
           const plain = cipher.update(bytes.subarray(12, -16));
           // GCM emits no trailing plaintext. Authenticate before exposing any
@@ -385,15 +385,16 @@ export function catalogVectors(scope: SyncAccess, encoder: string,
         if (dense) {
           const positions = new Map(entries.map(({ key }, i) => [key, i]));
           const scan = db.prepare("SELECT fingerprint,written,payload FROM semantic_rows WHERE slot=? AND length(payload)=?");
-          for (const row of scan.iterate(slot, width + 28)) {
-            const i = typeof row.fingerprint === "string" ? positions.get(row.fingerprint) : undefined;
-            if (i !== undefined) accept(i, row);
+          scan.setReturnArrays(true);
+          for (const [fingerprint, written, payload] of scan.iterate(slot, width + 28) as unknown as Iterable<unknown[]>) {
+            const i = typeof fingerprint === "string" ? positions.get(fingerprint) : undefined;
+            if (i !== undefined) accept(i, written, payload);
           }
         } else {
           const get = db.prepare("SELECT written,payload FROM semantic_rows WHERE slot=? AND fingerprint=? AND length(payload)=?");
           for (const [i, { key }] of entries.entries()) {
             const row = get.get(slot, key, width + 28);
-            if (row) accept(i, row);
+            if (row) accept(i, row.written, row.payload);
           }
         }
       }));

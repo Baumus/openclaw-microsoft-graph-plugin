@@ -367,3 +367,26 @@ it("isolates equal-width embeddings by encoder and alias across warm reuse and r
   expect(cache("a", 0).read().get(0)?.[0]).toBe(1);
   expect(cache("b", 0).read().get(0)?.[0]).toBe(2);
 });
+
+it("maps dense dual rows by fingerprint after reordering and isolates warm buffers", () => {
+  populate();
+  const items = Array.from({ length: 512 }, (_, i) => ({
+    ...fixture.items[0], identity: { drive: identity.drive, item: String(i) },
+    name: i + ".xlsx", aliases: ["Example/" + i + ".xlsx"],
+  }));
+  expect(saveCatalogProgress(scope, { ...fixture, items, sync: { started: Date.now(), running: false, units: [{
+    identity, mode: "root", phase: "done", routes: [{ path: "" }], observedAt: Date.now(),
+    delta: "synthetic-delta", trail: [], folders: [], rows: [],
+  }] } })).toBe(true);
+  const reader = searchReader();
+  const candidates = loadCatalogProgress(reader)!.items.map(item => ({ item, path: item.aliases[0] }));
+  const cache = () => catalogVectors(reader, "dual", candidates, () => true, "dual-i16le");
+  expect(cache().read().size).toBe(0);
+  expect(cache().write(new Map(candidates.map((_, i) => [i, new Int8Array(1536).fill(i % 127)])))).toBe(true);
+  const first = cache().read();
+  expect(first.size).toBe(512);
+  first.get(0)!.fill(-1);
+  candidates.reverse();
+  const reversed = cache().read();
+  expect(candidates.every((_, i) => reversed.get(i)?.[0] === (511 - i) % 127)).toBe(true);
+});
