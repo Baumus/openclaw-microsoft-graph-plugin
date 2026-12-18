@@ -286,8 +286,8 @@ function managedFixture() {
   return { ...fixtureState, discover };
 }
 
-function trustedLegacyFixture() {
-  const f = fixture(true, false, true, { label: "legacy_root" });
+function trustedLegacyFixture(enabled = true) {
+  const f = fixture(enabled, false, true, { label: "legacy_root" });
   delete f.root.shortcut_bindings;
   f.root.path = "/Library";
   f.root.agents_instructions = "trusted";
@@ -300,6 +300,16 @@ function trustedLegacyFixture() {
   };
   return { ...f, discover };
 }
+
+it("guides trusted discovery without storage to a separate literal request", async () => {
+  const f = trustedLegacyFixture(false);
+  await f.discover("");
+  const page = await f.run({ ...ranked, variants: ["008"] });
+  expect(page).toMatchObject({ nextAction: expect.stringContaining("filename_contains"), items: [], scan_complete: false });
+  expect(f.calls).toEqual([]);
+  expect(await f.run({ mode: "filename_contains", findAll: false, query: "008" }))
+    .toMatchObject({ items: [{ id: "f7" }] });
+});
 
 it("gates unbound legacy children and resumed hits on every session instruction chain", async () => {
   const f = trustedLegacyFixture();

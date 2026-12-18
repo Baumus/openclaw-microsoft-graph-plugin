@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.53.0-rc.5 (unreleased)
+
+- Guide eligible trusted-folder searches without catalog ranking to a separate literal filename request. No automatic retries or new access.
+
 ## 3.53.0-rc.4
 
 - Rank agent-supplied filename and folder variants without inference. Verify authorized results live and preserve partial coverage on scoped fallback.
