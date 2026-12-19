@@ -1657,3 +1657,32 @@ it("yields slow maintenance at a saved page and resumes without another search",
     expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{files:1}});
   } finally { globalThis.fetch=original; await f.service()?.stop(); clock.mockRestore(); vi.useRealTimers(); }
 });
+
+it("retains only the verified ranked prefix and releases the busy lock on timeout", async () => {
+  const f = fixture(true, false, true);
+  Object.assign(f.config, { requestTimeoutMs: 1000 });
+  const params = { findAll: false, mode: "filename_ranked", query: "txt", limit: 3 };
+  const normal = await f.run(params);
+  expect(normal.items).toHaveLength(3);
+  const original = fetch;
+  const slow = normal.items[2].relative_path;
+  let entered!: () => void;
+  const held = new Promise<void>(resolve => { entered = resolve; });
+  vi.stubGlobal("fetch", async (input: string, init: RequestInit) => {
+    if (!decodeURIComponent(input).includes(":/" + slow + ":")) return original(input, init);
+    entered();
+    return new Promise<Response>((_, reject) => {
+      const signal = init.signal!;
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  const owner = f.run(params);
+  await held;
+  expect(await f.run(params)).toMatchObject({items: [], coverage: {catalog_reason: "busy"}});
+  const result = await owner;
+  expect(result).toMatchObject({scan_complete: false, coverage: {status: "partial", terminal_reason: "verification_timeout"}});
+  expect(result.items).toEqual(normal.items.slice(0,2));
+  expect(result.continuation).toBeUndefined();
+  vi.stubGlobal("fetch", original);
+  expect((await f.run(params)).items).toEqual(normal.items);
+}, 15000);

@@ -622,6 +622,9 @@ function catalogWorker(list, revision, build2) {
   };
 }
 
+// src/onedrive-catalog-search.ts
+import { debuglog as debuglog2 } from "node:util";
+
 // src/onedrive-agents-instructions.ts
 import { createHash as createHash4, createHmac as createHmac2, randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
 var ONEDRIVE_AGENTS_MAX_DEPTH = 16;
@@ -1140,6 +1143,7 @@ function graphOperationSignal(externalSignal, operationTimeoutMs, requestTimeout
   const deadlineSignal2 = AbortSignal.timeout(operationTimeoutMs);
   const signal = externalSignal ? AbortSignal.any([externalSignal, deadlineSignal2]) : deadlineSignal2;
   graphRequestPolicies.set(signal, {
+    expiresAt: performance.now() + operationTimeoutMs,
     requestTimeoutMs,
     readRetries: DEFAULT_GRAPH_READ_RETRIES,
     retryBaseDelayMs: DEFAULT_GRAPH_RETRY_BASE_DELAY_MS,
@@ -1148,6 +1152,16 @@ function graphOperationSignal(externalSignal, operationTimeoutMs, requestTimeout
     deadlineSignal: deadlineSignal2
   });
   return signal;
+}
+function catalogVerificationSignal(parent) {
+  const policy = graphRequestPolicies.get(parent);
+  const remaining = policy ? Math.floor(policy.expiresAt - performance.now() - 500) : 5e3;
+  if (remaining < 1) return;
+  return graphOperationSignal(
+    parent,
+    Math.min(remaining, 5e3, policy?.requestTimeoutMs ?? 5e3),
+    policy?.requestTimeoutMs ?? DEFAULT_GRAPH_REQUEST_TIMEOUT_MS
+  );
 }
 function graphOperationDeadlineReached(signal) {
   const policy = signal ? graphRequestPolicies.get(signal) : void 0;
@@ -4200,8 +4214,10 @@ function localBinding(host, account, root3, agent, sessionId) {
     return;
   }
 }
+var timing = debuglog2("openclaw-onedrive-catalog");
 async function catalogSearch(api, request) {
   const { agent, account: routedAccount, sessionId, root: root3, path, token: token2, signal, cursor: cursor2 } = request;
+  const started = performance.now();
   const host = hosts.get(api);
   const collect = !!request.maintenance;
   if (collect && (!host?.stateDir || !request.automatic || path || cursor2 || request.filters.directOnly)) return;
@@ -4229,9 +4245,10 @@ async function catalogSearch(api, request) {
   };
   const lock = JSON.stringify([account, root3.label]);
   if (host.busy.has(lock)) {
+    timing("stage=lock outcome=busy");
     request.unavailable?.("busy");
     request.probe?.({ state: "refreshing" });
-    if (managed) request.blockLiveFallback?.();
+    if (managed || request.discovery || request.mode === "filename_ranked") request.blockLiveFallback?.();
     return;
   }
   host.busy.add(lock);
@@ -4265,7 +4282,7 @@ async function catalogSearch(api, request) {
     }
     if (!authorized()) return;
     const strict2 = { ...root3, shortcut_bindings: pins2 };
-    const resolve4 = (relative2, pending, valid2 = authorized) => resolveOneDriveShortcutPath(strict2, relative2, token2, signal, (url, init) => {
+    const resolve4 = (relative2, pending, valid2 = authorized, budget = signal) => resolveOneDriveShortcutPath(strict2, relative2, token2, budget, (url, init) => {
       if (!valid2()) throw Error("access_denied");
       return fetch(url, init);
     }, void 0, void 0, void 0, false, true, void 0, pending);
@@ -4490,21 +4507,40 @@ async function catalogSearch(api, request) {
       host.cached = { generation: generation2, context, items: data.items, targets: data.targets, find, timer };
       rememberCatalogRead(reader, host.cached);
     }
-    const verifyOne = async (hit, pending, valid2) => {
+    const verifyOne = async (hit, pending, valid2, budget) => {
       if (!valid2()) return;
-      const { ref, metadata } = await resolve4(hit.path, pending, valid2);
+      const { ref, metadata } = await resolve4(hit.path, pending, valid2, budget);
       if (ref.drive !== hit.item.identity.drive || ref.id !== hit.item.identity.item || !metadata.file || metadata.folder || metadata.eTag !== hit.item.version || metadata.parentReference.id !== hit.item.parent?.item || metadata.name !== hit.item.name || Date.parse(metadata.lastModifiedDateTime) !== hit.item.modifiedAt) return;
       return valid2() ? metadata : void 0;
     };
+    let timedOut = false;
+    const boundedRanking = discovery || request.mode === "filename_ranked";
     const verifyWave = async (wave) => {
       const pending = /* @__PURE__ */ new Map();
       let failed = false;
       const valid2 = () => !failed && authorized() && !!fresh();
+      const budget = boundedRanking ? catalogVerificationSignal(signal) : signal;
+      if (!budget) {
+        timedOut = true;
+        return [];
+      }
       const results = await Promise.all(wave.map(async (hit) => {
-        const metadata = await verifyOne(hit, pending, valid2).catch(() => void 0);
-        if (!metadata) failed = true;
-        return metadata;
+        try {
+          const metadata = await verifyOne(hit, pending, valid2, budget);
+          if (!metadata) failed = true;
+          if (budget.aborted) {
+            timedOut = true;
+            return;
+          }
+          return metadata;
+        } catch (error) {
+          if (boundedRanking && !signal.aborted && error instanceof DOMException && error.name === "TimeoutError")
+            timedOut = true;
+          else failed = true;
+          return;
+        }
       }));
+      signal.throwIfAborted();
       return failed ? void 0 : results;
     };
     if (request.probe) {
@@ -4517,6 +4553,8 @@ async function catalogSearch(api, request) {
       });
       return;
     }
+    const lookup = performance.now();
+    timing("stage=prepare ms=%d", Math.round(lookup - started));
     const hits = host.cached.find(
       discovery ? "filename_ranked" : request.mode,
       request.query,
@@ -4524,6 +4562,7 @@ async function catalogSearch(api, request) {
       request.filters,
       request.variants
     );
+    timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
     if (!hits.length && (deterministic || !managed && (discovery || request.mode === "filename_ranked") || installed && discovery && !request.variants && request.mode === "filename_exact")) return;
     const order = digest(hits.map((hit) => [hit.key, hit.path, hit.score]));
     if (cursor2 && cursor2.order !== order) return;
@@ -4548,7 +4587,13 @@ async function catalogSearch(api, request) {
     const width = 6;
     for (let start2 = 0; start2 < page3.length; start2 += width) {
       const wave = page3.slice(start2, start2 + width);
+      const waveStart = performance.now();
       const verified = await verifyWave(wave);
+      timing(
+        "stage=verify ms=%d outcome=%s",
+        Math.round(performance.now() - waveStart),
+        !verified ? "failed" : timedOut ? "timeout" : "ok"
+      );
       if (!verified) {
         if (discovery || request.mode === "filename_ranked") {
           request.blockLiveFallback?.();
@@ -4559,6 +4604,7 @@ async function catalogSearch(api, request) {
         return;
       }
       for (const [i, hit] of wave.entries()) {
+        if (!verified[i]) break;
         if (items.length < request.limit) items.push({
           ...safeDriveItem(root3, verified[i]),
           parent: null,
@@ -4566,14 +4612,15 @@ async function catalogSearch(api, request) {
           ...discovery || request.mode === "filename_ranked" ? discoveryEvidence(hit.score, "catalog", request.filters) : {}
         });
       }
+      if (timedOut) break;
     }
     if (!current()) {
       if (!blocked) request.unavailable?.("snapshot_changed");
       return;
     }
     const next = offset + items.length;
-    const more = next < hits.length;
-    const partial = installed || discovery;
+    const more = !timedOut && next < hits.length;
+    const partial = timedOut || installed || discovery;
     const hasChildren = installed && data.targets.some(({ identity: identity2 }) => !capable(identity2.drive, identity2.item));
     return {
       items,
@@ -4592,7 +4639,7 @@ async function catalogSearch(api, request) {
         includes_descendants: !request.filters.directOnly,
         status: partial || more ? "partial" : "complete",
         scope: "catalog_snapshot",
-        ...partial && !more ? { terminal_reason: hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}
+        ...partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}
       },
       ...more ? { continuationState: { catalog: { generation: generation2, offset: next, order } } } : {}
     };

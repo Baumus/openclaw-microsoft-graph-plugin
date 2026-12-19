@@ -29,6 +29,7 @@ export const ATTACHMENT_UPLOAD_CHUNK_BYTES = 10 * 320 * 1024;
 export const ONEDRIVE_UPLOAD_CHUNK_BYTES = 16 * 320 * 1024;
 
 type GraphRequestPolicy = {
+  expiresAt: number;
   requestTimeoutMs: number;
   readRetries: number;
   retryBaseDelayMs: number;
@@ -50,6 +51,7 @@ export function graphOperationSignal(
   const deadlineSignal = AbortSignal.timeout(operationTimeoutMs);
   const signal = externalSignal ? AbortSignal.any([externalSignal, deadlineSignal]) : deadlineSignal;
   graphRequestPolicies.set(signal, {
+    expiresAt: performance.now() + operationTimeoutMs,
     requestTimeoutMs,
     readRetries: DEFAULT_GRAPH_READ_RETRIES,
     retryBaseDelayMs: DEFAULT_GRAPH_RETRY_BASE_DELAY_MS,
@@ -58,6 +60,15 @@ export function graphOperationSignal(
     deadlineSignal,
   });
   return signal;
+}
+
+/** Bound a parallel metadata wave without resetting the parent or its transport policy. */
+export function catalogVerificationSignal(parent: AbortSignal) {
+  const policy = graphRequestPolicies.get(parent);
+  const remaining = policy ? Math.floor(policy.expiresAt - performance.now() - 500) : 5000;
+  if (remaining < 1) return;
+  return graphOperationSignal(parent, Math.min(remaining, 5000, policy?.requestTimeoutMs ?? 5000),
+    policy?.requestTimeoutMs ?? DEFAULT_GRAPH_REQUEST_TIMEOUT_MS);
 }
 
 /** True only for the plugin-owned whole-operation deadline, never caller cancellation. */
