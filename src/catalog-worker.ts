@@ -1,4 +1,4 @@
-import { safeBase, searchMode, type SearchScope, type CatalogHealth } from "./onedrive-search-setup.js";
+import { expireDisabled, safeBase, searchMode, type SearchScope, type CatalogHealth } from "./onedrive-search-setup.js";
 import { catalogId, reconcileRevoked, manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 
 type Job = { scope: SearchScope; revision: string; due: number; failures: number; health: CatalogHealth; controller: AbortController };
@@ -30,7 +30,13 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
       try {
         if (failed.has(catalogId(scope))) continue;
         const mode = searchMode(scope);
-        if (mode === "disabled" || mode === "invalid") continue;
+        if (mode === "disabled") {
+          cancel(scope);
+          const rev = revision(scope);
+          if (!expireDisabled(scope, () => running && revision(scope) === rev)) failed.add(catalogId(scope));
+          continue;
+        }
+        if (mode === "invalid") continue;
         const id = slot(scope), rev = revision(scope);
         if (jobs.get(id)?.revision !== rev) {
           cancel(scope);

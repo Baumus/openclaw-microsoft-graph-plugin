@@ -493,7 +493,8 @@ function searchMode(scope) {
     if (!safeBase(scope.stateDir)) return "invalid";
     const path = marker(scope);
     if (!lstatSync4(path, { throwIfNoEntry: false })) return "legacy";
-    const mode2 = protectedBytes(path, 8)?.toString();
+    const mode2 = protectedBytes(path, 32)?.toString();
+    if (mode2 && /^disabled:[0-9]{1,15}$/.test(mode2)) return "disabled";
     if (mode2 === "disabled" || mode2 === "managed") return mode2;
   } catch {
   }
@@ -502,8 +503,21 @@ function searchMode(scope) {
 function setMode(scope, mode2) {
   const path = marker(scope);
   const temp = path + "." + randomUUID();
-  writeFileSync2(temp, mode2, { mode: 384, flag: "wx", flush: true });
+  if (mode2 === "disabled" && searchMode(scope) === "disabled") return;
+  writeFileSync2(temp, mode2 === "disabled" ? "disabled:" + Date.now() : mode2, { mode: 384, flag: "wx", flush: true });
   renameSync(temp, path);
+}
+function expireDisabled(scope, current) {
+  const path = marker(scope);
+  const original = lstatSync4(path);
+  const value = protectedBytes(path, 32)?.toString();
+  const since = value === "disabled" ? Math.round(original.mtimeMs) : value && /^disabled:[0-9]{1,15}$/.test(value) ? Number(value.slice(9)) : NaN;
+  if (!Number.isSafeInteger(since)) return false;
+  if (Date.now() - since < 168 * 36e5) return true;
+  if (!current() || searchMode(scope) !== "disabled") return false;
+  const now = lstatSync4(path);
+  if (now.dev !== original.dev || now.ino !== original.ino || now.ctimeMs !== original.ctimeMs) return false;
+  return manageOneDriveSearchStorage(scope, "purge").status === "disabled";
 }
 function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic = false) {
   const checking = /* @__PURE__ */ new Set();
@@ -533,6 +547,7 @@ function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic =
     if (action === "status" && (mode2 === "disabled" || !automatic && mode2 !== "managed")) return { status: "disabled" };
     if (action === "enable") {
       if (!stop(scope)) return unavailable("busy");
+      if (mode2 === "disabled" && !expireDisabled(scope, current)) return unavailable("purge_failed");
       if (mode2 !== "managed") setMode(scope, "disabled");
     }
     if (automatic && action === "status" && (await probe2(scope)).state === "queued") return { status: "preparing", catalog: { state: "queued" } };
@@ -594,7 +609,13 @@ function catalogWorker(list, revision, build2, authority) {
       try {
         if (failed.has(catalogId(scope))) continue;
         const mode2 = searchMode(scope);
-        if (mode2 === "disabled" || mode2 === "invalid") continue;
+        if (mode2 === "disabled") {
+          cancel(scope);
+          const rev2 = revision(scope);
+          if (!expireDisabled(scope, () => running && revision(scope) === rev2)) failed.add(catalogId(scope));
+          continue;
+        }
+        if (mode2 === "invalid") continue;
         const id4 = slot(scope), rev = revision(scope);
         if (jobs2.get(id4)?.revision !== rev) {
           cancel(scope);
