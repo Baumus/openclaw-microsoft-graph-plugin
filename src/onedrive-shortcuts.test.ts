@@ -564,6 +564,30 @@ describe("explicit folder search", () => {
     expect(parentPages).toBe(14);
   });
 
+  it.each([3, 8])("preserves ranked traversal after %i empty children pages", async emptyPages => {
+    const base = graph();
+    const pages: number[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith("/library-folder/children")) return base.fetchFn(input, init);
+      const page = Number(url.searchParams.get("$skiptoken") ?? 0);
+      pages.push(page);
+      return Response.json(page === emptyPages ? { value: [manual] } : {
+        value: [], "@odata.nextLink": url.origin + url.pathname + "?$skiptoken=" + (page + 1),
+      });
+    });
+    const read = (state?: Record<string, unknown>) => searchOneDriveFolder(root, "Shared",
+      normalizeDriveSearch("Manual", "filename_contains"), { liveRank: {} }, "fixture", 5, state, undefined, fetchFn);
+    let result = await read();
+    if (emptyPages === 8) {
+      expect(result).toMatchObject({ items: [], truncated: true, scan_complete: false });
+      expect(pages).toHaveLength(8);
+      result = await read(result.continuationState);
+    }
+    expect(result.items).toMatchObject([{ relative_path: "Shared/Manual.txt" }]);
+    expect(pages).toEqual(Array.from({ length: emptyPages + 1 }, (_, i) => i));
+  });
+
   it("uses a bounded filename traversal and never widens the start folder", async () => {
     const { fetchFn, calls } = graph();
     const result = await searchOneDriveFolder(root, "Shared", normalizeDriveSearch("Manual.txt", "filename_exact", true), {}, "fixture", 5, undefined, undefined, fetchFn);

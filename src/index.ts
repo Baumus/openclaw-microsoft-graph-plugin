@@ -2407,12 +2407,14 @@ const plugin = defineToolPlugin({
             : followsOneDriveShortcuts(root)
             ? searchOneDriveShortcuts(root, search, token, max, state as Record<string, unknown> | undefined, bounded)
             : driveSearchScoped(root, search.query, token, max, state, bounded, liveFetch, { excludeRemoteItems: true, revalidateResume: true }, search.mode, search.exhaustive);
-          // Allow one extra empty batch for page-ranked and legacy calls.
+          // A filename batch already walks up to eight children pages. On a
+          // ranked miss return its cursor rather than repeating the walk.
+          const extraBatches = !indexed && (ranked || liveRank) ? 0 : enumerate ? 5 : 1;
           // Keep the original operation signal and mint only the final cursor.
           const advanceBefore = performance.now() + 2_000;
           const advance = (saved?: SearchProgress) => searchSlice(readBatch, saved, bounded, indexed, max);
           let page = await advance(searchState);
-          for (let remaining = enumerate && !liveRank ? 5 : 1; remaining && !page.items.length && page.scan_complete === false && page.truncated &&
+          for (let remaining = extraBatches; remaining && !page.items.length && page.scan_complete === false && page.truncated &&
               page.continuationState && performance.now() < advanceBefore &&
               !bounded.aborted && page.continuation_reason !== "deadline" && page.continuation_reason !== "provider_throttled"; remaining--) {
             bounded?.throwIfAborted();
