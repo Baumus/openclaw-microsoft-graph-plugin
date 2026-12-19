@@ -1242,3 +1242,19 @@ it("rejects conflicting discovery parameters before fetching", async () => {
   }
   expect(f.calls).toEqual([]);
 });
+
+it("returns a generic December image without treating late uploads as document evidence", async () => {
+  const f = fixture(true, true, true);
+  const documents = ["Parking October.pdf","Garage November.JPG","IMG_4837.jpg","scan.pdf","unrelated.png","ignore.txt"];
+  f.files.splice(documents.length);
+  f.files.forEach((v,i) => Object.assign(v, {name:documents[i],lastModifiedDateTime:
+    new Date(Date.UTC(2026,11,[1,2,12,15,3,18][i])).toISOString()}));
+  const args = { findAll:false, mode:"auto", relativePath:"Shared", query:"parking", variants:["garage"],
+    strategy:"latest_candidates", fileExtensions:["pdf","jpg","png"], includeRecentUnmatched:true, limit:4 };
+  const page = await f.run(args);
+  expect(page).toMatchObject({ok:true, document_date_verified:false,
+    groups:{matches:[0,1],recent_unmatched:[2,3]}, items:[
+      {id:"f1"},{id:"f0"},{id:"f3",match_type:"recent_unmatched"},{id:"f2",relative_path:"Shared/IMG_4837.jpg"}]});
+  expect(f.calls.some(call => call.includes("/content"))).toBe(false);
+  expect(await f.run({...args,continuation:page.continuation})).toMatchObject({items:[{id:"f4"}],match_satisfied:false});
+});

@@ -64,6 +64,7 @@ try {
       skills: { entries: { [name]: { enabled: skillEnabled } } },
     }));
     const report = JSON.parse(run(process.execPath, [join(host, "openclaw.mjs"), "skills", "list", "--json"]));
+    if (pluginEnabled) assert.equal(report.skills.filter(item => item.name === "graph-onedrive-search" && item.eligible).length, 1, "installed OneDrive skill");
     return report.skills.filter((item) => item.name === name);
   }
 

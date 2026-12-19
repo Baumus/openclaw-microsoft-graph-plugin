@@ -782,3 +782,11 @@ listing and search report partial discovery even when the available pages
 are exhausted. No site enumeration, guessed links or cached target grants
 are used. Index exhaustion does not establish freshness. See
 `docs/SEARCH_ORACLE.md` in the source repository for reproduction and limits.
+
+### Compare recent files (RC6)
+
+Use the [OneDrive discovery skill](skills/graph-onedrive-search/SKILL.md) for executable request examples, original checks and partial results. Explicit auto accepts one location, up to four variants and up to eight extensions (no dots; not together with fileExtension). Use sortBy modified_desc or relevance. Microsoft full_text stays separate and explicit.
+
+For latest_candidates with includeRecentUnmatched, supply an exact nonempty relativePath, extension filter and limit ≥2. On each ranked source page, matching files get the rounded-up half and unrelated recent files the rest; unused slots flow to the other group. Groups contain zero-based indices into items. Within each group, newer modifications come first, ties use rank cost then logical path and identity; files without usable times cannot qualify as recent. Ordering is provisional, not document evidence. A snapshot can miss changes; live ordering is within a provider page only. Resume with identical criteria. Never infer a receipt date from metadata.
+
+If trusted discovery cannot rank, check the selected account, agent and root in search setup. Confirm opt-in and protected storage, then use an authorized session to satisfy each required directory acknowledgement. Do not remove protection files or grant wider access. A disabled or unsupported scope is not an empty folder.
