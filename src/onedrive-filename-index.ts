@@ -44,13 +44,19 @@ function matches(words: string[], term: string, numbered: boolean) {
   return false;
 }
 
+// German linking elements: require substantial whole words on both sides.
+const link = /^(?:s|es|n|en|er|e)$/;
+
 // Join only adjacent stem tokens, never folder boundaries or the file extension.
 function compound(words: string[], term: string) {
   if (term.length < 6) return false;
   for (let i = 1; i < words.length; i++) {
     const left = words[i - 1], right = words[i];
-    if (left.length >= 3 && right.length >= 3 && left.length + right.length === term.length &&
-        term.startsWith(left) && term.endsWith(right)) return true;
+    const gap = term.length - left.length - right.length;
+    if (gap < 0 || gap > 2 || left.length < 3 || right.length < 3 ||
+        !term.startsWith(left) || !term.endsWith(right)) continue;
+    if (!gap || (left.length >= 4 && right.length >= 4 && link.test(term.slice(left.length, -right.length))))
+      return true;
   }
   return false;
 }
@@ -79,7 +85,12 @@ function contextual(name: Parts["primary"], folder: Parts["primary"], query: Par
     return name.stemWords.length === filename && name.stemWords.every(word => wanted.includes(word)) &&
       new Set(name.stemWords).size === filename ? 5.5 : 6;
   }
-  if (missing === 1 && words.some(word => !/^\p{Nd}/u.test(word) && near(word, unmatched))) return 10;
+  if (missing === 1) {
+    // One noun ending beyond the edit budget, never on a folder or extension.
+    if (unmatched.length >= 7 && name.stemWords.some(word => word.length >= 5 &&
+        unmatched.startsWith(word) && /^(?:en|er|es|ern)$/.test(unmatched.slice(word.length)))) return 9.5;
+    if (words.some(word => !/^\p{Nd}/u.test(word) && near(word, unmatched))) return 10;
+  }
   const evidence = filename + context;
   return evidence >= 2 ? 8 + Number(!filename) + missing / wanted.length : Infinity;
 }
@@ -102,6 +113,26 @@ function post(map: Map<string, Item[]>, key: string, item: Item) {
   const list = map.get(key);
   if (list) list.push(item);
   else map.set(key, [item]);
+}
+
+// Try only observed query lengths, not a Cartesian product of variant terms.
+function fusedScore(words: string[], pool: Set<string>, lengths: Set<number>) {
+  let score = Infinity;
+  for (const word of words) {
+    if (word.length < 8) continue;
+    for (const size of lengths) {
+      if (size > word.length - 4) continue;
+      const left = word.slice(0, size);
+      if (!pool.has(left)) continue;
+      for (let gap = 0; gap <= 2; gap++) {
+        const right = word.slice(size + gap);
+        if (right === left || !pool.has(right)) continue;
+        if (!gap) return 11.5;
+        if (link.test(word.slice(size, size + gap))) score = 12.5;
+      }
+    }
+  }
+  return score;
 }
 
 export function filenameIndex(items: Item[]) {
@@ -141,6 +172,7 @@ export function filenameIndex(items: Item[]) {
     const pooled = terms.length > 1 && terms.every(t => !t.numbers && !t.value.includes("/") &&
       t.primary.words.every(w => w.length >= 4))
       ? new Set(terms.flatMap(t => t.primary.words)) : undefined;
+    const lengths = pooled && new Set([...pooled].map(word => word.length));
     const candidates = mode === "filename_exact" ? names.get(q) : mode === "filename_stem" ? stems.get(stem(q))
       : mode === "filename_contains" && q.length >= 3 ? grams.get(q.slice(0, 3)) : files;
     const hits = new Map<string, { item: Item; path: string; score: number; key: string }>();
@@ -195,6 +227,8 @@ export function filenameIndex(items: Item[]) {
               }
             }
           }
+          if (!Number.isFinite(score) && pooled && lengths && !file.numbers)
+            score = fusedScore(file.primary.stemWords, pooled, lengths);
           if (!Number.isFinite(score) && !(filters.includeRecentUnmatched && Number.isFinite(item.modifiedAt))) continue;
         }
         const key = JSON.stringify([item.identity.drive, item.identity.item]);

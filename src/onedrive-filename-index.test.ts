@@ -284,6 +284,47 @@ it("does not let variants drop, reorder or substitute primary numeric constraint
   expect(run(["Rechnung", "Rechnung 007 2025"])).toEqual(["correct"]);
 });
 
+describe("bounded compound evidence", () => {
+  it("recognizes linking elements only between adjacent substantial stem tokens", () => {
+    const find = search([
+      file("exact", "Arbeitsplatz.pdf"), file("split", "Alter Arbeit-Platz.pdf"),
+      file("gap", "Arbeit neu Platz.pdf"), file("suffix", "Alt Arbeit.platz"),
+      file("folder", "Platz.pdf", ["Arbeit"]), file("short", "Alt ABC Platz.pdf"),
+      file("plural", "Kinder-Garten Notiz.pdf"), file("singular", "Kind Garten Notiz.pdf"),
+    ]);
+    expect(find("filename_ranked", "Arbeitsplatz")).toEqual(["exact", "split"]);
+    expect(find("filename_ranked", "abcsplatz")).toEqual([]);
+    expect(find("filename_ranked", "kindergarten notiz")).toEqual(["plural", "singular"]);
+    expect(find("filename_contains", "Arbeitsplatz")).toEqual(["exact"]);
+  });
+
+  it("accepts one inflected query noun against a whole stem token, not arbitrary prefixes", () => {
+    const find = search([
+      file("plain", "Wald Bericht 007.pdf"), file("longer", "Wald Berichtsteil 007.pdf"),
+      file("wrong", "Wald Bericht 7.pdf"), file("parent", "Wald 007.pdf", ["Bericht"]),
+      file("suffix", "Wald 007.bericht"),
+    ]);
+    expect(find("filename_ranked", "Berichten 007")).toEqual(["plain"]);
+    expect(find("filename_ranked", "Berichtung 007")).toEqual([]);
+  });
+
+  it("pools two distinct complete terms inside one compound only for unconstrained variants", () => {
+    const rows = [
+      file("literal", "Garten Pflege.pdf"), file("joined", "Gartenpflege.pdf"),
+      file("longer", "Gartenpflegeplan.pdf"), file("bridge", "Arbeitsplatz.pdf"),
+      file("repeat", "Gartengarten.pdf"), file("number", "Gartenpflege 42.pdf"),
+      file("extension", "Extra.gartenpflege"), file("elsewhere", "Gartenpflege.pdf", ["Elsewhere"]),
+    ];
+    for (const input of [rows, [...rows].reverse()]) {
+      const find = filenameIndex(input);
+      const run = (suffix = "") => find("filename_ranked", "garten arbeit farben" + suffix, "",
+        { directOnly: true }, ["pflege platz liste" + suffix]).map(h => h.item.identity.item);
+      expect(run()).toEqual(["literal", "joined", "bridge"]);
+      for (const suffix of [" AB", " 007", "/liste"]) expect(run(suffix)).toEqual([]);
+    }
+  });
+});
+
 describe("receipt discovery: modification is not document evidence", () => {
   const rows = [
     file("oct", "Parking October.pdf", ["Bills"], "home", 10),
