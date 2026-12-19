@@ -253,6 +253,9 @@ function authenticatedSnapshot(scope: CatalogAccess, revision: string, secret: B
   return data;
 }
 
+// Only a scan hint; never grants access. Losing it restarts the bounded scan.
+const sweepPositions = new Map<string, bigint>();
+
 function access(scope: CatalogAccess, update?: CatalogSnapshot) {
   try {
     const { file, present, digest } = location(scope);
@@ -266,8 +269,31 @@ function access(scope: CatalogAccess, update?: CatalogSnapshot) {
     const now = Date.now();
     return transact(file, false, db => {
       schema(db, mac(key, ["enabled", digest]).toString("hex"));
-      db.prepare("DELETE FROM snapshots WHERE written <= ? OR written > ? OR (slot = ? AND revision <> ?)")
-        .run(now - day, now, slot, revision);
+      // Never let a backlog defer invalidation of the requested slot.
+      db.prepare("DELETE FROM snapshots WHERE slot = ? AND (revision <> ? OR written <= ? OR written > ?)")
+        .run(slot, revision, now - day, now);
+      // Scan metadata only, never infer expiry from discovery failures.
+      const until = performance.now() + 25;
+      const scan = db.prepare("SELECT rowid, written FROM snapshots WHERE rowid > ? ORDER BY rowid LIMIT 64");
+      scan.setReadBigInts(true);
+      const rows = scan.all(sweepPositions.get(digest) ?? 0n);
+      const remove = db.prepare("DELETE FROM snapshots WHERE rowid = ?");
+      let removed = 0;
+      let position = 0n;
+      for (const row of rows) {
+        requireSafe(typeof row.rowid === "bigint" && typeof row.written === "bigint");
+        position = row.rowid;
+        if (row.written <= now - day || row.written > now) {
+          remove.run(position);
+          removed++;
+        }
+        if (removed >= 8 || performance.now() >= until) break;
+      }
+      sweepPositions.delete(digest);
+      if (position && (rows.length === 64 || position !== rows.at(-1)?.rowid)) {
+        if (sweepPositions.size >= 256) sweepPositions.delete(sweepPositions.keys().next().value!);
+        sweepPositions.set(digest, position);
+      }
       const forget = () => { db.prepare("DELETE FROM snapshots WHERE slot = ?").run(slot); };
       if (scope.authorized() !== true) return forget();
       if (update !== undefined) {
