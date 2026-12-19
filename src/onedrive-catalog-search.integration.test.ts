@@ -124,7 +124,7 @@ function fixture(enabled = true, aliases = false, installed = false,
   const download = async (hit: any) => (await downloadTool.execute("download", {
     accountId: hit.accountId, rootLabel: hit.root_label, relativePath: hit.relative_path,
   })).details;
-  return { run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
+  return { config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
 
 it.each(["filename_exact", "filename_contains", "filename_stem", "filename_ranked", undefined])(
@@ -329,6 +329,26 @@ function trustedLegacyFixture(enabled = true, policyOnly = false) {
   };
   return { ...f, discover };
 }
+
+it("allows a unique policy-only scope beside a named account, never through an exclusive session list", async () => {
+  const f = trustedLegacyFixture(false, true);
+  await f.discover("");
+  const other = graphPolicyFixture();
+  other.services.onedrive.allowed_roots[0].path = "/Separate";
+  Object.assign(f.config, { accounts: { other } });
+  for (const sessionAccounts of [[], [{ agentId: "another-agent", sessionKey: "another-session", accountId: "other" }]]) {
+    Object.assign(f.config, { sessionAccounts });
+    f.restart();
+    expect((await f.rpc("enable"))[1].reason).toBe("access_denied");
+    expect((await f.run(ranked)).ok).toBe(false);
+    expect(readdirSync(f.stateDir)).toEqual([]);
+    expect(f.calls).toEqual([]);
+  }
+  Reflect.deleteProperty(f.config, "sessionAccounts");
+  f.restart();
+  expect((await f.rpc("enable"))[1].status).toBe("preparing");
+  expect(await f.run(ranked)).toMatchObject({ ranking_available: true, freshness: "catalog_snapshot" });
+});
 
 it("reports protected partial ranking after trusted policy-only opt-in and restart", async () => {
   const f = trustedLegacyFixture(false, true);
