@@ -251,3 +251,18 @@ it.each([429, 410])("identifies checkpoint failure while handling HTTP %i", asyn
   expect(await sync(access, { ...opts, fetchFn, maintenance: true, allowMaintenance: true }))
     .toEqual({ status: "unavailable", stage: "checkpoint" });
 });
+
+it("persists HTTP 503 Retry-After across maintenance restarts", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  manage(access, "enable");
+  replies.push(new Response(null, {status:503, headers:{"Retry-After":"9"}}), delta(root, []));
+  const run = () => sync(access, {...opts, maintenance:true, allowMaintenance:true});
+  const deadline = Date.now()+9000;
+  expect(await run()).toMatchObject({status:"throttled", retryAt:deadline});
+  vi.setSystemTime(deadline-1);
+  expect(await run()).toMatchObject({status:"throttled"});
+  expect(attempted).toHaveLength(1);
+  vi.setSystemTime(deadline);
+  await run();
+  expect(attempted).toHaveLength(2);
+});

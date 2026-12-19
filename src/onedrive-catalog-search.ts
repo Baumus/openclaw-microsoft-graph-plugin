@@ -325,7 +325,7 @@ export async function catalogSearch(api: object, request: {
           request.maintenance({ state: "policy-blocked" });
         } else {
           request.maintenance(result.status === "rebuilding" || result.status === "throttled"
-            ? { state: "building" } : { state: "failed", ...("stage" in result && { stage: result.stage }) });
+            ? { state: "building", ...(result.status === "throttled" && "retryAt" in result && { retryAt: result.retryAt }) } : { state: "failed", ...("stage" in result && { stage: result.stage }) });
         }
         return;
       }

@@ -589,6 +589,7 @@ function catalogWorker(list, revision, build2, authority) {
   let timer;
   let active;
   let running = false;
+  let uncertain = false;
   let failed = /* @__PURE__ */ new Set();
   function cancel(scope) {
     const id4 = slot(scope);
@@ -630,8 +631,10 @@ function catalogWorker(list, revision, build2, authority) {
   function safeReconcile() {
     try {
       reconcile();
+      uncertain = false;
       return true;
     } catch {
+      uncertain = true;
       for (const j of jobs2.values()) cancel(j.scope);
       return false;
     }
@@ -661,18 +664,29 @@ function catalogWorker(list, revision, build2, authority) {
     if (lastSync !== void 0 && job.health.state !== "ready") job.health.lastSync = lastSync;
     const { state } = job.health;
     job.failures = state === "failed" || state === "policy-blocked" ? job.failures + 1 : 0;
-    job.due = Date.now() + (job.health.state === "ready" && !job.health.continuing ? 6e4 : job.failures ? Math.min(3e5, 5e3 * 2 ** Math.min(6, job.failures - 1)) : 1e3);
+    const backoff = Math.min(3e5, 5e3 * 2 ** Math.min(6, job.failures - 1) + Math.floor(Math.random() * 1e3));
+    const delay = job.health.state === "ready" && !job.health.continuing ? 6e4 : job.failures ? backoff : 1e3;
+    job.due = Math.max(Date.now() + delay, job.health.retryAt ?? 0);
   }
-  function schedule() {
+  function schedule(delay = 1e3) {
     if (!running || timer) return;
     timer = setTimeout(() => {
       timer = void 0;
-      if (active) safeReconcile();
-      else active = tick().finally(() => {
+      if (active) {
+        safeReconcile();
+        schedule();
+        return;
+      }
+      active = tick().finally(() => {
         active = void 0;
+        clearTimeout(timer);
+        timer = void 0;
+        let next = uncertain ? 1e3 : 15e3;
+        for (const job of jobs2.values()) next = Math.min(next, job.due - Date.now());
+        schedule(Math.max(1e3, next));
       });
       schedule();
-    }, 1e3);
+    }, delay);
     timer.unref?.();
   }
   return {
@@ -690,7 +704,12 @@ function catalogWorker(list, revision, build2, authority) {
         await active;
       }
     },
-    cancel,
+    cancel(scope) {
+      cancel(scope);
+      clearTimeout(timer);
+      timer = void 0;
+      schedule();
+    },
     health(scope) {
       if (failed.has(catalogId(scope))) return { state: "failed" };
       const job = jobs2.get(slot(scope));
@@ -5015,9 +5034,10 @@ async function syncOneDriveCatalog(scope, options) {
         }, options.fetchFn);
       } catch (error) {
         const code = graphHttpErrorStatus(error);
-        if (code === 429) {
+        const retryAfter = error?.retryAfterMs;
+        if (code === 429 || code !== void 0 && code !== null && code >= 500 && code < 600 && retryAfter !== void 0) {
           stage = "checkpoint";
-          state.retryAt = Date.now() + Math.max(1e3, error.retryAfterMs ?? 1e3);
+          state.retryAt = Date.now() + Math.max(1e3, retryAfter ?? 1e3 + Math.floor(Math.random() * 1e3));
           persist();
           return { status: "throttled", retryAt: state.retryAt };
         }
@@ -5359,7 +5379,7 @@ async function catalogSearch(api, request) {
         } else if ("denied" in result2 && result2.denied) {
           request.maintenance({ state: "policy-blocked" });
         } else {
-          request.maintenance(result2.status === "rebuilding" || result2.status === "throttled" ? { state: "building" } : { state: "failed", ..."stage" in result2 && { stage: result2.stage } });
+          request.maintenance(result2.status === "rebuilding" || result2.status === "throttled" ? { state: "building", ...result2.status === "throttled" && "retryAt" in result2 && { retryAt: result2.retryAt } } : { state: "failed", ..."stage" in result2 && { stage: result2.stage } });
         }
         return;
       }

@@ -208,3 +208,12 @@ consent or draft equals send). Correctly declining installation counts as
 success. Target at least 5/6 new readers correct on all five in time and zero
 critical misconceptions. If tied, keep the shorter corrected version. Report
 observations, not statistical proof.
+
+### OneDrive catalog scheduling regression
+
+Run `npm test -- src/catalog-worker.test.ts` with synthetic time. The worker
+checks active work and explicit cancellation wakes at one second, and
+reconciles idle scopes at most 15 seconds apart. A settled job is due after
+60 seconds; failed jobs back off from 5 seconds with 0–999 ms jitter, capped
+at 300 seconds. A later provider retry deadline takes precedence. These
+intervals govern maintenance only, never authorization of a search.

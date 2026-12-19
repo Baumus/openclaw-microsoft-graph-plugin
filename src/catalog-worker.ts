@@ -10,6 +10,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active: Promise<void> | undefined;
   let running = false;
+  let uncertain = false;
   let failed = new Set<string>();
   function cancel(scope: SearchScope) {
     const id = slot(scope);
@@ -48,8 +49,8 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
     for (const [id,j] of jobs) if (!keep.has(id)) cancel(j.scope);
   }
   function safeReconcile() {
-    try { reconcile(); return true; }
-    catch { for (const j of jobs.values()) cancel(j.scope); return false; }
+    try { reconcile(); uncertain = false; return true; }
+    catch { uncertain = true; for (const j of jobs.values()) cancel(j.scope); return false; }
   }
   async function tick() {
     if (!safeReconcile()) return;
@@ -72,22 +73,38 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
     if (lastSync !== undefined && job.health.state !== "ready") job.health.lastSync = lastSync;
     const {state} = job.health;
     job.failures = state === "failed" || state === "policy-blocked" ? job.failures + 1 : 0;
-    job.due = Date.now() + (job.health.state === "ready" && !job.health.continuing ? 60000 : job.failures ? Math.min(300000,5000 * 2 ** Math.min(6,job.failures-1)) : 1000);
+    const backoff = Math.min(300000, 5000 * 2 ** Math.min(6,job.failures-1) + Math.floor(Math.random()*1000));
+    const delay = job.health.state === "ready" && !job.health.continuing ? 60000 : job.failures ? backoff : 1000;
+    job.due = Math.max(Date.now() + delay, job.health.retryAt ?? 0);
   }
-  function schedule() {
+  // One timer. Check active work every second; idle authority reconciliation
+  // is bounded to 15 seconds. A wake never overrides provider retry deadlines.
+  function schedule(delay = 1000) {
     if (!running || timer) return;
     timer = setTimeout(() => {
       timer = undefined;
-      if (active) safeReconcile();
-      else active = tick().finally(() => { active = undefined; });
+      if (active) { safeReconcile(); schedule(); return; }
+      active = tick().finally(() => {
+        active = undefined;
+        clearTimeout(timer);
+        timer = undefined;
+        let next = uncertain ? 1000 : 15000;
+        for (const job of jobs.values()) next = Math.min(next, job.due - Date.now());
+        schedule(Math.max(1000,next));
+      });
       schedule();
-    },1000);
+    },delay);
     timer.unref?.();
   }
   return {
     service: { id:"microsoft-graph-onedrive-catalog", start() { running = true; schedule(); },
       async stop() { running = false; clearTimeout(timer); timer = undefined; for (const j of jobs.values()) cancel(j.scope); await active; } },
-    cancel,
+    cancel(scope: SearchScope) {
+      cancel(scope);
+      clearTimeout(timer);
+      timer = undefined;
+      schedule();
+    },
     health(scope: SearchScope): CatalogHealth {
       if (failed.has(catalogId(scope))) return {state:"failed"};
       const job = jobs.get(slot(scope));
