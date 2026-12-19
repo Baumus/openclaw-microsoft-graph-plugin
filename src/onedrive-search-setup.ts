@@ -9,7 +9,7 @@ type Api = {
     respond(ok: boolean, value?: unknown, error?: unknown): void;
   }) => Promise<void>, options: { scope: "operator.admin" }): void;
 };
-export type CatalogHealth = { lastSync?: number } & (
+export type CatalogHealth = { lastSync?: number; retryAt?: number } & (
   | { state: "ready"; continuing?: boolean; freshness: "fresh"; files: number; lastSync: number; complete: boolean }
   | { state: "stale"; freshness: "stale" }
   | { state: "refreshing" }
