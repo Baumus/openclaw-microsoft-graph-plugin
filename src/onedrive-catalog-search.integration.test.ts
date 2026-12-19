@@ -1223,3 +1223,22 @@ it("refreshes near expiry for new discovery only, preserving the existing cursor
   expect((await run(params)).ranking_available).toBe(true);
   expect(deltaQueries.slice(1)).toEqual(["?token=done"]);
 });
+
+it("routes explicit auto with variants and multiple extensions through one installed lookup", async () => {
+  const f = fixture(true, false, true);
+  const params = { mode: "auto", findAll: false, query: "Müller", variants: ["Mueller"],
+    fileExtensions: ["TXT","csv"], sortBy: "modified_desc", limit: 2 };
+  const page = await f.run(params);
+  expect(page).toMatchObject({ ok: true, document_date_verified: false,
+    ordering_scope: "catalog_snapshot", items: [expect.objectContaining({requires_content_verification:true}), expect.anything()] });
+  expect(page.continuation).toBeTruthy();
+  expect(await f.run({...params, fileExtensions: ["pdf"], continuation: page.continuation})).toMatchObject({ok:false});
+});
+it("rejects conflicting discovery parameters before fetching", async () => {
+  const f = fixture(true, false, true);
+  for (const extra of [{fileExtensions:[]},{fileExtensions:["pdf"],fileExtension:"jpg"},
+    {strategy:"latest_candidates", includeRecentUnmatched:true}, {includeRecentUnmatched:true}, {findAll:true}]) {
+    expect(await f.run({mode:"auto",findAll:false,...extra})).toMatchObject({ok:false});
+  }
+  expect(f.calls).toEqual([]);
+});

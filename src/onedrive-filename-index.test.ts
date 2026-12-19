@@ -283,3 +283,29 @@ it("does not let variants drop, reorder or substitute primary numeric constraint
     .toEqual(["Rechnung 2025.pdf"]);
   expect(run(["Rechnung", "Rechnung 007 2025"])).toEqual(["correct"]);
 });
+
+describe("receipt discovery: modification is not document evidence", () => {
+  const rows = [
+    file("oct", "Parking October.pdf", ["Bills"], "home", 10),
+    file("nov", "Garage November.JPG", ["Bills"], "home", 20),
+    file("dec", "IMG_4837.jpg", ["Bills", "Bills/Copy"], "home", 30),
+    file("sep", "scan.pdf", ["Bills"], "home", 40),
+    file("photo", "IMG_2000.jpg", ["Bills"], "home", 5),
+    file("excluded", "Parking.txt", ["Bills"], "home", 50),
+    file("other", "IMG_0001.jpg", ["Other"], "home", 60),
+  ];
+  const options = { fileExtensions: ["pdf", "jpg"], sortBy: "modified_desc" as const,
+    includeRecentUnmatched: true, pageSize: 4 };
+  const discover = (data: Item[]) => filenameIndex(data)("filename_ranked", "parking", "Bills", options, ["garage"]);
+  it("reserves space for both groups and does not lose the tail", () => {
+    const hits = discover(rows);
+    expect(hits.map(h => h.item.identity.item)).toEqual(["nov", "oct", "sep", "dec", "photo"]);
+    expect(hits.map(h => h.score === Infinity)).toEqual([false,false,true,true,true]);
+    expect(discover([...rows].reverse())).toEqual(hits);
+  });
+  it("keeps unrelated files opt-in only", () => {
+    const hits = filenameIndex(rows)("filename_ranked", "parking", "Bills",
+      { ...options, includeRecentUnmatched: false }, ["garage"]);
+    expect(hits.map(h => h.item.identity.item)).toEqual(["nov","oct"]);
+  });
+});

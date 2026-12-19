@@ -1,7 +1,8 @@
 import type { CatalogSnapshot } from "./onedrive-catalog.js";
 
 type Item = CatalogSnapshot["items"][number];
-type Filters = { directOnly?: boolean; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
+export type DiscoveryOptions = { fileExtensions?: string[]; sortBy?: "modified_desc" | "relevance"; includeRecentUnmatched?: boolean; pageSize?: number };
+type Filters = DiscoveryOptions & { directOnly?: boolean; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
 const fold = (s: string) => s.normalize("NFC").toLocaleLowerCase("en-US");
 export const stem = (s: string) => s.lastIndexOf(".") > 0 ? s.slice(0, s.lastIndexOf(".")) : s;
 const tokens = (s: string): string[] => s.match(/\p{L}+|\p{Nd}+/gu) ?? [];
@@ -145,7 +146,8 @@ export function filenameIndex(items: Item[]) {
     const hits = new Map<string, { item: Item; path: string; score: number; key: string }>();
     for (const item of candidates ?? []) {
       const file = parts(item.name), name = file.value;
-      if ((filters.fileExtension && !name.endsWith("." + filters.fileExtension)) ||
+      if ((filters.fileExtensions && !filters.fileExtensions.some(ext => name.endsWith("." + ext))) ||
+          (filters.fileExtension && !name.endsWith("." + filters.fileExtension)) ||
           (filters.modifiedAfter && item.modifiedAt < Date.parse(filters.modifiedAfter)) ||
           (filters.modifiedBefore && item.modifiedAt >= Date.parse(filters.modifiedBefore)) ||
           (mode === "filename_contains" && !name.includes(q))) continue;
@@ -193,7 +195,7 @@ export function filenameIndex(items: Item[]) {
               }
             }
           }
-          if (!Number.isFinite(score)) continue;
+          if (!Number.isFinite(score) && !(filters.includeRecentUnmatched && Number.isFinite(item.modifiedAt))) continue;
         }
         const key = JSON.stringify([item.identity.drive, item.identity.item]);
         const prior = hits.get(key);
@@ -202,6 +204,36 @@ export function filenameIndex(items: Item[]) {
       }
     }
     const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-    return [...hits.values()].sort((a, b) => a.score - b.score || compare(a.path, b.path) || compare(a.key, b.key));
+    const ordered = [...hits.values()].sort((a, b) => {
+      if (filters.sortBy === "modified_desc") {
+        const time = (ms: number) => Number.isFinite(ms) ? ms : -Infinity;
+        const delta = time(b.item.modifiedAt) - time(a.item.modifiedAt);
+        if (delta) return delta;
+      }
+      return a.score - b.score || compare(a.path, b.path) || compare(a.key, b.key);
+    });
+    if (!filters.includeRecentUnmatched) return ordered;
+    // Partition only after scoped identity deduplication. Never truncate the
+    // tail: an opaque offset must be able to resume the same stable sequence.
+    const matches = ordered.filter(h => Number.isFinite(h.score));
+    const recent = ordered.filter(h => !Number.isFinite(h.score));
+    const size = Math.max(2, filters.pageSize ?? 5);
+    const out: typeof ordered = [];
+    for (let m = 0, r = 0; m < matches.length || r < recent.length;) {
+      const n = Math.min(matches.length - m, Math.max(Math.ceil(size / 2), size - (recent.length - r)));
+      out.push(...matches.slice(m, m + n), ...recent.slice(r, r + size - n));
+      m += n;
+      r += size - n;
+    }
+    return out;
   };
+}
+
+export function discoveryEvidence(score: number, source: "catalog" | "live", filters: DiscoveryOptions) {
+  const match_type = score <= 0 ? "exact" : "lexical";
+  if (!filters.sortBy) return { match_type };
+  const shared = { match_source: source, requires_content_verification: true };
+  return Number.isFinite(score)
+    ? { ...shared, match_type, match_reasons: [score <= 0 ? "exact" : "filename_or_path"], rank_cost: score }
+    : { ...shared, match_type: "recent_unmatched", match_reasons: ["modified_time_only"] };
 }

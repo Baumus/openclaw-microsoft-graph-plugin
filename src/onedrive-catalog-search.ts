@@ -5,7 +5,7 @@ import { safeDriveItem } from "./graph.js";
 import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { catalogReadScope, rememberCatalogRead, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
 import { checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, inspectDiscoveryWindow } from "./onedrive-sync.js";
-import { filenameIndex } from "./onedrive-filename-index.js";
+import { filenameIndex, discoveryEvidence } from "./onedrive-filename-index.js";
 import type { AllowedRoot } from "./policy.js";
 
 type Binding = Pick<SyncAccess, "directory" | "key" | "account" | "root" | "agent" | "principal" | "sessionGrant"> & {
@@ -338,7 +338,7 @@ export async function catalogSearch(api: object, request: {
       }
       for (const [i, hit] of wave.entries()) {
         if (items.length < request.limit) items.push({ ...safeDriveItem(root, verified[i]), parent: null, relative_path: hit.path,
-          ...(discovery || request.mode === "filename_ranked" ? { match_type: hit.score <= 0 ? "exact" : "lexical" } : {}) });
+          ...(discovery || request.mode === "filename_ranked" ? discoveryEvidence(hit.score, "catalog", request.filters) : {}) });
       }
     }
     if (!current()) return;

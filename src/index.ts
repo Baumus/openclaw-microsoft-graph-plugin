@@ -2164,6 +2164,10 @@ const plugin = defineToolPlugin({
       relativePath: Type.Optional(Type.String({ maxLength: 1024, description: "Exact descendant folder path from listing, relative to location or rootLabel. Includes subfolders and eligible nested shortcuts. Omit for root-wide search." })),
       directOnly: Type.Optional(Type.Boolean({ description: "Search only direct children of the selected relativePath. Omit to include subfolders." })),
       fileName: Type.Optional(Type.String({ minLength: 1, maxLength: 255, description: "Exact known filename including extension, not a path. Only for full_text with relativePath. Use only if known; the Microsoft index still searches query." })),
+      fileExtensions: Type.Optional(Type.Array(Type.String({ pattern: "^[A-Za-z0-9]{1,16}$" }), { minItems: 1, maxItems: 8, description: "Auto discovery: extensions without dots; do not combine with fileExtension." })),
+      sortBy: Type.Optional(Type.Union([Type.Literal("modified_desc"), Type.Literal("relevance")])),
+      strategy: Type.Optional(Type.Literal("latest_candidates", { description: "Auto: order by file modification, not document date. Verify originals." })),
+      includeRecentUnmatched: Type.Optional(Type.Boolean({ description: "Only latest_candidates in a folder with extension filter. Includes unverified recent files separately tagged recent_unmatched." })),
       fileExtension: Type.Optional(Type.String({ pattern: "^[A-Za-z0-9]{1,16}$", description: "Filter to this file extension without a dot, e.g. xlsx. Legacy searches require relativePath; location filename searches can filter the entire root." })),
       modifiedAfter: Type.Optional(Type.String({ maxLength: 40, description: "Inclusive lower last-modified bound, ISO 8601 with timezone. Omit relativePath for location-wide filename matching." })),
       modifiedBefore: Type.Optional(Type.String({ maxLength: 40, description: "Exclusive upper last-modified bound, ISO 8601 with timezone. Omit relativePath for location-wide filename matching." })),
@@ -2177,6 +2181,7 @@ const plugin = defineToolPlugin({
         Type.Literal("filename_exact"),
         Type.Literal("filename_stem"),
         Type.Literal("filename_contains"),
+        Type.Literal("auto"),
         Type.Literal("filename_ranked"),
       ], { description: "filename_exact: known filename; filename_stem: known basename without extension; filename_contains: title fragment; filename_ranked: approximate filenames on an enabled metadata catalog (literal partial fallback otherwise); full_text: Microsoft-indexed document terms (may also match filename or metadata); provider: provider search. Omit for automatic routing." })),
       exhaustive: Type.Optional(Type.Boolean({ default: false, description: "Filename modes only. When true, continue the bounded traversal to collect all matches up to limit and return a continuation if scanning remains." })),
@@ -2247,13 +2252,24 @@ const plugin = defineToolPlugin({
       });
     };
     const definitions = [
-      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: TOOL_GUIDANCE.onedrive_search, parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, location, findAll, relativePath, query, variants, mode, exhaustive, limit, continuation, directOnly, fileName, fileExtension, modifiedAfter, modifiedBefore, agentsInstructionAck }, signal) => {
+      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: TOOL_GUIDANCE.onedrive_search, parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, location, findAll, relativePath, query, variants, mode, exhaustive, limit, continuation, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore, agentsInstructionAck }, signal) => {
         const path = normalizeRelativePath(relativePath);
         const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
         if (typeof rootLabel !== "string" || (findAll !== undefined && (typeof findAll !== "boolean" ||
             (exhaustive !== undefined && findAll !== exhaustive)))) throw new Error("invalid_search");
         const logical = location !== undefined || findAll !== undefined;
-        const automatic = logical && mode === undefined;
+        const automatic = logical && (mode === undefined || mode === "auto");
+        const enhanced = mode === "auto" || [fileExtensions, strategy, sortBy, includeRecentUnmatched].some(x => x !== undefined);
+        if (enhanced && (!automatic || location === undefined || findAll || exhaustive ||
+            (strategy !== undefined && strategy !== "latest_candidates") ||
+            (sortBy !== undefined && sortBy !== "modified_desc" && sortBy !== "relevance") ||
+            (strategy && sortBy === "relevance") ||
+            (includeRecentUnmatched !== undefined && (typeof includeRecentUnmatched !== "boolean" || !strategy)) ||
+            (includeRecentUnmatched && (!path || !(fileExtension || fileExtensions) || limit === 1)) ||
+            (fileExtensions !== undefined && (fileExtension !== undefined || !Array.isArray(fileExtensions) ||
+              !fileExtensions.length || fileExtensions.length > 8 ||
+              fileExtensions.some((ext: unknown) => typeof ext !== "string" || !/^[a-z0-9]{1,16}$/i.test(ext))))))
+          throw Error("invalid_search");
         const ranked = mode === "filename_ranked";
         const searchMode = catalogMode(api, accountContext.getStore(), toolContext.agentId, rootLabel);
         const discovery = automatic && location !== undefined && !(findAll ?? exhaustive);
@@ -2271,7 +2287,7 @@ const plugin = defineToolPlugin({
             (fileExtension !== undefined && (typeof fileExtension !== "string" || !/^[a-z0-9]{1,16}$/i.test(fileExtension))) ||
             [modifiedAfter, modifiedBefore].some(v => v !== undefined && (typeof v !== "string" || !validDate(v))))
           throw Error("invalid_search");
-        const selectedMode = ranked ? "filename_contains" : automatic && normalizeDriveSearch(query).mode === "provider" ? "filename_contains" : mode;
+        const selectedMode = ranked ? "filename_contains" : automatic ? (normalizeDriveSearch(query).mode === "provider" ? "filename_contains" : undefined) : mode;
         // A ranked logical-path query is comparison data, never a provider
         // request path. Keep deterministic filename validation unchanged.
         const pathQuery = (discovery || (ranked && !(findAll ?? exhaustive))) &&
@@ -2304,10 +2320,13 @@ const plugin = defineToolPlugin({
         if (fileName !== undefined && (!path || search.mode !== "full_text" ||
             !fileName.trim() || fileName === "." || fileName === ".." ||
             [...fileName].some(c => c === "/" || c === "\\" || c.charCodeAt(0) < 32))) throw new Error("invalid_search");
-        const filters = { ...(fileName === undefined ? {} : { fileName: fileName.normalize("NFC").toLowerCase() }), ...(directOnly ? { directOnly: true } : {}), fileExtension: fileExtension?.toLowerCase(), modifiedAfter, modifiedBefore };
+        const options = enhanced ? { fileExtensions: fileExtensions?.map((e: string) => e.toLowerCase()),
+          sortBy: strategy ? "modified_desc" as const : sortBy ?? "relevance",
+          includeRecentUnmatched, pageSize: boundedLimit(limit, 5) } : {};
+        const filters = { ...options, ...(fileName === undefined ? {} : { fileName: fileName.normalize("NFC").toLowerCase() }), ...(directOnly ? { directOnly: true } : {}), fileExtension: fileExtension?.toLowerCase(), modifiedAfter, modifiedBefore };
         const max = boundedLimit(limit, 5);
         const policyDigest = createHash("sha256").update(normalizedCriteria(config.policy)).digest("hex");
-        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, location, findAll, relativePath, query, variants, mode, exhaustive, limit, directOnly, fileName, fileExtension, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: ranked ? mode : search.mode, exhaustive: search.exhaustive, limit: max }));
+        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, location, findAll, relativePath, query, variants, mode, exhaustive, limit, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: ranked ? mode : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation) continuationStore.verify(continuation, binding);
         await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel, location, relativePath: path, agentsInstructionAck }, signal);
@@ -2319,9 +2338,15 @@ const plugin = defineToolPlugin({
           const epoch = createHmac("sha256", searchEpochKey).update(token).digest("hex");
           if (searchState && searchState.epoch !== epoch) throw Error("invalid_continuation");
           const searchPage = (page: Record<string, unknown> & { continuationState?: object }) =>
-            publicStatePage(page.continuationState
-              ? { ...page, continuationState: { ...page.continuationState, epoch } }
-              : page, binding, expectedPath);
+            publicStatePage({ ...page,
+              ...(enhanced ? { sort_by: options.sortBy, ordering_scope: searchState?.catalog || page.freshness === "catalog_snapshot" ? "catalog_snapshot" : "children_page",
+                document_date_verified: false, ...(includeRecentUnmatched && Array.isArray(page.items) ? {
+                  match_satisfied: page.items.some(item => item.match_type !== "recent_unmatched"),
+                  groups: { matches: page.items.flatMap((item,i) => item.match_type !== "recent_unmatched" ? [i] : []),
+                    recent_unmatched: page.items.flatMap((item,i) => item.match_type === "recent_unmatched" ? [i] : []) },
+                } : {}) } : {}),
+              ...(page.continuationState ? { continuationState: { ...page.continuationState, epoch } } : {})
+            }, binding, expectedPath);
           const account = accountContext.getStore();
           const agent = toolContext.agentId;
           const current = () => {

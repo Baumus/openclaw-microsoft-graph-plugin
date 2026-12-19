@@ -1,4 +1,4 @@
-import { filenameIndex } from "./onedrive-filename-index.js";
+import { filenameIndex, discoveryEvidence } from "./onedrive-filename-index.js";
 import { advanceLink, type PageTrail } from "./search-page-trail.js";
 import { createHash } from "node:crypto";
 import { debuglog } from "node:util";
@@ -673,7 +673,7 @@ export async function searchOneDriveShortcuts(root: AllowedRoot, search: Normali
   };
 }
 
-type FolderSearchFilters = { liveRank?: { variants?: string[] }; directOnly?: boolean; fileName?: string; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
+type FolderSearchFilters = import("./onedrive-filename-index.js").DiscoveryOptions & { liveRank?: { variants?: string[] }; directOnly?: boolean; fileName?: string; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
 type FolderState = PageTrail & { terminal?: string; target: string; route?: string; bindings?: string; next?: string; seen: string[]; incomplete: boolean; queue: Cursor[]; fallbackPages?: number; indexDone?: boolean; childTurns?: number };
 const MAX_FOLDER_INDEX_FALLBACK_PAGES = 192;
 const MAX_FOLDER_INDEX_STEPS_PER_CALL = 64;
@@ -780,7 +780,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
       }
       seen.add(key);
       items.push({ ...describe(root, item, relativePath),
-        ...(score === undefined ? {} : { match_type: score <= 0 ? "exact" : "lexical" }) });
+        ...(score === undefined ? {} : discoveryEvidence(score, "live", filters)) });
     };
     const indexPage = async (scope: typeof target, scopePath: string, phase: "parent_index" | "child_index", next?: string) => {
       const prefix = driveSearchPath({ ...narrowed, drive_id: scope.ref.drive, item_id: scope.ref.id }, search.query);
@@ -970,7 +970,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
           });
           const hits = filenameIndex(candidates)("filename_ranked", search.query, path, filters, ranking.variants);
           const order = createHash("sha256").update(JSON.stringify([
-            values.map(item => [item.id, item.name]), hits.map(hit => [hit.path, hit.key]),
+            values.map(item => [item.id, item.name]), hits.map(hit => [hit.path, hit.key, hit.score, hit.item.modifiedAt]),
           ])).digest("base64url");
           if (cursor.rankedOrder && order !== cursor.rankedOrder) throw Error("invalid_continuation");
           cursor.rankedOrder = order;
