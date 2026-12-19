@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.53.0-rc.9.4
+
+- Show per-scope OneDrive catalog switches before opening details and preserve sync diagnostics. Includes RC9.3 checkpoint yielding. Roll back to RC9.3 with existing protected storage and preferences intact.
+
 ## 3.53.0-rc.9.2
 
 - Identify OneDrive catalog maintenance failure stages without exposing provider data. Diagnostic prerelease; live qualification pending.
