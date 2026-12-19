@@ -149,6 +149,15 @@ it.each(["filename_exact", "filename_contains", "filename_stem", "filename_ranke
     expect(f.calls).toEqual([]);
   });
 
+it("does not claim a running build before the first authorized search", async () => {
+  const f = fixture(true, false, true);
+  provision(f, ["A"]);
+  await f.rpc("enable");
+  expect((await f.rpc("status"))[1]).toMatchObject({
+    status: "degraded", catalog: { state: "awaiting-session" },
+  });
+});
+
 it("enables scoped managed search without a config flag and requires live complete coverage", async () => {
   const f = fixture(true, false, true);
   provision(f, ["A"]);

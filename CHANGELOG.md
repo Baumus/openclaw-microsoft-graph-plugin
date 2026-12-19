@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.53.0-rc.8 (unreleased)
+
+- Distinguish missing search sessions, missing recursive catalogs and incomplete checkpoints. Document agent skill filters and direct folder recovery.
+
 ## 3.53.0-rc.7 (unreleased)
 
 - Limit direct catalog searches to the requested folder without traversing unrelated children. Keep recursive searches separate.

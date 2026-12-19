@@ -12,7 +12,7 @@ type Api = {
 export type CatalogHealth =
   | { state: "ready"; freshness: "fresh"; files: number; lastSync: number; complete: boolean }
   | { state: "stale"; freshness: "stale"; lastSync?: number }
-  | { state: "building" | "refreshing" | "policy-blocked" | "failed" | "unsupported" };
+  | { state: "awaiting-session" | "missing" | "incomplete" | "building" | "refreshing" | "policy-blocked" | "failed" | "unsupported" };
 type Status = { catalog?: CatalogHealth; status: "disabled" | "preparing" | "ready" | "degraded";
   protection?: "private-key" | "system-bound"; reason?: string };
 const unavailable = (reason: string): Status => ({ status: "degraded", reason });

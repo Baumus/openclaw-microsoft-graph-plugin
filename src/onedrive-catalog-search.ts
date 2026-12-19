@@ -283,7 +283,9 @@ export async function catalogSearch(api: object, request: {
     if (request.probe && status !== "fresh") {
       if (!authorized()) return;
       if (status === "stale") request.probe({ state: "stale", freshness: "stale", lastSync: inspection.lastSync });
-      else if (status === "rebuilding" || status === "missing") request.probe({ state: "building" });
+      else if (status === "missing") request.probe({ state: "missing" });
+      // A saved checkpoint can outlive the worker. It is not a liveness signal.
+      else if (status === "rebuilding") request.probe({ state: "incomplete" });
       return;
     }
     if (status !== "fresh" && !cursor) {
