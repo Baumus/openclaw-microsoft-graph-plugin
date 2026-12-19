@@ -65,7 +65,7 @@ function suffix(unit: CatalogUnit) {
   }
 }
 
-function applyPage(unit: CatalogUnit, payload: any, path: string) {
+function applyPage(unit: CatalogUnit, payload: any, path: string, direct = false) {
   check(Array.isArray(payload?.value));
   const children = unit.mode === "children";
   const next = payload["@odata.nextLink"];
@@ -98,6 +98,8 @@ function applyPage(unit: CatalogUnit, payload: any, path: string) {
     const folder = !!facet.folder;
     const modifiedAt = Date.parse(raw.lastModifiedDateTime);
     check(Number.isSafeInteger(modifiedAt) && typeof raw.eTag === "string" && raw.eTag);
+    // Never queue a descendant or follow a shortcut from a direct listing.
+    if (direct && (folder || remote)) continue;
     if (children && folder && !remote && !rows.has(raw.id)) unit.folders.push(raw.id);
     rows.set(raw.id, { parent, item: raw.id, name: raw.name, folder, version: raw.eTag, modifiedAt, remote });
   }
@@ -189,7 +191,7 @@ function plan(access: SyncAccess, state: State) {
     // receiving the terminal deltaLink, not at a page boundary.
     unit.rows = unit.rows.filter(row => reached.has(row.item));
   }
-  visit({ target: access.anchor, path: "" }, new Set());
+  visit({ target: access.anchor, path: access.directPath ?? "" }, new Set());
   if (!work) state.units = [...live];
   return { work, incomplete, items: [...items.values()] };
 }
@@ -326,7 +328,7 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
         throw error;
       }
       check(await permitted());
-      applyPage(unit, payload, path);
+      applyPage(unit, payload, path, scope.directPath !== undefined);
       const result = plan(scope, state);
       state.running = !!result.work;
       persist(state.running ? [] : result.items, result.incomplete);

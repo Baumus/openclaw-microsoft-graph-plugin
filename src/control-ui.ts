@@ -2118,14 +2118,18 @@ class ConfigurationPage {
       const health = result.catalog;
       const state = health?.state ?? (result.reason === "access_denied" ? "policy-blocked"
         : result.reason === "unsupported_scope" ? "unsupported"
-        : result.status === "preparing" ? "building"
+        : result.status === "preparing" ? "pending"
         : result.status === "degraded" && !current.catalogPending ? "failed" : undefined);
       const messages = {
         ready: health?.state === "ready" && health.complete === true
           ? ["Ranking ready. Coverage verified.", "Rangfolge bereit. Abdeckung geprüft."]
           : ["Ranking ready. Coverage is partial.", "Rangfolge bereit. Abdeckung ist unvollständig."],
-        building: ["Building: run an authorized search in this folder with this agent, then check again.", "Im Aufbau: Mit diesem Agenten eine autorisierte Suche in diesem Ordner ausführen und erneut prüfen."],
-        refreshing: ["Refreshing: check again shortly.", "Aktualisierung läuft: In Kürze erneut prüfen."],
+        pending: ["Check status again. Enabling does not start a build.", "Status erneut prüfen. Aktivieren startet keinen Aufbau."],
+        "awaiting-session": ["No search session. Run an authorized search with this agent.", "Keine Suchsitzung. Mit diesem Agenten eine autorisierte Suche ausführen."],
+        missing: ["No recursive catalog. Run an authorized recursive search if needed.", "Kein rekursiver Katalog. Bei Bedarf eine autorisierte rekursive Suche ausführen."],
+        incomplete: ["Incomplete checkpoint. Resume with an authorized search.", "Unvollständiger Zwischenstand. Mit einer autorisierten Suche fortsetzen."],
+        building: ["Build activity unconfirmed. Check status again.", "Aufbau nicht bestätigt. Status erneut prüfen."],
+        refreshing: ["Catalog busy: check again shortly.", "Katalog belegt: In Kürze erneut prüfen."],
         stale: ["Stale: run a new authorized search to refresh.", "Veraltet: Mit einer neuen autorisierten Suche aktualisieren."],
         "policy-blocked": ["Blocked: check read access, session and folder instructions.", "Blockiert: Lesezugriff, Sitzung und Ordneranweisungen prüfen."],
         unsupported: ["Unsupported scope: choose an authorized subfolder.", "Nicht unterstützt: Einen autorisierten Unterordner wählen."],

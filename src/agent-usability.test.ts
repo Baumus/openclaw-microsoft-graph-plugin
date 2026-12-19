@@ -396,6 +396,11 @@ describe("discovery-first OneDrive journey", () => {
     } finally { provider.mockRestore(); }
   });
 
+  it("ships receipt search guidance on the tool independently of skill filters", () => {
+    const search = getToolPluginMetadata(entry)!.tools.find(tool => tool.name === "onedrive_search")!;
+    expect(search.description).toMatch(/latest_candidates.*directOnly.*excludes descendants.*recent_unmatched.*verify originals and coverage/);
+  });
+
   it("guides agents to scope OneDrive search and distinguish partial results from misses", () => {
     const tools = getToolPluginMetadata(entry)!.tools;
     const search = tools.find(tool => tool.name === "onedrive_search")!;

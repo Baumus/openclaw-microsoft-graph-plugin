@@ -149,6 +149,15 @@ it.each(["filename_exact", "filename_contains", "filename_stem", "filename_ranke
     expect(f.calls).toEqual([]);
   });
 
+it("does not claim a running build before the first authorized search", async () => {
+  const f = fixture(true, false, true);
+  provision(f, ["A"]);
+  await f.rpc("enable");
+  expect((await f.rpc("status"))[1]).toMatchObject({
+    status: "degraded", catalog: { state: "awaiting-session" },
+  });
+});
+
 it("enables scoped managed search without a config flag and requires live complete coverage", async () => {
   const f = fixture(true, false, true);
   provision(f, ["A"]);
@@ -940,6 +949,33 @@ it("keeps installed exact hits partial on confirmed Delta and live when disabled
     freshness: "live_not_snapshot", items: [{ id: "f0" }] });
 });
 
+it("isolates installed trusted direct searches and rechecks cached hits live", async () => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  await f.discover("Local");
+  const parentReference = { driveId: "A", id: "local" };
+  const hit = { ...f.files[0], parentReference };
+  const local = { ...f.edges[0], id: "local", name: "Local", remoteItem: undefined };
+  const child = { ...local, id: "child", name: "Unacknowledged", parentReference };
+  const original = fetch;
+  const lists: string[] = [];
+  vi.stubGlobal("fetch", async (input: string) => {
+    const path = decodeURIComponent(new URL(input).pathname.slice("/v1.0".length));
+    if (path.endsWith("/children")) lists.push(path);
+    if (path === "/drives/A/items/a:/Local:" || path === "/drives/A/items/local") return Response.json(local);
+    if (path === "/drives/A/items/local/children") return Response.json({ value: [hit, child] });
+    if (path === "/drives/A/items/local:/" + hit.name + ":") return Response.json(hit);
+    return original(input);
+  });
+  const params = { findAll: false, mode: "filename_exact", relativePath: "Local", directOnly: true };
+  expect(await f.run(params)).toMatchObject({ freshness: "catalog_snapshot",
+    items: [{ id: hit.id, relative_path: "Local/" + hit.name, verification: "live_metadata" }] });
+  hit.eTag = "changed";
+  expect(await f.run(params)).toMatchObject({ items: [], scan_complete: false });
+  expect(lists).toEqual(["/drives/A/items/local/children"]);
+});
+
 it("does not restart a blocked nested deterministic round as live recursion", async () => {
   const f = managedFixture();
   await f.discover("Shared/Nested");
@@ -1366,4 +1402,19 @@ it("returns a generic December image without treating late uploads as document e
       {id:"f1"},{id:"f0"},{id:"f3",match_type:"recent_unmatched"},{id:"f2",relative_path:"Shared/IMG_4837.jpg"}]});
   expect(f.calls.some(call => call.includes("/content"))).toBe(false);
   expect(await f.run({...args,continuation:page.continuation})).toMatchObject({items:[{id:"f4"}],match_satisfied:false});
+});
+
+it("requires both aliases and separates direct from recursive managed snapshots", async () => {
+  const f = managedFixture();
+  const params = { findAll: false, mode: "filename_exact", relativePath: "Shared", directOnly: true };
+  await f.discover("Shared");
+  expect(await f.run(params)).toMatchObject({ items: [], coverage: { terminal_reason: "catalog_unavailable" } });
+  expect(f.calls).toEqual([]);
+  await f.discover("Mirror");
+  expect(await f.run(params)).toMatchObject({ freshness: "catalog_snapshot", items: [{ id: "f0" }] });
+  expect(f.calls.filter(p => p.endsWith("/children"))).toEqual(["/drives/B/items/b/children"]);
+  f.calls.length = 0;
+  expect(await f.run({ ...params, directOnly: false })).toMatchObject({ freshness: "catalog_snapshot", items: [{ id: "f0" }] });
+  expect(f.calls).toContain("/drives/A/items/a/children");
+  expect(f.deltaQueries).toEqual([]);
 });
