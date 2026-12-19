@@ -140,11 +140,11 @@ export async function catalogSearch(api: object, request: {
   }
   host.busy.add(lock);
   try {
-    const anchor = { drive: root.drive_id, item: root.item_id };
+    const rootRef = { drive: root.drive_id, item: root.item_id };
     const pins = root.shortcut_bindings ?? [];
     // Delta can deliver descendants before their local instruction checks.
     const capable = (drive: string, item: string) => !managed && binding.subtreeFeeds.some(f => f.drive === drive && f.item === item);
-    if ((!installed && (!capable(anchor.drive, anchor.item) || pins.some(p => !capable(p.drive_id, p.item_id)))) ||
+    if ((!installed && (!capable(rootRef.drive, rootRef.item) || pins.some(p => !capable(p.drive_id, p.item_id)))) ||
         manageOneDriveCatalog(binding, "status") !== "enabled") return;
     // Once enabled, an incomplete managed round must not bypass alias preflight.
     if (managed) request.blockLiveFallback?.();
@@ -191,6 +191,29 @@ export async function catalogSearch(api: object, request: {
     } finally {
       if (!preflightPassed) request.blockLiveFallback?.();
     }
+    if (!folderRef) return;
+    const direct = managed && request.filters.directOnly && !!path;
+    const anchor = direct ? { drive: folderRef.drive, item: folderRef.id } : rootRef;
+    const directAliases = new Set([path]);
+    if (direct) {
+      // Project the same suffix through every equivalent policy mount.
+      // Checking just the selected alias could bypass nested AGENTS.md.
+      const mounts = [{ path: "", drive_id: rootRef.drive, item_id: rootRef.item }, ...pins];
+      const base = mounts.filter(m => !m.path || path === m.path || path.startsWith(m.path + "/"))
+        .sort((a, b) => b.path.length - a.path.length)[0];
+      const suffix = path.slice(base.path.length).replace(/^\//, "");
+      for (const mount of mounts) {
+        if (mount.drive_id === base.drive_id && mount.item_id === base.item_id)
+          directAliases.add([mount.path, suffix].filter(Boolean).join("/"));
+        if (mount.drive_id === anchor.drive && mount.item_id === anchor.item) directAliases.add(mount.path);
+      }
+      for (const alias of directAliases) {
+        if (!ready(alias) || !authorized()) return;
+        if (alias === path) continue;
+        const { ref, metadata } = await resolve(alias);
+        if (!metadata.folder || ref.drive !== anchor.drive || ref.id !== anchor.item) return;
+      }
+    }
     // Only the reader deep-freezes authenticated JSON. Remember its structural
     // proof for this invocation, never a permission or a mutable sync object.
     const checkedTrees = new WeakSet<CatalogSnapshot>();
@@ -199,23 +222,28 @@ export async function catalogSearch(api: object, request: {
       // Access tokens are opaque. A refresh also invalidates the slot, even
       // when the principal did not change. Never persist or parse the token.
       principal: createHmac("sha256", binding.key).update(JSON.stringify([binding.principal, token])).digest("hex"), policyRevision: request.policyDigest,
-      sessionGrant: digest([binding.sessionGrant, sessionId, request.sessionKey]),
-      bindingRevision: digest(["coverage-v2", root, binding.subtreeFeeds]),
+      directPath: direct ? path : undefined,
+      sessionGrant: digest([binding.sessionGrant, sessionId, request.sessionKey,
+        ...(direct ? ["direct-v1", anchor, path] : [])]),
+      bindingRevision: digest(["coverage-v2", root, binding.subtreeFeeds,
+        ...(direct ? ["direct-v1", anchor, path] : [])]),
       authorized(snapshot?: CatalogSnapshot) {
         if (!authorized()) return false;
         if (!snapshot) return true;
         const state = snapshot.sync;
         if (!state || !routesAllowed(scope, state.units)) return false;
-        if (managed && !checkCatalogDirectories(state.units, ({ drive, item }) => [
+        if (direct && state.units.some(unit => unit.folders.some(id => id !== anchor.item) ||
+            unit.rows.some(row => row.folder || row.remote || row.parent !== anchor.item))) return false;
+        if (managed && !checkCatalogDirectories(state.units, ({ drive, item }) => direct ? [...directAliases] : [
           ...(anchor.drive === drive && anchor.item === item ? [""] : []),
           ...pins.filter(pin => pin.drive_id === drive && pin.item_id === item).map(pin => pin.path),
         ], ready)) return false;
         if (state.running) return !snapshot.items.length;
         // A feed can omit a pinned shortcut entirely. Such a round cannot
         // establish coverage, even when Graph returned a terminal deltaLink.
-        if (!pins.every(pin => state.units.some(u => u.routes.some(r => r.path === pin.path)))) return false;
+        if (!direct && !pins.every(pin => state.units.some(u => u.routes.some(r => r.path === pin.path)))) return false;
         if (checkedTrees.has(snapshot)) return true;
-        const folders = new Map([["", anchor], ...pins.map(p =>
+        const folders = direct ? new Map([[path, anchor]]) : new Map([["", anchor], ...pins.map(p =>
           [p.path, { drive: p.drive_id, item: p.item_id }] as const)]);
         for (const item of snapshot.items) {
           if (item.kind === "folder") for (const alias of item.aliases) {
@@ -242,7 +270,8 @@ export async function catalogSearch(api: object, request: {
       grant({ target, source, path }) {
         if (!authorized()) return;
         const feed = capable(target.drive, target.item) ? "subtree" : installed ? "children" : undefined;
-        if (!source) return !path && target.drive === anchor.drive && target.item === anchor.item ? feed : undefined;
+        if (!source) return path === (scope.directPath ?? "") && target.drive === anchor.drive && target.item === anchor.item ? feed : undefined;
+        if (direct) return;
         if (pins.some(p => p.path === path && p.alias_drive_id === source.drive && p.alias_item_id === source.item &&
             p.drive_id === target.drive && p.item_id === target.item)) return feed;
       },
@@ -266,7 +295,7 @@ export async function catalogSearch(api: object, request: {
     const fresh = () => data && data.targets.length && data.targets.every(t =>
       (installed || t.coverage === "complete") && t.observedAt <= Date.now() && Date.now() - t.observedAt < catalogFreshMs);
     if (!data || !fresh() || !authorized()) return;
-    if (path && !pins.some(pin => pin.path === path) && !data.items.some(item =>
+    if (!direct && path && !pins.some(pin => pin.path === path) && !data.items.some(item =>
       item.kind === "folder" && item.aliases.includes(path) &&
       item.identity.drive === folderRef?.drive && item.identity.item === folderRef.id)) return;
     const generationOf = (snapshot: CatalogSnapshot) => digest([account, agent, scope.sessionGrant, scope.bindingRevision,
