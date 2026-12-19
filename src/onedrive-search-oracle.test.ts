@@ -126,7 +126,9 @@ function provider() {
     rejected.push(path);
     throw new Error("unexpected synthetic transport");
   };
-  return { fetcher, traffic, rejected, pins, refresh: () => { fresh = true; } };
+  return { fetcher, traffic, rejected, pins,
+    prependEmpty: (count: number) => pages.get(root.path + "/children")!.unshift(...Array.from({ length: count }, () => [])),
+    refresh: () => { fresh = true; } };
 }
 
 it("rejects foreign transport, unknown routes, content and writes", async () => {
@@ -216,6 +218,15 @@ it("returns a first page from location + query alone on an ordinary unpinned gra
   expect((await search.execute("changed", { ...params, findAll: true, continuation: details.continuation })).details)
     .toMatchObject({ ok: false, error: "invalid_continuation" });
   expect(graph.traffic).toHaveLength(count);
+});
+
+it("advances through empty live ranking batches and stops at the first page with candidates", async () => {
+  const { registry, graph } = registered(false, false, false, false);
+  graph.prependEmpty(9);
+  const { details } = await registry.get("onedrive_search").execute("empty", { location: "Documents", query: "Atlas" });
+  expect(details).toMatchObject({ ok: true, match_satisfied: true, scan_complete: false, next_action: "resume" });
+  expect(details.items).toHaveLength(5);
+  expect(graph.rejected).toEqual([]);
 });
 
 it("separates a throttled empty location from a complete miss", async () => {

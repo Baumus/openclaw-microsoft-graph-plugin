@@ -1,11 +1,11 @@
 import { createHash, createHmac } from "node:crypto";
 import { installedStorage, protectedBytes } from "./onedrive-search-storage.js";
-import { searchMode, type SearchScope } from "./onedrive-search-setup.js";
+import { searchMode, type CatalogHealth, type SearchScope } from "./onedrive-search-setup.js";
 import { safeDriveItem } from "./graph.js";
 import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { catalogReadScope, rememberCatalogRead, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
 import { checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, inspectDiscoveryWindow } from "./onedrive-sync.js";
-import { filenameIndex } from "./onedrive-filename-index.js";
+import { filenameIndex, discoveryEvidence } from "./onedrive-filename-index.js";
 import type { AllowedRoot } from "./policy.js";
 
 type Binding = Pick<SyncAccess, "directory" | "key" | "account" | "root" | "agent" | "principal" | "sessionGrant"> & {
@@ -95,7 +95,7 @@ function localBinding(host: Host, account: string, root: AllowedRoot, agent: str
 export async function catalogSearch(api: object, request: {
   agent?: string; account?: string; sessionId?: string; sessionKey?: string;
   policyDigest: string; current: () => boolean;
-  probe?: (ready: boolean) => void;
+  probe?: (health: CatalogHealth) => void;
   blockLiveFallback?: () => void;
   instructionReady?: (directory: string) => boolean;
   root: AllowedRoot; path: string; query: string; variants?: string[]; mode: string; filters: Parameters<ReturnType<typeof filenameIndex>>[3];
@@ -134,6 +134,7 @@ export async function catalogSearch(api: object, request: {
   };
   const lock = JSON.stringify([account, root.label]);
   if (host.busy.has(lock)) {
+    request.probe?.({ state: "refreshing" });
     if (managed) request.blockLiveFallback?.();
     return;
   }
@@ -155,11 +156,17 @@ export async function catalogSearch(api: object, request: {
       try {
         if (!request.instructionReady?.(directory)) blocked = true;
       } catch { blocked = true; }
+      if (blocked) request.probe?.({ state: "policy-blocked" });
       return !blocked;
     };
     const authorized = () => !signal.aborted && catalogMode(api, account, agent, root.label) === mode &&
       currentBinding() && request.current() &&
       (!managed || (!blocked && [...directories].every(ready)));
+    if (mode === "managed" && !request.probe && request.sessionKey && !cursor && request.current()) {
+      const sessions = host.sessions ??= new Map();
+      const slot = sessionSlot({ stateDir: host.stateDir!(), account, agent, root: root.label });
+      sessions.set(slot, { sessionId, sessionKey: request.sessionKey });
+    }
     if (!authorized()) return;
     // Force strict segment names and reject any unbound shortcut at every depth.
     const strict = { ...root, shortcut_bindings: pins };
@@ -242,11 +249,17 @@ export async function catalogSearch(api: object, request: {
     };
     const reader = catalogReadScope(scope, host.cached, true);
     const inspect = discovery && !cursor && !request.probe ? inspectDiscoveryWindow : inspectOneDriveCatalog;
-    const status = inspect(reader).status;
-    if (request.probe && status !== "fresh") return;
+    const inspection = inspect(reader);
+    const { status } = inspection;
+    if (request.probe && status !== "fresh") {
+      if (!authorized()) return;
+      if (status === "stale") request.probe({ state: "stale", freshness: "stale", lastSync: inspection.lastSync });
+      else if (status === "rebuilding" || status === "missing") request.probe({ state: "building" });
+      return;
+    }
     if (status !== "fresh" && !cursor) {
-      const refreshed = await syncOneDriveCatalog(scope, { token, signal });
-      if (refreshed.status === "throttled") request.blockLiveFallback?.();
+      const refreshed = await syncOneDriveCatalog(scope, { token, signal, recoverCheckpoint: mode === "managed" });
+      if (refreshed.status === "throttled" || ("denied" in refreshed && refreshed.denied)) request.blockLiveFallback?.();
       if (refreshed.status !== "fresh") return;
     }
     const data = readOneDriveCatalog(reader);
@@ -304,13 +317,12 @@ export async function catalogSearch(api: object, request: {
       return failed ? undefined : results;
     };
     if (request.probe) {
-      if (data.targets.every(t => t.coverage === "complete") && current()) request.probe(true);
+      if (current()) request.probe({
+        state: "ready", freshness: "fresh", files: data.items.filter(item => item.kind === "file").length,
+        lastSync: Math.min(...data.targets.map(t => t.observedAt)),
+        complete: data.targets.every(t => t.coverage === "complete"),
+      });
       return;
-    }
-    if (mode === "managed" && discovery && request.sessionKey && !cursor && authorized()) {
-      const sessions = host.sessions ??= new Map();
-      const slot = sessionSlot({ stateDir: host.stateDir!(), account, agent, root: root.label });
-      sessions.set(slot, { sessionId, sessionKey: request.sessionKey });
     }
     const hits = host.cached.find(discovery ? "filename_ranked" : request.mode,
       request.query, path, request.filters, request.variants);
@@ -338,7 +350,7 @@ export async function catalogSearch(api: object, request: {
       }
       for (const [i, hit] of wave.entries()) {
         if (items.length < request.limit) items.push({ ...safeDriveItem(root, verified[i]), parent: null, relative_path: hit.path,
-          ...(discovery || request.mode === "filename_ranked" ? { match_type: hit.score <= 0 ? "exact" : "lexical" } : {}) });
+          ...(discovery || request.mode === "filename_ranked" ? discoveryEvidence(hit.score, "catalog", request.filters) : {}) });
       }
     }
     if (!current()) return;

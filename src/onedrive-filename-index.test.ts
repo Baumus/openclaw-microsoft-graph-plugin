@@ -283,3 +283,111 @@ it("does not let variants drop, reorder or substitute primary numeric constraint
     .toEqual(["Rechnung 2025.pdf"]);
   expect(run(["Rechnung", "Rechnung 007 2025"])).toEqual(["correct"]);
 });
+
+describe("bounded compound evidence", () => {
+  it("recognizes linking elements only between adjacent substantial stem tokens", () => {
+    const find = search([
+      file("exact", "Arbeitsplatz.pdf"), file("split", "Alter Arbeit-Platz.pdf"),
+      file("gap", "Arbeit neu Platz.pdf"), file("suffix", "Alt Arbeit.platz"),
+      file("folder", "Platz.pdf", ["Arbeit"]), file("short", "Alt ABC Platz.pdf"),
+      file("plural", "Kinder-Garten Notiz.pdf"), file("singular", "Kind Garten Notiz.pdf"),
+    ]);
+    expect(find("filename_ranked", "Arbeitsplatz")).toEqual(["exact", "split"]);
+    expect(find("filename_ranked", "abcsplatz")).toEqual([]);
+    expect(find("filename_ranked", "kindergarten notiz")).toEqual(["plural", "singular"]);
+    expect(find("filename_contains", "Arbeitsplatz")).toEqual(["exact"]);
+  });
+
+  it("accepts one inflected query noun against a whole stem token, not arbitrary prefixes", () => {
+    const find = search([
+      file("plain", "Wald Bericht 007.pdf"), file("longer", "Wald Berichtsteil 007.pdf"),
+      file("wrong", "Wald Bericht 7.pdf"), file("parent", "Wald 007.pdf", ["Bericht"]),
+      file("suffix", "Wald 007.bericht"),
+    ]);
+    expect(find("filename_ranked", "Berichten 007")).toEqual(["plain"]);
+    expect(find("filename_ranked", "Berichtung 007")).toEqual([]);
+  });
+
+  it("pools two distinct complete terms inside one compound only for unconstrained variants", () => {
+    const rows = [
+      file("literal", "Garten Pflege.pdf"), file("joined", "Gartenpflege.pdf"),
+      file("longer", "Gartenpflegeplan.pdf"), file("bridge", "Arbeitsplatz.pdf"),
+      file("repeat", "Gartengarten.pdf"), file("number", "Gartenpflege 42.pdf"),
+      file("extension", "Extra.gartenpflege"), file("elsewhere", "Gartenpflege.pdf", ["Elsewhere"]),
+    ];
+    for (const input of [rows, [...rows].reverse()]) {
+      const find = filenameIndex(input);
+      const run = (suffix = "") => find("filename_ranked", "garten arbeit farben" + suffix, "",
+        { directOnly: true }, ["pflege platz liste" + suffix]).map(h => h.item.identity.item);
+      expect(run()).toEqual(["literal", "joined", "bridge"]);
+      for (const suffix of [" AB", " 007", "/liste"]) expect(run(suffix)).toEqual([]);
+    }
+  });
+});
+
+describe("receipt discovery: modification is not document evidence", () => {
+  const rows = [
+    file("oct", "Parking October.pdf", ["Bills"], "home", 10),
+    file("nov", "Garage November.JPG", ["Bills"], "home", 20),
+    file("dec", "IMG_4837.jpg", ["Bills", "Bills/Copy"], "home", 30),
+    file("sep", "scan.pdf", ["Bills"], "home", 40),
+    file("photo", "IMG_2000.jpg", ["Bills"], "home", 5),
+    file("excluded", "Parking.txt", ["Bills"], "home", 50),
+    file("other", "IMG_0001.jpg", ["Other"], "home", 60),
+  ];
+  const options = { fileExtensions: ["pdf", "jpg"], sortBy: "modified_desc" as const,
+    includeRecentUnmatched: true, pageSize: 4 };
+  const discover = (data: Item[]) => filenameIndex(data)("filename_ranked", "parking", "Bills", options, ["garage"]);
+  it("reserves space for both groups and does not lose the tail", () => {
+    const hits = discover(rows);
+    expect(hits.map(h => h.item.identity.item)).toEqual(["nov", "oct", "sep", "dec", "photo"]);
+    expect(hits.map(h => h.score === Infinity)).toEqual([false,false,true,true,true]);
+    expect(discover([...rows].reverse())).toEqual(hits);
+  });
+  it("keeps unrelated files opt-in only", () => {
+    const hits = filenameIndex(rows)("filename_ranked", "parking", "Bills",
+      { ...options, includeRecentUnmatched: false }, ["garage"]);
+    expect(hits.map(h => h.item.identity.item)).toEqual(["nov","oct"]);
+  });
+});
+
+it("uses a rare whole anchor shared across variants, never fragments or repeated stem words", () => {
+  const rows = [
+    file("rare", "Telescope notes.pdf", ["B", "A"]),
+    file("prefix", "Telescopes.pdf"), file("suffix", "Other.telescope"),
+    file("repeat", "TelescopeX TelescopeX.pdf"), file("number", "Spectrometer 2025.pdf"),
+    file("common1", "Equipment notes.pdf"), file("common2", "Equipment.pdf"),
+    file("single", "Calibrator.pdf"),
+  ];
+  for (const input of [rows, [...rows].reverse()]) {
+    const find = filenameIndex(input);
+    const run = (word: string, suffix = "") => find("filename_ranked", word + " maintenance" + suffix,
+      "", {}, [word + " inspection" + suffix]).map(hit => hit.path);
+    expect(run("telescope")).toEqual(["A/Telescope notes.pdf"]);
+    for (const word of ["equipment", "telescopex", "spectrometer"]) expect(run(word)).toEqual([]);
+    for (const suffix of [" XY", " 007", "/report"]) expect(run("telescope", suffix)).toEqual([]);
+    expect(find("filename_ranked", "calibrator maintenance", "", {}, ["device inspection"])).toEqual([]);
+  }
+});
+
+it("ranks corroborated rare filename evidence above directory noise but below exact stems", () => {
+  const find = filenameIndex([
+    file("folder", "Other.pdf", ["Seismograph field notes"]),
+    file("rare", "Seismograph field.pdf"), file("stem", "Device ledger.pdf"),
+  ]);
+  expect(find("filename_ranked", "seismograph field notes", "", {},
+    ["seismograph service manual", "device ledger"]).map(h => h.item.identity.item))
+    .toEqual(["stem", "rare", "folder"]);
+});
+
+it("supports linked compounds with an independent stem or direct parent on the eligible alias", () => {
+  const find = filenameIndex([
+    file("anchor", "Arbeit Platz Plan.pdf", ["Site"]),
+    file("parent", "Arbeit Platz.pdf", ["Site/Plan"]),
+    file("wrong", "Arbeit Platz.pdf", ["Site/Other", "Else/Plan"]),
+    file("gap", "Arbeit alt Platz.pdf", ["Site/Plan"]),
+    file("number", "Arbeit Platz.pdf", ["Site/2025/Plan"]),
+  ]);
+  expect(find("filename_ranked", "arbeitsplatz records archive", "Site", {},
+    ["plan document notes"]).map(h => h.item.identity.item)).toEqual(["anchor", "parent"]);
+});

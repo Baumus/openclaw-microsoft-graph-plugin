@@ -3,6 +3,74 @@ import { driveSearchScoped, graphOperationSignal, normalizeDriveSearch } from ".
 import { searchOneDriveFolder } from "./onedrive-shortcuts.js";
 import { searchSlice, type SearchProgress } from "./search-progress.js";
 
+import { lifecycleResult } from "./index.js";
+
+it("does not mistake an exhausted index for inventory or content evidence", () => {
+  expect(lifecycleResult("onedrive_search", { ok: true, scan_complete: true, match_satisfied: false,
+    items: [], completeness: "unknown", coverage: { exhausted: "provider_index" } })).toMatchObject({
+    noResults: false, next_action: "narrow", coverage: { inventory_complete: false,
+      index_exhausted: true, unresolved_count: null, content_verified: false },
+  });
+});
+
+it.each([
+  [{ scan_complete: true, coverage: { exhausted: "enumeration" } }, "complete", true, null, null],
+  [{ continuation: "opaque", match_satisfied: true }, "resume", false, null, null],
+  [{ continuation: "opaque", continuation_reason: "provider_throttled" }, "retry", false, null, null],
+  [{ freshness: "catalog_snapshot", continuation: "opaque" }, "resume", false, false, "snapshot"],
+  [{ freshness: "catalog_snapshot", match_satisfied: true }, "narrow", false, true, "snapshot"],
+  [{ coverage: { terminal_reason: "catalog_changed" } }, "narrow", false, null, "changed"],
+  [{ coverage: { terminal_reason: "catalog_unavailable" }, search_recovery: "try_literal_filename" },
+    "literal_fallback", false, null, "unavailable"],
+  [{ coverage: { terminal_reason: "deadline_limit" } }, "narrow", false, null, null],
+] as const)("projects coverage and action for %j", (input, action, inventory, catalog, freshness) => {
+  const page = { scan_complete: false, match_satisfied: false, ...input };
+  expect(lifecycleResult("onedrive_search", page)).toMatchObject({ ...page, next_action: action,
+    coverage: { catalog_exhausted: catalog, catalog_freshness: freshness, inventory_complete: inventory,
+      unresolved_count: inventory ? 0 : null, content_verified: false } });
+});
+
+it("requires acknowledgement instead of unchanged retry", () => {
+  expect(lifecycleResult("onedrive_search", { ok: false, error: "onedrive_agents_instructions_required" }))
+    .toMatchObject({ next_action: "acknowledge", nextAction: expect.stringMatching(/acknowledge/) });
+});
+
+it("absorbs three empty index pages before a hit in one call", async () => {
+  const fetchFn = vi.fn<typeof fetch>(async input => {
+    const url = new URL(String(input));
+    const id = url.pathname.split("/").at(-1)!;
+    if (id === "root") return Response.json(folder("root", "parent"));
+    if (["one", "two", "found"].includes(id)) return Response.json(file(id, "root"));
+    const i = Number(url.searchParams.get("cursor"));
+    return Response.json(i === 3 ? { value: [file("found", "root")] }
+      : { value: [], "@odata.nextLink": url.origin + url.pathname + "?cursor=" + (i + 1) });
+  });
+  expect(await driveSearchScoped(root, "goal", "fixture", 1, undefined, undefined, fetchFn, {}, "full_text"))
+    .toMatchObject({ items: [{ id: "found" }], scan_complete: true });
+  expect(fetchFn.mock.calls.filter(([url]) => String(url).includes("/search("))).toHaveLength(4);
+});
+
+it("resumes empty provider pages without repeating an already returned id", async () => {
+  const values = [[file("one", "root")], [], [], [], [file("one", "root")], [file("two", "root")]];
+  const fetchFn = vi.fn<typeof fetch>(async input => {
+    const url = new URL(String(input));
+    const id = url.pathname.split("/").at(-1)!;
+    if (id === "root") return Response.json(folder("root", "parent"));
+    if (["one", "two", "found"].includes(id)) return Response.json(file(id, "root"));
+    const i = Number(url.searchParams.get("cursor"));
+    return Response.json({ value: values[i], ...(i + 1 < values.length
+      ? { "@odata.nextLink": url.origin + url.pathname + "?cursor=" + (i + 1) } : {}) });
+  });
+  const read = (state?: unknown) => driveSearchScoped(root, "goal", "fixture", 1, state,
+    undefined, fetchFn, { providerPages: 4 }, "full_text");
+  const first = await read();
+  expect(first.items).toMatchObject([{ id: "one" }]);
+  const empty = await read(first.continuationState);
+  expect(empty).toMatchObject({ items: [], scan_complete: false });
+  expect(await read(empty.continuationState)).toMatchObject({ items: [{ id: "two" }], scan_complete: true });
+  expect(fetchFn.mock.calls.filter(([url]) => String(url).includes("/search("))).toHaveLength(6);
+});
+
 const root = { label: "fixture", drive_id: "d", item_id: "root", path: "/", shortcut_bindings: [],
   include_descendants: true, permissions: { read: true, write: false, delete: false }, agents: {} };
 const folder = (id: string, parent: string) => ({ id, name: id, folder: {}, parentReference: { driveId: "d", id: parent } });

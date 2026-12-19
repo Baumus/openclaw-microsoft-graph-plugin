@@ -1,7 +1,8 @@
 import type { CatalogSnapshot } from "./onedrive-catalog.js";
 
 type Item = CatalogSnapshot["items"][number];
-type Filters = { directOnly?: boolean; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
+export type DiscoveryOptions = { fileExtensions?: string[]; sortBy?: "modified_desc" | "relevance"; includeRecentUnmatched?: boolean; pageSize?: number };
+type Filters = DiscoveryOptions & { directOnly?: boolean; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
 const fold = (s: string) => s.normalize("NFC").toLocaleLowerCase("en-US");
 export const stem = (s: string) => s.lastIndexOf(".") > 0 ? s.slice(0, s.lastIndexOf(".")) : s;
 const tokens = (s: string): string[] => s.match(/\p{L}+|\p{Nd}+/gu) ?? [];
@@ -43,13 +44,19 @@ function matches(words: string[], term: string, numbered: boolean) {
   return false;
 }
 
+// German linking elements: require substantial whole words on both sides.
+const link = /^(?:s|es|n|en|er|e)$/;
+
 // Join only adjacent stem tokens, never folder boundaries or the file extension.
 function compound(words: string[], term: string) {
   if (term.length < 6) return false;
   for (let i = 1; i < words.length; i++) {
     const left = words[i - 1], right = words[i];
-    if (left.length >= 3 && right.length >= 3 && left.length + right.length === term.length &&
-        term.startsWith(left) && term.endsWith(right)) return true;
+    const gap = term.length - left.length - right.length;
+    if (gap < 0 || gap > 2 || left.length < 3 || right.length < 3 ||
+        !term.startsWith(left) || !term.endsWith(right)) continue;
+    if (!gap || (left.length >= 4 && right.length >= 4 && link.test(term.slice(left.length, -right.length))))
+      return true;
   }
   return false;
 }
@@ -78,7 +85,12 @@ function contextual(name: Parts["primary"], folder: Parts["primary"], query: Par
     return name.stemWords.length === filename && name.stemWords.every(word => wanted.includes(word)) &&
       new Set(name.stemWords).size === filename ? 5.5 : 6;
   }
-  if (missing === 1 && words.some(word => !/^\p{Nd}/u.test(word) && near(word, unmatched))) return 10;
+  if (missing === 1) {
+    // One noun ending beyond the edit budget, never on a folder or extension.
+    if (unmatched.length >= 7 && name.stemWords.some(word => word.length >= 5 &&
+        unmatched.startsWith(word) && /^(?:en|er|es|ern)$/.test(unmatched.slice(word.length)))) return 9.5;
+    if (words.some(word => !/^\p{Nd}/u.test(word) && near(word, unmatched))) return 10;
+  }
   const evidence = filename + context;
   return evidence >= 2 ? 8 + Number(!filename) + missing / wanted.length : Infinity;
 }
@@ -103,9 +115,31 @@ function post(map: Map<string, Item[]>, key: string, item: Item) {
   else map.set(key, [item]);
 }
 
+// Try only observed query lengths, not a Cartesian product of variant terms.
+function fusedScore(words: string[], pool: Set<string>, lengths: Set<number>) {
+  let score = Infinity;
+  for (const word of words) {
+    if (word.length < 8) continue;
+    for (const size of lengths) {
+      if (size > word.length - 4) continue;
+      const left = word.slice(0, size);
+      if (!pool.has(left)) continue;
+      for (let gap = 0; gap <= 2; gap++) {
+        const right = word.slice(size + gap);
+        if (right === left || !pool.has(right)) continue;
+        if (!gap) return 11.5;
+        if (link.test(word.slice(size, size + gap))) score = 12.5;
+      }
+    }
+  }
+  return score;
+}
+
 export function filenameIndex(items: Item[]) {
   const names = new Map<string, Item[]>(), stems = new Map<string, Item[]>();
   const grams = new Map<string, Item[]>();
+  // Count each substantial stem token once per file, never per alias or extension.
+  const frequency = new Map<string, number>();
   const metadata = new Map<string, Parts>();
   function parts(value: string) {
     let entry = metadata.get(value);
@@ -117,7 +151,10 @@ export function filenameIndex(items: Item[]) {
   }
   const files = items.filter(item => item.kind === "file");
   for (const item of files) {
-    const name = parts(item.name).value;
+    const file = parts(item.name), name = file.value;
+    for (const word of new Set(file.primary.stemWords)) {
+      if (word.length >= 7) frequency.set(word, (frequency.get(word) ?? 0) + 1);
+    }
     post(names, name, item);
     post(stems, stem(name), item);
     const seen = new Set<string>();
@@ -140,12 +177,28 @@ export function filenameIndex(items: Item[]) {
     const pooled = terms.length > 1 && terms.every(t => !t.numbers && !t.value.includes("/") &&
       t.primary.words.every(w => w.length >= 4))
       ? new Set(terms.flatMap(t => t.primary.words)) : undefined;
+    const lengths = pooled && new Set([...pooled].map(word => word.length));
+    // Only repeated, whole query anchors may stand alone. Cap the fan-out
+    // even in large catalogs; skip the fallback for broad variant lists.
+    const anchors = new Set<string>();
+    if (pooled && pooled.size <= 32) {
+      const seen = new Set<string>();
+      const limit = Math.min(4, Math.ceil(files.length / 100));
+      for (const term of terms) {
+        if (term.primary.words.length < 2) continue;
+        for (const word of term.primary.words) {
+          if (seen.has(word) && (frequency.get(word) ?? Infinity) <= limit) anchors.add(word);
+          seen.add(word);
+        }
+      }
+    }
     const candidates = mode === "filename_exact" ? names.get(q) : mode === "filename_stem" ? stems.get(stem(q))
       : mode === "filename_contains" && q.length >= 3 ? grams.get(q.slice(0, 3)) : files;
     const hits = new Map<string, { item: Item; path: string; score: number; key: string }>();
     for (const item of candidates ?? []) {
       const file = parts(item.name), name = file.value;
-      if ((filters.fileExtension && !name.endsWith("." + filters.fileExtension)) ||
+      if ((filters.fileExtensions && !filters.fileExtensions.some(ext => name.endsWith("." + ext))) ||
+          (filters.fileExtension && !name.endsWith("." + filters.fileExtension)) ||
           (filters.modifiedAfter && item.modifiedAt < Date.parse(filters.modifiedAfter)) ||
           (filters.modifiedBefore && item.modifiedAt >= Date.parse(filters.modifiedBefore)) ||
           (mode === "filename_contains" && !name.includes(q))) continue;
@@ -171,6 +224,20 @@ export function filenameIndex(items: Item[]) {
               const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
               if (parent !== anchor && pooled.has(parent)) score = 13;
             }
+            // A complete split compound can also be supported by a distinct
+            // direct parent. Do not treat either half as independent support.
+            const stemWords = file.primary.stemWords;
+            if (stemWords.length === 2 && !folder.numbers && pooled.size <= 32) {
+              const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
+              if (pooled.has(parent) && !stemWords.includes(parent)) {
+                for (const term of pooled) {
+                  if (term !== parent && compound(stemWords, term)) {
+                    score = 13.5;
+                    break;
+                  }
+                }
+              }
+            }
             let first: string | undefined;
             for (const word of file.primary.stemWords) {
               if (!pooled.has(word)) continue;
@@ -185,15 +252,28 @@ export function filenameIndex(items: Item[]) {
               const words = file.primary.stemWords;
               for (let i = 1; i < words.length; i++) {
                 const left = words[i - 1], right = words[i];
-                if (left !== first && right !== first && left.length >= 3 && right.length >= 3 &&
-                    pooled.has(left + right)) {
+                if (left === first || right === first || left.length < 3 || right.length < 3) continue;
+                if (pooled.has(left + right) || (pooled.size <= 32 && [...pooled].some(term =>
+                    term !== first && compound([left, right], term)))) {
                   score = 12;
                   break;
                 }
               }
             }
           }
-          if (!Number.isFinite(score)) continue;
+          if (!Number.isFinite(score) && pooled && lengths && !file.numbers)
+            score = fusedScore(file.primary.stemWords, pooled, lengths);
+          if (anchors.size && !file.numbers && !folder.numbers && score >= 7) {
+            const words = file.primary.stemWords;
+            if (words.some(word => anchors.has(word))) {
+              // Promote corroborated filename hits above directory-only noise.
+              // A lone anchor needs a concise, non-repeating stem.
+              if (Number.isFinite(score) && score !== 7) score = 6.5 + score / 100;
+              else if (words.length <= 3 && new Set(words).size === words.length)
+                score = Math.min(score, 14);
+            }
+          }
+          if (!Number.isFinite(score) && !(filters.includeRecentUnmatched && Number.isFinite(item.modifiedAt))) continue;
         }
         const key = JSON.stringify([item.identity.drive, item.identity.item]);
         const prior = hits.get(key);
@@ -202,6 +282,36 @@ export function filenameIndex(items: Item[]) {
       }
     }
     const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-    return [...hits.values()].sort((a, b) => a.score - b.score || compare(a.path, b.path) || compare(a.key, b.key));
+    const ordered = [...hits.values()].sort((a, b) => {
+      if (filters.sortBy === "modified_desc") {
+        const time = (ms: number) => Number.isFinite(ms) ? ms : -Infinity;
+        const delta = time(b.item.modifiedAt) - time(a.item.modifiedAt);
+        if (delta) return delta;
+      }
+      return a.score - b.score || compare(a.path, b.path) || compare(a.key, b.key);
+    });
+    if (!filters.includeRecentUnmatched) return ordered;
+    // Partition only after scoped identity deduplication. Never truncate the
+    // tail: an opaque offset must be able to resume the same stable sequence.
+    const matches = ordered.filter(h => Number.isFinite(h.score));
+    const recent = ordered.filter(h => !Number.isFinite(h.score));
+    const size = Math.max(2, filters.pageSize ?? 5);
+    const out: typeof ordered = [];
+    for (let m = 0, r = 0; m < matches.length || r < recent.length;) {
+      const n = Math.min(matches.length - m, Math.max(Math.ceil(size / 2), size - (recent.length - r)));
+      out.push(...matches.slice(m, m + n), ...recent.slice(r, r + size - n));
+      m += n;
+      r += size - n;
+    }
+    return out;
   };
+}
+
+export function discoveryEvidence(score: number, source: "catalog" | "live", filters: DiscoveryOptions) {
+  const match_type = score <= 0 ? "exact" : "lexical";
+  if (!filters.sortBy) return { match_type };
+  const shared = { match_source: source, requires_content_verification: true };
+  return Number.isFinite(score)
+    ? { ...shared, match_type, match_reasons: [score <= 0 ? "exact" : "filename_or_path"], rank_cost: score }
+    : { ...shared, match_type: "recent_unmatched", match_reasons: ["modified_time_only"] };
 }

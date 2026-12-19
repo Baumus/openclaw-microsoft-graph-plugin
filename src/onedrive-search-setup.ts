@@ -9,7 +9,11 @@ type Api = {
     respond(ok: boolean, value?: unknown, error?: unknown): void;
   }) => Promise<void>, options: { scope: "operator.admin" }): void;
 };
-type Status = { status: "disabled" | "preparing" | "ready" | "degraded";
+export type CatalogHealth =
+  | { state: "ready"; freshness: "fresh"; files: number; lastSync: number; complete: boolean }
+  | { state: "stale"; freshness: "stale"; lastSync?: number }
+  | { state: "building" | "refreshing" | "policy-blocked" | "failed" | "unsupported" };
+type Status = { catalog?: CatalogHealth; status: "disabled" | "preparing" | "ready" | "degraded";
   protection?: "private-key" | "system-bound"; reason?: string };
 const unavailable = (reason: string): Status => ({ status: "degraded", reason });
 function marker({ stateDir, account, agent, root }: SearchScope) {
@@ -50,7 +54,7 @@ function setMode(scope: SearchScope, mode: "disabled" | "managed") {
 }
 
 export function registerSearchSetup(api: Api, stateDir: () => string,
-  authorize: (scope: SearchScope) => string, probe: (scope: SearchScope) => Promise<boolean>,
+  authorize: (scope: SearchScope) => string, probe: (scope: SearchScope) => Promise<CatalogHealth>,
   stop: (scope: SearchScope) => boolean) {
   const checking = new Set<string>();
   async function run(scope: SearchScope, action: string): Promise<Status> {
@@ -70,7 +74,11 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
       }
       return { status: "disabled" };
     }
-    const revision = authorize(scope);
+    let revision: string;
+    try { revision = authorize(scope); }
+    catch (error) {
+      return unavailable(error instanceof Error && error.message === "unsupported_scope" ? "unsupported_scope" : "access_denied");
+    }
     const current = () => stateDir() === base && authorize(scope) === revision;
     if (checking.has(id)) return { status: "preparing" };
     const mode = searchMode(scope);
@@ -90,9 +98,11 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
     checking.add(id);
     try {
       if (!current() || searchMode(scope) !== "managed") return unavailable("access_denied");
-      const ready = await probe(scope);
+      const catalog = await probe(scope);
       if (!current() || searchMode(scope) !== "managed") return unavailable("access_denied");
-      return ready ? { status: "ready", protection } : { status: "degraded", protection, reason: "catalog_not_ready" };
+      // A fresh children snapshot supports ranking but cannot prove complete coverage.
+      return catalog.state === "ready" && catalog.complete ? { status: "ready", protection, catalog }
+        : { status: "degraded", protection, catalog, reason: "catalog_not_ready" };
     } finally { checking.delete(id); }
   }
 

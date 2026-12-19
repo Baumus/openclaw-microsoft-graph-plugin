@@ -21,12 +21,13 @@ afterEach(() => {
   instructions.clear();
   tpm.mockReset();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
 });
 
 function fixture(enabled = true, aliases = false, installed = false,
-  legacy?: { label: string; storageAccount?: string; unpinned?: boolean }) {
+  legacy?: { label: string; storageAccount?: string; unpinned?: boolean; policyOnly?: boolean }) {
   const policy = graphPolicyFixture();
   const root = policy.services.onedrive.allowed_roots[0];
   delete root.agents_instructions;
@@ -77,6 +78,7 @@ function fixture(enabled = true, aliases = false, installed = false,
     calls.push(path);
     if (path.endsWith("/delta")) deltaQueries.push(url.search);
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    if (path === "/drives/B/items/f0/content") return new Response("hello");
     if (path === "/drives/A/items/f0/children") return Response.json({ value: [] });
     if (revoke && path.includes(":/")) root.agents["fixture-reader"].permissions.read = false;
     for (const drive of ["A", "B"]) {
@@ -91,7 +93,7 @@ function fixture(enabled = true, aliases = false, installed = false,
     }
     throw Error("unexpected request");
   });
-  let tool: any;
+  let tool: any, downloadTool: any;
   const context = { agentId: binding.agent, sessionId: binding.sessionId, sessionKey: "fixture-key" };
   let setup: any;
   const rpc = async (action: string, extra = {}) => {
@@ -105,10 +107,11 @@ function fixture(enabled = true, aliases = false, installed = false,
     },
     ...(installed ? { runtime: { state: { resolveStateDir: () => stateDir } } } : {}),
     pluginConfig: { enabled: true, ...(legacy
-      ? { policy, accounts: { legacy: policy } } : { accounts: { work: policy } }) },
+      ? { policy, ...(!legacy.policyOnly && { accounts: { legacy: policy } }) } : { accounts: { work: policy } }) },
     registerTool(factory: any) {
       const t = (typeof factory === "function" ? factory : factory.create)(context);
       if (t.name === "onedrive_search") tool = t;
+      if (t.name === "onedrive_download") downloadTool = t;
     },
     on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   };
@@ -118,8 +121,33 @@ function fixture(enabled = true, aliases = false, installed = false,
     ...(legacy ? { rootLabel: root.label } : { location: "Documents" }),
     query: "MU\u0308LLER-007.txt", findAll: true, ...params,
   }, signal)).details;
-  return { run, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
+  const download = async (hit: any) => (await downloadTool.execute("download", {
+    accountId: hit.accountId, rootLabel: hit.root_label, relativePath: hit.relative_path,
+  })).details;
+  return { config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
+
+it.each(["filename_exact", "filename_contains", "filename_stem", "filename_ranked", undefined])(
+  "round-trips the named account hit for %s without another search", async mode => {
+    const f = fixture(true, true, true);
+    vi.stubEnv("OPENCLAW_STATE_DIR", f.stateDir);
+    Object.assign(f.files[0], { size: 5, file: { mimeType: "text/plain" } });
+    const query = mode === "filename_stem" ? "Müller-007" : "Müller-007.txt";
+    const deterministic = !!mode && mode !== "filename_ranked";
+    const result = await f.run({ query, mode, limit: 1, findAll: deterministic });
+    const hit = result.items[0];
+    expect(hit).toMatchObject({ accountId: "work", root_label: f.root.label,
+      relative_path: deterministic ? "Shared/Müller-007.txt" : "Mirror/Müller-007.txt",
+      downloadable: true, source: deterministic ? "live" : "catalog", verification: "live_metadata" });
+    f.calls.length = 0;
+    const downloaded = await f.download(hit);
+    expect(downloaded, JSON.stringify([downloaded.error, f.calls])).toMatchObject({ ok: true, bytes: 5 });
+    expect(f.calls.some(path => /search\(|children|delta/.test(path))).toBe(false);
+    f.root.agents["fixture-reader"].permissions.read = false;
+    f.calls.length = 0;
+    expect(await f.download(hit)).toMatchObject({ ok: false });
+    expect(f.calls).toEqual([]);
+  });
 
 it("enables scoped managed search without a config flag and requires live complete coverage", async () => {
   const f = fixture(true, false, true);
@@ -131,7 +159,8 @@ it("enables scoped managed search without a config flag and requires live comple
   expect((await f.rpc("enable"))[1].status).toBe("preparing");
   expect((await f.rpc("status"))[1].status).toBe("degraded");
   expect(await f.run(params)).toMatchObject({ ranking_available: true, scan_complete: false });
-  expect(await f.rpc("status")).toEqual([true, { status: "ready", protection: "private-key" }]);
+  expect(await f.rpc("status")).toEqual([true, { status: "ready", protection: "private-key",
+    catalog: { state: "ready", freshness: "fresh", lastSync: expect.any(Number), files: 8, complete: true } }]);
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301000);
   expect((await f.rpc("status"))[1].status).toBe("degraded");
   f.root.agents["fixture-reader"].permissions.read = false;
@@ -286,8 +315,8 @@ function managedFixture() {
   return { ...fixtureState, discover };
 }
 
-function trustedLegacyFixture(enabled = true) {
-  const f = fixture(enabled, false, true, { label: "legacy_root" });
+function trustedLegacyFixture(enabled = true, policyOnly = false) {
+  const f = fixture(enabled, false, true, { label: "legacy_root", policyOnly });
   delete f.root.shortcut_bindings;
   f.root.path = "/Library";
   f.root.agents_instructions = "trusted";
@@ -300,6 +329,40 @@ function trustedLegacyFixture(enabled = true) {
   };
   return { ...f, discover };
 }
+
+it("allows a unique policy-only scope beside a named account, never through an exclusive session list", async () => {
+  const f = trustedLegacyFixture(false, true);
+  await f.discover("");
+  const other = graphPolicyFixture();
+  other.services.onedrive.allowed_roots[0].path = "/Separate";
+  Object.assign(f.config, { accounts: { other } });
+  for (const sessionAccounts of [[], [{ agentId: "another-agent", sessionKey: "another-session", accountId: "other" }]]) {
+    Object.assign(f.config, { sessionAccounts });
+    f.restart();
+    expect((await f.rpc("enable"))[1].reason).toBe("access_denied");
+    expect((await f.run(ranked)).ok).toBe(false);
+    expect(readdirSync(f.stateDir)).toEqual([]);
+    expect(f.calls).toEqual([]);
+  }
+  Reflect.deleteProperty(f.config, "sessionAccounts");
+  f.restart();
+  expect((await f.rpc("enable"))[1].status).toBe("preparing");
+  expect(await f.run(ranked)).toMatchObject({ ranking_available: true, freshness: "catalog_snapshot" });
+});
+
+it("reports protected partial ranking after trusted policy-only opt-in and restart", async () => {
+  const f = trustedLegacyFixture(false, true);
+  await f.discover("");
+  expect((await f.rpc("enable"))[1]).toMatchObject({ status: "preparing" });
+  for (const restart of [false, true]) {
+    if (restart) f.restart();
+    expect(await f.run(ranked)).toMatchObject({ ranking_available: true, freshness: "catalog_snapshot" });
+    expect((await f.rpc("status"))[1]).toMatchObject({
+      status: "degraded", catalog: { state: "ready", freshness: "fresh", files: 8, lastSync: expect.any(Number) },
+    });
+  }
+  expect(f.calls.filter(p => p.endsWith("/children"))).toHaveLength(1);
+});
 
 it("guides trusted discovery without storage to a separate literal request", async () => {
   const f = trustedLegacyFixture(false);
@@ -628,6 +691,52 @@ function provision({ binding }: ReturnType<typeof fixture>, drives: string[],
   writeFileSync(path, lines.join(""), { mode: 0o600 });
   return path;
 }
+
+it("recovers an expired confirmed checkpoint once within the same page budget", async () => {
+  const f = fixture(true, false, true);
+  provision(f, ["A"]);
+  expect((await f.rpc("enable"))[1].status).toBe("preparing");
+  expect(await f.run(ranked)).toMatchObject({ freshness: "catalog_snapshot" });
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301000);
+  const stale = (await f.rpc("status"))[1].catalog;
+  expect(stale).toEqual({ state: "stale", freshness: "stale", lastSync: expect.any(Number) });
+  f.restart();
+  const original = globalThis.fetch;
+  let expired = 0;
+  vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
+    if (input.endsWith("?token=done")) {
+      expired++;
+      return Response.json({}, { status: 410, headers: { Location: "https://example.invalid/" } });
+    }
+    return original(input, init);
+  });
+  expect(await f.run(ranked)).toMatchObject({ freshness: "catalog_snapshot", ranking_available: true });
+  expect(expired).toBe(1);
+  expect(f.deltaQueries).toEqual([expect.stringContaining("$select"), expect.stringContaining("$select")]);
+  expect(f.calls.some(p => p.endsWith("/children"))).toBe(false);
+});
+
+it("does not bypass provider denial with a live walk", async () => {
+  const f = fixture(true, false, true);
+  provision(f, ["A"]);
+  expect((await f.rpc("enable"))[1].status).toBe("preparing");
+  const original = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
+    input.includes("/delta?") ? Response.json({}, { status: 403 }) : original(input, init));
+  expect(await f.run(ranked)).toMatchObject({ ranking_available: false, items: [],
+    coverage: { status: "partial", terminal_reason: "catalog_unavailable" } });
+  expect(f.calls.some(p => p.endsWith("/children"))).toBe(false);
+});
+
+it("rejects unsupported scope and denied setup without creating a catalog", async () => {
+  const f = trustedLegacyFixture(false, true);
+  f.root.path = "/";
+  expect((await f.rpc("enable"))[1].reason).toBe("unsupported_scope");
+  f.root.agents["fixture-reader"].permissions.read = false;
+  expect((await f.rpc("enable"))[1].reason).toBe("access_denied");
+  expect(readdirSync(f.stateDir)).toEqual([]);
+  expect(f.calls).toEqual([]);
+});
 
 it.each(["A", "B"])("resumes only the confirmed %s item feed across installed restart", async drive => {
   const f = fixture(true, true, true);
@@ -1222,4 +1331,39 @@ it("refreshes near expiry for new discovery only, preserving the existing cursor
   expect(deltaQueries).toHaveLength(1);
   expect((await run(params)).ranking_available).toBe(true);
   expect(deltaQueries.slice(1)).toEqual(["?token=done"]);
+});
+
+it("routes explicit auto with variants and multiple extensions through one installed lookup", async () => {
+  const f = fixture(true, false, true);
+  const params = { mode: "auto", findAll: false, query: "Müller", variants: ["Mueller"],
+    fileExtensions: ["TXT","csv"], sortBy: "modified_desc", limit: 2 };
+  const page = await f.run(params);
+  expect(page).toMatchObject({ ok: true, document_date_verified: false,
+    ordering_scope: "catalog_snapshot", items: [expect.objectContaining({requires_content_verification:true}), expect.anything()] });
+  expect(page.continuation).toBeTruthy();
+  expect(await f.run({...params, fileExtensions: ["pdf"], continuation: page.continuation})).toMatchObject({ok:false});
+});
+it("rejects conflicting discovery parameters before fetching", async () => {
+  const f = fixture(true, false, true);
+  for (const extra of [{fileExtensions:[]},{fileExtensions:["pdf"],fileExtension:"jpg"},
+    {strategy:"latest_candidates", includeRecentUnmatched:true}, {includeRecentUnmatched:true}, {findAll:true}]) {
+    expect(await f.run({mode:"auto",findAll:false,...extra})).toMatchObject({ok:false});
+  }
+  expect(f.calls).toEqual([]);
+});
+
+it("returns a generic December image without treating late uploads as document evidence", async () => {
+  const f = fixture(true, true, true);
+  const documents = ["Parking October.pdf","Garage November.JPG","IMG_4837.jpg","scan.pdf","unrelated.png","ignore.txt"];
+  f.files.splice(documents.length);
+  f.files.forEach((v,i) => Object.assign(v, {name:documents[i],lastModifiedDateTime:
+    new Date(Date.UTC(2026,11,[1,2,12,15,3,18][i])).toISOString()}));
+  const args = { findAll:false, mode:"auto", relativePath:"Shared", query:"parking", variants:["garage"],
+    strategy:"latest_candidates", fileExtensions:["pdf","jpg","png"], includeRecentUnmatched:true, limit:4 };
+  const page = await f.run(args);
+  expect(page).toMatchObject({ok:true, document_date_verified:false,
+    groups:{matches:[0,1],recent_unmatched:[2,3]}, items:[
+      {id:"f1"},{id:"f0"},{id:"f3",match_type:"recent_unmatched"},{id:"f2",relative_path:"Shared/IMG_4837.jpg"}]});
+  expect(f.calls.some(call => call.includes("/content"))).toBe(false);
+  expect(await f.run({...args,continuation:page.continuation})).toMatchObject({items:[{id:"f4"}],match_satisfied:false});
 });
