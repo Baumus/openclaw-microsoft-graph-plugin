@@ -61,3 +61,11 @@ it("keeps the review worksheet navigable and the example account explicit", () =
   expect(read("docs/OUTLOOK_AGENDA.md")).toMatch(/^> .*accountId.*List tomorrow/m);
   expect(readme).not.toContain("write grant, native approval, protected source");
 });
+
+it("names the supported services in the searchable display name", () => {
+  for (const service of ["Outlook", "OneDrive", "Microsoft To Do"]) {
+    expect(manifest.name).toContain(service);
+  }
+  expect(readme.startsWith("# " + manifest.name + "\n")).toBe(true);
+  expect(read("docs/SETUP.md")).toContain(manifest.name);
+});
