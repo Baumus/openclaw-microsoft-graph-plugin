@@ -40,12 +40,15 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
         ["legacy","managed"].includes(searchMode(scope)); } catch { return false; }
     };
     if (!current()) return;
-    job.health = job.health.state === "ready" ? {state:"refreshing",lastSync:job.health.lastSync} : {state:"building"};
+    const { lastSync } = job.health;
+    job.health = lastSync === undefined ? { state: "building" } : { state: "refreshing", lastSync };
     try {
       if (manageOneDriveSearchStorage(scope,"enable").status !== "enabled") throw Error("storage");
       if (!current()) return;
       job.health = await build(scope,controller.signal,current);
     } catch { job.health = {state:"failed"}; }
+    // Reconciliation replaces the entire job on a revision change.
+    if (lastSync !== undefined && job.health.state !== "ready") job.health.lastSync = lastSync;
     const {state} = job.health;
     job.failures = state === "failed" || state === "policy-blocked" ? job.failures + 1 : 0;
     job.due = Date.now() + (job.health.state === "ready" && !job.health.continuing ? 60000 : job.failures ? Math.min(300000,5000 * 2 ** Math.min(6,job.failures-1)) : 1000);

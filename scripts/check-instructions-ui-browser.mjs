@@ -30,6 +30,7 @@ try {
       const second = structuredClone(policy);
       second.services.onedrive.allowed_roots = [root("private-folder")];
       const calls = [];
+      const disabled = new Set();
       const accountConfig = { credentialVaultKey: "synthetic-ref", policy, accounts: { privat: second } };
       let pageDefinition; let listener; let delayedStatus;
       const host = { locale: "de", connection: { connected: true, canAdmin: true }, agents: { rows: [{ id: "reader", name: "Reader" }, { id: "editor", name: "Editor" }] }, subscribe: fn => { listener = fn; return () => {}; },
@@ -43,6 +44,18 @@ try {
             return { ok: true };
           }
           if (method === "microsoft-graph.credentials.status") return { ok: true, value: { policyVersion: 2, credential: { result: params?.accountId ? "missing" : "valid" } } };
+          if (method === "microsoft-graph.search.setup") {
+            const key = JSON.stringify([params.accountId, params.agentId, params.rootLabel]);
+            if (params.action === "disable") {
+              await new Promise(resolve => { window.finishDisable = resolve; });
+              disabled.add(key);
+            } else if (params.action === "enable") {
+              if (window.denyEnable) return { status: "degraded", reason: "access_denied" };
+              disabled.delete(key);
+              return { status: "preparing" };
+            } else if (params.action !== "status") throw Error("Unexpected search action");
+            if (disabled.has(key)) return { status: "disabled" };
+          }
           if (method === "microsoft-graph.search.setup" && params.action === "status") return {
             status: "degraded", reason: "catalog_not_ready", protection: "private-key",
             catalog: window.searchHealth ?? { state: "ready", complete: false, lastSync: 1700000000000, freshness: "fresh", files: 8 },
@@ -107,7 +120,37 @@ try {
       await panel.getByText(label, { exact: false }).waitFor();
       assert.doesNotMatch(await panel.innerText(), /Im Aufbau/);
     }
+    const check = page.getByRole("button", { name: "Suchindex prüfen: Reader" });
+    const toggle = panel.getByRole("switch", { name: /Reader.*help-foo/ });
+    for (const [state, label] of [["refreshing", "Katalog belegt"], ["stale", "Veraltet:"], ["failed", "Fehler:"]]) {
+      await page.evaluate(state => { window.searchHealth = { state, lastSync: 1700000000000 }; }, state);
+      await check.last().click();
+      await panel.getByText(label, { exact: false }).waitFor();
+      assert.match(await panel.innerText(), /2023-11-14T22:13:20.000Z/);
+      assert.equal(await toggle.getAttribute("aria-checked"), "true");
+    }
     await page.evaluate(() => { delete window.searchHealth; });
+    await toggle.click();
+    await page.waitForFunction(() => !!window.finishDisable);
+    assert.equal(await toggle.isDisabled(), true);
+    assert.equal(await toggle.getAttribute("aria-checked"), "true");
+    await page.evaluate(() => window.finishDisable());
+    await panel.getByText("Deaktiviert", { exact: true }).waitFor();
+    await check.first().click();
+    assert.equal(await panel.getByRole("switch").getAttribute("aria-checked"), "true");
+    await check.last().click();
+    assert.equal(await toggle.getAttribute("aria-checked"), "false");
+    await page.evaluate(() => { window.denyEnable = true; });
+    await toggle.click();
+    await panel.getByText("Blockiert:", { exact: false }).waitFor();
+    assert.equal(await toggle.getAttribute("aria-checked"), "false");
+    await page.evaluate(() => { window.denyEnable = false; });
+    await toggle.click();
+    await panel.getByText("In Vorbereitung", { exact: true }).waitFor();
+    assert.equal(await toggle.getAttribute("aria-checked"), "true");
+    await check.last().click();
+    await panel.getByText("Rangfolge bereit. Abdeckung ist unvollständig.").waitFor();
+    assert.equal(await toggle.getAttribute("aria-checked"), "true");
     // R-001: these exact labels formerly aliased the first info button and
     // second checkbox. Each control must retain its own focus on rerender.
     for (const index of [0, 1]) {

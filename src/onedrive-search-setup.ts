@@ -9,12 +9,12 @@ type Api = {
     respond(ok: boolean, value?: unknown, error?: unknown): void;
   }) => Promise<void>, options: { scope: "operator.admin" }): void;
 };
-export type CatalogHealth =
+export type CatalogHealth = { lastSync?: number } & (
   | { state: "ready"; continuing?: boolean; freshness: "fresh"; files: number; lastSync: number; complete: boolean }
-  | { state: "stale"; freshness: "stale"; lastSync?: number }
-  | { state: "refreshing"; lastSync?: number }
+  | { state: "stale"; freshness: "stale" }
+  | { state: "refreshing" }
   | { state: "queued" | "awaiting-session" | "missing" | "incomplete" | "building" | "policy-blocked" | "unsupported" }
-  | { state: "failed"; stage?: import("./onedrive-sync.js").MaintenanceStage };
+  | { state: "failed"; stage?: import("./onedrive-sync.js").MaintenanceStage });
 type Status = { catalog?: CatalogHealth; status: "disabled" | "preparing" | "ready" | "degraded";
   protection?: "private-key" | "system-bound"; reason?: string };
 const unavailable = (reason: string): Status => ({ status: "degraded", reason });

@@ -1445,6 +1445,43 @@ it.each([false,true])("indexes before first search, respects opt-out and restart
   } finally { await f.service()?.stop(); vi.useRealTimers(); }
 });
 
+it("reports live verification failure rather than a ready worker or a definitive miss", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, undefined, true);
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await f.rpc("status"))[1].catalog.state).toBe("ready");
+    f.move();
+    expect(await f.run(ranked)).toMatchObject({
+      items: [], ranking_available: false, scan_complete: false,
+      coverage: { status: "partial", terminal_reason: "catalog_unavailable", catalog_reason: "verification_failed" },
+    });
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});
+
+it("retains the last good sync during refresh and failure only within the revision", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, undefined, true);
+  const original = globalThis.fetch;
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    const { lastSync } = (await f.rpc("status"))[1].catalog;
+    expect(lastSync).toEqual(expect.any(Number));
+    globalThis.fetch = async () => {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      return Response.json({}, { status: 400 });
+    };
+    await vi.advanceTimersByTimeAsync(56500);
+    expect((await f.rpc("status"))[1].catalog).toEqual({ state: "refreshing", lastSync });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect((await f.rpc("status"))[1].catalog).toMatchObject({ state: "failed", lastSync });
+    f.root.item_id = "replacement";
+    expect((await f.rpc("status"))[1].catalog).toEqual({ state: "queued" });
+  } finally { globalThis.fetch = original; await f.service().stop(); vi.useRealTimers(); }
+});
+
 it("builds a trusted tree unattended and checks four parents before disclosure", async () => {
   vi.useFakeTimers();
   const f = fixture(false,false,true,{label:"library",policyOnly:true},true);

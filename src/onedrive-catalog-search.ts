@@ -101,6 +101,8 @@ export async function catalogSearch(api: object, request: {
   automatic?: boolean;
   probe?: (health: CatalogHealth) => void;
   blockLiveFallback?: () => void;
+  unavailable?: (reason: "busy" | "session_required" | "policy-blocked" | "preflight_failed" |
+    "snapshot_missing" | "rebuilding" | "stale" | "verification_failed" | "snapshot_changed") => void;
   prepareDirectories?: (paths: string[]) => Promise<void>;
   instructionReady?: (directory: string) => boolean;
   root: AllowedRoot; path: string; query: string; variants?: string[]; mode: string; filters: Parameters<ReturnType<typeof filenameIndex>>[3];
@@ -110,6 +112,8 @@ export async function catalogSearch(api: object, request: {
   const host = hosts.get(api);
   const collect = !!request.maintenance;
   if (collect && (!host?.stateDir || !request.automatic || path || cursor || request.filters.directOnly)) return;
+  if (!collect && (!sessionId || (host?.stateDir && !request.sessionKey?.trim())))
+    request.unavailable?.("session_required");
   if (!host || !agent || (!sessionId && !collect) || !root.include_descendants ||
       (root.path === "/" && !root.shortcut_bindings)) return;
   const installed = !!host.stateDir;
@@ -141,6 +145,7 @@ export async function catalogSearch(api: object, request: {
   };
   const lock = JSON.stringify([account, root.label]);
   if (host.busy.has(lock)) {
+    request.unavailable?.("busy");
     request.probe?.({ state: "refreshing" });
     if (managed) request.blockLiveFallback?.();
     return;
@@ -163,7 +168,10 @@ export async function catalogSearch(api: object, request: {
       try {
         if (!request.instructionReady?.(directory)) blocked = true;
       } catch { blocked = true; }
-      if (blocked) request.probe?.({ state: "policy-blocked" });
+      if (blocked) {
+        request.unavailable?.("policy-blocked");
+        request.probe?.({ state: "policy-blocked" });
+      }
       return !blocked;
     };
     const authorized = () => !signal.aborted && catalogMode(api, account, agent, root.label) === mode &&
@@ -196,7 +204,10 @@ export async function catalogSearch(api: object, request: {
       preflightPassed = authorized();
       if (!preflightPassed) return;
     } finally {
-      if (!preflightPassed) request.blockLiveFallback?.();
+      if (!preflightPassed) {
+        if (!blocked) request.unavailable?.("preflight_failed");
+        request.blockLiveFallback?.();
+      }
     }
     if (!folderRef) return;
     const direct = managed && request.filters.directOnly && !!path;
@@ -336,7 +347,10 @@ export async function catalogSearch(api: object, request: {
       else if (status === "rebuilding") request.probe({ state: "incomplete" });
       return;
     }
-    if (request.automatic && !direct && status !== "fresh") return;
+    if (request.automatic && !direct && status !== "fresh") {
+      if (!blocked) request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
+      return;
+    }
     if (status !== "fresh" && !cursor) {
       const refreshed = await syncOneDriveCatalog(scope, { token, signal, recoverCheckpoint: mode === "managed" });
       if (refreshed.status === "throttled" || ("denied" in refreshed && refreshed.denied)) request.blockLiveFallback?.();
@@ -345,7 +359,10 @@ export async function catalogSearch(api: object, request: {
     const data = readOneDriveCatalog(reader);
     const fresh = () => data && data.targets.length && data.targets.every(t =>
       (installed || t.coverage === "complete") && t.observedAt <= Date.now() && Date.now() - t.observedAt < catalogFreshMs);
-    if (!data || !fresh() || !authorized()) return;
+    if (!data || !fresh() || !authorized()) {
+      if (!blocked) request.unavailable?.(data ? "snapshot_changed" : "snapshot_missing");
+      return;
+    }
     if (!direct && path && !pins.some(pin => pin.path === path) && !data.items.some(item =>
       item.kind === "folder" && item.aliases.includes(path) &&
       item.identity.drive === folderRef?.drive && item.identity.item === folderRef.id)) return;
@@ -422,7 +439,8 @@ export async function catalogSearch(api: object, request: {
       for (let i=0; i<parents.length; i+=batchSize) {
         if (!authorized()) return;
         const batch = parents.slice(i,i+batchSize);
-        await request.prepareDirectories?.(batch);
+        try { await request.prepareDirectories?.(batch); }
+        catch (error) { request.unavailable?.("policy-blocked"); throw error; }
         if (!batch.every(ready)) return;
       }
       if (!parents.every(ready) || !current()) return;
@@ -434,6 +452,7 @@ export async function catalogSearch(api: object, request: {
       if (!verified) {
         if (discovery || request.mode === "filename_ranked") {
           request.blockLiveFallback?.();
+          if (!blocked) request.unavailable?.("verification_failed");
           if (current()) forgetCatalogProgress(reader);
         }
         signal.throwIfAborted();
@@ -444,7 +463,10 @@ export async function catalogSearch(api: object, request: {
           ...(discovery || request.mode === "filename_ranked" ? discoveryEvidence(hit.score, "catalog", request.filters) : {}) });
       }
     }
-    if (!current()) return;
+    if (!current()) {
+      if (!blocked) request.unavailable?.("snapshot_changed");
+      return;
+    }
     const next = offset + items.length;
     const more = next < hits.length;
     const partial = installed || discovery;

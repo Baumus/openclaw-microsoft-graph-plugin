@@ -42,7 +42,7 @@ type SearchSetup = {
 };
 type SearchPanel = {
   root: Root; agentId: string; eligible: () => boolean; busy: boolean; result?: SearchSetup;
-  timer?: ReturnType<typeof setTimeout>; catalogPending?: boolean; purgeUnconfirmed?: boolean;
+  enabled?: boolean; timer?: ReturnType<typeof setTimeout>; catalogPending?: boolean; purgeUnconfirmed?: boolean;
 };
 type DocumentRuntime = { trustedDedicatedHost: true; image: string; agents: string[]; launcher?: "packaged" | "hardened" };
 const documentProblems: Record<string, string> = {
@@ -2065,7 +2065,8 @@ class ConfigurationPage {
         ? "Lokalen Index endgültig löschen? Die OneDrive-Dateien bleiben erhalten."
         : "Permanently delete the local index? OneDrive files will be kept.") + "\n" + scope)) return;
       this.closeSearchPanel();
-      const panel: SearchPanel = { root, agentId, eligible, busy: true };
+      const panel: SearchPanel = { root, agentId, eligible, busy: true,
+        enabled: current?.root === root && current.agentId === agentId ? current.enabled : undefined };
       this.searchPanel = panel;
       this.render();
       const active = () => this.searchPanel === panel && eligible();
@@ -2082,6 +2083,12 @@ class ConfigurationPage {
         if (!active()) return;
         panel.busy = false;
         panel.result = result;
+        // A degraded reply is not confirmation of a requested change.
+        if (result?.status === "disabled") panel.enabled = false;
+        else if (result?.status === "ready" || result?.status === "preparing" ||
+          (operation === "status" && result?.reason === "catalog_not_ready")) panel.enabled = true;
+        else if (!result || operation === "purge" || result.reason === "setup_unavailable")
+          panel.enabled = undefined;
         panel.purgeUnconfirmed = operation === "purge" && result?.status !== "disabled";
         // Keep controls available during background reads; replacing the panel invalidates late replies.
         if (result?.status === "preparing" && remaining > 0)
@@ -2139,7 +2146,7 @@ class ConfigurationPage {
       if (state && Object.hasOwn(messages, state))
         append(section, el("p", "mg-hint", messages[state][de ? 1 : 0]));
       const unknown = de ? "unbekannt" : "unknown";
-      const at = health?.state === "ready" || health?.state === "stale" ? health.lastSync : undefined;
+      const at = health?.lastSync;
       const time = typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at <= Date.now()
         ? new Date(at).toISOString() : unknown;
       const files = health?.state === "ready" && Number.isSafeInteger(health.files) && health.files >= 0 ? health.files : unknown;
@@ -2158,13 +2165,22 @@ class ConfigurationPage {
         append(section, el("p", "", result.protection === "private-key"
           ? (de ? "Schutz: privater Schlüssel" : "Protection: private key")
           : (de ? "Schutz: systemgebunden" : "Protection: system-bound")));
-      const actions = el("div", "mg-root-actions");
-      append(actions, result.status === "disabled"
-        ? this.action(de ? "Suchindex aktivieren" : "Enable search index", () => void request("enable"), "primary")
-        : this.action(de ? "Suchindex deaktivieren" : "Disable search index", () => void request("disable")),
-        this.action(de ? "Lokalen Index löschen …" : "Delete local index…", () => void request("purge"), "danger"));
-      append(section, actions);
     }
+    const actions = el("div", "mg-root-actions");
+    if (current.enabled !== undefined) {
+      const on = current.enabled;
+      const label = on ? (de ? "AN · Suchindex deaktivieren" : "ON · Disable search index")
+        : (de ? "AUS · Suchindex aktivieren" : "OFF · Enable search index");
+      const toggle = this.action(label, () => void request(on ? "disable" : "enable"), on ? "primary" : "ghost");
+      toggle.setAttribute("role", "switch");
+      toggle.setAttribute("aria-label", (de ? "Suchindex: " : "Search index: ") + scope);
+      toggle.setAttribute("aria-checked", String(on));
+      toggle.disabled = current.busy;
+      append(actions, toggle);
+    }
+    if (result) append(actions,
+      this.action(de ? "Lokalen Index löschen …" : "Delete local index…", () => void request("purge"), "danger"));
+    append(section, actions);
     append(card, section);
   }
 
