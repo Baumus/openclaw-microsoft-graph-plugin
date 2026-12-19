@@ -1,4 +1,4 @@
-# Connect Microsoft 365 (M365) to OpenClaw
+# Microsoft 365 (M365): Outlook, OneDrive & Microsoft To Do
 
 Ask one agent for tomorrow’s Outlook agenda. Grant it **read access to one calendar** without letting it change events or send mail.
 
@@ -43,7 +43,7 @@ Installation alone does not sign you in, grant an agent access, or make an incom
 
 ### 2. Choose access and connect Microsoft
 
-Create the vault-key SecretRef and a default-deny policy for named agents. Begin with one read-only grant. OneDrive access requires immutable drive and item IDs, not just a folder name. Configure and enable the plugin, then follow the setup checklist in **Plugins → Connect Microsoft 365 (M365) to OpenClaw**. It shows the next actionable prerequisite before sign-in. Connect the approved Microsoft account only after the policy is saved and applied. Review the Microsoft permissions shown during sign-in.
+Create the vault-key SecretRef and a default-deny policy for named agents. Begin with one read-only grant. OneDrive access requires immutable drive and item IDs, not just a folder name. Configure and enable the plugin, then follow the setup checklist in **Plugins → Microsoft 365 (M365): Outlook, OneDrive & Microsoft To Do**. It shows the next actionable prerequisite before sign-in. Connect the approved Microsoft account only after the policy is saved and applied. Review the Microsoft permissions shown during sign-in.
 
 The [Configuration reference](#configuration-reference) below has the exact key command, policy example, host configuration, and sign-in steps. This plugin uses delegated access for one signed-in user per connection; it does not support application permissions, client secrets, or unattended service-principal access.
 
@@ -238,7 +238,7 @@ openclaw --version
 
 1. Register an application in Microsoft Entra and record its **Application (client) ID**. Select the tenant/account audience appropriate for your organization.
 2. In **Authentication**, enable **Allow public client flows** for your own app registration. This device-code flow needs no redirect URI, HTTPS callback, public endpoint, or client secret. An administrator may need to grant delegated consent first; tenant conditional-access and consent rules remain authoritative.
-3. Configure the policy and vault-key SecretRef below. Then open the Connect Microsoft 365 (M365) to OpenClaw plugin page in the OpenClaw Control UI and follow **Connect to Microsoft** below. The Gateway derives requested delegated scopes from the configured policy and stores the refresh token directly in the encrypted vault. No token is copied into a file or command argument.
+3. Configure the policy and vault-key SecretRef below. Then open the Microsoft 365 (M365): Outlook, OneDrive & Microsoft To Do plugin page in the OpenClaw Control UI and follow **Connect to Microsoft** below. The Gateway derives requested delegated scopes from the configured policy and stores the refresh token directly in the encrypted vault. No token is copied into a file or command argument.
 
 ### Create the vault-key SecretRef
 
@@ -382,7 +382,7 @@ openclaw plugins enable microsoft-graph
 
 ### Sign in from the browser UI
 
-Open **Plugins → Connect Microsoft 365 (M365) to OpenClaw** in an administrator Control UI session. Save the access rules and wait until the page confirms that the Gateway has applied them. Under **Connect to Microsoft**, enter the approved public application's client ID and tenant ID/domain, then select **Start sign-in**. Open the Microsoft link, enter the one-time code shown on this page, and approve the displayed delegated permissions. The page detects completion automatically; you can cancel before authorization finishes.
+Open **Plugins → Microsoft 365 (M365): Outlook, OneDrive & Microsoft To Do** in an administrator Control UI session. Save the access rules and wait until the page confirms that the Gateway has applied them. Under **Connect to Microsoft**, enter the approved public application's client ID and tenant ID/domain, then select **Start sign-in**. Open the Microsoft link, enter the one-time code shown on this page, and approve the displayed delegated permissions. The page detects completion automatically; you can cancel before authorization finishes.
 
 The Gateway, not the browser, polls Microsoft's token endpoint, verifies the granted scopes against the applied policy, and writes the refresh token directly to an **empty encrypted local vault**. The device-code flow makes outbound requests to Microsoft; it does not operate or require an inbound OAuth callback service. The UI only receives a one-time code, scoped status, and sanitized errors. It never receives OAuth tokens or the vault key. The code expires within 15 minutes. A CLI alternative remains available from an interactive host terminal:
 
@@ -494,7 +494,7 @@ A delta-only grant still needs neither `read` nor `me`. Discovery reports
 pins. The tool must be enabled for the agent, and the connection still needs
 delegated `Mail.Read`.
 
-1. Call with `{ action: "delta_messages", folderId }` and the selected
+1. Set `action` to `delta_messages`. Pass `folderId` and the selected
    `accountId` if named. The first round enumerates current folder state.
 2. Repeat the same account and folder with the returned `continuation` until
    the response has a `checkpoint`. Follow continuation even on empty pages.
@@ -581,7 +581,7 @@ The default selector requires independently allowed To Do `read` and `create` op
 
 ## Configuration UI (OpenClaw 2026.10.5+)
 
-Administrators can enable **Settings → Labs → Custom plugin UI**, then open **Connect Microsoft 365 (M365) to OpenClaw** in the Control UI. The page offers English, German, Spanish, and Arabic; other host locales fall back to English. When a newer security-clean stable release is published on ClawHub, an administrator-only, read-only Gateway check shows an update badge beside the established-connection status. It contacts ClawHub with no Microsoft credentials or policy data, and the badge never installs or activates an update. The page edits OneDrive folder/agent rights, per-agent Calendar/Mail/Contacts/To Do access, and separate warning and critical prompt choices per account and service. On **Services**, Calendar shows the effective scope for the selected agent: a grant without `resources` means **default calendar only**. An admin-only Gateway lookup retrieves calendar IDs and names (never events); selecting a calendar changes only that agent's resource list, not its operation rights. Unavailable lists do not imply full access, and configured IDs absent from the list remain visible and retained unless explicitly unchecked. The **Review** step names added and removed calendar grants before save. New OneDrive paths are resolved to immutable drive/item IDs by an admin-only Gateway method. Review [approval rules](docs/ACCOUNT_ACCESS.md) before enabling writes.
+Administrators can enable **Settings → Labs → Custom plugin UI**, then open **Microsoft 365 (M365): Outlook, OneDrive & Microsoft To Do** in the Control UI. The page offers English, German, Spanish, and Arabic; other host locales fall back to English. When a newer security-clean stable release is published on ClawHub, an administrator-only, read-only Gateway check shows an update badge beside the established-connection status. It contacts ClawHub with no Microsoft credentials or policy data, and the badge never installs or activates an update. The page edits OneDrive folder/agent rights, per-agent Calendar/Mail/Contacts/To Do access, and separate warning and critical prompt choices per account and service. On **Services**, Calendar shows the effective scope for the selected agent: a grant without `resources` means **default calendar only**. An admin-only Gateway lookup retrieves calendar IDs and names (never events); selecting a calendar changes only that agent's resource list, not its operation rights. Unavailable lists do not imply full access, and configured IDs absent from the list remain visible and retained unless explicitly unchecked. The **Review** step names added and removed calendar grants before save. New OneDrive paths are resolved to immutable drive/item IDs by an admin-only Gateway method. Review [approval rules](docs/ACCOUNT_ACCESS.md) before enabling writes.
 
 The page validates the policy and submits one revision-checked `config.patch` for the policy and any missing, operation-matched OneDrive tool opt-ins for granted agents. A supported single-file object-key `$include` is written through by OpenClaw; an unsupported include layout or concurrent change fails closed. The page immediately locks duplicate writes and re-reads the effective policy independently of the save response. A timeout or disconnect does not imply that saving failed: unknown outcomes are reconciled without resaving. Drafts and operation state remain only in authenticated host memory across page remounts (not browser storage). An administrator-only read-only status method compares the running Microsoft Graph generation’s canonical policy hash with the saved target; unrelated Gateway changes do not make Graph rules appear inactive. Pending application is checked automatically for up to 12 checks, with bounded read timeouts and a manual recheck available. After a persisted save, the page can request a targeted, drain-aware plugin reload; **Apply saved rules** retries application without rewriting policy or interrupting admitted work. A disconnect during application may require another application attempt. Concurrent policy changes fail closed and require loading the current state. Confirmed Microsoft account connection remains visible during pending activation. Do not treat “saved” as proof that the Gateway is using the new rules.
 

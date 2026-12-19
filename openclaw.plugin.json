@@ -1,6 +1,6 @@
 {
   "id": "microsoft-graph",
-  "name": "Connect Microsoft 365 (M365) to OpenClaw",
+  "name": "Microsoft 365 (M365): Outlook, OneDrive & Microsoft To Do",
   "description": "Use Outlook, OneDrive and Microsoft To Do across Microsoft 365 (M365) accounts. Choose what each OpenClaw agent can do with Microsoft Graph.",
   "version": "3.53.0-rc.6",
   "skills": [
@@ -1044,7 +1044,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/4ce994ba4d7ae2878538d202c899d8d2074421ecb5b558f7b114652c07f1c62b/index.js"
+    "entry": "dist/control-ui/b95de17a4698975fac64f084fa44d24b4c14b86dedc95cb1537ab5f200031e7f/index.js"
   },
   "contracts": {
     "tools": [

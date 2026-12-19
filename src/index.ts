@@ -2158,7 +2158,7 @@ export async function approvalInventory(policyInput: unknown) {
 }
 
 const plugin = defineToolPlugin({
-  id: "microsoft-graph", name: "Connect Microsoft 365 (M365) to OpenClaw", description: "Use Outlook, OneDrive and Microsoft To Do across Microsoft 365 (M365) accounts. Choose what each OpenClaw agent can do with Microsoft Graph.", activation: { onStartup: true }, configSchema: Config,
+  id: "microsoft-graph", name: "Microsoft 365 (M365): Outlook, OneDrive & Microsoft To Do", description: "Use Outlook, OneDrive and Microsoft To Do across Microsoft 365 (M365) accounts. Choose what each OpenClaw agent can do with Microsoft Graph.", activation: { onStartup: true }, configSchema: Config,
   tools: (tool) => {
     const searchSchema = Type.Object({
       rootLabel: Type.Optional(rootLabel),
