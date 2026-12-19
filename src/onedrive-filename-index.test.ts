@@ -350,3 +350,44 @@ describe("receipt discovery: modification is not document evidence", () => {
     expect(hits.map(h => h.item.identity.item)).toEqual(["nov","oct"]);
   });
 });
+
+it("uses a rare whole anchor shared across variants, never fragments or repeated stem words", () => {
+  const rows = [
+    file("rare", "Telescope notes.pdf", ["B", "A"]),
+    file("prefix", "Telescopes.pdf"), file("suffix", "Other.telescope"),
+    file("repeat", "TelescopeX TelescopeX.pdf"), file("number", "Spectrometer 2025.pdf"),
+    file("common1", "Equipment notes.pdf"), file("common2", "Equipment.pdf"),
+    file("single", "Calibrator.pdf"),
+  ];
+  for (const input of [rows, [...rows].reverse()]) {
+    const find = filenameIndex(input);
+    const run = (word: string, suffix = "") => find("filename_ranked", word + " maintenance" + suffix,
+      "", {}, [word + " inspection" + suffix]).map(hit => hit.path);
+    expect(run("telescope")).toEqual(["A/Telescope notes.pdf"]);
+    for (const word of ["equipment", "telescopex", "spectrometer"]) expect(run(word)).toEqual([]);
+    for (const suffix of [" XY", " 007", "/report"]) expect(run("telescope", suffix)).toEqual([]);
+    expect(find("filename_ranked", "calibrator maintenance", "", {}, ["device inspection"])).toEqual([]);
+  }
+});
+
+it("ranks corroborated rare filename evidence above directory noise but below exact stems", () => {
+  const find = filenameIndex([
+    file("folder", "Other.pdf", ["Seismograph field notes"]),
+    file("rare", "Seismograph field.pdf"), file("stem", "Device ledger.pdf"),
+  ]);
+  expect(find("filename_ranked", "seismograph field notes", "", {},
+    ["seismograph service manual", "device ledger"]).map(h => h.item.identity.item))
+    .toEqual(["stem", "rare", "folder"]);
+});
+
+it("supports linked compounds with an independent stem or direct parent on the eligible alias", () => {
+  const find = filenameIndex([
+    file("anchor", "Arbeit Platz Plan.pdf", ["Site"]),
+    file("parent", "Arbeit Platz.pdf", ["Site/Plan"]),
+    file("wrong", "Arbeit Platz.pdf", ["Site/Other", "Else/Plan"]),
+    file("gap", "Arbeit alt Platz.pdf", ["Site/Plan"]),
+    file("number", "Arbeit Platz.pdf", ["Site/2025/Plan"]),
+  ]);
+  expect(find("filename_ranked", "arbeitsplatz records archive", "Site", {},
+    ["plan document notes"]).map(h => h.item.identity.item)).toEqual(["anchor", "parent"]);
+});

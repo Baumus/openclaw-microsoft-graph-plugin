@@ -138,6 +138,8 @@ function fusedScore(words: string[], pool: Set<string>, lengths: Set<number>) {
 export function filenameIndex(items: Item[]) {
   const names = new Map<string, Item[]>(), stems = new Map<string, Item[]>();
   const grams = new Map<string, Item[]>();
+  // Count each substantial stem token once per file, never per alias or extension.
+  const frequency = new Map<string, number>();
   const metadata = new Map<string, Parts>();
   function parts(value: string) {
     let entry = metadata.get(value);
@@ -149,7 +151,10 @@ export function filenameIndex(items: Item[]) {
   }
   const files = items.filter(item => item.kind === "file");
   for (const item of files) {
-    const name = parts(item.name).value;
+    const file = parts(item.name), name = file.value;
+    for (const word of new Set(file.primary.stemWords)) {
+      if (word.length >= 7) frequency.set(word, (frequency.get(word) ?? 0) + 1);
+    }
     post(names, name, item);
     post(stems, stem(name), item);
     const seen = new Set<string>();
@@ -173,6 +178,20 @@ export function filenameIndex(items: Item[]) {
       t.primary.words.every(w => w.length >= 4))
       ? new Set(terms.flatMap(t => t.primary.words)) : undefined;
     const lengths = pooled && new Set([...pooled].map(word => word.length));
+    // Only repeated, whole query anchors may stand alone. Cap the fan-out
+    // even in large catalogs; skip the fallback for broad variant lists.
+    const anchors = new Set<string>();
+    if (pooled && pooled.size <= 32) {
+      const seen = new Set<string>();
+      const limit = Math.min(4, Math.ceil(files.length / 100));
+      for (const term of terms) {
+        if (term.primary.words.length < 2) continue;
+        for (const word of term.primary.words) {
+          if (seen.has(word) && (frequency.get(word) ?? Infinity) <= limit) anchors.add(word);
+          seen.add(word);
+        }
+      }
+    }
     const candidates = mode === "filename_exact" ? names.get(q) : mode === "filename_stem" ? stems.get(stem(q))
       : mode === "filename_contains" && q.length >= 3 ? grams.get(q.slice(0, 3)) : files;
     const hits = new Map<string, { item: Item; path: string; score: number; key: string }>();
@@ -205,6 +224,20 @@ export function filenameIndex(items: Item[]) {
               const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
               if (parent !== anchor && pooled.has(parent)) score = 13;
             }
+            // A complete split compound can also be supported by a distinct
+            // direct parent. Do not treat either half as independent support.
+            const stemWords = file.primary.stemWords;
+            if (stemWords.length === 2 && !folder.numbers && pooled.size <= 32) {
+              const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
+              if (pooled.has(parent) && !stemWords.includes(parent)) {
+                for (const term of pooled) {
+                  if (term !== parent && compound(stemWords, term)) {
+                    score = 13.5;
+                    break;
+                  }
+                }
+              }
+            }
             let first: string | undefined;
             for (const word of file.primary.stemWords) {
               if (!pooled.has(word)) continue;
@@ -219,8 +252,9 @@ export function filenameIndex(items: Item[]) {
               const words = file.primary.stemWords;
               for (let i = 1; i < words.length; i++) {
                 const left = words[i - 1], right = words[i];
-                if (left !== first && right !== first && left.length >= 3 && right.length >= 3 &&
-                    pooled.has(left + right)) {
+                if (left === first || right === first || left.length < 3 || right.length < 3) continue;
+                if (pooled.has(left + right) || (pooled.size <= 32 && [...pooled].some(term =>
+                    term !== first && compound([left, right], term)))) {
                   score = 12;
                   break;
                 }
@@ -229,6 +263,16 @@ export function filenameIndex(items: Item[]) {
           }
           if (!Number.isFinite(score) && pooled && lengths && !file.numbers)
             score = fusedScore(file.primary.stemWords, pooled, lengths);
+          if (anchors.size && !file.numbers && !folder.numbers && score >= 7) {
+            const words = file.primary.stemWords;
+            if (words.some(word => anchors.has(word))) {
+              // Promote corroborated filename hits above directory-only noise.
+              // A lone anchor needs a concise, non-repeating stem.
+              if (Number.isFinite(score) && score !== 7) score = 6.5 + score / 100;
+              else if (words.length <= 3 && new Set(words).size === words.length)
+                score = Math.min(score, 14);
+            }
+          }
           if (!Number.isFinite(score) && !(filters.includeRecentUnmatched && Number.isFinite(item.modifiedAt))) continue;
         }
         const key = JSON.stringify([item.identity.drive, item.identity.item]);
