@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.53.0-rc.9.1
+
+- Separate stale and denied maintenance from unexpected failure. Offer bounded, live-verified partial ranking during slow recursive children scans without shortcut mounts. Preserve checkpoints, freshness and opt-outs. See README for rollback.
+
 ## 3.53.0-rc.9
 
 - Default eligible OneDrive metadata catalogs on, preserve opt-outs, and synchronize in a bounded Gateway service without a search session. See README for migration and rollback.

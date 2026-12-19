@@ -1478,3 +1478,101 @@ it("builds a trusted tree unattended and checks four parents before disclosure",
     expect(result.items).toHaveLength(4);
   } finally {await f.service().stop();vi.useRealTimers();}
 });
+
+it("reports expired unattended builds as stale, not failed or rankable", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  try {
+    const original = globalThis.fetch;
+    let advanced = false;
+    globalThis.fetch = async (...args) => {
+      const response = await original(...args);
+      if (!advanced && String(args[0]).includes("/children")) {
+        advanced = true;
+        vi.setSystemTime(Date.now() + 301000);
+      }
+      return response;
+    };
+    try {
+      f.service().start();
+      await vi.advanceTimersByTimeAsync(1700);
+      expect(advanced).toBe(true);
+      expect((await f.rpc("status"))[1]).toMatchObject({ status: "degraded", catalog: { state: "stale" } });
+      await instructions.discover({...f.context,rootLabel:f.root.label,rootPin:JSON.stringify(["A","a"]),load:async()=>null,relativeDirectory:""});
+      expect((await f.run({mode:"filename_ranked",findAll:false,limit:1}))).toMatchObject({ranking_available:false,items:[],coverage:{catalog_reason:"stale"}});
+    } finally { globalThis.fetch = original; }
+  } finally { await f.service()?.stop(); vi.useRealTimers(); }
+});
+
+it("reports an explicit maintenance denial without exposing provider text", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, undefined, true);
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async (...args) => String(args[0]).includes("/children")
+      ? Response.json({ error: { code: "accessDenied", message: "private-fixture" } }, { status: 403 })
+      : original(...args);
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1700);
+    const status = (await f.rpc("status"))[1];
+    expect(status).toMatchObject({ status: "degraded", catalog: { state: "policy-blocked" } });
+    expect(JSON.stringify(status)).not.toContain("private-fixture");
+  } finally { globalThis.fetch = original; await f.service()?.stop(); vi.useRealTimers(); }
+});
+
+it("ranks a fresh partial children slice before completion and resumes past five minutes", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const original = globalThis.fetch;
+  let pages = 0;
+  try {
+    globalThis.fetch = async (...args) => {
+      const url = new URL(String(args[0]));
+      if (!url.pathname.endsWith("/children")) return original(...args);
+      pages++;
+      if (pages > 1 && url.searchParams.get("$skiptoken") !== "page"+pages) throw Error("wrong cursor");
+      return Response.json({value: pages === 1 || pages === 17 ? [f.files[0]] : [],
+        ...(pages < 17 ? {"@odata.nextLink":url.origin+url.pathname+"?$skiptoken=page"+(pages+1)} : {})});
+    };
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(pages).toBe(16);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{complete:false,continuing:true}});
+    await instructions.discover({...f.context,rootLabel:f.root.label,rootPin:JSON.stringify(["A","a"]),load:async()=>null,relativeDirectory:""});
+    const hit=await f.run({query:f.files[0].name,mode:"filename_ranked",findAll:false,limit:1});
+    expect(hit).toMatchObject({freshness:"catalog_snapshot",scan_complete:false,items:[{id:f.files[0].id}]});
+    expect(pages).toBe(16);
+    await f.service().stop();
+    vi.setSystemTime(Date.now()+301000);
+    f.restart();
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(pages).toBe(17);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{complete:false,files:1}});
+  } finally { globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
+});
+
+it("reports an expired pending checkpoint with no recent files as stale", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, undefined, true);
+  let pages = 0;
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async (...args) => {
+      const url = new URL(String(args[0]));
+      if (!url.pathname.endsWith("/children")) return original(...args);
+      if (++pages === 2) vi.setSystemTime(Date.now()+301000);
+      return Response.json({value:[], "@odata.nextLink":url.origin+url.pathname+"?$skiptoken=p"+pages});
+    };
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(pages).toBe(16);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"degraded",catalog:{state:"stale"}});
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pages).toBe(32);
+  } finally { globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
+});
