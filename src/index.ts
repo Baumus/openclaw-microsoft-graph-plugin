@@ -4982,20 +4982,29 @@ plugin.register = (api) => {
       return { accountId, config, policyDigest, location };
     };
     const serviceApi = api as unknown as { registerService?: (service: ReturnType<typeof catalogWorker>["service"]) => void };
-    const worker = serviceApi.registerService ? catalogWorker(() => {
+    // Never infer revocation from network errors or a partial configuration.
+    const authority = () => {
       const live = api.pluginConfig as RuntimeConfig;
+      if (live.enabled !== true || (!live.policy && !live.accounts)) return;
+      const stateDir = stateResolver(process.env);
       const scopes: SearchScope[] = [];
-      if (live.enabled !== true) return scopes;
-      for (const account of ["@legacy",...Object.keys(live.accounts ?? {})]) {
-        try {
-          const selected = selectAccount(live,account === "@legacy" ? undefined : account);
-          for (const root of validatePolicy(selected.policy).services.onedrive.allowed_roots)
-            for (const agent of Object.keys(root.agents))
-              scopes.push({stateDir:stateResolver(process.env),account,root:root.label,agent});
-        } catch { /* isolate missing or invalid accounts */ }
+      if (live.accounts !== undefined && (!live.accounts || Array.isArray(live.accounts) || typeof live.accounts !== "object")) return;
+      if (live.sessionAccounts !== undefined && (!Array.isArray(live.sessionAccounts) ||
+          live.sessionAccounts.some(r => !r?.agentId || !r.sessionKey || !r.accountId))) return;
+      for (const account of [...(live.policy === undefined ? [] : ["@legacy"]),...Object.keys(live.accounts ?? {})]) {
+        if (live.retiredAccountIds?.[account] === true) continue;
+        const selected = selectAccount(live,account === "@legacy" ? undefined : account);
+        for (const root of validatePolicy(selected.policy).services.onedrive.allowed_roots) {
+          for (const agent of Object.keys(root.agents)) {
+            if (!root.permissions.read || !root.agents[agent]?.permissions?.read) continue;
+            if (live.sessionAccounts && !live.sessionAccounts.some(r => r.agentId === agent && r.accountId === account)) continue;
+            scopes.push({stateDir,account,root:root.label,agent});
+          }
+        }
       }
-      return scopes;
-    }, scope => {
+      return {stateDir, scopes};
+    };
+    const worker = serviceApi.registerService ? catalogWorker(() => authority()?.scopes ?? [], scope => {
       if ((api.pluginConfig as RuntimeConfig).enabled !== true || stateResolver(process.env) !== scope.stateDir) throw Error("access_denied");
       return setupGrant(scope).policyDigest;
     }, async (scope, abort, current) => {
@@ -5009,7 +5018,7 @@ plugin.register = (api) => {
           exhaustive:false,automatic:true,yieldAt,maintenance:value=>{health=value;}});
         return health;
       },()=>{if (!current()) throw Error("access_denied");}));
-    }) : undefined;
+    }, authority) : undefined;
     if (worker) {
       serviceApi.registerService!(worker.service);
       catalogWorkers.set(registrationApi,worker);

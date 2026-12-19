@@ -1,23 +1,34 @@
-import { searchMode, type SearchScope, type CatalogHealth } from "./onedrive-search-setup.js";
-import { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
+import { safeBase, searchMode, type SearchScope, type CatalogHealth } from "./onedrive-search-setup.js";
+import { catalogId, reconcileRevoked, manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 
 type Job = { scope: SearchScope; revision: string; due: number; failures: number; health: CatalogHealth; controller: AbortController };
 const slot = (s: SearchScope) => JSON.stringify([s.stateDir,s.account,s.agent,s.root]);
 export function catalogWorker(list: () => SearchScope[], revision: (scope: SearchScope) => string,
-  build: (scope: SearchScope, signal: AbortSignal, current: () => boolean) => Promise<CatalogHealth>) {
+  build: (scope: SearchScope, signal: AbortSignal, current: () => boolean) => Promise<CatalogHealth>,
+  authority?: () => {stateDir: string; scopes: SearchScope[]} | undefined) {
   const jobs = new Map<string, Job>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active: Promise<void> | undefined;
   let running = false;
+  let failed = new Set<string>();
   function cancel(scope: SearchScope) {
     const id = slot(scope);
     jobs.get(id)?.controller.abort();
     jobs.delete(id);
   }
   function reconcile() {
+    const inventory = authority?.();
+    if (authority && !inventory) throw Error("unknown_authority");
+    if (inventory) {
+      if (!safeBase(inventory.stateDir)) throw Error("unsafe_storage");
+      const allowed = new Set(inventory.scopes.map(catalogId));
+      for (const j of jobs.values()) if (!allowed.has(catalogId(j.scope))) cancel(j.scope);
+      failed = reconcileRevoked(inventory.stateDir, allowed);
+    }
     const keep = new Set<string>();
-    for (const scope of list()) {
+    for (const scope of inventory?.scopes ?? list()) {
       try {
+        if (failed.has(catalogId(scope))) continue;
         const mode = searchMode(scope);
         if (mode === "disabled" || mode === "invalid") continue;
         const id = slot(scope), rev = revision(scope);
@@ -30,8 +41,12 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
     }
     for (const [id,j] of jobs) if (!keep.has(id)) cancel(j.scope);
   }
+  function safeReconcile() {
+    try { reconcile(); return true; }
+    catch { for (const j of jobs.values()) cancel(j.scope); return false; }
+  }
   async function tick() {
-    try { reconcile(); } catch { for (const j of jobs.values()) cancel(j.scope); return; }
+    if (!safeReconcile()) return;
     const job = [...jobs.values()].filter(j => j.due <= Date.now()).sort((a,b)=>a.due-b.due)[0];
     if (!job) return;
     const {scope, controller} = job;
@@ -54,10 +69,12 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
     job.due = Date.now() + (job.health.state === "ready" && !job.health.continuing ? 60000 : job.failures ? Math.min(300000,5000 * 2 ** Math.min(6,job.failures-1)) : 1000);
   }
   function schedule() {
-    if (!running || active || timer) return;
+    if (!running || timer) return;
     timer = setTimeout(() => {
       timer = undefined;
-      active = tick().finally(() => { active = undefined; schedule(); });
+      if (active) safeReconcile();
+      else active = tick().finally(() => { active = undefined; });
+      schedule();
     },1000);
     timer.unref?.();
   }
@@ -66,6 +83,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
       async stop() { running = false; clearTimeout(timer); timer = undefined; for (const j of jobs.values()) cancel(j.scope); await active; } },
     cancel,
     health(scope: SearchScope): CatalogHealth {
+      if (failed.has(catalogId(scope))) return {state:"failed"};
       const job = jobs.get(slot(scope));
       if (!job || job.revision !== revision(scope)) return {state:"queued"};
       return job.health;
