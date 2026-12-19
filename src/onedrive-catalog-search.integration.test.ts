@@ -1766,3 +1766,60 @@ it.each(["user", "tenant", "narrow", "missing", "legacy", "cache"])(
   await f.run({ findAll: false, query: "txt", variants: ["csv"], limit: 1 });
   expect(f.deltaQueries[2]).toContain("$select");
 });
+
+it.each(["before","deadline","offline","enable","legacy"])("retains opt-out at 168h: %s", async scenario => {
+  vi.useFakeTimers();
+  const f = fixture(false,false,true,undefined,true);
+  const scope = {...f.binding,stateDir:f.stateDir};
+  const {installedStorage} = await import("./onedrive-search-storage.js");
+  const {utimesSync} = await import("node:fs");
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    const old = installedStorage(scope);
+    const start = Date.now(), deadline = start + 168*3600000;
+    await f.rpc("disable");
+    await f.service().stop();
+    if (scenario === "legacy") {
+      const file = join(f.stateDir,readdirSync(f.stateDir).find(n => /^onedrive-search-[a-f0-9]{64}$/.test(n))!);
+      writeFileSync(file,"disabled");
+      utimesSync(file,new Date(start),new Date(start));
+    } else {
+      vi.setSystemTime(start + 3600000);
+      await f.rpc("disable");
+    }
+    f.restart();
+    f.calls.length = 0;
+    vi.setSystemTime(deadline + (scenario === "offline" ? 60000 : scenario === "before" ? -1001 : -1000));
+    if (scenario !== "enable") {
+      f.service().start();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(f.calls).toEqual([]);
+      expect(searchMode(scope)).toBe("disabled");
+      expect(old.current()).toBe(scenario === "before");
+    }
+    vi.setSystemTime(scenario === "before" ? deadline - 1 : deadline + 60001);
+    expect((await f.rpc("enable"))[1].status).toBe("preparing");
+    expect(installedStorage(scope).key.equals(old.key)).toBe(scenario === "before");
+  } finally { await f.service()?.stop(); vi.useRealTimers(); }
+});
+
+it("does not expire a replaced opt-out generation", async () => {
+  vi.useFakeTimers();
+  const f = fixture(true,false,true);
+  const scope = {...f.binding,stateDir:f.stateDir};
+  const {expireDisabled} = await import("./onedrive-search-setup.js");
+  const {renameSync} = await import("node:fs");
+  try {
+    await f.rpc("disable");
+    const file = join(f.stateDir,readdirSync(f.stateDir).find(n => /^onedrive-search-[a-f0-9]{64}$/.test(n))!);
+    vi.setSystemTime(Date.now()+168*3600000);
+    expect(expireDisabled(scope, () => {
+      writeFileSync(file+".replacement","managed",{mode:0o600});
+      renameSync(file+".replacement",file);
+      return true;
+    })).toBe(false);
+    expect(searchMode(scope)).toBe("managed");
+    expect(storage(scope,"status").status).toBe("enabled");
+  } finally { vi.useRealTimers(); }
+});

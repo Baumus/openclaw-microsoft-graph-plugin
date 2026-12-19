@@ -42,7 +42,8 @@ export function searchMode(scope: SearchScope): "legacy" | "disabled" | "managed
     if (!safeBase(scope.stateDir)) return "invalid";
     const path = marker(scope);
     if (!lstatSync(path, { throwIfNoEntry: false })) return "legacy";
-    const mode = protectedBytes(path, 8)?.toString();
+    const mode = protectedBytes(path, 32)?.toString();
+    if (mode && /^disabled:[0-9]{1,15}$/.test(mode)) return "disabled";
     if (mode === "disabled" || mode === "managed") return mode;
   } catch { /* fail closed */ }
   return "invalid";
@@ -51,8 +52,24 @@ export function searchMode(scope: SearchScope): "legacy" | "disabled" | "managed
 function setMode(scope: SearchScope, mode: "disabled" | "managed") {
   const path = marker(scope);
   const temp = path + "." + randomUUID();
-  writeFileSync(temp, mode, { mode: 0o600, flag: "wx", flush: true });
+  if (mode === "disabled" && searchMode(scope) === "disabled") return;
+  writeFileSync(temp, mode === "disabled" ? "disabled:" + Date.now() : mode, { mode: 0o600, flag: "wx", flush: true });
   renameSync(temp, path);
+}
+
+// Keep the opt-out itself. RC9 markers use their original modification time.
+export function expireDisabled(scope: SearchScope, current: () => boolean) {
+  const path = marker(scope);
+  const original = lstatSync(path);
+  const value = protectedBytes(path,32)?.toString();
+  const since = value === "disabled" ? Math.round(original.mtimeMs) :
+    value && /^disabled:[0-9]{1,15}$/.test(value) ? Number(value.slice(9)) : NaN;
+  if (!Number.isSafeInteger(since)) return false;
+  if (Date.now() - since < 168 * 3600000) return true;
+  if (!current() || searchMode(scope) !== "disabled") return false;
+  const now = lstatSync(path);
+  if (now.dev !== original.dev || now.ino !== original.ino || now.ctimeMs !== original.ctimeMs) return false;
+  return manageOneDriveSearchStorage(scope,"purge").status === "disabled";
 }
 
 export function registerSearchSetup(api: Api, stateDir: () => string,
@@ -88,6 +105,7 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
     if (action === "status" && (mode === "disabled" || (!automatic && mode !== "managed"))) return { status: "disabled" };
     if (action === "enable") {
       if (!stop(scope)) return unavailable("busy");
+      if (mode === "disabled" && !expireDisabled(scope,current)) return unavailable("purge_failed");
       if (mode !== "managed") setMode(scope, "disabled");
     }
     if (automatic && action === "status" && (await probe(scope)).state === "queued") return {status:"preparing",catalog:{state:"queued"}};
