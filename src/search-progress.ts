@@ -10,6 +10,32 @@ export type SearchProgress = {
   batch?: unknown; slices: number; matched: boolean; retryAt?: number; stalls?: number;
 };
 
+// Project only public evidence. A finished snapshot or index says nothing
+// about live inventory. Null means the source/count was not observed.
+export function searchEvidence(record: Record<string, unknown>) {
+  if (record.error === "onedrive_agents_instructions_required" || record.error === "instruction_acknowledgement_invalid")
+    return { next_action: "acknowledge" };
+  if (record.ok === false || typeof record.scan_complete !== "boolean") return {};
+  const coverage = (record.coverage ?? {}) as Record<string, unknown>;
+  const reason = coverage.terminal_reason;
+  const snapshot = record.freshness === "catalog_snapshot" || coverage.scope === "catalog_snapshot";
+  const indexed = record.match_basis === "provider_index" || coverage.exhausted === "provider_index";
+  const live = !snapshot && !indexed && reason !== "catalog_unavailable" && reason !== "catalog_changed";
+  const done = record.scan_complete && !record.continuation;
+  const inventory = live && done && coverage.exhausted === "enumeration";
+  const next_action = record.search_recovery === "try_literal_filename" ? "literal_fallback"
+    : record.continuation ? record.continuation_reason === "provider_throttled" ? "retry" : "resume"
+    : done && !indexed ? "complete" : "narrow";
+  return { next_action, coverage: { ...coverage,
+    enumeration_exhausted: live ? inventory || reason === "live_page_ranking" : null,
+    index_exhausted: indexed ? done : null,
+    catalog_exhausted: snapshot ? !record.continuation && !record.truncated : null,
+    catalog_freshness: snapshot ? "snapshot" : reason === "catalog_changed" ? "changed"
+      : reason === "catalog_unavailable" ? "unavailable" : null,
+    inventory_complete: inventory, unresolved_count: inventory ? 0 : null, content_verified: false,
+  } };
+}
+
 // A failed batch has no externally committed results. Retry from its immutable
 // input, never from a partially shifted queue or a speculative child result.
 export async function searchSlice(

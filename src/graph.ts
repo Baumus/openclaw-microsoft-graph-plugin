@@ -1165,22 +1165,26 @@ export async function driveSearchScoped(
   let nextLink = state?.kind === "provider" ? state.nextLink : undefined;
   let page: Awaited<ReturnType<typeof driveSearchPage>>;
   const lane: PageTrail = { trail: state?.kind === "provider" ? state.trail : undefined };
+  const seen = new Set(state?.kind === "provider" ? state.returnedIds : []);
   let providerPages = 0;
   do {
     const payload = nextLink
       ? await graphContinuationRequest(token, nextLink, pathname, signal, fetchFn)
       : await graphRequest(token, `${pathname}?$top=${limit}&$select=${encodeURIComponent(budgets.excludeRemoteItems ? DRIVE_SELECT + ",remoteItem" : DRIVE_SELECT)}`, { signal }, fetchFn);
     page = await driveSearchPage(root, payload, limit, pathname, token, proof, signal, fetchFn, budgets.excludeRemoteItems);
+    // Only track authorized hits. A duplicate-only page consumes page budget, not result budget.
+    page.items = page.items.filter(({ id }) => {
+      if (!validStateId(id) || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
     providerPages += 1;
     nextLink = page.providerNextLink;
     advanceLink(lane, nextLink);
   } while (!page.items.length && nextLink && providerPages < maxProviderPages);
 
   const { providerNextLink, ...result } = page;
-  const returnedIds = [...new Set([
-    ...(state?.kind === "provider" ? state.returnedIds : []),
-    ...page.items.map((item: any) => item?.id).filter(validStateId),
-  ])];
+  const returnedIds = [...seen];
   if (returnedIds.length > maxStateIds) throw new Error("search_budget_exhausted");
   const continuationState = providerNextLink ? { kind: "provider" as const, nextLink: providerNextLink, returnedIds, trail: lane.trail } : undefined;
   return {

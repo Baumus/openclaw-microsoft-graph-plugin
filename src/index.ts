@@ -13,7 +13,7 @@ import { readTodoAggregate } from "./todo-aggregate.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AccountSelector, AccountsSchema, SessionAccountsSchema, routedAccountId, accountStateDir, selectAccount, type AccountConfig } from "./accounts.js";
 import { describeParameters } from "./agent-parameter-guidance.js";
-import { searchSlice, type SearchProgress } from "./search-progress.js";
+import { searchEvidence, searchSlice, type SearchProgress } from "./search-progress.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { Type } from "typebox";
@@ -469,7 +469,10 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
       : code === "onedrive_agents_instructions_required" ? "Use onedrive_agents_instructions separately for the parent directory and acknowledge before retrying."
       : code === "provider_throttled" ? "Respect Retry-After before retrying the same path. Availability is unknown." : undefined
     : undefined;
-  const scopedSearchAction = ok && toolName === "onedrive_search"
+  const evidence = toolName === "onedrive_search" ? searchEvidence(record) : {};
+  const scopedSearchAction = evidence.next_action === "acknowledge"
+    ? "Read the required onedrive_agents_instructions and acknowledge them before proceeding."
+    : ok && toolName === "onedrive_search"
     ? record.search_recovery === "try_literal_filename"
       ? "Incomplete coverage, not a confirmed miss. Start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, no variants or cursor. Respect folder instructions."
       : record.continuation_reason === "provider_throttled" && record.continuation
@@ -495,7 +498,7 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
     : writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write."
     : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record.draftCreated
       ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : undefined;
-  return { ...record, ...(writeStatus ? { writeStatus, safeToRetry: false } : {}), phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: documentAction ?? recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation ? record.httpStatus === 423 || conflict || uncertain || record.action === "send_draft" || record.action === "multiwrite" || record.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...(record.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}), ...(record.items && Array.isArray(record.items) && record.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record.match_satisfied !== true) } : {}) };
+  return { ...record, ...evidence, ...(writeStatus ? { writeStatus, safeToRetry: false } : {}), phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: documentAction ?? recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation ? record.httpStatus === 423 || conflict || uncertain || record.action === "send_draft" || record.action === "multiwrite" || record.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...(record.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}), ...(record.items && Array.isArray(record.items) && record.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record.match_satisfied !== true) } : {}) };
 }
 function result(value: unknown, toolName?: string) { const details = toolName ? lifecycleResult(toolName, value) : value; return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details }; }
 function errorCode(error: unknown): string {
@@ -2327,7 +2330,7 @@ const plugin = defineToolPlugin({
         const filters = { ...options, ...(fileName === undefined ? {} : { fileName: fileName.normalize("NFC").toLowerCase() }), ...(directOnly ? { directOnly: true } : {}), fileExtension: fileExtension?.toLowerCase(), modifiedAfter, modifiedBefore };
         const max = boundedLimit(limit, 5);
         const policyDigest = createHash("sha256").update(normalizedCriteria(config.policy)).digest("hex");
-        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, location, findAll, relativePath, query, variants, mode, exhaustive, limit, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: ranked ? mode : search.mode, exhaustive: search.exhaustive, limit: max }));
+        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, searchMode, requestedMode: mode, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, location, findAll, relativePath, query, variants, mode, exhaustive, limit, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: ranked ? mode : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation) continuationStore.verify(continuation, binding);
         await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel, location, relativePath: path, agentsInstructionAck }, signal);
@@ -2404,12 +2407,12 @@ const plugin = defineToolPlugin({
             : followsOneDriveShortcuts(root)
             ? searchOneDriveShortcuts(root, search, token, max, state as Record<string, unknown> | undefined, bounded)
             : driveSearchScoped(root, search.query, token, max, state, bounded, liveFetch, { excludeRemoteItems: true, revalidateResume: true }, search.mode, search.exhaustive);
-          // Absorb fast empty traversal batches internally (one extra for legacy calls).
+          // Allow one extra empty batch for page-ranked and legacy calls.
           // Keep the original operation signal and mint only the final cursor.
           const advanceBefore = performance.now() + 2_000;
           const advance = (saved?: SearchProgress) => searchSlice(readBatch, saved, bounded, indexed, max);
           let page = await advance(searchState);
-          for (let remaining = liveRank ? 0 : enumerate ? 5 : 1; remaining && !page.items.length && page.scan_complete === false && page.truncated &&
+          for (let remaining = enumerate && !liveRank ? 5 : 1; remaining && !page.items.length && page.scan_complete === false && page.truncated &&
               page.continuationState && performance.now() < advanceBefore &&
               !bounded.aborted && page.continuation_reason !== "deadline" && page.continuation_reason !== "provider_throttled"; remaining--) {
             bounded?.throwIfAborted();
