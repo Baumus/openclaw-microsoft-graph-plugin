@@ -318,8 +318,12 @@ export async function catalogSearch(api: object, request: {
     const inspect = discovery && !cursor && !request.probe ? inspectDiscoveryWindow : inspectOneDriveCatalog;
     let inspection = inspect(reader);
     if (preview && (inspection.status === "rebuilding" || inspection.status === "stale")) {
-      reader = catalogReadScope(preview, host.cached, true);
-      inspection = inspect(reader);
+      const candidate = catalogReadScope(preview, host.cached, true);
+      const window = inspect(candidate);
+      if (window.status === "fresh") {
+        reader = candidate;
+        inspection = window;
+      }
     }
     const { status } = inspection;
     if (request.probe && status !== "fresh") {
