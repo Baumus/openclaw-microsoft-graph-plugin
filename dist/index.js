@@ -6,6 +6,7 @@ import { dirname, join as join3 } from "node:path";
 // src/onedrive-search-storage.ts
 import { createHash as createHash2, randomBytes as randomBytes2 } from "node:crypto";
 import {
+  readdirSync,
   closeSync as closeSync2,
   constants,
   fstatSync,
@@ -335,10 +336,13 @@ function privateDirectory(path) {
   const info = lstatSync3(path);
   check(info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 4095) === 448 && realpathSync2(path) === path);
 }
+function catalogId({ account, root: root3, agent }) {
+  return createHash2("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
+}
 function paths({ stateDir, account, root: root3, agent }) {
   check(isAbsolute2(stateDir) && [account, root3, agent].every((v) => typeof v === "string" && v.trim()));
   privateDirectory(stateDir);
-  const id4 = createHash2("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
+  const id4 = catalogId({ stateDir, account, root: root3, agent });
   const directory = join2(stateDir, "onedrive-catalog-" + id4);
   return {
     id: id4,
@@ -364,6 +368,7 @@ function protectedBytes(path, max) {
 }
 function material(scope) {
   const { directory, raw, wrapped, pin, id: id4 } = paths(scope);
+  check(!stat(directory + ".revoked"));
   privateDirectory(directory);
   const system = !!stat(pin);
   if (system) check(protectedBytes(pin, 5)?.equals(Buffer.from("tpm2")));
@@ -388,6 +393,7 @@ function installedStorage(scope) {
 function manageOneDriveSearchStorage(scope, action) {
   try {
     const { directory, raw, wrapped, pin, feed, id: id4 } = paths(scope);
+    if (action !== "purge") check(!stat(directory + ".revoked"));
     const storage = { directory, account: scope.account, root: scope.root };
     const present = !!stat(directory);
     if (present) privateDirectory(directory);
@@ -427,6 +433,41 @@ function manageOneDriveSearchStorage(scope, action) {
   } catch {
     return { status: "unavailable" };
   }
+}
+function reconcileRevoked(stateDir, allowed) {
+  privateDirectory(stateDir);
+  const pending = /* @__PURE__ */ new Set();
+  for (const name3 of readdirSync(stateDir)) {
+    const match = /^onedrive-catalog-([a-f0-9]{64})(?:\.(revoked|key|tpm2|subtree-v1))?$/.exec(name3);
+    if (match && (!allowed.has(match[1]) || match[2] === "revoked")) pending.add(match[1]);
+  }
+  for (const id4 of pending) {
+    const dir = join2(stateDir, "onedrive-catalog-" + id4);
+    const fence = dir + ".revoked";
+    try {
+      if (!stat(fence)) writeFileSync(fence, "1", { flag: "wx", mode: 384, flush: true });
+      check(protectedBytes(fence, 1)?.toString() === "1");
+      const files = [dir + ".key", dir + ".tpm2", dir + ".subtree-v1"].filter((p) => stat(p));
+      const present = !!stat(dir);
+      if (present) {
+        privateDirectory(dir);
+        for (const name3 of readdirSync(dir)) {
+          check(/^(?:protection|[a-f0-9]{64}\.sqlite(?:-journal)?)$/.test(name3));
+          files.push(join2(dir, name3));
+        }
+      }
+      for (const file of files) {
+        const info = lstatSync3(file);
+        check(info.isFile() && info.nlink === 1 && info.uid === process.getuid?.());
+      }
+      for (const file of files) unlinkSync2(file);
+      if (present) rmdirSync(dir);
+      unlinkSync2(fence);
+      pending.delete(id4);
+    } catch {
+    }
+  }
+  return pending;
 }
 
 // src/onedrive-search-setup.ts
@@ -528,20 +569,30 @@ function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic =
 
 // src/catalog-worker.ts
 var slot = (s) => JSON.stringify([s.stateDir, s.account, s.agent, s.root]);
-function catalogWorker(list, revision, build2) {
+function catalogWorker(list, revision, build2, authority) {
   const jobs2 = /* @__PURE__ */ new Map();
   let timer;
   let active;
   let running = false;
+  let failed = /* @__PURE__ */ new Set();
   function cancel(scope) {
     const id4 = slot(scope);
     jobs2.get(id4)?.controller.abort();
     jobs2.delete(id4);
   }
   function reconcile() {
+    const inventory = authority?.();
+    if (authority && !inventory) throw Error("unknown_authority");
+    if (inventory) {
+      if (!safeBase(inventory.stateDir)) throw Error("unsafe_storage");
+      const allowed = new Set(inventory.scopes.map(catalogId));
+      for (const j of jobs2.values()) if (!allowed.has(catalogId(j.scope))) cancel(j.scope);
+      failed = reconcileRevoked(inventory.stateDir, allowed);
+    }
     const keep = /* @__PURE__ */ new Set();
-    for (const scope of list()) {
+    for (const scope of inventory?.scopes ?? list()) {
       try {
+        if (failed.has(catalogId(scope))) continue;
         const mode2 = searchMode(scope);
         if (mode2 === "disabled" || mode2 === "invalid") continue;
         const id4 = slot(scope), rev = revision(scope);
@@ -555,13 +606,17 @@ function catalogWorker(list, revision, build2) {
     }
     for (const [id4, j] of jobs2) if (!keep.has(id4)) cancel(j.scope);
   }
-  async function tick() {
+  function safeReconcile() {
     try {
       reconcile();
+      return true;
     } catch {
       for (const j of jobs2.values()) cancel(j.scope);
-      return;
+      return false;
     }
+  }
+  async function tick() {
+    if (!safeReconcile()) return;
     const job = [...jobs2.values()].filter((j) => j.due <= Date.now()).sort((a, b) => a.due - b.due)[0];
     if (!job) return;
     const { scope, controller } = job;
@@ -588,13 +643,14 @@ function catalogWorker(list, revision, build2) {
     job.due = Date.now() + (job.health.state === "ready" && !job.health.continuing ? 6e4 : job.failures ? Math.min(3e5, 5e3 * 2 ** Math.min(6, job.failures - 1)) : 1e3);
   }
   function schedule() {
-    if (!running || active || timer) return;
+    if (!running || timer) return;
     timer = setTimeout(() => {
       timer = void 0;
-      active = tick().finally(() => {
+      if (active) safeReconcile();
+      else active = tick().finally(() => {
         active = void 0;
-        schedule();
       });
+      schedule();
     }, 1e3);
     timer.unref?.();
   }
@@ -615,6 +671,7 @@ function catalogWorker(list, revision, build2) {
     },
     cancel,
     health(scope) {
+      if (failed.has(catalogId(scope))) return { state: "failed" };
       const job = jobs2.get(slot(scope));
       if (!job || job.revision !== revision(scope)) return { state: "queued" };
       return job.health;
@@ -15268,21 +15325,27 @@ plugin.register = (api) => {
       return { accountId, config, policyDigest, location: location2 };
     };
     const serviceApi = api;
-    const worker = serviceApi.registerService ? catalogWorker(() => {
+    const authority = () => {
       const live = api.pluginConfig;
+      if (live.enabled !== true || !live.policy && !live.accounts) return;
+      const stateDir = stateResolver(process.env);
       const scopes = [];
-      if (live.enabled !== true) return scopes;
-      for (const account of ["@legacy", ...Object.keys(live.accounts ?? {})]) {
-        try {
-          const selected = selectAccount(live, account === "@legacy" ? void 0 : account);
-          for (const root3 of validatePolicy(selected.policy).services.onedrive.allowed_roots)
-            for (const agent of Object.keys(root3.agents))
-              scopes.push({ stateDir: stateResolver(process.env), account, root: root3.label, agent });
-        } catch {
+      if (live.accounts !== void 0 && (!live.accounts || Array.isArray(live.accounts) || typeof live.accounts !== "object")) return;
+      if (live.sessionAccounts !== void 0 && (!Array.isArray(live.sessionAccounts) || live.sessionAccounts.some((r) => !r?.agentId || !r.sessionKey || !r.accountId))) return;
+      for (const account of [...live.policy === void 0 ? [] : ["@legacy"], ...Object.keys(live.accounts ?? {})]) {
+        if (live.retiredAccountIds?.[account] === true) continue;
+        const selected = selectAccount(live, account === "@legacy" ? void 0 : account);
+        for (const root3 of validatePolicy(selected.policy).services.onedrive.allowed_roots) {
+          for (const agent of Object.keys(root3.agents)) {
+            if (!root3.permissions.read || !root3.agents[agent]?.permissions?.read) continue;
+            if (live.sessionAccounts && !live.sessionAccounts.some((r) => r.agentId === agent && r.accountId === account)) continue;
+            scopes.push({ stateDir, account, root: root3.label, agent });
+          }
         }
       }
-      return scopes;
-    }, (scope) => {
+      return { stateDir, scopes };
+    };
+    const worker = serviceApi.registerService ? catalogWorker(() => authority()?.scopes ?? [], (scope) => {
       if (api.pluginConfig.enabled !== true || stateResolver(process.env) !== scope.stateDir) throw Error("access_denied");
       return setupGrant(scope).policyDigest;
     }, async (scope, abort, current) => {
@@ -15315,7 +15378,7 @@ plugin.register = (api) => {
       }, () => {
         if (!current()) throw Error("access_denied");
       }));
-    }) : void 0;
+    }, authority) : void 0;
     if (worker) {
       serviceApi.registerService(worker.service);
       catalogWorkers.set(registrationApi, worker);

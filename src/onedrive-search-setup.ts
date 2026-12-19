@@ -23,7 +23,7 @@ function marker({ stateDir, account, agent, root }: SearchScope) {
   return join(stateDir, "onedrive-search-" + id);
 }
 
-function safeBase(base: string) {
+export function safeBase(base: string) {
   const uid = process.getuid?.();
   if (uid === undefined || base === "/" || realpathSync(base) !== base) return false;
   for (let path = base; path !== "/"; path = dirname(path)) {

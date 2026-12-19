@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync,
+import { readdirSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync,
   rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { manageOneDriveCatalog } from "./onedrive-catalog.js";
@@ -20,10 +20,14 @@ function privateDirectory(path: string) {
     (info.mode & 0o7777) === 0o700 && realpathSync(path) === path);
 }
 
+export function catalogId({account, root, agent}: Scope) {
+  return createHash("sha256").update(JSON.stringify([account, root, agent])).digest("hex");
+}
+
 function paths({ stateDir, account, root, agent }: Scope) {
   check(isAbsolute(stateDir) && [account, root, agent].every(v => typeof v === "string" && v.trim()));
   privateDirectory(stateDir);
-  const id = createHash("sha256").update(JSON.stringify([account, root, agent])).digest("hex");
+  const id = catalogId({stateDir, account, root, agent});
   const directory = join(stateDir, "onedrive-catalog-" + id);
   return { id, directory, raw: directory + ".key", wrapped: directory + ".tpm2",
     feed: directory + ".subtree-v1", pin: join(directory, "protection") };
@@ -46,6 +50,7 @@ export function protectedBytes(path: string, max: number) {
 // Unpinned raw keys are the original installed format. Never try both modes.
 function material(scope: Scope) {
   const { directory, raw, wrapped, pin, id } = paths(scope);
+  check(!stat(directory + ".revoked"));
   privateDirectory(directory);
   const system = !!stat(pin);
   if (system) check(protectedBytes(pin, 5)?.equals(Buffer.from("tpm2")));
@@ -72,6 +77,7 @@ export function installedStorage(scope: Scope) {
 export function manageOneDriveSearchStorage(scope: Scope, action: "status" | "enable" | "purge"): Result {
   try {
     const { directory, raw, wrapped, pin, feed, id } = paths(scope);
+    if (action !== "purge") check(!stat(directory + ".revoked"));
     const storage = { directory, account: scope.account, root: scope.root };
     const present = !!stat(directory);
     if (present) privateDirectory(directory);
@@ -109,4 +115,41 @@ export function manageOneDriveSearchStorage(scope: Scope, action: "status" | "en
     check(manageOneDriveCatalog({ ...storage, key }, "status") === "enabled");
     return { status: "enabled", protection: system ? "system-bound" : "private-key" };
   } catch { return { status: "unavailable" }; }
+}
+
+// Only a complete, validated local authority inventory can establish absence.
+// Legacy directories contain no reversible account or root identifiers.
+export function reconcileRevoked(stateDir: string, allowed: Set<string>) {
+  privateDirectory(stateDir);
+  const pending = new Set<string>();
+  for (const name of readdirSync(stateDir)) {
+    const match = /^onedrive-catalog-([a-f0-9]{64})(?:\.(revoked|key|tpm2|subtree-v1))?$/.exec(name);
+    if (match && (!allowed.has(match[1]) || match[2] === "revoked")) pending.add(match[1]);
+  }
+  for (const id of pending) {
+    const dir = join(stateDir, "onedrive-catalog-" + id);
+    const fence = dir + ".revoked";
+    try {
+      if (!stat(fence)) writeFileSync(fence, "1", {flag:"wx",mode:0o600,flush:true});
+      check(protectedBytes(fence,1)?.toString() === "1");
+      const files = [dir+".key",dir+".tpm2",dir+".subtree-v1"].filter(p => stat(p));
+      const present = !!stat(dir);
+      if (present) {
+        privateDirectory(dir);
+        for (const name of readdirSync(dir)) {
+          check(/^(?:protection|[a-f0-9]{64}\.sqlite(?:-journal)?)$/.test(name));
+          files.push(join(dir,name));
+        }
+      }
+      for (const file of files) {
+        const info = lstatSync(file);
+        check(info.isFile() && info.nlink === 1 && info.uid === process.getuid?.());
+      }
+      for (const file of files) unlinkSync(file);
+      if (present) rmdirSync(dir);
+      unlinkSync(fence);
+      pending.delete(id);
+    } catch { /* retain fence for restart/regrant */ }
+  }
+  return pending;
 }
