@@ -96,6 +96,7 @@ function localBinding(host: Host, account: string, root: AllowedRoot, agent: str
 export async function catalogSearch(api: object, request: {
   agent?: string; account?: string; sessionId?: string; sessionKey?: string;
   policyDigest: string; current: () => boolean;
+  yieldAt?: number;
   maintenance?: (health: CatalogHealth) => void;
   automatic?: boolean;
   probe?: (health: CatalogHealth) => void;
@@ -286,7 +287,7 @@ export async function catalogSearch(api: object, request: {
       ? { ...scope, sessionGrant: digest([scope.sessionGrant, "partial-children-v1"]) } : undefined;
     // Metadata only: never enter the result/index/cache or session acknowledgement paths.
     if (request.maintenance) {
-      const result = await syncOneDriveCatalog(scope, { token, signal, pages: 16, preview,
+      const result = await syncOneDriveCatalog(scope, { token, signal, pages: 16, preview, yieldAt: request.yieldAt,
         recoverCheckpoint: true, maintenance: true, allowMaintenance: true });
       if (!authorized()) return;
       if (preview && (result.status === "fresh" || ("denied" in result && result.denied))) forgetCatalogProgress(preview);

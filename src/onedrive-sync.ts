@@ -11,7 +11,7 @@ type Row = CatalogUnit["rows"][number];
 type State = NonNullable<CatalogSnapshot["sync"]>;
 export type { SyncAccess } from "./onedrive-catalog.js";
 type Options = { token: string; fetchFn?: typeof fetch; signal?: AbortSignal;
-  preview?: SyncAccess; pages?: number; recoverCheckpoint?: boolean; maintenance?: boolean; allowMaintenance?: boolean };
+  yieldAt?: number; preview?: SyncAccess; pages?: number; recoverCheckpoint?: boolean; maintenance?: boolean; allowMaintenance?: boolean };
 
 function check(condition: unknown): asserts condition {
   if (!condition) throw Error("sync_unavailable");
@@ -309,6 +309,7 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
     };
     let recoverCheckpoint = options.recoverCheckpoint === true;
     for (let page = 0; page < budget; page++) {
+      if (page > 0 && options.maintenance && options.yieldAt !== undefined && performance.now() >= options.yieldAt) break;
       const { work } = plan(scope, state);
       check(work);
       const { unit, route } = work;

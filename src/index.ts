@@ -4988,11 +4988,13 @@ plugin.register = (api) => {
       return setupGrant(scope).policyDigest;
     }, async (scope, abort, current) => {
       const {accountId,config,policyDigest} = setupGrant(scope);
+      // Leave room for the final page, authorization and encrypted checkpoint.
+      const yieldAt = performance.now() + (config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS) / 2;
       return accountContext.run(accountId, () => withDrive(config,scope.agent,scope.root,"read",abort,async (root,token,signal): Promise<CatalogHealth> => {
         let health: CatalogHealth = {state:"failed"};
         await catalogSearch(registrationApi,{account:accountId,agent:scope.agent,root,token,signal,
           path:"",query:"",mode:"filename_contains",filters:{},limit:1,policyDigest,current,discovery:true,
-          exhaustive:false,automatic:true,maintenance:value=>{health=value;}});
+          exhaustive:false,automatic:true,yieldAt,maintenance:value=>{health=value;}});
         return health;
       },()=>{if (!current()) throw Error("access_denied");}));
     }) : undefined;
