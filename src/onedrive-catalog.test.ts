@@ -344,3 +344,60 @@ it("rebuild clears derived data and disable purges all slots and checkpoints", (
   expect(save(scope, fixture)).toBe(false);
   expect(readdirSync(scope.directory)).toEqual([]);
 });
+
+it("bounds expired-slot cleanup and resumes without losing live grants", () => {
+  vi.useFakeTimers({toFake:["Date"]});
+  const file = populate();
+  for (let i=0;i<18;i++) expect(save({...scope,sessionGrant:"old-"+i},fixture)).toBe(true);
+  vi.setSystemTime(Date.now()+1000);
+  const live = {...scope,sessionGrant:"live"};
+  expect(save(live,fixture)).toBe(true);
+  vi.setSystemTime(Date.now()+86400000-1000);
+  for (const remaining of [12,4,1]) {
+    expect(read(live)).toEqual(fixture);
+    const db = new DatabaseSync(file,{readOnly:true});
+    try { expect(db.prepare("SELECT count(*) AS n FROM snapshots").get()?.n).toBe(remaining); }
+    finally { db.close(); }
+  }
+});
+
+it("reuses freed pages across repeated rebuild cycles", () => {
+  const file = populate();
+  const large = {...fixture,items:Array.from({length:500},(_,i)=>({...fixture.items[0],identity:{...identity,item:String(i)}}))};
+  const peaks:number[] = [];
+  for(let i=0;i<10;i++) {
+    expect(save(scope,large)).toBe(true);
+    peaks.push(statSync(file).size);
+    expect(manage(scope,"rebuild")).toBe("enabled");
+    expect(read(scope)).toBeUndefined();
+    expect(save(scope,fixture)).toBe(true);
+    expect(read(scope)).toEqual(fixture);
+  }
+  const db = new DatabaseSync(file,{readOnly:true});
+  try {
+    const free = Number(db.prepare("PRAGMA freelist_count").get()?.freelist_count);
+    const page = Number(db.prepare("PRAGMA page_size").get()?.page_size);
+    console.info("storage bytes",{allocated:statSync(file).size,livePagesBytes:statSync(file).size-free*page,peaks});
+    expect(free).toBeGreaterThan(0);
+    expect(Math.max(...peaks)).toBeLessThanOrEqual(peaks[0]+page*2);
+  } finally { db.close(); }
+});
+
+it("rolls back a blocked sweep and retries after a concurrent reader releases its snapshot", () => {
+  vi.useFakeTimers({toFake:["Date"]});
+  const file = populate();
+  vi.setSystemTime(Date.now()+1000);
+  const live = {...scope, sessionGrant:"current"};
+  expect(save(live,fixture)).toBe(true);
+  vi.setSystemTime(Date.now()+86400000-1000);
+  const reader = new DatabaseSync(file,{readOnly:true});
+  try {
+    reader.exec("BEGIN");
+    const count = reader.prepare("SELECT count(*) AS n FROM snapshots");
+    expect(count.get()?.n).toBe(2);
+    expect(read(live)).toBeUndefined();
+    expect(count.get()?.n).toBe(2);
+  } finally { reader.close(); }
+  expect(read(live)).toEqual(fixture);
+  expect(read(scope)).toBeUndefined();
+});

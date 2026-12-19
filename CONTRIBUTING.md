@@ -217,3 +217,20 @@ reconciles idle scopes at most 15 seconds apart. A settled job is due after
 60 seconds; failed jobs back off from 5 seconds with 0–999 ms jitter, capped
 at 300 seconds. A later provider retry deadline takes precedence. These
 intervals govern maintenance only, never authorization of a search.
+
+### Catalog storage maintenance
+
+Run `npm test -- src/onedrive-catalog.test.ts`. On access, the exact slot
+is invalidated first on expiry (24 h), clock rollback or revision change.
+Other slots, including interrupted encrypted sync checkpoints, are swept
+by timestamp only: scan up to 64 headers, remove up to eight rows, stop
+between rows after 25 ms. This is a soft budget, not a deadline for one
+SQLite operation or the 500 ms busy timeout. An in-memory rowid hint
+(256 entries) can be lost; the next scan starts over and committed deletes
+remain effective. A busy transaction fails closed. Never sweep a disabled
+catalog via this path or infer revocation from an incomplete Graph result.
+
+SQLite secure delete and freelist reuse apply from the first freed page;
+no routine VACUUM, journal removal or key rotation. File size can remain at
+the high-water mark until explicit purge. Measure allocated file length
+and non-freelist page bytes separately, not as plaintext payload sizes.
