@@ -2,7 +2,7 @@
   "id": "microsoft-graph",
   "name": "Microsoft 365 (M365): Outlook, OneDrive & Microsoft To Do",
   "description": "Use Outlook, OneDrive and Microsoft To Do across Microsoft 365 (M365) accounts. Choose what each OpenClaw agent can do with Microsoft Graph.",
-  "version": "3.53.0-rc.9.2",
+  "version": "3.53.0-rc.9.4",
   "skills": [
     "./skills"
   ],
