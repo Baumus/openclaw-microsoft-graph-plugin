@@ -304,7 +304,8 @@ export async function catalogSearch(api: object, request: {
         } else if ("denied" in result && result.denied) {
           request.maintenance({ state: "policy-blocked" });
         } else {
-          request.maintenance({ state: result.status === "rebuilding" || result.status === "throttled" ? "building" : "failed" });
+          request.maintenance(result.status === "rebuilding" || result.status === "throttled"
+            ? { state: "building" } : { state: "failed", ...("stage" in result && { stage: result.stage }) });
         }
         return;
       }

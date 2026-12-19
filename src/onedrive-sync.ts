@@ -253,8 +253,10 @@ function inspectWindow(scope: SyncAccess, reserve: number) {
   };
 }
 
+export type MaintenanceStage = "checkpoint" | "scope" | "request" | "page" | "preview";
 export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
   if (options.maintenance && options.allowMaintenance !== true) return { status: "disabled" };
+  let stage: MaintenanceStage = "checkpoint";
   try {
     const status = manageOneDriveCatalog(scope, "status");
     if (status !== "enabled") return { status };
@@ -283,6 +285,7 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
     // Keep the encrypted recursive checkpoint independent and untouched.
     const recent = new Set<string>();
     const publish = () => {
+      stage = "preview";
       const preview = options.preview;
       const unit = state.units[0];
       if (!preview || !options.maintenance || state.units.length !== 1 || unit.mode !== "children" ||
@@ -318,6 +321,7 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
         }
       }
       persist();
+      stage = "scope";
       const path = endpoint(unit);
       const query = suffix(unit);
       const relative = unit.mode === "children" ? queuedPath(unit, route) : "";
@@ -326,6 +330,7 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       check(await permitted());
       let payload;
       try {
+        stage = "request";
         payload = await graphRequest(options.token, path + query, {
           redirect: "error", readRetries: 0, signal: options.signal, requestTimeoutMs: 15_000, maxBytes: 4_194_304,
         }, options.fetchFn);
@@ -353,11 +358,14 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
         }
         throw error;
       }
+      stage = "scope";
       check(await permitted());
+      stage = "page";
       applyPage(unit, payload, path, scope.directPath !== undefined);
       if (options.preview) for (const row of payload.value) recent.add(row.id);
       const result = plan(scope, state);
       state.running = !!result.work;
+      stage = "checkpoint";
       persist(state.running ? [] : result.items, result.incomplete);
       if (!state.running) {
         const inspection = inspectOneDriveCatalog(scope);
@@ -368,5 +376,5 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
     publish();
     if (options.maintenance && Date.now() - state.started >= catalogFreshMs) return { status: "stale" };
     return { status: "rebuilding" };
-  } catch { return { status: "unavailable" }; }
+  } catch { return options.maintenance ? { status: "unavailable", stage } : { status: "unavailable" }; }
 }
