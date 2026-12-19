@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.53.0-rc.6 (unreleased)
+
+- Expose scoped catalog opt-in for policy-only folders, report partial health and recover expired verified feeds.
+- Return authorized logical paths, separate inventory and index coverage, and resume bounded empty pages.
+- Add explicit auto search and scoped recent file candidates; verify original dates separately.
+
 ## 3.53.0-rc.5 (unreleased)
 
 - Guide eligible trusted-folder searches without catalog ranking to a separate literal filename request. No automatic retries or new access.
