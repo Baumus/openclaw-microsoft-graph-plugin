@@ -241,3 +241,13 @@ it("reserves discovery time without changing read expiry or starting I/O", async
   vi.setSystemTime(Date.now() + 15_000);
   expect(read(access)).toBeUndefined();
 });
+
+it.each([429, 410])("identifies checkpoint failure while handling HTTP %i", async status => {
+  manage(access, "enable");
+  const fetchFn = async () => {
+    allowed = false;
+    return Response.json({ error: "fixture" }, { status });
+  };
+  expect(await sync(access, { ...opts, fetchFn, maintenance: true, allowMaintenance: true }))
+    .toEqual({ status: "unavailable", stage: "checkpoint" });
+});

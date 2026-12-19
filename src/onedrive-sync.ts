@@ -337,11 +337,13 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       } catch (error) {
         const code = graphHttpErrorStatus(error);
         if (code === 429) {
+          stage = "checkpoint";
           state.retryAt = Date.now() + Math.max(1000, (error as { retryAfterMs?: number }).retryAfterMs ?? 1000);
           persist();
           return { status: "throttled", retryAt: state.retryAt };
         }
         if (code === 410) {
+          stage = "checkpoint";
           state.units[state.units.indexOf(unit)] = { ...start(unit.identity, unit.mode), routes: unit.routes };
           persist();
           // Ignore Location. Re-plan the same verified feed, at most once,
