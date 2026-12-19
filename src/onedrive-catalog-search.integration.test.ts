@@ -1592,3 +1592,31 @@ it.each([[500, "request"], [200, "page"]] as const)("limits maintenance diagnost
     expect(JSON.stringify(status)).not.toContain("private-fixture");
   } finally { globalThis.fetch = original; await f.service()?.stop(); vi.useRealTimers(); }
 });
+
+it("yields slow maintenance at a saved page and resumes without another search", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const original = globalThis.fetch;
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const pages: (string | null)[] = [];
+  try {
+    globalThis.fetch = async (...args) => {
+      const url = new URL(String(args[0]));
+      if (!url.pathname.endsWith("/children")) return original(...args);
+      pages.push(url.searchParams.get("$skiptoken"));
+      clock.mockReturnValue(20000);
+      return Response.json(pages.length === 1
+        ? {value:[f.files[0]], "@odata.nextLink":url.origin+url.pathname+"?$skiptoken=next"}
+        : {value:[]});
+    };
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(pages).toEqual([null]);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{continuing:true}});
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(pages).toEqual([null,"next"]);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{files:1}});
+  } finally { globalThis.fetch=original; await f.service()?.stop(); clock.mockRestore(); vi.useRealTimers(); }
+});
