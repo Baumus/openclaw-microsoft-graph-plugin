@@ -12,7 +12,8 @@ type Api = {
 export type CatalogHealth =
   | { state: "ready"; freshness: "fresh"; files: number; lastSync: number; complete: boolean }
   | { state: "stale"; freshness: "stale"; lastSync?: number }
-  | { state: "building" | "refreshing" | "policy-blocked" | "failed" | "unsupported" };
+  | { state: "refreshing"; lastSync?: number }
+  | { state: "queued" | "awaiting-session" | "missing" | "incomplete" | "building" | "policy-blocked" | "failed" | "unsupported" };
 type Status = { catalog?: CatalogHealth; status: "disabled" | "preparing" | "ready" | "degraded";
   protection?: "private-key" | "system-bound"; reason?: string };
 const unavailable = (reason: string): Status => ({ status: "degraded", reason });
@@ -55,7 +56,7 @@ function setMode(scope: SearchScope, mode: "disabled" | "managed") {
 
 export function registerSearchSetup(api: Api, stateDir: () => string,
   authorize: (scope: SearchScope) => string, probe: (scope: SearchScope) => Promise<CatalogHealth>,
-  stop: (scope: SearchScope) => boolean) {
+  stop: (scope: SearchScope) => boolean, automatic = false) {
   const checking = new Set<string>();
   async function run(scope: SearchScope, action: string): Promise<Status> {
     const { stateDir: base } = scope;
@@ -83,11 +84,12 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
     if (checking.has(id)) return { status: "preparing" };
     const mode = searchMode(scope);
     if (mode === "invalid") return unavailable("unsafe_storage");
-    if (action === "status" && mode !== "managed") return { status: "disabled" };
+    if (action === "status" && (mode === "disabled" || (!automatic && mode !== "managed"))) return { status: "disabled" };
     if (action === "enable") {
       if (!stop(scope)) return unavailable("busy");
       if (mode !== "managed") setMode(scope, "disabled");
     }
+    if (automatic && action === "status" && (await probe(scope)).state === "queued") return {status:"preparing",catalog:{state:"queued"}};
     const storage = manageOneDriveSearchStorage(scope, action === "enable" ? "enable" : "status");
     if (storage.status !== "enabled") return unavailable("storage_unavailable");
     const { protection } = storage;
@@ -97,11 +99,11 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
     }
     checking.add(id);
     try {
-      if (!current() || searchMode(scope) !== "managed") return unavailable("access_denied");
+      if (!current() || searchMode(scope) !== mode) return unavailable("access_denied");
       const catalog = await probe(scope);
-      if (!current() || searchMode(scope) !== "managed") return unavailable("access_denied");
+      if (!current() || searchMode(scope) !== mode) return unavailable("access_denied");
       // A fresh children snapshot supports ranking but cannot prove complete coverage.
-      return catalog.state === "ready" && catalog.complete ? { status: "ready", protection, catalog }
+      return catalog.state === "ready" && (automatic || catalog.complete) ? { status: "ready", protection, catalog }
         : { status: "degraded", protection, catalog, reason: "catalog_not_ready" };
     } finally { checking.delete(id); }
   }

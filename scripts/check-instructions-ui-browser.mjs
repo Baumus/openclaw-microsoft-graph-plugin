@@ -45,7 +45,7 @@ try {
           if (method === "microsoft-graph.credentials.status") return { ok: true, value: { policyVersion: 2, credential: { result: params?.accountId ? "missing" : "valid" } } };
           if (method === "microsoft-graph.search.setup" && params.action === "status") return {
             status: "degraded", reason: "catalog_not_ready", protection: "private-key",
-            catalog: { state: "ready", complete: false, lastSync: 1700000000000, freshness: "fresh", files: 8 },
+            catalog: window.searchHealth ?? { state: "ready", complete: false, lastSync: 1700000000000, freshness: "fresh", files: 8 },
           };
           if (method === "microsoft-graph.updateStatus") return { updateAvailable: false };
           if (method === "microsoft-graph.documents.setup" && params.action === "status") return { state: "idle", supported: true, hardenedAvailable: false, version: "1" };
@@ -101,6 +101,13 @@ try {
     assert.match(await panel.innerText(), /2023-11-14T22:13:20.000Z · Stand: aktuell · Autorisierte Dateien: 8/);
     assert.deepEqual(await page.evaluate(() => window.fixture.calls.filter(c => c.method === "microsoft-graph.search.setup").map(c => c.params)),
       [{ action: "status", accountId: "@legacy", agentId: "reader", rootLabel: "help-foo" }]);
+    for (const [state, label] of [["awaiting-session", "Keine Suchsitzung"], ["missing", "Kein rekursiver Katalog"], ["incomplete", "Unvollständiger Zwischenstand"]]) {
+      await page.evaluate(value => { window.searchHealth = { state: value }; }, state);
+      await page.getByRole("button", { name: "Suchindex prüfen: Reader" }).last().click();
+      await panel.getByText(label, { exact: false }).waitFor();
+      assert.doesNotMatch(await panel.innerText(), /Im Aufbau/);
+    }
+    await page.evaluate(() => { delete window.searchHealth; });
     // R-001: these exact labels formerly aliased the first info button and
     // second checkbox. Each control must retain its own focus on rerender.
     for (const index of [0, 1]) {

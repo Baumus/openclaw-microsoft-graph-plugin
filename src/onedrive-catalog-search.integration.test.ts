@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 function fixture(enabled = true, aliases = false, installed = false,
-  legacy?: { label: string; storageAccount?: string; unpinned?: boolean; policyOnly?: boolean }) {
+  legacy?: { label: string; storageAccount?: string; unpinned?: boolean; policyOnly?: boolean }, automatic = false) {
   const policy = graphPolicyFixture();
   const root = policy.services.onedrive.allowed_roots[0];
   delete root.agents_instructions;
@@ -101,7 +101,9 @@ function fixture(enabled = true, aliases = false, installed = false,
     await setup({ params: { action, accountId: binding.account, rootLabel: binding.root, agentId: binding.agent, ...extra }, respond });
     return respond.mock.calls[0];
   };
+  let service: any;
   const api = {
+    ...(automatic ? {registerService(value: any) {service = value;}} : {}),
     registerGatewayMethod(name: string, handler: unknown) {
       if (name === "microsoft-graph.search.setup") setup = handler;
     },
@@ -124,7 +126,7 @@ function fixture(enabled = true, aliases = false, installed = false,
   const download = async (hit: any) => (await downloadTool.execute("download", {
     accountId: hit.accountId, rootLabel: hit.root_label, relativePath: hit.relative_path,
   })).details;
-  return { config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
+  return { service: () => service, config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
 
 it.each(["filename_exact", "filename_contains", "filename_stem", "filename_ranked", undefined])(
@@ -148,6 +150,15 @@ it.each(["filename_exact", "filename_contains", "filename_stem", "filename_ranke
     expect(await f.download(hit)).toMatchObject({ ok: false });
     expect(f.calls).toEqual([]);
   });
+
+it("does not claim a running build before the first authorized search", async () => {
+  const f = fixture(true, false, true);
+  provision(f, ["A"]);
+  await f.rpc("enable");
+  expect((await f.rpc("status"))[1]).toMatchObject({
+    status: "degraded", catalog: { state: "awaiting-session" },
+  });
+});
 
 it("enables scoped managed search without a config flag and requires live complete coverage", async () => {
   const f = fixture(true, false, true);
@@ -940,6 +951,33 @@ it("keeps installed exact hits partial on confirmed Delta and live when disabled
     freshness: "live_not_snapshot", items: [{ id: "f0" }] });
 });
 
+it("isolates installed trusted direct searches and rechecks cached hits live", async () => {
+  const f = managedFixture();
+  await f.discover("Shared");
+  await f.discover("Mirror");
+  await f.discover("Local");
+  const parentReference = { driveId: "A", id: "local" };
+  const hit = { ...f.files[0], parentReference };
+  const local = { ...f.edges[0], id: "local", name: "Local", remoteItem: undefined };
+  const child = { ...local, id: "child", name: "Unacknowledged", parentReference };
+  const original = fetch;
+  const lists: string[] = [];
+  vi.stubGlobal("fetch", async (input: string) => {
+    const path = decodeURIComponent(new URL(input).pathname.slice("/v1.0".length));
+    if (path.endsWith("/children")) lists.push(path);
+    if (path === "/drives/A/items/a:/Local:" || path === "/drives/A/items/local") return Response.json(local);
+    if (path === "/drives/A/items/local/children") return Response.json({ value: [hit, child] });
+    if (path === "/drives/A/items/local:/" + hit.name + ":") return Response.json(hit);
+    return original(input);
+  });
+  const params = { findAll: false, mode: "filename_exact", relativePath: "Local", directOnly: true };
+  expect(await f.run(params)).toMatchObject({ freshness: "catalog_snapshot",
+    items: [{ id: hit.id, relative_path: "Local/" + hit.name, verification: "live_metadata" }] });
+  hit.eTag = "changed";
+  expect(await f.run(params)).toMatchObject({ items: [], scan_complete: false });
+  expect(lists).toEqual(["/drives/A/items/local/children"]);
+});
+
 it("does not restart a blocked nested deterministic round as live recursion", async () => {
   const f = managedFixture();
   await f.discover("Shared/Nested");
@@ -1366,4 +1404,77 @@ it("returns a generic December image without treating late uploads as document e
       {id:"f1"},{id:"f0"},{id:"f3",match_type:"recent_unmatched"},{id:"f2",relative_path:"Shared/IMG_4837.jpg"}]});
   expect(f.calls.some(call => call.includes("/content"))).toBe(false);
   expect(await f.run({...args,continuation:page.continuation})).toMatchObject({items:[{id:"f4"}],match_satisfied:false});
+});
+
+it("requires both aliases and separates direct from recursive managed snapshots", async () => {
+  const f = managedFixture();
+  const params = { findAll: false, mode: "filename_exact", relativePath: "Shared", directOnly: true };
+  await f.discover("Shared");
+  expect(await f.run(params)).toMatchObject({ items: [], coverage: { terminal_reason: "catalog_unavailable" } });
+  expect(f.calls).toEqual([]);
+  await f.discover("Mirror");
+  expect(await f.run(params)).toMatchObject({ freshness: "catalog_snapshot", items: [{ id: "f0" }] });
+  expect(f.calls.filter(p => p.endsWith("/children"))).toEqual(["/drives/B/items/b/children"]);
+  f.calls.length = 0;
+  expect(await f.run({ ...params, directOnly: false })).toMatchObject({ freshness: "catalog_snapshot", items: [{ id: "f0" }] });
+  expect(f.calls).toContain("/drives/A/items/a/children");
+  expect(f.deltaQueries).toEqual([]);
+});
+
+it.each([false,true])("indexes before first search, respects opt-out and restart (legacy=%s)", async legacy => {
+  vi.useFakeTimers();
+  const f = fixture(false,false,true,legacy ? {label:"library",policyOnly:true} : undefined,true);
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(f.calls.some(p=>p.endsWith("/children"))).toBe(true);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{files:8}});
+    f.calls.length = 0;
+    expect(await f.run({mode:"filename_ranked",findAll:false,limit:1})).toMatchObject({ranking_available:true});
+    expect(f.calls.some(p=>p.endsWith("/children"))).toBe(false);
+    expect((await f.rpc("disable"))[1].status).toBe("disabled");
+    await f.service().stop();
+    f.restart();
+    f.calls.length = 0;
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(f.calls).toEqual([]);
+    expect((await f.rpc("enable"))[1].status).toBe("preparing");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await f.rpc("status"))[1].status).toBe("ready");
+  } finally { await f.service()?.stop(); vi.useRealTimers(); }
+});
+
+it("builds a trusted tree unattended and checks four parents before disclosure", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false,false,true,{label:"library",policyOnly:true},true);
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  const folders = f.files.slice(0,4).map((file,i)=>({...file,id:"dir"+i,name:"Folder"+i,file:undefined,folder:{}}));
+  const rows = folders.map((dir,i)=>({...f.files[i],name:"report"+i+".txt",parentReference:{driveId:"A",id:dir.id}}));
+  const base="/drives/A/items/a";
+  const visited = new Set<string>();
+  vi.stubGlobal("fetch",async (input:string)=>{
+    const path=decodeURIComponent(new URL(input).pathname.slice(5));
+    if (path===base) return Response.json({...folders[0],id:"a",name:"Documents"});
+    if (path===base+"/children") return Response.json({value:folders});
+    for (const [i,d] of folders.entries()) {
+      if (path===base+":/"+d.name+":") return Response.json(d);
+      if (path==="/drives/A/items/"+d.id+"/children") {visited.add(d.id);return Response.json({value:[rows[i]]});}
+      if (path===base+":/"+d.name+"/"+rows[i].name+":" || path==="/drives/A/items/"+d.id+":/"+rows[i].name+":") return Response.json(rows[i]);
+    }
+    if (path.endsWith("AGENTS.md:") || path.endsWith("AGENTS.md:/content")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    throw Error("unexpected request "+path);
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(visited.size).toBe(4);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{files:4}});
+    const params={...f.context,rootLabel:f.root.label,rootPin:JSON.stringify(["A","a"]),load:async()=>null};
+    await instructions.discover({...params,relativeDirectory:""});
+    const result=await f.run({query:"report",mode:"filename_ranked",findAll:false,limit:5});
+    expect(result.freshness).toBe("catalog_snapshot");
+    expect(result.items).toHaveLength(4);
+  } finally {await f.service().stop();vi.useRealTimers();}
 });

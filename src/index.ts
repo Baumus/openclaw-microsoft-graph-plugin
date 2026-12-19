@@ -1,3 +1,4 @@
+import { catalogWorker } from "./catalog-worker.js";
 export { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 import { registerSearchSetup, type CatalogHealth, type SearchScope } from "./onedrive-search-setup.js";
 import { attachCatalogHost, catalogMode, catalogSession, endCatalogSession, stopCatalogSession, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
@@ -921,7 +922,7 @@ export async function openProtectedMediaUploadSource(sourceMediaUri: string, wor
 const TOOL_GUIDANCE: Readonly<Record<string, string>> = {
   microsoft_graph_document_process: documentHelp,
   microsoft_graph_stage_sandbox_upload: "Pass the finished sandbox relativePath under graph-transfer/ and the existing upload target. Returns a same-session one-use sourceMediaUri; use it as attachmentMediaUri for attachments. No Microsoft write or approval occurs until the existing upload tool is called.",
-  onedrive_search: "For latest documents use mode auto, strategy latest_candidates, includeRecentUnmatched true, a listed relativePath and fileExtensions. Verify originals and coverage; modified order is not document order. Start with location + query from capabilities; no library fan-out. For a known filename use filename_exact; for an exact root-relative path use filename_ranked with the path as query. For topical requests derive a few relevant variants yourself from task context (synonyms, abbreviations, translations when useful); pass them together in variants in the same onedrive_search call. Preserve names, numbers, years and scope. Catalog discovery is partial; suggestions and misses never prove completeness. Use findAll for all deterministic matches and follow result continuation. Read items[].relative_path with returned root_label and accountId if present. Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, filename_ranked for approximate catalog matches (live fallback ranks one children page at a time where allowed; coverage is partial), or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. On search_recovery=try_literal_filename, start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, without variants or cursor. Respect instruction checks. An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
+  onedrive_search: "For latest documents use mode auto, strategy latest_candidates, includeRecentUnmatched true, a listed relativePath, fileExtensions and limit >=2. For immediate files only set directOnly true; this excludes descendants and uses a separate managed snapshot. Inspect recent_unmatched separately from matches. Download candidates using returned paths and verify originals and coverage; modified order is not document order. Start with location + query from capabilities; no library fan-out. For a known filename use filename_exact; for an exact root-relative path use filename_ranked with the path as query. For topical requests derive a few relevant variants yourself from task context (synonyms, abbreviations, translations when useful); pass them together in variants in the same onedrive_search call. Preserve names, numbers, years and scope. Catalog discovery is partial; suggestions and misses never prove completeness. Use findAll for all deterministic matches and follow result continuation. Read items[].relative_path with returned root_label and accountId if present. Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, filename_ranked for approximate catalog matches (live fallback ranks one children page at a time where allowed; coverage is partial), or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. On search_recovery=try_literal_filename, start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, without variants or cursor. Respect instruction checks. An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
   onedrive_list: "List direct children of an allowlisted root or exact relative directory. Use returned folder relativePath to narrow onedrive_search; never guess a folder path. Continue only as needed. Trusted AGENTS.md instructions may require acknowledgement first.",
   onedrive_read: "Known OneDrive or SharePoint file/folder status, existence, type, size, last modified, child count, ID or eTag: use mode metadata directly with rootLabel and exact relativePath, without opening it. Use microsoft_graph_capabilities for roots/accounts; clarify ambiguity, never switch. Unknown path: onedrive_list or onedrive_search. For readable content use text (bounded); for SHA-256 use digest (reads bytes); private copy: onedrive_download; rename: onedrive_metadata_update. Null means unknown or inapplicable. Compare IDs only with a prior same-drive observation. Changed eTag proves neither content change nor recursive freshness. Unavailable does not prove deletion. For trusted AGENTS.md use onedrive_agents_instructions separately if required.",
   onedrive_download: "Download any file type from a read-authorized rootLabel and exact relativePath to private media, never inline bytes or a host path. Use list/search if the path is unknown. Download transfers opaque bytes; it does not parse, render, execute, or trust file content. Content reading remains type-restricted; uploading has separate authorization and source-integrity checks. Large transfers may exceed the host's 600-second outer limit; an aborted result may need readback.",
@@ -2373,8 +2374,21 @@ const plugin = defineToolPlugin({
               account, agent, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey,
               root, token, signal: bounded, path, query: search.query, variants, mode: ranked ? mode : search.mode,
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
-              current, discovery, exhaustive: search.exhaustive,
+              current, discovery, automatic: catalogWorkers.has(api), exhaustive: search.exhaustive,
               blockLiveFallback: () => { blockLiveFallback = true; },
+              prepareDirectories: async relativeDirectories => {
+                if (!rootPin || !agent || !toolContext.sessionId || !current()) throw Error("access_denied");
+                await oneDriveAgentsSessionCache.discoverMany({
+                  sessionId:toolContext.sessionId, agentId:agent, rootPin, rootLabel, relativeDirectories,
+                  parallelism:1, signal:bounded,
+                  load: async (relative, signal) => {
+                    if (!current()) throw Error("access_denied");
+                    if (root.shortcut_bindings?.some(pin=>relative.startsWith(pin.path+"/"))) return null;
+                    return driveReadInstructionsCandidate(root,relative,token,ONEDRIVE_AGENTS_MAX_FILE_BYTES,
+                      AbortSignal.any(signal ? [bounded,signal] : [bounded]),fetch);
+                  },
+                });
+              },
               instructionReady: directory => !!rootPin && !!agent && !!toolContext.sessionId &&
                 oneDriveAgentsSessionCache.cachedAcknowledgement({
                   sessionId: toolContext.sessionId, agentId: agent, rootPin,
@@ -2396,7 +2410,7 @@ const plugin = defineToolPlugin({
             ...(!blockLiveFallback && root.agents_instructions === "trusted" && enumerate && !pathQuery &&
               !search.exhaustive && (discovery || ranked) && searchMode === "legacy"
               ? { search_recovery: "try_literal_filename" } : {}),
-            coverage: { status: "partial", terminal_reason: "catalog_unavailable" } };
+            coverage: { status: "partial", terminal_reason: "catalog_unavailable", catalog_reason: searchMode === "disabled" ? "disabled" : searchMode === "invalid" ? "unsafe_storage" : catalogWorkers.get(api)?.health({stateDir:getResolvePluginStateDir()!(),account:account ?? "@legacy",agent:agent!,root:rootLabel}).state ?? "unavailable" } };
           const liveFetch: typeof fetch = (input, init) => {
             if (!current()) throw Error("access_denied");
             return fetch(input, init);
@@ -4955,11 +4969,43 @@ plugin.register = (api) => {
       const policyDigest = createHash("sha256").update(normalizedCriteria(config.policy)).digest("hex");
       return { accountId, config, policyDigest, location };
     };
+    const serviceApi = api as unknown as { registerService?: (service: ReturnType<typeof catalogWorker>["service"]) => void };
+    const worker = serviceApi.registerService ? catalogWorker(() => {
+      const live = api.pluginConfig as RuntimeConfig;
+      const scopes: SearchScope[] = [];
+      if (live.enabled !== true) return scopes;
+      for (const account of ["@legacy",...Object.keys(live.accounts ?? {})]) {
+        try {
+          const selected = selectAccount(live,account === "@legacy" ? undefined : account);
+          for (const root of validatePolicy(selected.policy).services.onedrive.allowed_roots)
+            for (const agent of Object.keys(root.agents))
+              scopes.push({stateDir:stateResolver(process.env),account,root:root.label,agent});
+        } catch { /* isolate missing or invalid accounts */ }
+      }
+      return scopes;
+    }, scope => {
+      if ((api.pluginConfig as RuntimeConfig).enabled !== true || stateResolver(process.env) !== scope.stateDir) throw Error("access_denied");
+      return setupGrant(scope).policyDigest;
+    }, async (scope, abort, current) => {
+      const {accountId,config,policyDigest} = setupGrant(scope);
+      return accountContext.run(accountId, () => withDrive(config,scope.agent,scope.root,"read",abort,async (root,token,signal): Promise<CatalogHealth> => {
+        let health: CatalogHealth = {state:"failed"};
+        await catalogSearch(registrationApi,{account:accountId,agent:scope.agent,root,token,signal,
+          path:"",query:"",mode:"filename_contains",filters:{},limit:1,policyDigest,current,discovery:true,
+          exhaustive:false,automatic:true,maintenance:value=>{health=value;}});
+        return health;
+      },()=>{if (!current()) throw Error("access_denied");}));
+    }) : undefined;
+    if (worker) {
+      serviceApi.registerService!(worker.service);
+      catalogWorkers.set(registrationApi,worker);
+    }
     registerSearchSetup(api as unknown as Parameters<typeof registerSearchSetup>[0], () => stateResolver(process.env),
       scope => setupGrant(scope).policyDigest, async scope => {
+        if (worker) return worker.health(scope);
         // Never synthesize a trusted session or accept a session key over RPC.
         const session = catalogSession(registrationApi, scope);
-        if (!session) return { state: "building" };
+        if (!session) return { state: "awaiting-session" };
         const { accountId, config, policyDigest, location } = setupGrant(scope);
         const { agent, root: rootLabel } = scope;
         const current = () => catalogSession(registrationApi, scope) === session &&
@@ -4988,7 +5034,7 @@ plugin.register = (api) => {
             return current() ? health : { state: "policy-blocked" } as const;
           });
         });
-      }, scope => stopCatalogSession(registrationApi, scope));
+      }, scope => { worker?.cancel(scope); return stopCatalogSession(registrationApi, scope); }, !!worker);
     registerUpdateStatusMethod(api as unknown as Parameters<typeof registerUpdateStatusMethod>[0]);
     registerCredentialGatewayMethods(
       api as unknown as Parameters<typeof registerCredentialGatewayMethods>[0],
@@ -5035,3 +5081,5 @@ export default plugin;
 export { syncOneDriveCatalog, inspectOneDriveCatalog } from "./onedrive-sync.js";
 export { manageOneDriveCatalog, readOneDriveCatalog, replaceOneDriveCatalog } from "./onedrive-catalog.js";
 export { authorizeOperation, authorizeRoot, normalizeRelativePath, validatePolicy } from "./policy.js";
+
+const catalogWorkers = new WeakMap<object, ReturnType<typeof catalogWorker>>();

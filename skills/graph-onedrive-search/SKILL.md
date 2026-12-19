@@ -5,6 +5,8 @@ description: "Find OneDrive or SharePoint files and verify recent receipts. Date
 
 # Scoped file discovery
 
+For files directly inside a known folder, use directOnly: true with its verified relativePath. This excludes descendants. A direct snapshot does not prove recursive readiness. Status checks never start a build. A missing session requires an authorized search, not waiting.
+
 Call microsoft_graph_capabilities({}) first. Substitute the exact unique location, accountId if named, and a folder from onedrive_list. Never fan out across roots. Read and acknowledge trusted instructions for each requested directory in the same session, then retry unchanged. Never guess a path or grant.
 
 - Known path: onedrive_read with mode metadata and exact rootLabel plus relativePath. Known filename: filename_exact.

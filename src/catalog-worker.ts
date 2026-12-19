@@ -1,0 +1,71 @@
+import { searchMode, type SearchScope, type CatalogHealth } from "./onedrive-search-setup.js";
+import { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
+
+type Job = { scope: SearchScope; revision: string; due: number; failures: number; health: CatalogHealth; controller: AbortController };
+const slot = (s: SearchScope) => JSON.stringify([s.stateDir,s.account,s.agent,s.root]);
+export function catalogWorker(list: () => SearchScope[], revision: (scope: SearchScope) => string,
+  build: (scope: SearchScope, signal: AbortSignal, current: () => boolean) => Promise<CatalogHealth>) {
+  const jobs = new Map<string, Job>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let active: Promise<void> | undefined;
+  let running = false;
+  function cancel(scope: SearchScope) {
+    const id = slot(scope);
+    jobs.get(id)?.controller.abort();
+    jobs.delete(id);
+  }
+  function reconcile() {
+    const keep = new Set<string>();
+    for (const scope of list()) {
+      try {
+        const mode = searchMode(scope);
+        if (mode === "disabled" || mode === "invalid") continue;
+        const id = slot(scope), rev = revision(scope);
+        if (jobs.get(id)?.revision !== rev) {
+          cancel(scope);
+          jobs.set(id,{ scope, revision: rev, due: 0, failures: 0, health: {state:"queued"}, controller: new AbortController() });
+        }
+        keep.add(id);
+      } catch { /* not authorized */ }
+    }
+    for (const [id,j] of jobs) if (!keep.has(id)) cancel(j.scope);
+  }
+  async function tick() {
+    try { reconcile(); } catch { for (const j of jobs.values()) cancel(j.scope); return; }
+    const job = [...jobs.values()].filter(j => j.due <= Date.now()).sort((a,b)=>a.due-b.due)[0];
+    if (!job) return;
+    const {scope, controller} = job;
+    const current = () => {
+      try { return running && !controller.signal.aborted && revision(scope) === job.revision &&
+        ["legacy","managed"].includes(searchMode(scope)); } catch { return false; }
+    };
+    if (!current()) return;
+    job.health = job.health.state === "ready" ? {state:"refreshing",lastSync:job.health.lastSync} : {state:"building"};
+    try {
+      if (manageOneDriveSearchStorage(scope,"enable").status !== "enabled") throw Error("storage");
+      if (!current()) return;
+      job.health = await build(scope,controller.signal,current);
+    } catch { job.health = {state:"failed"}; }
+    const {state} = job.health;
+    job.failures = state === "failed" || state === "policy-blocked" ? job.failures + 1 : 0;
+    job.due = Date.now() + (state === "ready" ? 60000 : job.failures ? Math.min(300000,5000 * 2 ** Math.min(6,job.failures-1)) : 1000);
+  }
+  function schedule() {
+    if (!running || active || timer) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      active = tick().finally(() => { active = undefined; schedule(); });
+    },1000);
+    timer.unref?.();
+  }
+  return {
+    service: { id:"microsoft-graph-onedrive-catalog", start() { running = true; schedule(); },
+      async stop() { running = false; clearTimeout(timer); timer = undefined; for (const j of jobs.values()) cancel(j.scope); await active; } },
+    cancel,
+    health(scope: SearchScope): CatalogHealth {
+      const job = jobs.get(slot(scope));
+      if (!job || job.revision !== revision(scope)) return {state:"queued"};
+      return job.health;
+    },
+  };
+}
