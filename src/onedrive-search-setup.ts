@@ -10,7 +10,7 @@ type Api = {
   }) => Promise<void>, options: { scope: "operator.admin" }): void;
 };
 export type CatalogHealth =
-  | { state: "ready"; freshness: "fresh"; files: number; lastSync: number; complete: boolean }
+  | { state: "ready"; continuing?: boolean; freshness: "fresh"; files: number; lastSync: number; complete: boolean }
   | { state: "stale"; freshness: "stale"; lastSync?: number }
   | { state: "refreshing"; lastSync?: number }
   | { state: "queued" | "awaiting-session" | "missing" | "incomplete" | "building" | "policy-blocked" | "failed" | "unsupported" };

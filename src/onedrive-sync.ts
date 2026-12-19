@@ -11,7 +11,7 @@ type Row = CatalogUnit["rows"][number];
 type State = NonNullable<CatalogSnapshot["sync"]>;
 export type { SyncAccess } from "./onedrive-catalog.js";
 type Options = { token: string; fetchFn?: typeof fetch; signal?: AbortSignal;
-  pages?: number; recoverCheckpoint?: boolean; maintenance?: boolean; allowMaintenance?: boolean };
+  preview?: SyncAccess; pages?: number; recoverCheckpoint?: boolean; maintenance?: boolean; allowMaintenance?: boolean };
 
 function check(condition: unknown): asserts condition {
   if (!condition) throw Error("sync_unavailable");
@@ -278,6 +278,32 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
     const budget = options.pages ?? 4;
     check(Number.isInteger(budget) && budget > 0 && budget <= 32);
     persist();
+    // A long children traversal may never finish within one freshness window.
+    // Publish only rows observed in this slice plus their verified folder chain.
+    // Keep the encrypted recursive checkpoint independent and untouched.
+    const recent = new Set<string>();
+    const publish = () => {
+      const preview = options.preview;
+      const unit = state.units[0];
+      if (!preview || !options.maintenance || state.units.length !== 1 || unit.mode !== "children" ||
+          !recent.size || Date.now() < now || Date.now() - now >= catalogFreshMs) return;
+      const rows = new Map(unit.rows.map(row => [row.item, row]));
+      for (const id of [...recent]) {
+        let row = rows.get(id);
+        for (let depth = 0; row && row.parent !== unit.identity.item; depth++) {
+          check(depth < 48);
+          row = rows.get(row.parent);
+          check(row?.folder && !row.remote);
+          recent.add(row.item);
+        }
+      }
+      const copy: CatalogUnit = { identity: unit.identity, observedAt: now, phase: "done", mode: "children",
+        folders: [], routes: [], rows: unit.rows.filter(row => recent.has(row.item) && !row.remote) };
+      const sync = { started: now, running: false, units: [copy] };
+      const {items, work} = plan(preview, sync);
+      if (!work && items.some(item => item.kind === "file"))
+        saveCatalogProgress(preview, { sync, items, targets: [{identity: unit.identity, observedAt: now, coverage: "partial"}] });
+    };
     let recoverCheckpoint = options.recoverCheckpoint === true;
     for (let page = 0; page < budget; page++) {
       const { work } = plan(scope, state);
@@ -329,11 +355,17 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       }
       check(await permitted());
       applyPage(unit, payload, path, scope.directPath !== undefined);
+      if (options.preview) for (const row of payload.value) recent.add(row.id);
       const result = plan(scope, state);
       state.running = !!result.work;
       persist(state.running ? [] : result.items, result.incomplete);
-      if (!state.running) return inspectOneDriveCatalog(scope);
+      if (!state.running) {
+        const inspection = inspectOneDriveCatalog(scope);
+        if (inspection.status === "stale") publish();
+        return inspection;
+      }
     }
+    publish();
     return { status: "rebuilding" };
   } catch { return { status: "unavailable" }; }
 }

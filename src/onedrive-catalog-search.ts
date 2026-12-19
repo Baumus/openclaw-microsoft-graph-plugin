@@ -282,11 +282,22 @@ export async function catalogSearch(api: object, request: {
             p.drive_id === target.drive && p.item_id === target.item)) return feed;
       },
     };
+    const preview = request.automatic && !direct && !pins.length && !capable(anchor.drive, anchor.item)
+      ? { ...scope, sessionGrant: digest([scope.sessionGrant, "partial-children-v1"]) } : undefined;
     // Metadata only: never enter the result/index/cache or session acknowledgement paths.
     if (request.maintenance) {
-      const result = await syncOneDriveCatalog(scope, { token, signal, pages: 16,
+      const result = await syncOneDriveCatalog(scope, { token, signal, pages: 16, preview,
         recoverCheckpoint: true, maintenance: true, allowMaintenance: true });
       if (!authorized()) return;
+      if (preview && (result.status === "fresh" || ("denied" in result && result.denied))) forgetCatalogProgress(preview);
+      if (preview && (result.status === "rebuilding" || result.status === "stale")) {
+        const partial = readOneDriveCatalog(preview);
+        if (partial?.targets.length && authorized()) {
+          request.maintenance({ state: "ready", complete: false, freshness: "fresh", continuing: true,
+            files: partial.items.filter(i => i.kind === "file").length, lastSync: partial.targets[0].observedAt });
+          return;
+        }
+      }
       if (result.status !== "fresh") {
         if (result.status === "stale") {
           request.maintenance({ state: "stale", freshness: "stale", lastSync: "lastSync" in result ? result.lastSync : undefined });
@@ -303,9 +314,13 @@ export async function catalogSearch(api: object, request: {
         lastSync:Math.min(...snapshot.targets.map(t=>t.observedAt))});
       return;
     }
-    const reader = catalogReadScope(scope, host.cached, true);
+    let reader = catalogReadScope(scope, host.cached, true);
     const inspect = discovery && !cursor && !request.probe ? inspectDiscoveryWindow : inspectOneDriveCatalog;
-    const inspection = inspect(reader);
+    let inspection = inspect(reader);
+    if (preview && (inspection.status === "rebuilding" || inspection.status === "stale")) {
+      reader = catalogReadScope(preview, host.cached, true);
+      inspection = inspect(reader);
+    }
     const { status } = inspection;
     if (request.probe && status !== "fresh") {
       if (!authorized()) return;
@@ -413,7 +428,7 @@ export async function catalogSearch(api: object, request: {
       if (!verified) {
         if (discovery || request.mode === "filename_ranked") {
           request.blockLiveFallback?.();
-          if (current()) forgetCatalogProgress(scope);
+          if (current()) forgetCatalogProgress(reader);
         }
         signal.throwIfAborted();
         return;

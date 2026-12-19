@@ -48,7 +48,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
     } catch { job.health = {state:"failed"}; }
     const {state} = job.health;
     job.failures = state === "failed" || state === "policy-blocked" ? job.failures + 1 : 0;
-    job.due = Date.now() + (state === "ready" ? 60000 : job.failures ? Math.min(300000,5000 * 2 ** Math.min(6,job.failures-1)) : 1000);
+    job.due = Date.now() + (job.health.state === "ready" && !job.health.continuing ? 60000 : job.failures ? Math.min(300000,5000 * 2 ** Math.min(6,job.failures-1)) : 1000);
   }
   function schedule() {
     if (!running || active || timer) return;

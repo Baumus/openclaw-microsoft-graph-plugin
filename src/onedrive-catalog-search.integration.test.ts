@@ -1521,3 +1521,37 @@ it("reports an explicit maintenance denial without exposing provider text", asyn
     expect(JSON.stringify(status)).not.toContain("private-fixture");
   } finally { globalThis.fetch = original; await f.service()?.stop(); vi.useRealTimers(); }
 });
+
+it("ranks a fresh partial children slice before completion and resumes past five minutes", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const original = globalThis.fetch;
+  let pages = 0;
+  try {
+    globalThis.fetch = async (...args) => {
+      const url = new URL(String(args[0]));
+      if (!url.pathname.endsWith("/children")) return original(...args);
+      pages++;
+      if (pages > 1 && url.searchParams.get("$skiptoken") !== "page"+pages) throw Error("wrong cursor");
+      return Response.json({value: pages === 1 || pages === 17 ? [f.files[0]] : [],
+        ...(pages < 17 ? {"@odata.nextLink":url.origin+url.pathname+"?$skiptoken=page"+(pages+1)} : {})});
+    };
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(pages).toBe(16);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{complete:false,continuing:true}});
+    await instructions.discover({...f.context,rootLabel:f.root.label,rootPin:JSON.stringify(["A","a"]),load:async()=>null,relativeDirectory:""});
+    const hit=await f.run({query:f.files[0].name,mode:"filename_ranked",findAll:false,limit:1});
+    expect(hit).toMatchObject({freshness:"catalog_snapshot",scan_complete:false,items:[{id:f.files[0].id}]});
+    expect(pages).toBe(16);
+    await f.service().stop();
+    vi.setSystemTime(Date.now()+301000);
+    f.restart();
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(pages).toBe(17);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{complete:false,files:1}});
+  } finally { globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
+});
