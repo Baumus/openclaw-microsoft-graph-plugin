@@ -366,6 +366,7 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       }
     }
     publish();
+    if (options.maintenance && Date.now() - state.started >= catalogFreshMs) return { status: "stale" };
     return { status: "rebuilding" };
   } catch { return { status: "unavailable" }; }
 }

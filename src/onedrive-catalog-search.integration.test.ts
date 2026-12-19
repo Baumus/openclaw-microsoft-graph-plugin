@@ -1555,3 +1555,24 @@ it("ranks a fresh partial children slice before completion and resumes past five
     expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{complete:false,files:1}});
   } finally { globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
 });
+
+it("reports an expired pending checkpoint with no recent files as stale", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, undefined, true);
+  let pages = 0;
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async (...args) => {
+      const url = new URL(String(args[0]));
+      if (!url.pathname.endsWith("/children")) return original(...args);
+      if (++pages === 2) vi.setSystemTime(Date.now()+301000);
+      return Response.json({value:[], "@odata.nextLink":url.origin+url.pathname+"?$skiptoken=p"+pages});
+    };
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(pages).toBe(16);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"degraded",catalog:{state:"stale"}});
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pages).toBe(32);
+  } finally { globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
+});
