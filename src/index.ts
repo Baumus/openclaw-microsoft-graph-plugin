@@ -2407,11 +2407,11 @@ const plugin = defineToolPlugin({
             : followsOneDriveShortcuts(root)
             ? searchOneDriveShortcuts(root, search, token, max, state as Record<string, unknown> | undefined, bounded)
             : driveSearchScoped(root, search.query, token, max, state, bounded, liveFetch, { excludeRemoteItems: true, revalidateResume: true }, search.mode, search.exhaustive);
-          // A filename batch already walks up to eight children pages. On a
-          // ranked miss return its cursor rather than repeating the walk.
-          const extraBatches = !indexed && (ranked || liveRank) ? 0 : enumerate ? 5 : 1;
-          // Keep the original operation signal and mint only the final cursor.
-          const advanceBefore = performance.now() + 2_000;
+          // Allow a second ranked batch only after a fast first traversal.
+          // Preserve the first cursor when network latency consumed the budget.
+          const rankedTraversal = !indexed && (ranked || liveRank);
+          const extraBatches = enumerate && !liveRank ? 5 : 1;
+          const advanceBefore = performance.now() + (rankedTraversal ? 600 : 2_000);
           const advance = (saved?: SearchProgress) => searchSlice(readBatch, saved, bounded, indexed, max);
           let page = await advance(searchState);
           for (let remaining = extraBatches; remaining && !page.items.length && page.scan_complete === false && page.truncated &&
