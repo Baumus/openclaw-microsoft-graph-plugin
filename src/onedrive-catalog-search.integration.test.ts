@@ -1686,3 +1686,83 @@ it("retains only the verified ranked prefix and releases the busy lock on timeou
   vi.stubGlobal("fetch", original);
   expect((await f.run(params)).items).toEqual(normal.items);
 }, 15000);
+
+it("reuses a verified principal across rotation but not another tenant or user", async () => {
+  const f = fixture(true, false, true);
+  const auth = await import("./credential.js");
+  const original = vi.mocked(auth.tokenForAuthorizedOperation);
+  let sequence = 0;
+  let uid = "11111111-1111-4111-8111-111111111111";
+  const utid = "22222222-2222-4222-8222-222222222222";
+  const {createVaultCredential} = await import("./credential-vault.js");
+  const stateDir = join(f.stateDir, "synthetic-vault");
+  mkdirSync(stateDir,{mode:0o700});
+  const key = randomBytes(32).toString("base64url");
+  await createVaultCredential(stateDir,{tenant:"common",clientId:"test",refreshToken:"fixture",scopes:["Files.Read","offline_access"]},key);
+  const actual = await vi.importActual<typeof auth>("./credential.js");
+  const useToken = () => original.mockImplementationOnce(params => actual.tokenForAuthorizedOperation({
+    ...params, stateDir, config:{credentialVaultKey:key}, fetchFn: async () => Response.json({
+      access_token:"synthetic-"+(++sequence),expires_in:30,scope:"Files.Read",
+      client_info:Buffer.from(JSON.stringify({uid,utid})).toString("base64url"),
+    }),
+  }));
+  useToken();
+  expect((await f.run(ranked)).items.length).toBeGreaterThan(0);
+  f.calls.length=0;
+  useToken();
+  expect((await f.run(ranked)).items.length).toBeGreaterThan(0);
+  expect(sequence).toBe(2);
+  expect(f.calls.filter(p=>p.endsWith("/children"))).toHaveLength(0);
+  uid="33333333-3333-4333-8333-333333333333";
+  useToken();
+  await f.run(ranked);
+  expect(f.calls.some(p=>p.endsWith("/children"))).toBe(true);
+});
+it.each(["user", "tenant", "narrow", "missing", "legacy", "cache"])(
+  "reuses verified Delta across rotation and isolates %s", async change => {
+  const f = fixture(true, false, true);
+  provision(f, ["A"]);
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const auth = await import("./credential.js");
+  const original = vi.mocked(auth.tokenForAuthorizedOperation);
+  let sequence = 0;
+  let uid = "11111111-1111-4111-8111-111111111111";
+  let utid = "22222222-2222-4222-8222-222222222222";
+  const {createVaultCredential} = await import("./credential-vault.js");
+  const stateDir = join(f.stateDir, "synthetic-vault");
+  mkdirSync(stateDir,{mode:0o700});
+  const key = randomBytes(32).toString("base64url");
+  await createVaultCredential(stateDir,{tenant:"common",clientId:"test",refreshToken:"fixture",scopes:["Files.Read","offline_access"]},key);
+  const actual = await vi.importActual<typeof auth>("./credential.js");
+  let scope = "Files.Read Files.ReadWrite";
+  let identified = change !== "legacy";
+  const useToken = () => original.mockImplementationOnce(params => actual.tokenForAuthorizedOperation({
+    ...params, stateDir, config:{credentialVaultKey:key}, fetchFn: async () => Response.json({
+      access_token:"synthetic-"+(++sequence),expires_in:change === "cache" ? 3600 : 30,scope,
+      client_info:!identified ? undefined : Buffer.from(JSON.stringify({uid,utid})).toString("base64url"),
+    }),
+  }));
+  useToken();
+  expect((await f.run({ findAll: false, query: "txt", variants: ["csv"], limit: 1 })).items.length).toBeGreaterThan(0);
+  f.calls.length = 0;
+  if (change === "cache") {
+    useToken();
+    expect((await f.run({ findAll: false, query: "txt", variants: ["csv"], limit: 1 })).freshness).toBe("catalog_snapshot");
+    expect(sequence).toBe(1);
+    expect(f.calls.some(p => p.endsWith("/children"))).toBe(false);
+    return;
+  }
+  clock.mockReturnValue(now + 285_000);
+  useToken();
+  expect((await f.run({ findAll: false, query: "txt", variants: ["csv"], limit: 1 })).freshness).toBe("catalog_snapshot");
+  expect(sequence).toBe(2);
+  expect(f.deltaQueries[1]).toEqual(change === "legacy" ? expect.stringContaining("$select") : "?token=done");
+  if (change === "user") uid = "33333333-3333-4333-8333-333333333333";
+  if (change === "tenant") utid = "44444444-4444-4444-8444-444444444444";
+  if (change === "narrow") scope = "Files.Read";
+  identified = change !== "missing";
+  useToken();
+  await f.run({ findAll: false, query: "txt", variants: ["csv"], limit: 1 });
+  expect(f.deltaQueries[2]).toContain("$select");
+});

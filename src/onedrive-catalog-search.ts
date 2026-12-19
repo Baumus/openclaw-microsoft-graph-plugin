@@ -1,3 +1,4 @@
+import { catalogPrincipal } from "./credential.js";
 import { debuglog } from "node:util";
 import { ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES as batchSize } from "./onedrive-agents-instructions.js";
 import { createHash, createHmac } from "node:crypto";
@@ -240,11 +241,13 @@ export async function catalogSearch(api: object, request: {
     // Only the reader deep-freezes authenticated JSON. Remember its structural
     // proof for this invocation, never a permission or a mutable sync object.
     const checkedTrees = new WeakSet<CatalogSnapshot>();
+    const proof = catalogPrincipal(signal, token);
     const scope: SyncAccess = {
       account, agent, root: root.label, anchor, directory: binding.directory, key: binding.key,
-      // Access tokens are opaque. A refresh also invalidates the slot, even
-      // when the principal did not change. Never persist or parse the token.
-      principal: createHmac("sha256", binding.key).update(JSON.stringify([binding.principal, token])).digest("hex"), policyRevision: request.policyDigest,
+      // Without authenticated continuity keep the RC9 token-specific partition.
+      principal: createHmac("sha256", binding.key).update(JSON.stringify([binding.principal,
+        proof ? ["verified-v1", proof] : token])).digest("hex"),
+      policyRevision: request.policyDigest,
       directPath: direct ? path : undefined,
       sessionGrant: request.automatic && !direct ? digest([binding.sessionGrant,"metadata-v1",account,agent,root.label]) : digest([binding.sessionGrant, sessionId, request.sessionKey,
         ...(direct ? ["direct-v1", anchor, path] : [])]),

@@ -622,11 +622,864 @@ function catalogWorker(list, revision, build2) {
   };
 }
 
+// src/credential.ts
+import { createHash as createHash5 } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+// src/credential-vault.ts
+import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHash as createHash4, createHmac as createHmac2, randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
+import { unlink } from "node:fs/promises";
+import { join as join4 } from "node:path";
+import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
+import { pinDirectory } from "@openclaw/fs-safe/durability";
+import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
+import { createSecretFileAtomic } from "@openclaw/fs-safe/secret";
+import { readSecureFile } from "@openclaw/fs-safe/secure-file";
+var VAULT_FORMAT = "openclaw-microsoft-graph-credential-vault";
+var VAULT_MAX_BYTES = 64 * 1024;
+var READ_TIMEOUT_MS = 5e3;
+var ENVELOPE_FIELDS = /* @__PURE__ */ new Set(["format", "version", "generation", "keyId", "algorithm", "nonce", "ciphertext", "tag"]);
+var CREDENTIAL_FIELDS = /* @__PURE__ */ new Set(["clientId", "refreshToken", "tenant", "scopes"]);
+var QUARANTINE_FORMAT = "openclaw-microsoft-graph-refresh-quarantine";
+var LEGACY_QUARANTINE_FIELDS = /* @__PURE__ */ new Set(["format", "version", "generation", "keyId", "vaultDigest", "reason", "createdAt", "mac"]);
+var REFRESH_STATE_FIELDS = /* @__PURE__ */ new Set(["format", "version", "generation", "keyId", "vaultDigest", "state", "createdAt", "updatedAt", "mac"]);
+var RECOVERY_FIELDS = /* @__PURE__ */ new Set([...REFRESH_STATE_FIELDS, "reason", "recoveryUsed"]);
+var REFRESH_STATE_ALL_FIELDS = /* @__PURE__ */ new Set([...LEGACY_QUARANTINE_FIELDS, ...RECOVERY_FIELDS]);
+var REFRESH_RECOVERY_COOLDOWN_MS = 6e4;
+function unavailable2() {
+  return new Error("credential_vault_unavailable");
+}
+function missing(error) {
+  let current = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth += 1) {
+    const code = current.code;
+    if (code === "not-found" || code === "ENOENT") return true;
+    current = current.cause;
+  }
+  return false;
+}
+function strictBase64Url(value, bytes) {
+  if (typeof value !== "string" || !value || !/^[A-Za-z0-9_-]+$/.test(value)) throw unavailable2();
+  const decoded = Buffer.from(value, "base64url");
+  if (decoded.toString("base64url") !== value || bytes !== void 0 && decoded.byteLength !== bytes) throw unavailable2();
+  return decoded;
+}
+function decodeVaultKey(value) {
+  return strictBase64Url(value, 32);
+}
+function vaultKeyId(key3) {
+  if (key3.byteLength !== 32) throw unavailable2();
+  return createHash4("sha256").update(key3).digest().subarray(0, 16).toString("base64url");
+}
+function vaultCredentialDirectory(stateDir) {
+  if (typeof stateDir !== "string" || !stateDir) throw unavailable2();
+  return join4(stateDir, "plugin-data", "microsoft-graph", "credentials");
+}
+function vaultCredentialPath(stateDir) {
+  return join4(vaultCredentialDirectory(stateDir), "credential.vault.json");
+}
+function vaultQuarantinePath(stateDir) {
+  return join4(vaultCredentialDirectory(stateDir), "credential.quarantine.json");
+}
+function sentinelPath(stateDir) {
+  return join4(vaultCredentialDirectory(stateDir), ".initialized");
+}
+function digest(raw) {
+  return createHash4("sha256").update(raw).digest("base64url");
+}
+function vaultRecordBinding(record4) {
+  const { generation: generation2, keyId } = record4.envelope;
+  const binding = createHash4("sha256").update(JSON.stringify({ generation: generation2, keyId, digest: record4.digest })).digest("base64url");
+  return { generation: generation2, keyId, digest: record4.digest, binding };
+}
+function scanStringEnd(raw, start2) {
+  for (let index = start2 + 1; index < raw.length; index += 1) {
+    if (raw[index] === "\\") {
+      index += 1;
+      continue;
+    }
+    if (raw[index] === '"') return index;
+    if (raw.charCodeAt(index) < 32) throw unavailable2();
+  }
+  throw unavailable2();
+}
+function parseStrictObject(raw, allowed) {
+  if (!raw || raw.length > VAULT_MAX_BYTES) throw unavailable2();
+  const seen = /* @__PURE__ */ new Set();
+  let depth = 0;
+  for (let index = 0; index < raw.length; index += 1) {
+    const char = raw[index];
+    if (char === '"') {
+      const end = scanStringEnd(raw, index);
+      if (depth === 1) {
+        let next = end + 1;
+        while (/\s/.test(raw[next] ?? "")) next += 1;
+        if (raw[next] === ":") {
+          let key3;
+          try {
+            key3 = JSON.parse(raw.slice(index, end + 1));
+          } catch {
+            throw unavailable2();
+          }
+          if (typeof key3 !== "string" || !allowed.has(key3) || seen.has(key3)) throw unavailable2();
+          seen.add(key3);
+        }
+      }
+      index = end;
+      continue;
+    }
+    if (char === "{") depth += 1;
+    else if (char === "}") depth -= 1;
+    if (depth < 0 || depth > 1) throw unavailable2();
+  }
+  if (depth !== 0) throw unavailable2();
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw unavailable2();
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw unavailable2();
+  const keys = Object.keys(parsed);
+  if (keys.length !== seen.size || keys.some((key3) => !allowed.has(key3))) throw unavailable2();
+  return parsed;
+}
+function parseVaultCredential(raw) {
+  const value = parseStrictObject(raw, CREDENTIAL_FIELDS);
+  if (Object.keys(value).length !== CREDENTIAL_FIELDS.size || typeof value.clientId !== "string" || value.clientId.length < 1 || value.clientId.length > 512 || typeof value.refreshToken !== "string" || value.refreshToken.length < 1 || value.refreshToken.length > 32 * 1024 || typeof value.tenant !== "string" || value.tenant.length < 1 || value.tenant.length > 512 || !Array.isArray(value.scopes) || value.scopes.length < 1 || value.scopes.length > 128 || value.scopes.some((scope) => typeof scope !== "string" || scope.length < 1 || scope.length > 512)) throw unavailable2();
+  const scopes = [...new Set(value.scopes)];
+  if (!scopes.some((scope) => scope.toLowerCase() === "offline_access")) scopes.push("offline_access");
+  return { clientId: value.clientId, refreshToken: value.refreshToken, tenant: value.tenant, scopes };
+}
+function parseVaultEnvelope(raw) {
+  const value = parseStrictObject(raw, ENVELOPE_FIELDS);
+  if (Object.keys(value).length !== ENVELOPE_FIELDS.size || value.format !== VAULT_FORMAT || value.version !== 1 || !Number.isSafeInteger(value.generation) || Number(value.generation) < 1 || value.algorithm !== "A256GCM") throw unavailable2();
+  strictBase64Url(value.keyId, 16);
+  strictBase64Url(value.nonce, 12);
+  strictBase64Url(value.tag, 16);
+  const ciphertext = strictBase64Url(value.ciphertext);
+  if (ciphertext.byteLength < 1 || ciphertext.byteLength > VAULT_MAX_BYTES) throw unavailable2();
+  return value;
+}
+function canonicalCredential(credential) {
+  const parsed = parseVaultCredential(JSON.stringify(credential));
+  return JSON.stringify({ clientId: parsed.clientId, refreshToken: parsed.refreshToken, tenant: parsed.tenant, scopes: parsed.scopes });
+}
+function aad(envelope) {
+  return Buffer.from(`${VAULT_FORMAT}\0${1}\0${envelope.generation}\0A256GCM\0${envelope.keyId}`, "utf8");
+}
+function encryptVaultCredential(generation2, credential, keyValue, nonce = randomBytes3(12)) {
+  if (!Number.isSafeInteger(generation2) || generation2 < 1 || nonce.byteLength !== 12) throw unavailable2();
+  const key3 = decodeVaultKey(keyValue);
+  const header = { generation: generation2, keyId: vaultKeyId(key3) };
+  const cipher = createCipheriv2("aes-256-gcm", key3, nonce, { authTagLength: 16 });
+  cipher.setAAD(aad(header));
+  const ciphertext = Buffer.concat([cipher.update(canonicalCredential(credential), "utf8"), cipher.final()]);
+  return { format: VAULT_FORMAT, version: 1, generation: generation2, keyId: header.keyId, algorithm: "A256GCM", nonce: nonce.toString("base64url"), ciphertext: ciphertext.toString("base64url"), tag: cipher.getAuthTag().toString("base64url") };
+}
+function decryptVaultEnvelope(envelopeInput, keyValue) {
+  try {
+    const envelope = typeof envelopeInput === "string" ? parseVaultEnvelope(envelopeInput) : parseVaultEnvelope(JSON.stringify(envelopeInput));
+    const key3 = decodeVaultKey(keyValue);
+    if (envelope.keyId !== vaultKeyId(key3)) throw unavailable2();
+    const decipher = createDecipheriv2("aes-256-gcm", key3, strictBase64Url(envelope.nonce, 12), { authTagLength: 16 });
+    decipher.setAAD(aad(envelope));
+    decipher.setAuthTag(strictBase64Url(envelope.tag, 16));
+    return parseVaultCredential(Buffer.concat([decipher.update(strictBase64Url(envelope.ciphertext)), decipher.final()]).toString("utf8"));
+  } catch {
+    throw unavailable2();
+  }
+}
+function serializeVaultEnvelope(envelope) {
+  return `${JSON.stringify(parseVaultEnvelope(JSON.stringify(envelope)))}
+`;
+}
+async function ensureVaultCredentialDirectory(stateDir) {
+  const directory = vaultCredentialDirectory(stateDir);
+  const sentinel = sentinelPath(stateDir);
+  const validSentinel = async () => {
+    try {
+      const existing = await readSecureFile({ filePath: sentinel, label: "Microsoft Graph credential vault directory sentinel", trust: { trustedDirs: [directory] }, io: { maxBytes: 128, timeoutMs: READ_TIMEOUT_MS } });
+      if (existing.buffer.toString("utf8") !== "openclaw-microsoft-graph-credential-vault\n" || process.platform !== "win32" && (existing.stat.mode & 511) !== 384) throw unavailable2();
+      return true;
+    } catch (error) {
+      const code = error && typeof error === "object" ? error.code : void 0;
+      if (code === "insecure-permissions") throw new Error("credential_vault_permissions_insecure");
+      if (code === "permission-unverified" || code === "not-owned") throw new Error("credential_vault_permissions_unverified");
+      if (missing(error)) return false;
+      throw unavailable2();
+    }
+  };
+  if (!await validSentinel()) {
+    try {
+      await createSecretFileAtomic({ rootDir: stateDir, filePath: sentinel, content: "openclaw-microsoft-graph-credential-vault\n", mode: 384, dirMode: 448, durable: true });
+    } catch {
+      if (!await validSentinel()) throw unavailable2();
+    }
+  }
+  const pinned = await pinDirectory(directory, { label: "Microsoft Graph credential vault directory" });
+  try {
+    if (process.platform !== "win32" && (pinned.receipt.identity.mode & 511) !== 448) throw unavailable2();
+    await pinned.assertCurrent();
+  } finally {
+    await pinned.close();
+  }
+}
+async function readVaultRaw(stateDir) {
+  const directory = vaultCredentialDirectory(stateDir);
+  const pinned = await pinDirectory(directory, { label: "Microsoft Graph credential vault directory" });
+  try {
+    if (process.platform !== "win32" && (pinned.receipt.identity.mode & 511) !== 448) throw unavailable2();
+    const result2 = await readSecureFile({ filePath: vaultCredentialPath(stateDir), label: "Microsoft Graph credential vault", trust: { trustedDirs: [directory] }, io: { maxBytes: VAULT_MAX_BYTES, timeoutMs: READ_TIMEOUT_MS } });
+    if (process.platform !== "win32" && (result2.stat.mode & 511) !== 384) throw unavailable2();
+    await pinned.assertCurrent();
+    return result2.buffer;
+  } finally {
+    await pinned.close();
+  }
+}
+async function readVaultCredential(stateDir, keyValue) {
+  try {
+    const raw = await readVaultRaw(stateDir);
+    const envelope = parseVaultEnvelope(raw.toString("utf8"));
+    return { envelope, credential: decryptVaultEnvelope(envelope, keyValue), digest: digest(raw), raw };
+  } catch {
+    throw unavailable2();
+  }
+}
+async function createVaultCredential(stateDir, credential, keyValue) {
+  const content = serializeVaultEnvelope(encryptVaultCredential(1, credential, keyValue));
+  try {
+    await createSecretFileAtomic({ rootDir: stateDir, filePath: vaultCredentialPath(stateDir), content, mode: 384, dirMode: 448, durable: true });
+    const record4 = await readVaultCredential(stateDir, keyValue);
+    if (record4.envelope.generation !== 1 || record4.digest !== digest(Buffer.from(content))) throw unavailable2();
+    return record4;
+  } catch {
+    throw new Error("credential_vault_write_failed");
+  }
+}
+async function acquireVaultLock(stateDir, operation) {
+  await ensureVaultCredentialDirectory(stateDir);
+  try {
+    return await acquireFileLock(vaultCredentialPath(stateDir), { managerKey: "microsoft-graph-credential-vault", staleMs: 5 * 6e4, timeoutMs: 1e3, retry: { retries: 20, factor: 1.2, minTimeout: 20, maxTimeout: 250, randomize: true }, staleRecovery: "fail-closed", payload: () => ({ pid: process.pid, operation, startedAt: (/* @__PURE__ */ new Date()).toISOString() }), compromiseCheckIntervalMs: 250 });
+  } catch {
+    throw new Error("credential_vault_locked");
+  }
+}
+function markerMac(marker2, keyValue) {
+  return createHmac2("sha256", decodeVaultKey(keyValue)).update(JSON.stringify(marker2)).digest("base64url");
+}
+function parseMarker(raw, keyValue) {
+  const value = parseStrictObject(raw, REFRESH_STATE_ALL_FIELDS);
+  if (value.format !== QUARANTINE_FORMAT || typeof value.mac !== "string") throw unavailable2();
+  if (value.version === 1) {
+    if (Object.keys(value).length !== LEGACY_QUARANTINE_FIELDS.size || Object.keys(value).some((field) => !LEGACY_QUARANTINE_FIELDS.has(field)) || !Number.isSafeInteger(value.generation) || Number(value.generation) < 1 || typeof value.keyId !== "string" || typeof value.vaultDigest !== "string" || value.reason !== "oauth_outcome_uncertain" || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt))) throw unavailable2();
+    const marker3 = value;
+    const { mac: mac3, ...payload2 } = marker3;
+    if (!timingSafeEqual(strictBase64Url(mac3, 32), strictBase64Url(markerMac(payload2, keyValue), 32))) throw unavailable2();
+    return { ...marker3, state: "quarantined", updatedAt: marker3.createdAt };
+  }
+  const fields3 = value.version === 3 ? RECOVERY_FIELDS : REFRESH_STATE_FIELDS;
+  if (value.version !== 2 && value.version !== 3 || Object.keys(value).length !== fields3.size || Object.keys(value).some((field) => !fields3.has(field)) || value.version === 3 && (!["oauth_pending", "oauth_uncertain", "publication", "exhausted"].includes(value.reason) || value.recoveryUsed !== 0 && value.recoveryUsed !== 1) || !Number.isSafeInteger(value.generation) || Number(value.generation) < 1 || typeof value.keyId !== "string" || typeof value.vaultDigest !== "string" || value.state !== "in_flight" && value.state !== "quarantined" || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt)) || typeof value.updatedAt !== "string" || !Number.isFinite(Date.parse(value.updatedAt))) throw unavailable2();
+  const marker2 = value;
+  const { mac: mac2, ...payload } = marker2;
+  if (!timingSafeEqual(strictBase64Url(mac2, 32), strictBase64Url(markerMac(payload, keyValue), 32))) throw unavailable2();
+  return marker2;
+}
+async function readMarker(stateDir, keyValue) {
+  const directory = vaultCredentialDirectory(stateDir);
+  const pinned = await pinDirectory(directory, { label: "Microsoft Graph credential vault directory" });
+  try {
+    let result2;
+    try {
+      result2 = await readSecureFile({ filePath: vaultQuarantinePath(stateDir), label: "Microsoft Graph refresh quarantine", trust: { trustedDirs: [directory] }, io: { maxBytes: 8 * 1024, timeoutMs: READ_TIMEOUT_MS } });
+    } catch (error) {
+      if (missing(error)) return void 0;
+      throw error;
+    }
+    if (process.platform !== "win32" && (result2.stat.mode & 511) !== 384) throw unavailable2();
+    await pinned.assertCurrent();
+    return parseMarker(result2.buffer.toString("utf8"), keyValue);
+  } finally {
+    await pinned.close();
+  }
+}
+function markerPayload(record4, state, createdAt = (/* @__PURE__ */ new Date()).toISOString(), reason = "publication", recoveryUsed = 0) {
+  return { format: QUARANTINE_FORMAT, version: 3, generation: record4.envelope.generation, keyId: record4.envelope.keyId, vaultDigest: record4.digest, state, createdAt, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), reason, recoveryUsed };
+}
+function markerMatches(marker2, record4) {
+  return marker2.generation === record4.envelope.generation && marker2.keyId === record4.envelope.keyId && marker2.vaultDigest === record4.digest;
+}
+async function publishInitialMarker(stateDir, record4, keyValue, lock, hooks, reason = "publication") {
+  const payload = markerPayload(record4, "in_flight", void 0, reason);
+  const marker2 = { ...payload, mac: markerMac(payload, keyValue) };
+  try {
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    await createSecretFileAtomic({ rootDir: stateDir, filePath: vaultQuarantinePath(stateDir), content: `${JSON.stringify(marker2)}
+`, mode: 384, dirMode: 448, durable: true });
+    await hooks?.afterMarkerPublication?.("in_flight");
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    const published = await readMarker(stateDir, keyValue);
+    if (!published || published.version !== 3 || published.state !== "in_flight" || published.reason !== reason || published.recoveryUsed !== 0 || !markerMatches(published, record4)) throw unavailable2();
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+  } catch (error) {
+    if (error instanceof Error && error.message === "credential_vault_locked") throw error;
+    throw new Error("credential_vault_write_failed");
+  }
+}
+async function transitionMarker(stateDir, record4, keyValue, lock, hooks, state, reason, recoveryUsed) {
+  const existing = await readMarker(stateDir, keyValue);
+  if (!existing) throw new Error("credential_vault_write_failed");
+  const payload = markerPayload(record4, state, existing.createdAt, reason, recoveryUsed ?? (existing.version === 3 ? existing.recoveryUsed : 0));
+  const marker2 = { ...payload, mac: markerMac(payload, keyValue) };
+  try {
+    await replaceFileAtomic({
+      filePath: vaultQuarantinePath(stateDir),
+      content: `${JSON.stringify(marker2)}
+`,
+      mode: 384,
+      dirMode: 448,
+      preserveExistingMode: false,
+      copyFallbackOnPermissionError: false,
+      destinationHardlinks: "reject",
+      syncTempFile: true,
+      syncParentDir: true,
+      beforeRename: async () => {
+        if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+        const observed = await readMarker(stateDir, keyValue);
+        if (JSON.stringify(observed) !== JSON.stringify(existing) || !markerMatches(existing, record4) || (await readVaultCredential(stateDir, keyValue)).digest !== record4.digest) throw unavailable2();
+        await hooks?.beforeMarkerTransition?.();
+      }
+    });
+    await hooks?.afterMarkerPublication?.(state);
+    const published = await readMarker(stateDir, keyValue);
+    if (!published || published.version !== 3 || published.state !== state || published.reason !== reason || published.recoveryUsed !== payload.recoveryUsed || !markerMatches(published, record4)) throw unavailable2();
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+  } catch (error) {
+    if (error instanceof Error && error.message === "credential_vault_locked") throw error;
+    throw new Error("credential_vault_write_failed");
+  }
+}
+async function clearMarker(stateDir, keyValue, lock) {
+  if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+  const pinned = await pinDirectory(vaultCredentialDirectory(stateDir), { label: "Microsoft Graph credential vault directory" });
+  try {
+    await pinned.assertCurrent();
+    await unlink(vaultQuarantinePath(stateDir));
+    await pinned.sync();
+    await pinned.assertCurrent();
+  } catch {
+    throw new Error("credential_vault_write_failed");
+  } finally {
+    await pinned.close();
+  }
+  if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+  if (await readMarker(stateDir, keyValue)) throw new Error("credential_vault_write_failed");
+}
+async function replaceRecord(stateDir, current, credential, keyValue, lock, hooks) {
+  if (current.envelope.generation >= Number.MAX_SAFE_INTEGER) throw new Error("credential_vault_write_failed");
+  const next = encryptVaultCredential(current.envelope.generation + 1, credential, keyValue);
+  const content = serializeVaultEnvelope(next);
+  const expected = digest(Buffer.from(content));
+  try {
+    await replaceFileAtomic({ filePath: vaultCredentialPath(stateDir), content, mode: 384, dirMode: 448, preserveExistingMode: false, copyFallbackOnPermissionError: false, destinationHardlinks: "reject", syncTempFile: true, syncParentDir: true, beforeRename: async () => {
+      if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+      if (digest(await readVaultRaw(stateDir)) !== current.digest) throw new Error("credential_vault_conflict");
+      await hooks?.beforePublication?.();
+    } });
+  } catch (error) {
+    if (error instanceof Error && ["credential_vault_locked", "credential_vault_conflict"].includes(error.message)) throw error;
+    throw new Error("credential_vault_write_failed");
+  }
+  try {
+    await hooks?.afterPublication?.();
+    const published = await readVaultCredential(stateDir, keyValue);
+    if (published.digest !== expected || published.envelope.generation !== next.generation || published.envelope.keyId !== next.keyId) throw unavailable2();
+    return published;
+  } catch {
+    throw new Error("credential_vault_write_failed");
+  }
+}
+async function readVaultRecoveryBasis(stateDir, keyValue) {
+  const lock = await acquireVaultLock(stateDir, "prepare-reauthorization-recovery");
+  try {
+    const current = await readVaultCredential(stateDir, keyValue);
+    const marker2 = await readMarker(stateDir, keyValue);
+    if (!marker2) throw new Error("credential_vault_conflict_changed");
+    return { current, markerMac: marker2.mac };
+  } finally {
+    await lock.release().catch(() => void 0);
+  }
+}
+async function replaceVaultCredentialAfterReauthorization(stateDir, keyValue, expectedBinding, credential, recoveryMarkerMac) {
+  const lock = await acquireVaultLock(stateDir, "reauthorize");
+  try {
+    const current = await readVaultCredential(stateDir, keyValue);
+    if (vaultRecordBinding(current).binding !== expectedBinding) throw new Error("credential_vault_conflict_changed");
+    const marker2 = await readMarker(stateDir, keyValue);
+    if (recoveryMarkerMac === void 0 && marker2) throw new Error("credential_vault_conflict_quarantined");
+    if (recoveryMarkerMac !== void 0 && marker2?.mac !== recoveryMarkerMac) throw new Error("credential_vault_conflict_changed");
+    if (current.credential.clientId.toLowerCase() !== credential.clientId.toLowerCase() || current.credential.tenant.toLowerCase() !== credential.tenant.toLowerCase()) throw new Error("credential_vault_conflict_identity");
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    if (!marker2) await publishInitialMarker(stateDir, current, keyValue, lock);
+    try {
+      const published = await replaceRecord(stateDir, current, credential, keyValue, lock);
+      await clearMarker(stateDir, keyValue, lock);
+      return published;
+    } catch (error) {
+      const observed = await readVaultCredential(stateDir, keyValue).catch(() => void 0);
+      if (!marker2 && observed?.digest === current.digest && await lock.verifyStillHeld()) await clearMarker(stateDir, keyValue, lock);
+      throw error;
+    }
+  } finally {
+    await lock.release().catch(() => void 0);
+  }
+}
+async function refreshVaultCredential(params) {
+  params.signal?.throwIfAborted();
+  const lock = await acquireVaultLock(params.stateDir, "refresh");
+  try {
+    const current = await readVaultCredential(params.stateDir, params.key);
+    const existing = await readMarker(params.stateDir, params.key);
+    let recovering = false;
+    if (existing) {
+      if (existing.version !== 3 || existing.state !== "quarantined" || existing.reason !== "oauth_uncertain" || existing.recoveryUsed !== 0 || !markerMatches(existing, current)) throw new Error("credential_reauthorization_required");
+      if (Date.now() < Date.parse(existing.updatedAt) + REFRESH_RECOVERY_COOLDOWN_MS) throw new Error("credential_refresh_retry_later");
+    }
+    params.preflight?.(current.credential);
+    params.signal?.throwIfAborted();
+    if (existing) {
+      await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "in_flight", "oauth_pending", 1);
+      recovering = true;
+    } else await publishInitialMarker(params.stateDir, current, params.key, lock, params.testHooks, "oauth_pending");
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    if ((await readVaultCredential(params.stateDir, params.key)).digest !== current.digest) throw new Error("credential_vault_conflict");
+    if (params.signal?.aborted) {
+      if (!recovering) await clearMarker(params.stateDir, params.key, lock);
+      params.signal.throwIfAborted();
+    }
+    let result2;
+    try {
+      result2 = await params.exchange(current.credential, vaultRecordBinding(current));
+      await params.testHooks?.afterExchange?.();
+    } catch (error) {
+      if (recovering) {
+        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", "exhausted");
+        throw error;
+      }
+      if (error instanceof Error && ["authentication_failed", "credential_reauthorization_required", "credential_refresh_temporarily_unavailable"].includes(error.message)) {
+        if ((await readVaultCredential(params.stateDir, params.key)).digest !== current.digest) throw new Error("credential_vault_conflict");
+        await clearMarker(params.stateDir, params.key, lock);
+        throw error;
+      }
+      if (error instanceof Error && error.message === "credential_refresh_outcome_uncertain") {
+        try {
+          await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", recovering ? "exhausted" : "oauth_uncertain");
+        } catch (transitionError) {
+          if (transitionError instanceof Error && transitionError.message === "credential_vault_locked") throw transitionError;
+        }
+      }
+      throw error;
+    }
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    if (typeof result2.accessToken !== "string" || !result2.accessToken || result2.replacementRefreshToken !== void 0 && (!result2.replacementRefreshToken || result2.replacementRefreshToken.length > 32 * 1024)) {
+      try {
+        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", recovering ? "exhausted" : "oauth_uncertain");
+      } catch (transitionError) {
+        if (transitionError instanceof Error && transitionError.message === "credential_vault_locked") throw transitionError;
+      }
+      throw new Error("credential_refresh_outcome_uncertain");
+    }
+    let durable = current;
+    if (result2.replacementRefreshToken !== void 0 && result2.replacementRefreshToken !== current.credential.refreshToken) {
+      try {
+        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "in_flight", "publication");
+        durable = await replaceRecord(params.stateDir, current, { ...current.credential, refreshToken: result2.replacementRefreshToken }, params.key, lock, params.testHooks);
+      } catch {
+        throw new Error("credential_refresh_outcome_uncertain");
+      }
+    }
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    const verified = await readVaultCredential(params.stateDir, params.key);
+    if (verified.digest !== durable.digest || verified.envelope.generation !== durable.envelope.generation || verified.envelope.keyId !== durable.envelope.keyId) throw new Error("credential_refresh_outcome_uncertain");
+    await clearMarker(params.stateDir, params.key, lock);
+    params.onDurableResult?.(result2, vaultRecordBinding(current), vaultRecordBinding(durable));
+    return result2.accessToken;
+  } finally {
+    await lock.release().catch(() => void 0);
+  }
+}
+async function clearVaultQuarantine(stateDir, keyValue, expectedBinding, apply) {
+  if (!apply) {
+    const current = await readVaultCredential(stateDir, keyValue);
+    const binding = vaultRecordBinding(current);
+    if (!expectedBinding || expectedBinding !== binding.binding || !await readMarker(stateDir, keyValue)) throw new Error("credential_vault_conflict");
+    return current;
+  }
+  const lock = await acquireVaultLock(stateDir, "recover-refresh");
+  try {
+    const current = await readVaultCredential(stateDir, keyValue);
+    const binding = vaultRecordBinding(current);
+    if (!expectedBinding || expectedBinding !== binding.binding || !await readMarker(stateDir, keyValue)) throw new Error("credential_vault_conflict");
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    const pinned = await pinDirectory(vaultCredentialDirectory(stateDir), { label: "Microsoft Graph credential vault directory" });
+    try {
+      await pinned.assertCurrent();
+      await unlink(vaultQuarantinePath(stateDir));
+      await pinned.sync();
+      await pinned.assertCurrent();
+    } finally {
+      await pinned.close();
+    }
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    if (await readMarker(stateDir, keyValue)) throw new Error("credential_vault_write_failed");
+    return current;
+  } finally {
+    await lock.release().catch(() => void 0);
+  }
+}
+async function inspectVaultCredential(stateDir, keyValue) {
+  try {
+    const raw = await readVaultRaw(stateDir);
+    const envelope = parseVaultEnvelope(raw.toString("utf8"));
+    const digestValue = digest(raw);
+    let quarantined = false;
+    if (keyValue !== void 0) {
+      decryptVaultEnvelope(envelope, keyValue);
+      quarantined = Boolean(await readMarker(stateDir, keyValue));
+    }
+    return { result: quarantined ? "quarantined" : "valid", generation: envelope.generation, keyId: envelope.keyId, digest: digestValue, binding: vaultRecordBinding({ envelope, digest: digestValue }).binding };
+  } catch (error) {
+    return missing(error) ? { result: "missing" } : { result: "unavailable" };
+  }
+}
+
+// src/credential.ts
+var execFileAsync = promisify(execFile);
+var ACCESS_TOKEN_EXPIRY_SKEW_MS = 6e4;
+var ACCESS_TOKEN_CACHE_MAX_RESIDENCY_MS = 60 * 6e4;
+var ACCESS_TOKEN_CACHE_MAX_ENTRIES = 128;
+var ACCESS_TOKEN_MAX_LENGTH = 16 * 1024;
+var ACCESS_TOKEN_PATTERN = /^[A-Za-z0-9._~+\/-]+=*$/;
+var EXPIRES_IN_MAX_SECONDS = 86400;
+var accessTokenCache = /* @__PURE__ */ new Map();
+var accessTokenRefreshes = /* @__PURE__ */ new Map();
+function accessTokenCacheKey(credential, requestedScopes, durableIdentity) {
+  const refreshFingerprint = durableIdentity ?? createHash5("sha256").update(credential.refreshToken).digest("base64url");
+  return createHash5("sha256").update(JSON.stringify({
+    tenant: credential.tenant.toLowerCase(),
+    clientId: credential.clientId,
+    scopes: [...new Set(requestedScopes.map((scope) => scope.toLowerCase()))].sort(),
+    refreshFingerprint
+  })).digest("base64url");
+}
+function pruneAccessTokenCache(now = Date.now()) {
+  for (const [key3, cached] of accessTokenCache) if (cached.expiresAt <= now) accessTokenCache.delete(key3);
+}
+function cachedAccessToken(key3) {
+  pruneAccessTokenCache();
+  const cached = accessTokenCache.get(key3);
+  if (!cached) return void 0;
+  accessTokenCache.delete(key3);
+  accessTokenCache.set(key3, cached);
+  return cached;
+}
+function cacheAccessToken(key3, token2, expiresAt, principal) {
+  pruneAccessTokenCache();
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
+  accessTokenCache.delete(key3);
+  while (accessTokenCache.size >= ACCESS_TOKEN_CACHE_MAX_ENTRIES) {
+    const oldest = accessTokenCache.keys().next().value;
+    if (oldest === void 0) break;
+    accessTokenCache.delete(oldest);
+  }
+  accessTokenCache.set(key3, { token: token2, expiresAt, principal });
+}
+async function waitForToken(refresh, signal) {
+  signal?.throwIfAborted();
+  refresh.waiters += 1;
+  let abort;
+  try {
+    if (!signal) return await refresh.promise;
+    return await Promise.race([
+      refresh.promise,
+      new Promise((_resolve, reject) => {
+        abort = () => reject(signal.reason);
+        signal.addEventListener("abort", abort, { once: true });
+      })
+    ]);
+  } finally {
+    if (abort) signal?.removeEventListener("abort", abort);
+    refresh.waiters -= 1;
+    if (refresh.waiters === 0 && !refresh.settled) refresh.controller.abort();
+  }
+}
+function parseCredential(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error("credential_unavailable");
+  let value = {};
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) value = parsed;
+  } catch {
+    for (const line of trimmed.split(/\r?\n/)) {
+      const match = line.match(/^\s*([^:=]+)\s*[:=]\s*(.*?)\s*$/);
+      if (match) value[match[1]] = match[2];
+    }
+  }
+  const clientId = value.clientId ?? value.client_id;
+  const refreshToken = value.refreshToken ?? value.refresh_token;
+  const tenant = value.tenant ?? "common";
+  const rawScopes = value.scopes;
+  if (typeof clientId !== "string" || !clientId || typeof refreshToken !== "string" || !refreshToken || rawScopes === void 0) {
+    throw new Error("credential_unavailable");
+  }
+  const scopes = Array.isArray(rawScopes) ? rawScopes.map(String) : String(rawScopes).split(/\s+/);
+  return { clientId, refreshToken, tenant: String(tenant), scopes: [...new Set(scopes.filter(Boolean).concat("offline_access"))] };
+}
+async function readCredential(secretRef, signal) {
+  if (!/^[A-Za-z0-9._/@+-]+$/.test(secretRef)) throw new Error("invalid_secret_reference");
+  signal?.throwIfAborted();
+  try {
+    const { stdout } = await execFileAsync("pass", ["show", secretRef], { encoding: "utf8", timeout: 1e4, maxBuffer: 64 * 1024, signal });
+    return parseCredential(stdout);
+  } catch {
+    if (signal?.aborted) throw signal.reason;
+    throw new Error("credential_unavailable");
+  }
+}
+function selectScope(credential, allowed) {
+  const present = new Set(credential.scopes.map((scope) => scope.toLowerCase()));
+  const impliedBy = {
+    "files.read": ["files.readwrite"],
+    "calendars.read": ["calendars.readwrite"],
+    "mail.read": ["mail.readwrite"],
+    "contacts.read": ["contacts.readwrite"],
+    "tasks.read": ["tasks.readwrite"]
+  };
+  for (const scope of allowed) {
+    if (present.has(scope.toLowerCase())) return scope;
+    const superset = (impliedBy[scope.toLowerCase()] ?? []).find((candidate) => present.has(candidate));
+    if (superset) return credential.scopes.find((candidate) => candidate.toLowerCase() === superset);
+  }
+  throw new Error("credential_scope_missing");
+}
+async function boundedJson(response, maximum = 64 * 1024) {
+  const length = Number(response.headers.get("content-length"));
+  if (Number.isFinite(length) && length > maximum) throw new Error("authentication_failed");
+  if (!response.body) return {};
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maximum) {
+        await reader.cancel();
+        throw new Error("authentication_failed");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  try {
+    const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)), total)));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    throw new Error("authentication_failed");
+  }
+}
+var principals = /* @__PURE__ */ new WeakMap();
+function catalogPrincipal(signal, token2) {
+  const proof = principals.get(signal);
+  return proof?.token === token2 ? proof.principal : void 0;
+}
+function exchangePrincipal(credential, payload, requested) {
+  const info = payload.client_info;
+  if (typeof info !== "string" || info.length > 4096 || !/^[a-zA-Z0-9_-]+={0,2}$/.test(info) || typeof payload.scope !== "string") return;
+  try {
+    const { uid, utid } = JSON.parse(Buffer.from(info, "base64url").toString("utf8"));
+    const id4 = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+    if (![uid, utid].every((v) => typeof v === "string" && id4.test(v) && /[1-9a-f]/i.test(v))) return;
+    const grants = [...new Set(payload.scope.toLowerCase().split(/\s+/).filter(Boolean))].sort();
+    if (!requested.every((scope) => grants.includes(scope.toLowerCase()))) return;
+    return createHash5("sha256").update(JSON.stringify([
+      "ms-client-v1",
+      credential.clientId,
+      credential.tenant.toLowerCase(),
+      uid.toLowerCase(),
+      utid.toLowerCase(),
+      grants
+    ])).digest("hex");
+  } catch {
+    return;
+  }
+}
+async function performTokenExchange(credential, requestedScopes, signal, fetchFn, requestTimeoutMs, quarantineOnTransportFailure) {
+  const url = `https://login.microsoftonline.com/${encodeURIComponent(credential.tenant)}/oauth2/v2.0/token`;
+  const body = new URLSearchParams({
+    grant_type: "refresh_token",
+    client_info: "1",
+    client_id: credential.clientId,
+    refresh_token: credential.refreshToken,
+    scope: [...new Set(requestedScopes)].join(" ")
+  });
+  signal?.throwIfAborted();
+  const controller = new AbortController();
+  const timeoutReason = new DOMException("OAuth token exchange timed out", "TimeoutError");
+  const timer = setTimeout(() => controller.abort(timeoutReason), requestTimeoutMs);
+  let abortParent;
+  if (signal) {
+    abortParent = () => controller.abort(signal.reason);
+    signal.addEventListener("abort", abortParent, { once: true });
+  }
+  let dispatched = false;
+  try {
+    let responsePromise;
+    try {
+      responsePromise = fetchFn(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, redirect: "error", signal: controller.signal });
+      dispatched = true;
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason;
+      throw error;
+    }
+    let response;
+    try {
+      response = await responsePromise;
+    } catch (error) {
+      if (quarantineOnTransportFailure && dispatched) throw new Error("credential_refresh_outcome_uncertain");
+      if (controller.signal.aborted) throw controller.signal.reason;
+      throw error;
+    }
+    if (!response.ok) {
+      if (quarantineOnTransportFailure) {
+        if ([429, 500, 502, 503, 504].includes(response.status)) throw new Error("credential_refresh_temporarily_unavailable");
+        if (response.status !== 400 && response.status !== 401) throw new Error("credential_refresh_outcome_uncertain");
+        let payload;
+        try {
+          payload = await boundedJson(response);
+        } catch {
+          throw new Error("authentication_failed");
+        }
+        if (["invalid_grant", "interaction_required", "login_required", "consent_required", "invalid_client", "unauthorized_client"].includes(String(payload.error))) throw new Error("credential_reauthorization_required");
+        if (["server_error", "temporarily_unavailable"].includes(String(payload.error))) throw new Error("credential_refresh_temporarily_unavailable");
+      }
+      throw new Error("authentication_failed");
+    }
+    try {
+      const payload = await boundedJson(response);
+      if (typeof payload.access_token !== "string" || payload.access_token.length < 1 || payload.access_token.length > ACCESS_TOKEN_MAX_LENGTH || !ACCESS_TOKEN_PATTERN.test(payload.access_token)) throw new Error("authentication_failed");
+      if (payload.refresh_token !== void 0 && (typeof payload.refresh_token !== "string" || !payload.refresh_token || payload.refresh_token.length > 32 * 1024)) throw new Error("credential_reauthorization_required");
+      if (typeof payload.expires_in !== "number" || !Number.isSafeInteger(payload.expires_in) || payload.expires_in < 1 || payload.expires_in > EXPIRES_IN_MAX_SECONDS) throw new Error("authentication_failed");
+      const cacheResidencyMs = Math.min(payload.expires_in * 1e3, ACCESS_TOKEN_CACHE_MAX_RESIDENCY_MS);
+      const expiresAt = Date.now() + cacheResidencyMs - ACCESS_TOKEN_EXPIRY_SKEW_MS;
+      const principal = exchangePrincipal(credential, payload, requestedScopes);
+      return {
+        ...principal && { principal },
+        accessToken: payload.access_token,
+        ...typeof payload.refresh_token === "string" ? { replacementRefreshToken: payload.refresh_token } : {},
+        expiresAt
+      };
+    } catch (error) {
+      if (quarantineOnTransportFailure) throw new Error("credential_refresh_outcome_uncertain");
+      throw error;
+    }
+  } finally {
+    clearTimeout(timer);
+    if (abortParent) signal?.removeEventListener("abort", abortParent);
+  }
+}
+async function exchangeRefreshTokenDetailed(credential, requestedScopes, signal, fetchFn = fetch, options = {}) {
+  if (!requestedScopes.length) throw new Error("credential_scope_missing");
+  const exchangeScopes = [...new Set(requestedScopes.map((scope) => selectScope(credential, [scope])))];
+  signal?.throwIfAborted();
+  const requestTimeoutMs = options.requestTimeoutMs ?? 1e4;
+  if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 3e4) throw new Error("invalid_request_timeout");
+  const cacheKey = accessTokenCacheKey(credential, exchangeScopes, options.transactionalCacheIdentity);
+  const cached = cachedAccessToken(cacheKey);
+  if (cached) return { accessToken: cached.token, expiresAt: cached.expiresAt, ...cached.principal && { principal: cached.principal } };
+  if (options.transactionalCacheIdentity) {
+    try {
+      return await performTokenExchange(credential, exchangeScopes, signal, fetchFn, requestTimeoutMs, options.quarantineOnTransportFailure === true);
+    } catch (error) {
+      if (error instanceof Error && ["authentication_failed", "credential_reauthorization_required", "credential_refresh_outcome_uncertain", "credential_refresh_temporarily_unavailable"].includes(error.message)) throw error;
+      if (signal?.aborted) throw signal.reason;
+      throw new Error("authentication_failed");
+    }
+  }
+  const existing = accessTokenRefreshes.get(cacheKey);
+  if (existing) return waitForToken(existing, signal);
+  const controller = new AbortController();
+  const refresh = { controller, waiters: 0, settled: false };
+  refresh.promise = (async () => {
+    const result2 = await performTokenExchange(credential, exchangeScopes, controller.signal, fetchFn, requestTimeoutMs, false);
+    if (result2.expiresAt !== void 0) cacheAccessToken(cacheKey, result2.accessToken, result2.expiresAt, result2.principal);
+    return result2;
+  })().finally(() => {
+    refresh.settled = true;
+    if (accessTokenRefreshes.get(cacheKey) === refresh) accessTokenRefreshes.delete(cacheKey);
+  });
+  accessTokenRefreshes.set(cacheKey, refresh);
+  try {
+    return await waitForToken(refresh, signal);
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason;
+    if (error instanceof DOMException && error.name === "TimeoutError") throw error;
+    if (error instanceof Error && (error.message === "authentication_failed" || error.message === "credential_reauthorization_required")) throw error;
+    throw new Error("authentication_failed");
+  }
+}
+function vaultCacheIdentity(binding) {
+  return `vault:${binding.generation}:${binding.keyId}:${binding.digest}:${binding.binding}`;
+}
+async function tokenForAuthorizedOperation(params) {
+  if (!params.stateDir) throw new Error("credential_vault_unavailable");
+  const key3 = params.config.credentialVaultKey;
+  decodeVaultKey(key3);
+  let principal;
+  if (params.signal) principals.delete(params.signal);
+  let exchangedCredential;
+  let exchangedScopes;
+  return refreshVaultCredential({
+    stateDir: params.stateDir,
+    key: key3,
+    signal: params.signal,
+    preflight: (credential) => {
+      exchangedCredential = credential;
+      exchangedScopes = [selectScope(credential, params.allowedScopes)];
+      const requestTimeoutMs = params.requestTimeoutMs ?? 1e4;
+      if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 3e4) throw new Error("invalid_request_timeout");
+    },
+    exchange: async (credential, binding) => {
+      const result2 = await exchangeRefreshTokenDetailed(credential, exchangedScopes, params.signal, params.fetchFn ?? fetch, {
+        requestTimeoutMs: params.requestTimeoutMs,
+        transactionalCacheIdentity: vaultCacheIdentity(binding),
+        quarantineOnTransportFailure: true
+      });
+      principal = result2.principal;
+      return result2;
+    },
+    onDurableResult: (result2, predecessor, durable) => {
+      if (!exchangedCredential || !exchangedScopes || result2.expiresAt === void 0) return;
+      const oldKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(predecessor));
+      const durableKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(durable));
+      if (oldKey !== durableKey) accessTokenCache.delete(oldKey);
+      cacheAccessToken(durableKey, result2.accessToken, result2.expiresAt, principal);
+      if (params.signal && principal) principals.set(params.signal, { token: result2.accessToken, principal });
+    },
+    testHooks: params.vaultTestHooks
+  });
+}
+
 // src/onedrive-catalog-search.ts
 import { debuglog as debuglog2 } from "node:util";
 
 // src/onedrive-agents-instructions.ts
-import { createHash as createHash4, createHmac as createHmac2, randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
+import { createHash as createHash6, createHmac as createHmac3, randomBytes as randomBytes4, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 var ONEDRIVE_AGENTS_MAX_DEPTH = 16;
 var ONEDRIVE_AGENTS_MAX_REQUESTS = ONEDRIVE_AGENTS_MAX_DEPTH + 1;
 var ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES = 3;
@@ -649,11 +1502,11 @@ function rootCacheKey(sessionId, agentId, rootPin) {
   return JSON.stringify([sessionId, agentId, rootPin]);
 }
 function receiptForChain(root3, chainHash) {
-  return createHmac2("sha256", root3.receiptKey).update(chainHash).digest().subarray(0, 24).toString("base64url");
+  return createHmac3("sha256", root3.receiptKey).update(chainHash).digest().subarray(0, 24).toString("base64url");
 }
 function receiptMatches(expected, acknowledgement) {
   if (!/^[A-Za-z0-9_-]{32}$/.test(acknowledgement)) return false;
-  return timingSafeEqual(Buffer.from(expected, "ascii"), Buffer.from(acknowledgement, "ascii"));
+  return timingSafeEqual2(Buffer.from(expected, "ascii"), Buffer.from(acknowledgement, "ascii"));
 }
 function candidatePaths(relativeDirectory) {
   const segments = relativeDirectory ? relativeDirectory.split("/") : [];
@@ -687,7 +1540,7 @@ function decodeInstruction(relativePath, bytes) {
     relativePath,
     content,
     bytes: bytes.byteLength,
-    sha256: createHash4("sha256").update(bytes).digest("hex")
+    sha256: createHash6("sha256").update(bytes).digest("hex")
   };
 }
 async function mapBounded(values, limit2, action) {
@@ -760,7 +1613,7 @@ var OneDriveAgentsSessionCache = class {
     if (entries.some((entry) => !entry)) return "discover";
     const chain = entries.flatMap((entry) => entry.present ? [{ relativePath: entry.relativePath, bytes: entry.bytes, sha256: entry.sha256 }] : []);
     if (params.acknowledgement !== void 0) {
-      const chainHash = createHash4("sha256").update(JSON.stringify(chain)).digest("hex");
+      const chainHash = createHash6("sha256").update(JSON.stringify(chain)).digest("hex");
       return receiptMatches(receiptForChain(root3, chainHash), params.acknowledgement) ? "ready" : "invalid";
     }
     return chain.every((entry) => root3.acknowledgedEntries.has(`${entry.relativePath}\0${entry.sha256}`)) ? "ready" : "discover";
@@ -830,7 +1683,7 @@ var OneDriveAgentsSessionCache = class {
       closed: false,
       abortController: new AbortController(),
       acknowledgedEntries: /* @__PURE__ */ new Set(),
-      receiptKey: randomBytes3(32)
+      receiptKey: randomBytes4(32)
     };
     this.roots.set(key3, created);
     this.scheduleExpiry(created);
@@ -921,7 +1774,7 @@ var OneDriveAgentsSessionCache = class {
     const outputBytes = resolved.reduce((total, { entry }) => total + (entry.present ? entry.bytes : 0), 0);
     if (outputBytes > ONEDRIVE_AGENTS_MAX_OUTPUT_BYTES) throw new Error("instruction_output_too_large");
     const chain = resolved.flatMap(({ entry }) => entry.present ? [{ relativePath: entry.relativePath, bytes: entry.bytes, sha256: entry.sha256 }] : []);
-    const chainHash = createHash4("sha256").update(JSON.stringify(chain)).digest("hex");
+    const chainHash = createHash6("sha256").update(JSON.stringify(chain)).digest("hex");
     const expectedReceipt = receiptForChain(root3, chainHash);
     if (acknowledgement !== void 0) {
       if (!receiptMatches(expectedReceipt, acknowledgement)) {
@@ -959,16 +1812,16 @@ var OneDriveAgentsSessionCache = class {
 var oneDriveAgentsSessionCache = new OneDriveAgentsSessionCache();
 
 // src/onedrive-catalog-search.ts
-import { createHash as createHash8, createHmac as createHmac3 } from "node:crypto";
+import { createHash as createHash10, createHmac as createHmac4 } from "node:crypto";
 
 // src/graph.ts
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 
 // src/search-page-trail.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 function advanceLink(lane, next) {
   if (!next) return;
-  const key3 = createHash5("sha256").update(next).digest("base64url");
+  const key3 = createHash7("sha256").update(next).digest("base64url");
   const trail = lane.trail ??= [];
   if (trail.includes(key3)) throw new Error("provider_page_loop");
   if (trail.length >= 512) throw new Error("provider_page_limit");
@@ -1316,7 +2169,7 @@ async function readBytes(response, maximum) {
 async function readDigest(response, maximum) {
   const length = Number(response.headers.get("content-length"));
   if (Number.isFinite(length) && length > maximum) throw new Error("provider_response_too_large");
-  const hash = createHash6("sha256");
+  const hash = createHash8("sha256");
   if (!response.body) return { bytes: 0, sha256: hash.digest("hex") };
   const reader = response.body.getReader();
   let total = 0;
@@ -2258,7 +3111,7 @@ async function driveWriteSource(root3, relativePath, token2, source2, contentTyp
     const sourceFailure = {};
     let streamCompleted = source2.size === 0;
     async function* bodyChunks() {
-      const hash2 = createHash6("sha256");
+      const hash2 = createHash8("sha256");
       try {
         for (let offset = 0; offset < source2.size; ) {
           const chunk = await source2.readChunk(offset, Math.min(uploadChunkBytes, source2.size - offset));
@@ -2305,7 +3158,7 @@ async function driveWriteSource(root3, relativePath, token2, source2, contentTyp
     signal
   }, fetchFn);
   const uploadUrl = canonicalDriveUploadUrl(session?.uploadUrl);
-  const hash = createHash6("sha256");
+  const hash = createHash8("sha256");
   let chunks = 0;
   try {
     for (let offset = 0; offset < source2.size; ) {
@@ -2647,7 +3500,7 @@ function discoveryEvidence(score, source2, filters) {
 }
 
 // src/onedrive-shortcuts.ts
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 import { debuglog } from "node:util";
 var SELECT = "id,name,size,file,folder,webUrl,createdDateTime,lastModifiedDateTime,parentReference,remoteItem";
 var MAX_DEPTH = 48;
@@ -2672,7 +3525,7 @@ function itemPath(ref) {
   return `/drives/${id2(ref.drive)}/items/${id2(ref.id)}`;
 }
 function routeKey(seen) {
-  return createHash7("sha256").update(JSON.stringify([...seen])).digest("base64url");
+  return createHash9("sha256").update(JSON.stringify([...seen])).digest("base64url");
 }
 function segment(name3) {
   return typeof name3 === "string" && name3.length <= 255 && !!name3 && !name3.includes("/") && name3 !== "." && normalizeSegment(name3);
@@ -3661,7 +4514,7 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
             }];
           });
           const hits = filenameIndex(candidates)("filename_ranked", search.query, path, filters, ranking.variants);
-          const order = createHash7("sha256").update(JSON.stringify([
+          const order = createHash9("sha256").update(JSON.stringify([
             values.map((item2) => [item2.id, item2.name]),
             hits.map((hit) => [hit.path, hit.key, hit.score, hit.item.modifiedAt])
           ])).digest("base64url");
@@ -4141,7 +4994,7 @@ function bindOneDriveCatalogSearch(api, bindings) {
 function attachCatalogHost(api, proxy, stateDir) {
   hosts.set(proxy, hosts.get(api) ?? { bindings: [], busy: /* @__PURE__ */ new Set(), stateDir });
 }
-var sessionSlot = (scope) => digest([scope.stateDir, scope.account, scope.agent, scope.root]);
+var sessionSlot = (scope) => digest2([scope.stateDir, scope.account, scope.agent, scope.root]);
 function catalogSession(api, scope) {
   return hosts.get(api)?.sessions?.get(sessionSlot(scope));
 }
@@ -4164,7 +5017,7 @@ function catalogMode(api, account, agent, root3) {
   const stateDir = hosts.get(api)?.stateDir?.();
   return stateDir && agent ? searchMode({ stateDir, account: account ?? "@legacy", agent, root: root3 }) : "legacy";
 }
-var digest = (value) => createHash8("sha256").update(JSON.stringify(value)).digest("hex");
+var digest2 = (value) => createHash10("sha256").update(JSON.stringify(value)).digest("hex");
 function confirmedFeeds(directory, key3, account, root3, agent) {
   try {
     const bytes = protectedBytes(directory + ".subtree-v1", 65 * 256);
@@ -4176,7 +5029,7 @@ function confirmedFeeds(directory, key3, account, root3, agent) {
     const targets2 = [root3, ...root3.shortcut_bindings ?? []];
     const feeds = [];
     for (const { drive_id: drive, item_id: item2 } of targets2) {
-      const mac2 = createHmac3("sha256", key3).update(JSON.stringify([
+      const mac2 = createHmac4("sha256", key3).update(JSON.stringify([
         "subtree-v1",
         account,
         root3.label,
@@ -4241,7 +5094,7 @@ async function catalogSearch(api, request) {
   if (!binding || !token2) return;
   const currentBinding = () => {
     if (!installed) return host.bindings.includes(binding);
-    return binding.current?.() === true && digest(confirmedFeeds(binding.directory, binding.key, account, root3, agent)) === digest(binding.subtreeFeeds);
+    return binding.current?.() === true && digest2(confirmedFeeds(binding.directory, binding.key, account, root3, agent)) === digest2(binding.subtreeFeeds);
   };
   const lock = JSON.stringify([account, root3.label]);
   if (host.busy.has(lock)) {
@@ -4324,6 +5177,7 @@ async function catalogSearch(api, request) {
       }
     }
     const checkedTrees = /* @__PURE__ */ new WeakSet();
+    const proof = catalogPrincipal(signal, token2);
     const scope = {
       account,
       agent,
@@ -4331,18 +5185,20 @@ async function catalogSearch(api, request) {
       anchor,
       directory: binding.directory,
       key: binding.key,
-      // Access tokens are opaque. A refresh also invalidates the slot, even
-      // when the principal did not change. Never persist or parse the token.
-      principal: createHmac3("sha256", binding.key).update(JSON.stringify([binding.principal, token2])).digest("hex"),
+      // Without authenticated continuity keep the RC9 token-specific partition.
+      principal: createHmac4("sha256", binding.key).update(JSON.stringify([
+        binding.principal,
+        proof ? ["verified-v1", proof] : token2
+      ])).digest("hex"),
       policyRevision: request.policyDigest,
       directPath: direct ? path : void 0,
-      sessionGrant: request.automatic && !direct ? digest([binding.sessionGrant, "metadata-v1", account, agent, root3.label]) : digest([
+      sessionGrant: request.automatic && !direct ? digest2([binding.sessionGrant, "metadata-v1", account, agent, root3.label]) : digest2([
         binding.sessionGrant,
         sessionId,
         request.sessionKey,
         ...direct ? ["direct-v1", anchor, path] : []
       ]),
-      bindingRevision: digest([
+      bindingRevision: digest2([
         "coverage-v2",
         root3,
         binding.subtreeFeeds,
@@ -4391,7 +5247,7 @@ async function catalogSearch(api, request) {
         if (pins2.some((p) => p.path === path2 && p.alias_drive_id === source2.drive && p.alias_item_id === source2.item && p.drive_id === target.drive && p.item_id === target.item)) return feed;
       }
     };
-    const preview = request.automatic && !direct && !pins2.length && !capable(anchor.drive, anchor.item) ? { ...scope, sessionGrant: digest([scope.sessionGrant, "partial-children-v1"]) } : void 0;
+    const preview = request.automatic && !direct && !pins2.length && !capable(anchor.drive, anchor.item) ? { ...scope, sessionGrant: digest2([scope.sessionGrant, "partial-children-v1"]) } : void 0;
     if (request.maintenance) {
       const result2 = await syncOneDriveCatalog(scope, {
         token: token2,
@@ -4474,7 +5330,7 @@ async function catalogSearch(api, request) {
       return;
     }
     if (!direct && path && !pins2.some((pin) => pin.path === path) && !data.items.some((item2) => item2.kind === "folder" && item2.aliases.includes(path) && item2.identity.drive === folderRef?.drive && item2.identity.item === folderRef.id)) return;
-    const generationOf = (snapshot2) => digest([
+    const generationOf = (snapshot2) => digest2([
       account,
       agent,
       scope.sessionGrant,
@@ -4483,7 +5339,7 @@ async function catalogSearch(api, request) {
       scope.principal,
       snapshot2
     ]);
-    const context = digest([
+    const context = digest2([
       account,
       agent,
       scope.sessionGrant,
@@ -4564,7 +5420,7 @@ async function catalogSearch(api, request) {
     );
     timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
     if (!hits.length && (deterministic || !managed && (discovery || request.mode === "filename_ranked") || installed && discovery && !request.variants && request.mode === "filename_exact")) return;
-    const order = digest(hits.map((hit) => [hit.key, hit.path, hit.score]));
+    const order = digest2(hits.map((hit) => [hit.key, hit.path, hit.score]));
     if (cursor2 && cursor2.order !== order) return;
     const offset = cursor2?.offset ?? 0;
     const items = [];
@@ -4655,7 +5511,7 @@ async function catalogSearch(api, request) {
 // src/routine-dispatch.ts
 import { constants as constants2 } from "node:fs";
 import { open } from "node:fs/promises";
-import { join as join4 } from "node:path";
+import { join as join5 } from "node:path";
 var uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 var markers = { accepted: "A", conflict: "C", failed: "F" };
 async function previous(path) {
@@ -4683,7 +5539,7 @@ async function attempt(directory, operationId, send) {
   if (typeof operationId !== "string" || !uuid.test(operationId) || !directory) {
     throw new Error("Invalid dispatch context");
   }
-  const path = join4(directory, operationId.toLowerCase() + ".dispatch");
+  const path = join5(directory, operationId.toLowerCase() + ".dispatch");
   let claim;
   try {
     claim = await open(path, "wx", 384);
@@ -4821,7 +5677,7 @@ async function writeOutcome(response, success, accepted) {
 }
 
 // src/documents.ts
-import { createHash as createHash11, randomBytes as randomBytes4, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { createHash as createHash13, randomBytes as randomBytes5, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 import { constants as constants4 } from "node:fs";
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -4837,17 +5693,17 @@ import { root } from "@openclaw/fs-safe";
 import { saveMediaStream as saveMediaStream2 } from "openclaw/plugin-sdk/media-store";
 
 // src/stage-workspace-file.ts
-import { execFile } from "node:child_process";
-import { createHash as createHash10, randomUUID as randomUUID2 } from "node:crypto";
+import { execFile as execFile2 } from "node:child_process";
+import { createHash as createHash12, randomUUID as randomUUID2 } from "node:crypto";
 import { constants as constants3 } from "node:fs";
 import { lstat, mkdir, open as open2, readFile, readdir, readlink, realpath, statfs } from "node:fs/promises";
 import { hostname } from "node:os";
-import { basename, dirname as dirname2, join as join5, resolve } from "node:path";
+import { basename, dirname as dirname2, join as join6, resolve } from "node:path";
 import { root as secureRoot } from "@openclaw/fs-safe";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 
 // src/attachment-download.ts
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 var MAX_SAFE_FILENAME_BYTES = 180;
 function fail(message) {
   throw new Error(message);
@@ -4927,7 +5783,7 @@ async function downloadOneDriveFile(options) {
   const name3 = sanitizeAttachmentName(metadata.name);
   const contentType2 = sanitizeAttachmentMime(metadata.file.mimeType ?? "application/octet-stream");
   const response = await graphStreamRequest(options.token, target ? target.pathname + "/content" : drivePath(options.root, options.relativePath, "/content"), { signal: options.signal }, fetchFn);
-  const hash = createHash9("sha256");
+  const hash = createHash11("sha256");
   let streamedBytes = 0;
   async function* source2() {
     if (!response.body && metadata.size !== 0) fail("invalid_provider_response");
@@ -5040,7 +5896,7 @@ async function downloadOutlookFileAttachment(options) {
   const name3 = sanitizeAttachmentName(item2.name);
   const contentType2 = sanitizeAttachmentMime(item2.contentType);
   const response = await graphStreamRequest(options.token, `${base}/$value`, { signal: options.signal }, fetchFn);
-  const hash = createHash9("sha256");
+  const hash = createHash11("sha256");
   async function* hashingSource() {
     for await (const chunk of boundedResponseBody(response, item2.size, options.maxBytes, options.readIdleTimeoutMs)) {
       hash.update(chunk);
@@ -5120,7 +5976,7 @@ var STAGED_FILE = /^(?:[\p{L}\p{N}._-]{1,60}---)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f
 var STAGED_TEMP = /^\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[0-9]+\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
 function systemText(file, args) {
   return new Promise((done) => {
-    execFile(file, args, { encoding: "utf8", timeout: 1e3, maxBuffer: 4096 }, (error, stdout) => {
+    execFile2(file, args, { encoding: "utf8", timeout: 1e3, maxBuffer: 4096 }, (error, stdout) => {
       const value = !error && typeof stdout === "string" ? stdout.trim() : "";
       done(value || void 0);
     });
@@ -5137,7 +5993,7 @@ async function processStart(pid) {
   if (fields3?.length && fields3.length > 19 && /^\d+$/.test(fields3[19])) return fields3[19];
   if (process.platform !== "darwin" || !Number.isSafeInteger(pid) || pid <= 0) return void 0;
   const value = await systemText("/bin/ps", ["-o", "lstart=", "-p", String(pid)]);
-  return value ? createHash10("sha256").update(`darwin:${value}`).digest("hex") : void 0;
+  return value ? createHash12("sha256").update(`darwin:${value}`).digest("hex") : void 0;
 }
 function validProcessStart(value) {
   return typeof value === "string" && (/^\d+$/.test(value) || /^[0-9a-f]{64}$/.test(value));
@@ -5157,7 +6013,7 @@ async function stagingAncestors(stateDir) {
   const canonical = await lstat(canonicalRoot);
   if (!canonical.isDirectory() || canonical.dev !== supplied.dev || canonical.ino !== supplied.ino)
     throw new Error("workspace_staging_namespace_invalid");
-  const path = join5(canonicalRoot, "media", STAGING_SUBDIR);
+  const path = join6(canonicalRoot, "media", STAGING_SUBDIR);
   const parts2 = [canonicalRoot];
   for (let current = path; current !== canonicalRoot; current = dirname2(current)) {
     if (current === dirname2(current)) throw new Error("workspace_staging_namespace_invalid");
@@ -5186,7 +6042,7 @@ async function quotaUsage(directory) {
         throw new Error("workspace_staging_quota_exceeded");
       }
       if (depth === 1 && entry.name === OWNER_FILE) continue;
-      const file = join5(path, entry.name);
+      const file = join6(path, entry.name);
       const info = await lstat(file).catch((error) => {
         if (error.code === "ENOENT") return void 0;
         throw error;
@@ -5224,8 +6080,8 @@ var QuotaLockChanged = class extends Error {
 };
 async function checkedLock(stateDir, identity2) {
   if (!await stagingAncestors(stateDir)) throw new Error("workspace_staging_namespace_invalid");
-  const directory = join5(resolve(stateDir), "media", STAGING_SUBDIR);
-  const lock = join5(directory, QUOTA_LOCK);
+  const directory = join6(resolve(stateDir), "media", STAGING_SUBDIR);
+  const lock = join6(directory, QUOTA_LOCK);
   const current = await lstat(lock);
   if (!current.isDirectory() || current.isSymbolicLink()) throw new Error("workspace_staging_namespace_invalid");
   if (current.dev !== identity2.dev || current.ino !== identity2.ino) throw new QuotaLockChanged();
@@ -5245,13 +6101,13 @@ async function removeLock(stateDir, identity2, token2) {
     await lock.remove(LOCK_OWNER, { mutationSymlinks: "reject" });
   }
   await checkedLock(stateDir, identity2);
-  const namespace = await secureRoot(join5(resolve(stateDir), "media", STAGING_SUBDIR), { symlinks: "reject", hardlinks: "reject" });
+  const namespace = await secureRoot(join6(resolve(stateDir), "media", STAGING_SUBDIR), { symlinks: "reject", hardlinks: "reject" });
   await namespace.remove(QUOTA_LOCK, { mutationSymlinks: "reject" });
 }
 async function recoverQuotaLock(stateDir) {
   if (!await stagingAncestors(stateDir)) throw new Error("workspace_staging_namespace_invalid");
-  const directory = join5(resolve(stateDir), "media", STAGING_SUBDIR);
-  const path = join5(directory, QUOTA_LOCK);
+  const directory = join6(resolve(stateDir), "media", STAGING_SUBDIR);
+  const path = join6(directory, QUOTA_LOCK);
   const identity2 = await lstat(path).catch((error) => {
     if (error.code === "ENOENT") return void 0;
     throw error;
@@ -5311,8 +6167,8 @@ async function recoverQuotaLock(stateDir) {
 }
 async function withQuotaLock(stateDir, action) {
   if (!await stagingAncestors(stateDir)) throw new Error("workspace_staging_namespace_invalid");
-  const directory = join5(resolve(stateDir), "media", STAGING_SUBDIR);
-  const lock = join5(directory, QUOTA_LOCK);
+  const directory = join6(resolve(stateDir), "media", STAGING_SUBDIR);
+  const lock = join6(directory, QUOTA_LOCK);
   for (let attempt2 = 0; attempt2 < QUOTA_LOCK_ATTEMPTS; attempt2++) {
     try {
       await mkdir(lock);
@@ -5396,7 +6252,7 @@ var WorkspaceStagingStore = class {
     let owner2 = this.owners.get(key3);
     if (!owner2) {
       owner2 = (async () => {
-        const directory = join5(key3, "media", STAGING_SUBDIR, this.runId);
+        const directory = join6(key3, "media", STAGING_SUBDIR, this.runId);
         await stagingAncestors(key3);
         const state = await secureRoot(key3, { symlinks: "reject", hardlinks: "reject" });
         if (await lstat(directory).then(() => true, (error) => {
@@ -5431,7 +6287,7 @@ var WorkspaceStagingStore = class {
     });
     this.starting.set(key3, initial);
     const timer = setInterval(() => {
-      const activeDirectory = join5(key3, "media", STAGING_SUBDIR, this.runId);
+      const activeDirectory = join6(key3, "media", STAGING_SUBDIR, this.runId);
       if (this.reservations) void open2(activeDirectory, constants3.O_RDONLY | constants3.O_DIRECTORY | constants3.O_NOFOLLOW).then(async (handle) => {
         try {
           await handle.utimes(/* @__PURE__ */ new Date(), /* @__PURE__ */ new Date());
@@ -5462,7 +6318,7 @@ var WorkspaceStagingStore = class {
   async reserveShared(size, stateDir, sandbox = false) {
     const releaseLocal = this.reserve(size, sandbox);
     const name3 = `.workspace-staging-reservation-${randomUUID2()}`;
-    const runPath = join5(resolve(stateDir), "media", STAGING_SUBDIR, this.runId);
+    const runPath = join6(resolve(stateDir), "media", STAGING_SUBDIR, this.runId);
     let created = false;
     try {
       await withQuotaLock(stateDir, async (directory) => {
@@ -5546,7 +6402,7 @@ var WorkspaceStagingStore = class {
 };
 async function reconcileWorkspaceStaging(stateDir, activeRunId, now = Date.now()) {
   if (!await stagingAncestors(stateDir)) return;
-  const directory = join5(stateDir, "media", STAGING_SUBDIR);
+  const directory = join6(stateDir, "media", STAGING_SUBDIR);
   const namespace = await lstat(directory).catch((error) => {
     if (error.code === "ENOENT") return void 0;
     throw error;
@@ -5557,11 +6413,11 @@ async function reconcileWorkspaceStaging(stateDir, activeRunId, now = Date.now()
   const failures = [];
   for (const entry of await namespaceRoot.list(".", { withFileTypes: true })) {
     if (!RUN_ID.test(entry.name) || entry.name === activeRunId || !entry.isDirectory) continue;
-    const path = join5(directory, entry.name);
+    const path = join6(directory, entry.name);
     const identity2 = await lstat(path).catch(() => void 0);
     if (!identity2?.isDirectory()) continue;
     try {
-      const owner2 = await lstat(join5(path, OWNER_FILE)).catch(() => void 0);
+      const owner2 = await lstat(join6(path, OWNER_FILE)).catch(() => void 0);
       if (!owner2?.isFile() || owner2.nlink !== 1 || owner2.size > 512) continue;
       const run = await secureRoot(path, { symlinks: "reject", hardlinks: "reject" });
       const marker2 = await run.open(OWNER_FILE, { symlinks: "reject", hardlinks: "reject" });
@@ -5580,7 +6436,7 @@ async function reconcileWorkspaceStaging(stateDir, activeRunId, now = Date.now()
       for (const file of await run.list(".", { withFileTypes: true })) {
         if (file.name === OWNER_FILE || !STAGED_FILE.test(file.name) && !STAGED_TEMP.test(file.name) && !RESERVATION_FILE.test(file.name)) continue;
         if (file.isDirectory && STAGED_TEMP.test(file.name)) {
-          const temporary = await lstat(join5(path, file.name));
+          const temporary = await lstat(join6(path, file.name));
           if (!temporary.isDirectory()) continue;
           if (!await stagingAncestors(stateDir)) throw new Error("workspace_staging_namespace_invalid");
           await run.remove(file.name, { recursive: true, mutationSymlinks: "reject", maxEntries: 2048, maxDepth: 2 });
@@ -5697,7 +6553,7 @@ async function stageUploadStream(source2, workspaceDir, contentType2 = "applicat
         releaseLocal();
       };
     }
-    const hash = createHash10("sha256");
+    const hash = createHash12("sha256");
     let count = 0;
     async function* chunks() {
       for await (const chunk of source2.chunks()) {
@@ -5714,10 +6570,10 @@ async function stageUploadStream(source2, workspaceDir, contentType2 = "applicat
     phase = "media_save";
     const saved = await save(chunks(), contentType2, `${STAGING_SUBDIR}/${store.runId}`, ONEDRIVE_WRITE_MAX_BYTES, name3, name3);
     phase = "receipt_validate";
-    const runPath = join5(resolve(stateDir ?? workspaceDir), "media", STAGING_SUBDIR, store.runId);
+    const runPath = join6(resolve(stateDir ?? workspaceDir), "media", STAGING_SUBDIR, store.runId);
     if (typeof saved.path !== "string" || dirname2(saved.path) !== runPath || resolve(saved.path) !== saved.path || !await stagingAncestors(stateDir ?? workspaceDir)) throw new Error("workspace_file_unavailable");
     const savedName = basename(saved.path);
-    if (savedName === "." || savedName === ".." || saved.path !== join5(runPath, savedName)) throw new Error("workspace_file_unavailable");
+    if (savedName === "." || savedName === ".." || saved.path !== join6(runPath, savedName)) throw new Error("workspace_file_unavailable");
     let identity2;
     let cleaning2;
     lease = { cleanup: () => cleaning2 ??= (async () => {
@@ -5823,21 +6679,21 @@ async function identity(state, path) {
     await file.handle.close();
   }
 }
-function missing(error) {
+function missing2(error) {
   return ["ENOENT", "not-found"].includes(error?.code ?? "");
 }
 async function observe(state, path) {
   try {
     return await identity(state, path);
   } catch (error) {
-    if (!missing(error)) throw error;
+    if (!missing2(error)) throw error;
   }
 }
 var HISTORY = "baumus-msgraph-transfer-storage-v1.json";
 var unknownHistory = { reclaimedBytes: null, lastSuccessAt: null };
 async function history(state) {
   const file = await state.open(HISTORY, secure).catch((error) => {
-    if (!missing(error)) throw error;
+    if (!missing2(error)) throw error;
   });
   if (!file) return { reclaimedBytes: 0, lastSuccessAt: null };
   try {
@@ -5880,7 +6736,7 @@ async function updateHistory(state, event) {
 }
 async function batches(state) {
   return await state.list(JOURNAL, { withFileTypes: true }).catch((error) => {
-    if (missing(error)) return [];
+    if (missing2(error)) return [];
     throw error;
   });
 }
@@ -5934,7 +6790,7 @@ async function reclaimFile(state, receipt2, quarantine) {
   let claimed = await observe(state, quarantine);
   if (!claimed) {
     const file = await state.open(source2, secure).catch((error) => {
-      if (!missing(error)) throw error;
+      if (!missing2(error)) throw error;
     });
     if (!file) return true;
     try {
@@ -5984,7 +6840,7 @@ async function reconcileTransfers(dir, now = Date.now()) {
       } else if (record4.status !== "failed") continue;
       await reclaim(state, record4);
     } catch (error) {
-      if (!missing(error)) failed = true;
+      if (!missing2(error)) failed = true;
     }
   }
   if (failed) throw new Error("transfer_cleanup_deferred");
@@ -6283,7 +7139,7 @@ ${filename2 === "excel" ? excelProgram(script3) : "exec(" + JSON.stringify(scrip
 }
 
 // src/accounts.ts
-import { join as join6 } from "node:path";
+import { join as join7 } from "node:path";
 import { Type as Type3 } from "typebox";
 var ACCOUNT_ID_PATTERN = "^[a-z][a-z0-9-]{0,62}$";
 var accountIdRegex = new RegExp(ACCOUNT_ID_PATTERN);
@@ -6308,7 +7164,7 @@ function selectAccount(config, accountId) {
   return { ...config, policy: validatePolicy(config.accounts[accountId]) };
 }
 function accountStateDir(stateDir, accountId) {
-  return accountId === void 0 ? stateDir : join6(stateDir, "plugin-data", "microsoft-graph", "accounts", accountId);
+  return accountId === void 0 ? stateDir : join7(stateDir, "plugin-data", "microsoft-graph", "accounts", accountId);
 }
 function routedAccountId(config, context, requested) {
   const routes = config.sessionAccounts;
@@ -6445,7 +7301,7 @@ function contentType(name3) {
   }
   return formats[ext] || workspaceFileContentType(name3);
 }
-var digest2 = (data) => createHash11("sha256").update(data).digest("hex");
+var digest3 = (data) => createHash13("sha256").update(data).digest("hex");
 function requireValid2(value) {
   if (!value) throw new Error("invalid_document_request");
 }
@@ -6474,7 +7330,7 @@ async function packagedLauncher(uid) {
     const file = await trustedFile(runner2, uid);
     requireValid2(file.nlink === 1 && file.size <= 64 * 1024);
     const bytes = await fs.readFile(runner2, { flag: constants4.O_RDONLY | constants4.O_NOFOLLOW });
-    requireValid2(digest2(bytes) === runnerSha256);
+    requireValid2(digest3(bytes) === runnerSha256);
     return "/usr/bin/env -i /usr/bin/node " + runner2;
   } catch {
     throw new Error("invalid_document_packaged_launcher");
@@ -6492,7 +7348,7 @@ function owner(config, context, account) {
   context.assertInvocationCurrent();
   return {
     session: context.sessionId,
-    scope: digest2(
+    scope: digest3(
       JSON.stringify([
         context.sessionId,
         context.sessionKey,
@@ -6511,7 +7367,7 @@ function register(binding, source2, hash, pin) {
   requireValid2(
     sources.size < 512 && source2.sizeBytes > 0 && source2.sizeBytes <= 16 * MiB && source2.uri.startsWith("media://inbound/") && /^[a-f0-9]{64}$/.test(hash)
   );
-  const documentId = randomBytes4(32).toString("hex");
+  const documentId = randomBytes5(32).toString("hex");
   sources.set(documentId, {
     ...binding,
     pin,
@@ -6661,7 +7517,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
           requireValid2(!word || !task.verify);
           requireValid2(jobs.has(p.jobId) && job.expires > Date.now());
           context.assertInvocationCurrent();
-          if (buffers.length) requireValid2(digest2(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
+          if (buffers.length) requireValid2(digest3(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
           return refusal;
         }
       }
@@ -6670,7 +7526,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
         if (!result2.changed) {
           requireValid2(jobs.has(p.jobId) && job.expires > Date.now());
           context.assertInvocationCurrent();
-          requireValid2(digest2(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
+          requireValid2(digest3(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
           return { ok: true, result: result2, noOp: true };
         }
       }
@@ -6698,9 +7554,9 @@ async function processDocument(config, context, account, p, read, signal, rechec
             sizeBytes: saved.size,
             mimeType: contentType(name3)
           };
-          const hash = digest2(b);
+          const hash = digest3(b);
           requireValid2(
-            saved.size === b.length && digest2(await read(source2.uri, void 0, b.length)) === hash
+            saved.size === b.length && digest3(await read(source2.uri, void 0, b.length)) === hash
           );
           signal?.throwIfAborted();
           context.assertInvocationCurrent();
@@ -6732,7 +7588,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
           if (!destination) return { ...summary, preview: true };
           for (const [key3, c] of copies) if (c.expires <= Date.now()) copies.delete(key3);
           requireValid2(copies.size < 128);
-          const routineId = randomBytes4(32).toString("hex");
+          const routineId = randomBytes5(32).toString("hex");
           copies.set(routineId, {
             ...binding,
             replaceOriginal: replaceOriginal2,
@@ -6799,7 +7655,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
     signal?.throwIfAborted();
     context.assertInvocationCurrent();
     const b = await read(e.source.uri, void 0, e.source.sizeBytes);
-    requireValid2(b.length === e.source.sizeBytes && digest2(b) === e.hash);
+    requireValid2(b.length === e.source.sizeBytes && digest3(b) === e.hash);
     inputs.push({ name: name3, data: b.toString("base64") });
   }
   const uid = process.getuid?.();
@@ -6812,12 +7668,12 @@ async function processDocument(config, context, account, p, read, signal, rechec
   );
   const bytes = Buffer.from(
     JSON.stringify({
-      nonce: randomBytes4(32).toString("hex"),
+      nonce: randomBytes5(32).toString("hex"),
       image: config.documentRuntime.image,
       job: { inputs, code: p.code, outputs: p.outputs }
     }) + "\n"
   );
-  const id4 = digest2(bytes);
+  const id4 = digest3(bytes);
   const server = createServer({ allowHalfOpen: true }, (socket) => {
     const j = jobs.get(id4);
     socket.on("error", () => socket.destroy());
@@ -6827,7 +7683,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
       const ticket = socket.read(32);
       if (ticket === null) return;
       socket.off("readable", authenticate);
-      if (!timingSafeEqual2(ticket, Buffer.from(id4, "hex")) || jobs.get(id4) !== j || j.socket) {
+      if (!timingSafeEqual3(ticket, Buffer.from(id4, "hex")) || jobs.get(id4) !== j || j.socket) {
         socket.destroy();
         return;
       }
@@ -6859,7 +7715,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
         fail2(new Error("invalid_document_transport"));
       });
       server.maxConnections = 4;
-      server.listen(dir + "/graph-" + digest2(id4), ok);
+      server.listen(dir + "/graph-" + digest3(id4), ok);
     });
     server.unref();
     signal?.throwIfAborted();
@@ -6904,20 +7760,20 @@ function searchResults(page3, indexed, accountId) {
 }
 
 // src/onedrive-request-trace.ts
-import { createHash as createHash12, createHmac as createHmac4, randomBytes as randomBytes5 } from "node:crypto";
+import { createHash as createHash14, createHmac as createHmac5, randomBytes as randomBytes6 } from "node:crypto";
 import { readFileSync } from "node:fs";
-var generation = randomBytes5(12).toString("hex");
+var generation = randomBytes6(12).toString("hex");
 var keySymbol = /* @__PURE__ */ Symbol.for("@baumus/graph/onedrive-request-trace-key/v1");
 var globals2 = globalThis;
 var build;
 var loadedAt = Date.now();
 function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = fetch) {
   const match = process.env.OPENCLAW_GRAPH_TRACE_FOLDER_SHA256;
-  if (!match || Date.now() - loadedAt > 30 * 6e4 || match !== createHash12("sha256").update(JSON.stringify([account ?? null, root3, parent])).digest("hex")) return fetchFn;
-  const key3 = globals2[keySymbol] ??= randomBytes5(32);
-  const fingerprint2 = (kind, value) => createHmac4("sha256", key3).update(kind + "\0" + value).digest("hex").slice(0, 24);
+  if (!match || Date.now() - loadedAt > 30 * 6e4 || match !== createHash14("sha256").update(JSON.stringify([account ?? null, root3, parent])).digest("hex")) return fetchFn;
+  const key3 = globals2[keySymbol] ??= randomBytes6(32);
+  const fingerprint2 = (kind, value) => createHmac5("sha256", key3).update(kind + "\0" + value).digest("hex").slice(0, 24);
   const correlation = fingerprint2("folder", match);
-  const call = randomBytes5(12).toString("hex");
+  const call = randomBytes6(12).toString("hex");
   let remaining = 20;
   const wrapped = async (input, init) => {
     let details;
@@ -6945,7 +7801,7 @@ function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = 
     const emit = (status) => {
       if (!details || Date.now() - loadedAt > 30 * 6e4) return;
       try {
-        build ??= createHash12("sha256").update(readFileSync(new URL(import.meta.url))).digest("hex");
+        build ??= createHash14("sha256").update(readFileSync(new URL(import.meta.url))).digest("hex");
         log(JSON.stringify({ event: "microsoft_graph_onedrive_target_trace", operation, correlation, call, build, generation, ...details, status }));
       } catch {
       }
@@ -6963,15 +7819,15 @@ function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = 
 }
 
 // src/onedrive-shortcut-target-cache.ts
-import { createHash as createHash13, randomUUID as randomUUID5 } from "node:crypto";
-import { link as link2, mkdir as mkdir2, open as open3, unlink, writeFile } from "node:fs/promises";
+import { createHash as createHash15, randomUUID as randomUUID5 } from "node:crypto";
+import { link as link2, mkdir as mkdir2, open as open3, unlink as unlink2, writeFile } from "node:fs/promises";
 import { constants as constants5 } from "node:fs";
-import { join as join7 } from "node:path";
+import { join as join8 } from "node:path";
 function shortcutCacheFile(stateDir, scope) {
-  return join7(stateDir, "onedrive-shortcut-targets-v1", createHash13("sha256").update(JSON.stringify(scope)).digest("hex"));
+  return join8(stateDir, "onedrive-shortcut-targets-v1", createHash15("sha256").update(JSON.stringify(scope)).digest("hex"));
 }
 async function shortcutTargetKnown(file, identity2) {
-  const expected = createHash13("sha256").update(identity2).digest("hex");
+  const expected = createHash15("sha256").update(identity2).digest("hex");
   let handle;
   try {
     handle = await open3(file, constants5.O_RDONLY | constants5.O_NOFOLLOW | constants5.O_NONBLOCK);
@@ -6992,8 +7848,8 @@ async function shortcutTargetKnown(file, identity2) {
 async function rememberShortcutTarget(file, identity2) {
   if (await shortcutTargetKnown(file, identity2)) return;
   const temp = file + "." + randomUUID5();
-  await mkdir2(join7(file, ".."), { recursive: true, mode: 448 });
-  await writeFile(temp, createHash13("sha256").update(identity2).digest("hex"), { mode: 384, flag: "wx" });
+  await mkdir2(join8(file, ".."), { recursive: true, mode: 448 });
+  await writeFile(temp, createHash15("sha256").update(identity2).digest("hex"), { mode: 384, flag: "wx" });
   try {
     try {
       await link2(temp, file);
@@ -7002,7 +7858,7 @@ async function rememberShortcutTarget(file, identity2) {
     }
     if (!await shortcutTargetKnown(file, identity2)) throw Error("shortcut_target_cache_unavailable");
   } finally {
-    await unlink(temp).catch(() => void 0);
+    await unlink2(temp).catch(() => void 0);
   }
 }
 
@@ -7312,7 +8168,7 @@ function describeParameters(schema2) {
 }
 
 // src/continuation.ts
-import { randomBytes as randomBytes6 } from "node:crypto";
+import { randomBytes as randomBytes7 } from "node:crypto";
 var CONTINUATION_TTL_MS = 5 * 60 * 1e3;
 var MAX_CONTINUATIONS = 1024;
 var MAX_CONTINUATION_STATE_BYTES = 4 * 1024 * 1024;
@@ -7379,7 +8235,7 @@ var ContinuationStore = class {
     if (state?.resultCount !== void 0 && (!Number.isSafeInteger(state.resultCount) || state.resultCount < 0)) throw new Error("invalid_continuation");
     let handle;
     do {
-      handle = `mgc1_${randomBytes6(32).toString("base64url")}`;
+      handle = `mgc1_${randomBytes7(32).toString("base64url")}`;
     } while (this.#records.has(handle));
     const createdAt = this.now();
     this.#retain(handle, { ...binding, providerNextLink: canonical, expectedPath, ...state ? { state: { ...state } } : {}, createdAt, expiresAt: createdAt + this.ttlMs });
@@ -7396,7 +8252,7 @@ var ContinuationStore = class {
     if (!encoded || Buffer.byteLength(encoded, "utf8") > this.maximumStateBytes) throw new Error("invalid_continuation");
     let handle;
     do {
-      handle = `mgc1_${randomBytes6(32).toString("base64url")}`;
+      handle = `mgc1_${randomBytes7(32).toString("base64url")}`;
     } while (this.#records.has(handle));
     const createdAt = this.now();
     this.#retain(handle, { ...binding, expectedPath, state: structuredClone(state), createdAt, expiresAt: createdAt + this.ttlMs });
@@ -7616,7 +8472,7 @@ async function openSandboxSnapshot(sandbox, relativePath, maxBytes2, signal) {
 }
 
 // src/sandbox-download.ts
-import { createHash as createHash14, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash16, randomUUID as randomUUID6 } from "node:crypto";
 import { basename as basename3, dirname as dirname3 } from "node:path";
 import { root as root2 } from "@openclaw/fs-safe";
 import { resolveMediaBufferPath } from "openclaw/plugin-sdk/media-store";
@@ -7691,7 +8547,7 @@ async function stageDownloadedCopy(context, requested, artifact, sha256, signal)
     const dir = await root2(dirname3(path), { hardlinks: "reject", symlinks: "reject" });
     opened = await dir.open(basename3(path), { hardlinks: "reject", symlinks: "reject" });
     if (!opened.stat.isFile() || opened.stat.size !== artifact.sizeBytes) throw new Error("sandbox_copy_failed");
-    const hash = createHash14("sha256");
+    const hash = createHash16("sha256");
     started = true;
     await run("start", 0);
     for (let offset = 0; offset < artifact.sizeBytes; ) {
@@ -7716,825 +8572,6 @@ async function stageDownloadedCopy(context, requested, artifact, sha256, signal)
 
 // src/index.ts
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
-
-// src/credential.ts
-import { createHash as createHash16 } from "node:crypto";
-import { execFile as execFile2 } from "node:child_process";
-import { promisify } from "node:util";
-
-// src/credential-vault.ts
-import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHash as createHash15, createHmac as createHmac5, randomBytes as randomBytes7, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
-import { unlink as unlink2 } from "node:fs/promises";
-import { join as join8 } from "node:path";
-import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
-import { pinDirectory } from "@openclaw/fs-safe/durability";
-import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
-import { createSecretFileAtomic } from "@openclaw/fs-safe/secret";
-import { readSecureFile } from "@openclaw/fs-safe/secure-file";
-var VAULT_FORMAT = "openclaw-microsoft-graph-credential-vault";
-var VAULT_MAX_BYTES = 64 * 1024;
-var READ_TIMEOUT_MS = 5e3;
-var ENVELOPE_FIELDS = /* @__PURE__ */ new Set(["format", "version", "generation", "keyId", "algorithm", "nonce", "ciphertext", "tag"]);
-var CREDENTIAL_FIELDS = /* @__PURE__ */ new Set(["clientId", "refreshToken", "tenant", "scopes"]);
-var QUARANTINE_FORMAT = "openclaw-microsoft-graph-refresh-quarantine";
-var LEGACY_QUARANTINE_FIELDS = /* @__PURE__ */ new Set(["format", "version", "generation", "keyId", "vaultDigest", "reason", "createdAt", "mac"]);
-var REFRESH_STATE_FIELDS = /* @__PURE__ */ new Set(["format", "version", "generation", "keyId", "vaultDigest", "state", "createdAt", "updatedAt", "mac"]);
-var RECOVERY_FIELDS = /* @__PURE__ */ new Set([...REFRESH_STATE_FIELDS, "reason", "recoveryUsed"]);
-var REFRESH_STATE_ALL_FIELDS = /* @__PURE__ */ new Set([...LEGACY_QUARANTINE_FIELDS, ...RECOVERY_FIELDS]);
-var REFRESH_RECOVERY_COOLDOWN_MS = 6e4;
-function unavailable2() {
-  return new Error("credential_vault_unavailable");
-}
-function missing2(error) {
-  let current = error;
-  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth += 1) {
-    const code = current.code;
-    if (code === "not-found" || code === "ENOENT") return true;
-    current = current.cause;
-  }
-  return false;
-}
-function strictBase64Url(value, bytes) {
-  if (typeof value !== "string" || !value || !/^[A-Za-z0-9_-]+$/.test(value)) throw unavailable2();
-  const decoded = Buffer.from(value, "base64url");
-  if (decoded.toString("base64url") !== value || bytes !== void 0 && decoded.byteLength !== bytes) throw unavailable2();
-  return decoded;
-}
-function decodeVaultKey(value) {
-  return strictBase64Url(value, 32);
-}
-function vaultKeyId(key3) {
-  if (key3.byteLength !== 32) throw unavailable2();
-  return createHash15("sha256").update(key3).digest().subarray(0, 16).toString("base64url");
-}
-function vaultCredentialDirectory(stateDir) {
-  if (typeof stateDir !== "string" || !stateDir) throw unavailable2();
-  return join8(stateDir, "plugin-data", "microsoft-graph", "credentials");
-}
-function vaultCredentialPath(stateDir) {
-  return join8(vaultCredentialDirectory(stateDir), "credential.vault.json");
-}
-function vaultQuarantinePath(stateDir) {
-  return join8(vaultCredentialDirectory(stateDir), "credential.quarantine.json");
-}
-function sentinelPath(stateDir) {
-  return join8(vaultCredentialDirectory(stateDir), ".initialized");
-}
-function digest3(raw) {
-  return createHash15("sha256").update(raw).digest("base64url");
-}
-function vaultRecordBinding(record4) {
-  const { generation: generation2, keyId } = record4.envelope;
-  const binding = createHash15("sha256").update(JSON.stringify({ generation: generation2, keyId, digest: record4.digest })).digest("base64url");
-  return { generation: generation2, keyId, digest: record4.digest, binding };
-}
-function scanStringEnd(raw, start2) {
-  for (let index = start2 + 1; index < raw.length; index += 1) {
-    if (raw[index] === "\\") {
-      index += 1;
-      continue;
-    }
-    if (raw[index] === '"') return index;
-    if (raw.charCodeAt(index) < 32) throw unavailable2();
-  }
-  throw unavailable2();
-}
-function parseStrictObject(raw, allowed) {
-  if (!raw || raw.length > VAULT_MAX_BYTES) throw unavailable2();
-  const seen = /* @__PURE__ */ new Set();
-  let depth = 0;
-  for (let index = 0; index < raw.length; index += 1) {
-    const char = raw[index];
-    if (char === '"') {
-      const end = scanStringEnd(raw, index);
-      if (depth === 1) {
-        let next = end + 1;
-        while (/\s/.test(raw[next] ?? "")) next += 1;
-        if (raw[next] === ":") {
-          let key3;
-          try {
-            key3 = JSON.parse(raw.slice(index, end + 1));
-          } catch {
-            throw unavailable2();
-          }
-          if (typeof key3 !== "string" || !allowed.has(key3) || seen.has(key3)) throw unavailable2();
-          seen.add(key3);
-        }
-      }
-      index = end;
-      continue;
-    }
-    if (char === "{") depth += 1;
-    else if (char === "}") depth -= 1;
-    if (depth < 0 || depth > 1) throw unavailable2();
-  }
-  if (depth !== 0) throw unavailable2();
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw unavailable2();
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw unavailable2();
-  const keys = Object.keys(parsed);
-  if (keys.length !== seen.size || keys.some((key3) => !allowed.has(key3))) throw unavailable2();
-  return parsed;
-}
-function parseVaultCredential(raw) {
-  const value = parseStrictObject(raw, CREDENTIAL_FIELDS);
-  if (Object.keys(value).length !== CREDENTIAL_FIELDS.size || typeof value.clientId !== "string" || value.clientId.length < 1 || value.clientId.length > 512 || typeof value.refreshToken !== "string" || value.refreshToken.length < 1 || value.refreshToken.length > 32 * 1024 || typeof value.tenant !== "string" || value.tenant.length < 1 || value.tenant.length > 512 || !Array.isArray(value.scopes) || value.scopes.length < 1 || value.scopes.length > 128 || value.scopes.some((scope) => typeof scope !== "string" || scope.length < 1 || scope.length > 512)) throw unavailable2();
-  const scopes = [...new Set(value.scopes)];
-  if (!scopes.some((scope) => scope.toLowerCase() === "offline_access")) scopes.push("offline_access");
-  return { clientId: value.clientId, refreshToken: value.refreshToken, tenant: value.tenant, scopes };
-}
-function parseVaultEnvelope(raw) {
-  const value = parseStrictObject(raw, ENVELOPE_FIELDS);
-  if (Object.keys(value).length !== ENVELOPE_FIELDS.size || value.format !== VAULT_FORMAT || value.version !== 1 || !Number.isSafeInteger(value.generation) || Number(value.generation) < 1 || value.algorithm !== "A256GCM") throw unavailable2();
-  strictBase64Url(value.keyId, 16);
-  strictBase64Url(value.nonce, 12);
-  strictBase64Url(value.tag, 16);
-  const ciphertext = strictBase64Url(value.ciphertext);
-  if (ciphertext.byteLength < 1 || ciphertext.byteLength > VAULT_MAX_BYTES) throw unavailable2();
-  return value;
-}
-function canonicalCredential(credential) {
-  const parsed = parseVaultCredential(JSON.stringify(credential));
-  return JSON.stringify({ clientId: parsed.clientId, refreshToken: parsed.refreshToken, tenant: parsed.tenant, scopes: parsed.scopes });
-}
-function aad(envelope) {
-  return Buffer.from(`${VAULT_FORMAT}\0${1}\0${envelope.generation}\0A256GCM\0${envelope.keyId}`, "utf8");
-}
-function encryptVaultCredential(generation2, credential, keyValue, nonce = randomBytes7(12)) {
-  if (!Number.isSafeInteger(generation2) || generation2 < 1 || nonce.byteLength !== 12) throw unavailable2();
-  const key3 = decodeVaultKey(keyValue);
-  const header = { generation: generation2, keyId: vaultKeyId(key3) };
-  const cipher = createCipheriv2("aes-256-gcm", key3, nonce, { authTagLength: 16 });
-  cipher.setAAD(aad(header));
-  const ciphertext = Buffer.concat([cipher.update(canonicalCredential(credential), "utf8"), cipher.final()]);
-  return { format: VAULT_FORMAT, version: 1, generation: generation2, keyId: header.keyId, algorithm: "A256GCM", nonce: nonce.toString("base64url"), ciphertext: ciphertext.toString("base64url"), tag: cipher.getAuthTag().toString("base64url") };
-}
-function decryptVaultEnvelope(envelopeInput, keyValue) {
-  try {
-    const envelope = typeof envelopeInput === "string" ? parseVaultEnvelope(envelopeInput) : parseVaultEnvelope(JSON.stringify(envelopeInput));
-    const key3 = decodeVaultKey(keyValue);
-    if (envelope.keyId !== vaultKeyId(key3)) throw unavailable2();
-    const decipher = createDecipheriv2("aes-256-gcm", key3, strictBase64Url(envelope.nonce, 12), { authTagLength: 16 });
-    decipher.setAAD(aad(envelope));
-    decipher.setAuthTag(strictBase64Url(envelope.tag, 16));
-    return parseVaultCredential(Buffer.concat([decipher.update(strictBase64Url(envelope.ciphertext)), decipher.final()]).toString("utf8"));
-  } catch {
-    throw unavailable2();
-  }
-}
-function serializeVaultEnvelope(envelope) {
-  return `${JSON.stringify(parseVaultEnvelope(JSON.stringify(envelope)))}
-`;
-}
-async function ensureVaultCredentialDirectory(stateDir) {
-  const directory = vaultCredentialDirectory(stateDir);
-  const sentinel = sentinelPath(stateDir);
-  const validSentinel = async () => {
-    try {
-      const existing = await readSecureFile({ filePath: sentinel, label: "Microsoft Graph credential vault directory sentinel", trust: { trustedDirs: [directory] }, io: { maxBytes: 128, timeoutMs: READ_TIMEOUT_MS } });
-      if (existing.buffer.toString("utf8") !== "openclaw-microsoft-graph-credential-vault\n" || process.platform !== "win32" && (existing.stat.mode & 511) !== 384) throw unavailable2();
-      return true;
-    } catch (error) {
-      const code = error && typeof error === "object" ? error.code : void 0;
-      if (code === "insecure-permissions") throw new Error("credential_vault_permissions_insecure");
-      if (code === "permission-unverified" || code === "not-owned") throw new Error("credential_vault_permissions_unverified");
-      if (missing2(error)) return false;
-      throw unavailable2();
-    }
-  };
-  if (!await validSentinel()) {
-    try {
-      await createSecretFileAtomic({ rootDir: stateDir, filePath: sentinel, content: "openclaw-microsoft-graph-credential-vault\n", mode: 384, dirMode: 448, durable: true });
-    } catch {
-      if (!await validSentinel()) throw unavailable2();
-    }
-  }
-  const pinned = await pinDirectory(directory, { label: "Microsoft Graph credential vault directory" });
-  try {
-    if (process.platform !== "win32" && (pinned.receipt.identity.mode & 511) !== 448) throw unavailable2();
-    await pinned.assertCurrent();
-  } finally {
-    await pinned.close();
-  }
-}
-async function readVaultRaw(stateDir) {
-  const directory = vaultCredentialDirectory(stateDir);
-  const pinned = await pinDirectory(directory, { label: "Microsoft Graph credential vault directory" });
-  try {
-    if (process.platform !== "win32" && (pinned.receipt.identity.mode & 511) !== 448) throw unavailable2();
-    const result2 = await readSecureFile({ filePath: vaultCredentialPath(stateDir), label: "Microsoft Graph credential vault", trust: { trustedDirs: [directory] }, io: { maxBytes: VAULT_MAX_BYTES, timeoutMs: READ_TIMEOUT_MS } });
-    if (process.platform !== "win32" && (result2.stat.mode & 511) !== 384) throw unavailable2();
-    await pinned.assertCurrent();
-    return result2.buffer;
-  } finally {
-    await pinned.close();
-  }
-}
-async function readVaultCredential(stateDir, keyValue) {
-  try {
-    const raw = await readVaultRaw(stateDir);
-    const envelope = parseVaultEnvelope(raw.toString("utf8"));
-    return { envelope, credential: decryptVaultEnvelope(envelope, keyValue), digest: digest3(raw), raw };
-  } catch {
-    throw unavailable2();
-  }
-}
-async function createVaultCredential(stateDir, credential, keyValue) {
-  const content = serializeVaultEnvelope(encryptVaultCredential(1, credential, keyValue));
-  try {
-    await createSecretFileAtomic({ rootDir: stateDir, filePath: vaultCredentialPath(stateDir), content, mode: 384, dirMode: 448, durable: true });
-    const record4 = await readVaultCredential(stateDir, keyValue);
-    if (record4.envelope.generation !== 1 || record4.digest !== digest3(Buffer.from(content))) throw unavailable2();
-    return record4;
-  } catch {
-    throw new Error("credential_vault_write_failed");
-  }
-}
-async function acquireVaultLock(stateDir, operation) {
-  await ensureVaultCredentialDirectory(stateDir);
-  try {
-    return await acquireFileLock(vaultCredentialPath(stateDir), { managerKey: "microsoft-graph-credential-vault", staleMs: 5 * 6e4, timeoutMs: 1e3, retry: { retries: 20, factor: 1.2, minTimeout: 20, maxTimeout: 250, randomize: true }, staleRecovery: "fail-closed", payload: () => ({ pid: process.pid, operation, startedAt: (/* @__PURE__ */ new Date()).toISOString() }), compromiseCheckIntervalMs: 250 });
-  } catch {
-    throw new Error("credential_vault_locked");
-  }
-}
-function markerMac(marker2, keyValue) {
-  return createHmac5("sha256", decodeVaultKey(keyValue)).update(JSON.stringify(marker2)).digest("base64url");
-}
-function parseMarker(raw, keyValue) {
-  const value = parseStrictObject(raw, REFRESH_STATE_ALL_FIELDS);
-  if (value.format !== QUARANTINE_FORMAT || typeof value.mac !== "string") throw unavailable2();
-  if (value.version === 1) {
-    if (Object.keys(value).length !== LEGACY_QUARANTINE_FIELDS.size || Object.keys(value).some((field) => !LEGACY_QUARANTINE_FIELDS.has(field)) || !Number.isSafeInteger(value.generation) || Number(value.generation) < 1 || typeof value.keyId !== "string" || typeof value.vaultDigest !== "string" || value.reason !== "oauth_outcome_uncertain" || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt))) throw unavailable2();
-    const marker3 = value;
-    const { mac: mac3, ...payload2 } = marker3;
-    if (!timingSafeEqual3(strictBase64Url(mac3, 32), strictBase64Url(markerMac(payload2, keyValue), 32))) throw unavailable2();
-    return { ...marker3, state: "quarantined", updatedAt: marker3.createdAt };
-  }
-  const fields3 = value.version === 3 ? RECOVERY_FIELDS : REFRESH_STATE_FIELDS;
-  if (value.version !== 2 && value.version !== 3 || Object.keys(value).length !== fields3.size || Object.keys(value).some((field) => !fields3.has(field)) || value.version === 3 && (!["oauth_pending", "oauth_uncertain", "publication", "exhausted"].includes(value.reason) || value.recoveryUsed !== 0 && value.recoveryUsed !== 1) || !Number.isSafeInteger(value.generation) || Number(value.generation) < 1 || typeof value.keyId !== "string" || typeof value.vaultDigest !== "string" || value.state !== "in_flight" && value.state !== "quarantined" || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt)) || typeof value.updatedAt !== "string" || !Number.isFinite(Date.parse(value.updatedAt))) throw unavailable2();
-  const marker2 = value;
-  const { mac: mac2, ...payload } = marker2;
-  if (!timingSafeEqual3(strictBase64Url(mac2, 32), strictBase64Url(markerMac(payload, keyValue), 32))) throw unavailable2();
-  return marker2;
-}
-async function readMarker(stateDir, keyValue) {
-  const directory = vaultCredentialDirectory(stateDir);
-  const pinned = await pinDirectory(directory, { label: "Microsoft Graph credential vault directory" });
-  try {
-    let result2;
-    try {
-      result2 = await readSecureFile({ filePath: vaultQuarantinePath(stateDir), label: "Microsoft Graph refresh quarantine", trust: { trustedDirs: [directory] }, io: { maxBytes: 8 * 1024, timeoutMs: READ_TIMEOUT_MS } });
-    } catch (error) {
-      if (missing2(error)) return void 0;
-      throw error;
-    }
-    if (process.platform !== "win32" && (result2.stat.mode & 511) !== 384) throw unavailable2();
-    await pinned.assertCurrent();
-    return parseMarker(result2.buffer.toString("utf8"), keyValue);
-  } finally {
-    await pinned.close();
-  }
-}
-function markerPayload(record4, state, createdAt = (/* @__PURE__ */ new Date()).toISOString(), reason = "publication", recoveryUsed = 0) {
-  return { format: QUARANTINE_FORMAT, version: 3, generation: record4.envelope.generation, keyId: record4.envelope.keyId, vaultDigest: record4.digest, state, createdAt, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), reason, recoveryUsed };
-}
-function markerMatches(marker2, record4) {
-  return marker2.generation === record4.envelope.generation && marker2.keyId === record4.envelope.keyId && marker2.vaultDigest === record4.digest;
-}
-async function publishInitialMarker(stateDir, record4, keyValue, lock, hooks, reason = "publication") {
-  const payload = markerPayload(record4, "in_flight", void 0, reason);
-  const marker2 = { ...payload, mac: markerMac(payload, keyValue) };
-  try {
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    await createSecretFileAtomic({ rootDir: stateDir, filePath: vaultQuarantinePath(stateDir), content: `${JSON.stringify(marker2)}
-`, mode: 384, dirMode: 448, durable: true });
-    await hooks?.afterMarkerPublication?.("in_flight");
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    const published = await readMarker(stateDir, keyValue);
-    if (!published || published.version !== 3 || published.state !== "in_flight" || published.reason !== reason || published.recoveryUsed !== 0 || !markerMatches(published, record4)) throw unavailable2();
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-  } catch (error) {
-    if (error instanceof Error && error.message === "credential_vault_locked") throw error;
-    throw new Error("credential_vault_write_failed");
-  }
-}
-async function transitionMarker(stateDir, record4, keyValue, lock, hooks, state, reason, recoveryUsed) {
-  const existing = await readMarker(stateDir, keyValue);
-  if (!existing) throw new Error("credential_vault_write_failed");
-  const payload = markerPayload(record4, state, existing.createdAt, reason, recoveryUsed ?? (existing.version === 3 ? existing.recoveryUsed : 0));
-  const marker2 = { ...payload, mac: markerMac(payload, keyValue) };
-  try {
-    await replaceFileAtomic({
-      filePath: vaultQuarantinePath(stateDir),
-      content: `${JSON.stringify(marker2)}
-`,
-      mode: 384,
-      dirMode: 448,
-      preserveExistingMode: false,
-      copyFallbackOnPermissionError: false,
-      destinationHardlinks: "reject",
-      syncTempFile: true,
-      syncParentDir: true,
-      beforeRename: async () => {
-        if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-        const observed = await readMarker(stateDir, keyValue);
-        if (JSON.stringify(observed) !== JSON.stringify(existing) || !markerMatches(existing, record4) || (await readVaultCredential(stateDir, keyValue)).digest !== record4.digest) throw unavailable2();
-        await hooks?.beforeMarkerTransition?.();
-      }
-    });
-    await hooks?.afterMarkerPublication?.(state);
-    const published = await readMarker(stateDir, keyValue);
-    if (!published || published.version !== 3 || published.state !== state || published.reason !== reason || published.recoveryUsed !== payload.recoveryUsed || !markerMatches(published, record4)) throw unavailable2();
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-  } catch (error) {
-    if (error instanceof Error && error.message === "credential_vault_locked") throw error;
-    throw new Error("credential_vault_write_failed");
-  }
-}
-async function clearMarker(stateDir, keyValue, lock) {
-  if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-  const pinned = await pinDirectory(vaultCredentialDirectory(stateDir), { label: "Microsoft Graph credential vault directory" });
-  try {
-    await pinned.assertCurrent();
-    await unlink2(vaultQuarantinePath(stateDir));
-    await pinned.sync();
-    await pinned.assertCurrent();
-  } catch {
-    throw new Error("credential_vault_write_failed");
-  } finally {
-    await pinned.close();
-  }
-  if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-  if (await readMarker(stateDir, keyValue)) throw new Error("credential_vault_write_failed");
-}
-async function replaceRecord(stateDir, current, credential, keyValue, lock, hooks) {
-  if (current.envelope.generation >= Number.MAX_SAFE_INTEGER) throw new Error("credential_vault_write_failed");
-  const next = encryptVaultCredential(current.envelope.generation + 1, credential, keyValue);
-  const content = serializeVaultEnvelope(next);
-  const expected = digest3(Buffer.from(content));
-  try {
-    await replaceFileAtomic({ filePath: vaultCredentialPath(stateDir), content, mode: 384, dirMode: 448, preserveExistingMode: false, copyFallbackOnPermissionError: false, destinationHardlinks: "reject", syncTempFile: true, syncParentDir: true, beforeRename: async () => {
-      if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-      if (digest3(await readVaultRaw(stateDir)) !== current.digest) throw new Error("credential_vault_conflict");
-      await hooks?.beforePublication?.();
-    } });
-  } catch (error) {
-    if (error instanceof Error && ["credential_vault_locked", "credential_vault_conflict"].includes(error.message)) throw error;
-    throw new Error("credential_vault_write_failed");
-  }
-  try {
-    await hooks?.afterPublication?.();
-    const published = await readVaultCredential(stateDir, keyValue);
-    if (published.digest !== expected || published.envelope.generation !== next.generation || published.envelope.keyId !== next.keyId) throw unavailable2();
-    return published;
-  } catch {
-    throw new Error("credential_vault_write_failed");
-  }
-}
-async function readVaultRecoveryBasis(stateDir, keyValue) {
-  const lock = await acquireVaultLock(stateDir, "prepare-reauthorization-recovery");
-  try {
-    const current = await readVaultCredential(stateDir, keyValue);
-    const marker2 = await readMarker(stateDir, keyValue);
-    if (!marker2) throw new Error("credential_vault_conflict_changed");
-    return { current, markerMac: marker2.mac };
-  } finally {
-    await lock.release().catch(() => void 0);
-  }
-}
-async function replaceVaultCredentialAfterReauthorization(stateDir, keyValue, expectedBinding, credential, recoveryMarkerMac) {
-  const lock = await acquireVaultLock(stateDir, "reauthorize");
-  try {
-    const current = await readVaultCredential(stateDir, keyValue);
-    if (vaultRecordBinding(current).binding !== expectedBinding) throw new Error("credential_vault_conflict_changed");
-    const marker2 = await readMarker(stateDir, keyValue);
-    if (recoveryMarkerMac === void 0 && marker2) throw new Error("credential_vault_conflict_quarantined");
-    if (recoveryMarkerMac !== void 0 && marker2?.mac !== recoveryMarkerMac) throw new Error("credential_vault_conflict_changed");
-    if (current.credential.clientId.toLowerCase() !== credential.clientId.toLowerCase() || current.credential.tenant.toLowerCase() !== credential.tenant.toLowerCase()) throw new Error("credential_vault_conflict_identity");
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    if (!marker2) await publishInitialMarker(stateDir, current, keyValue, lock);
-    try {
-      const published = await replaceRecord(stateDir, current, credential, keyValue, lock);
-      await clearMarker(stateDir, keyValue, lock);
-      return published;
-    } catch (error) {
-      const observed = await readVaultCredential(stateDir, keyValue).catch(() => void 0);
-      if (!marker2 && observed?.digest === current.digest && await lock.verifyStillHeld()) await clearMarker(stateDir, keyValue, lock);
-      throw error;
-    }
-  } finally {
-    await lock.release().catch(() => void 0);
-  }
-}
-async function refreshVaultCredential(params) {
-  params.signal?.throwIfAborted();
-  const lock = await acquireVaultLock(params.stateDir, "refresh");
-  try {
-    const current = await readVaultCredential(params.stateDir, params.key);
-    const existing = await readMarker(params.stateDir, params.key);
-    let recovering = false;
-    if (existing) {
-      if (existing.version !== 3 || existing.state !== "quarantined" || existing.reason !== "oauth_uncertain" || existing.recoveryUsed !== 0 || !markerMatches(existing, current)) throw new Error("credential_reauthorization_required");
-      if (Date.now() < Date.parse(existing.updatedAt) + REFRESH_RECOVERY_COOLDOWN_MS) throw new Error("credential_refresh_retry_later");
-    }
-    params.preflight?.(current.credential);
-    params.signal?.throwIfAborted();
-    if (existing) {
-      await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "in_flight", "oauth_pending", 1);
-      recovering = true;
-    } else await publishInitialMarker(params.stateDir, current, params.key, lock, params.testHooks, "oauth_pending");
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    if ((await readVaultCredential(params.stateDir, params.key)).digest !== current.digest) throw new Error("credential_vault_conflict");
-    if (params.signal?.aborted) {
-      if (!recovering) await clearMarker(params.stateDir, params.key, lock);
-      params.signal.throwIfAborted();
-    }
-    let result2;
-    try {
-      result2 = await params.exchange(current.credential, vaultRecordBinding(current));
-      await params.testHooks?.afterExchange?.();
-    } catch (error) {
-      if (recovering) {
-        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", "exhausted");
-        throw error;
-      }
-      if (error instanceof Error && ["authentication_failed", "credential_reauthorization_required", "credential_refresh_temporarily_unavailable"].includes(error.message)) {
-        if ((await readVaultCredential(params.stateDir, params.key)).digest !== current.digest) throw new Error("credential_vault_conflict");
-        await clearMarker(params.stateDir, params.key, lock);
-        throw error;
-      }
-      if (error instanceof Error && error.message === "credential_refresh_outcome_uncertain") {
-        try {
-          await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", recovering ? "exhausted" : "oauth_uncertain");
-        } catch (transitionError) {
-          if (transitionError instanceof Error && transitionError.message === "credential_vault_locked") throw transitionError;
-        }
-      }
-      throw error;
-    }
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    if (typeof result2.accessToken !== "string" || !result2.accessToken || result2.replacementRefreshToken !== void 0 && (!result2.replacementRefreshToken || result2.replacementRefreshToken.length > 32 * 1024)) {
-      try {
-        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", recovering ? "exhausted" : "oauth_uncertain");
-      } catch (transitionError) {
-        if (transitionError instanceof Error && transitionError.message === "credential_vault_locked") throw transitionError;
-      }
-      throw new Error("credential_refresh_outcome_uncertain");
-    }
-    let durable = current;
-    if (result2.replacementRefreshToken !== void 0 && result2.replacementRefreshToken !== current.credential.refreshToken) {
-      try {
-        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "in_flight", "publication");
-        durable = await replaceRecord(params.stateDir, current, { ...current.credential, refreshToken: result2.replacementRefreshToken }, params.key, lock, params.testHooks);
-      } catch {
-        throw new Error("credential_refresh_outcome_uncertain");
-      }
-    }
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    const verified = await readVaultCredential(params.stateDir, params.key);
-    if (verified.digest !== durable.digest || verified.envelope.generation !== durable.envelope.generation || verified.envelope.keyId !== durable.envelope.keyId) throw new Error("credential_refresh_outcome_uncertain");
-    await clearMarker(params.stateDir, params.key, lock);
-    params.onDurableResult?.(result2, vaultRecordBinding(current), vaultRecordBinding(durable));
-    return result2.accessToken;
-  } finally {
-    await lock.release().catch(() => void 0);
-  }
-}
-async function clearVaultQuarantine(stateDir, keyValue, expectedBinding, apply) {
-  if (!apply) {
-    const current = await readVaultCredential(stateDir, keyValue);
-    const binding = vaultRecordBinding(current);
-    if (!expectedBinding || expectedBinding !== binding.binding || !await readMarker(stateDir, keyValue)) throw new Error("credential_vault_conflict");
-    return current;
-  }
-  const lock = await acquireVaultLock(stateDir, "recover-refresh");
-  try {
-    const current = await readVaultCredential(stateDir, keyValue);
-    const binding = vaultRecordBinding(current);
-    if (!expectedBinding || expectedBinding !== binding.binding || !await readMarker(stateDir, keyValue)) throw new Error("credential_vault_conflict");
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    const pinned = await pinDirectory(vaultCredentialDirectory(stateDir), { label: "Microsoft Graph credential vault directory" });
-    try {
-      await pinned.assertCurrent();
-      await unlink2(vaultQuarantinePath(stateDir));
-      await pinned.sync();
-      await pinned.assertCurrent();
-    } finally {
-      await pinned.close();
-    }
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    if (await readMarker(stateDir, keyValue)) throw new Error("credential_vault_write_failed");
-    return current;
-  } finally {
-    await lock.release().catch(() => void 0);
-  }
-}
-async function inspectVaultCredential(stateDir, keyValue) {
-  try {
-    const raw = await readVaultRaw(stateDir);
-    const envelope = parseVaultEnvelope(raw.toString("utf8"));
-    const digestValue = digest3(raw);
-    let quarantined = false;
-    if (keyValue !== void 0) {
-      decryptVaultEnvelope(envelope, keyValue);
-      quarantined = Boolean(await readMarker(stateDir, keyValue));
-    }
-    return { result: quarantined ? "quarantined" : "valid", generation: envelope.generation, keyId: envelope.keyId, digest: digestValue, binding: vaultRecordBinding({ envelope, digest: digestValue }).binding };
-  } catch (error) {
-    return missing2(error) ? { result: "missing" } : { result: "unavailable" };
-  }
-}
-
-// src/credential.ts
-var execFileAsync = promisify(execFile2);
-var ACCESS_TOKEN_EXPIRY_SKEW_MS = 6e4;
-var ACCESS_TOKEN_CACHE_MAX_RESIDENCY_MS = 60 * 6e4;
-var ACCESS_TOKEN_CACHE_MAX_ENTRIES = 128;
-var ACCESS_TOKEN_MAX_LENGTH = 16 * 1024;
-var ACCESS_TOKEN_PATTERN = /^[A-Za-z0-9._~+\/-]+=*$/;
-var EXPIRES_IN_MAX_SECONDS = 86400;
-var accessTokenCache = /* @__PURE__ */ new Map();
-var accessTokenRefreshes = /* @__PURE__ */ new Map();
-function accessTokenCacheKey(credential, requestedScopes, durableIdentity) {
-  const refreshFingerprint = durableIdentity ?? createHash16("sha256").update(credential.refreshToken).digest("base64url");
-  return createHash16("sha256").update(JSON.stringify({
-    tenant: credential.tenant.toLowerCase(),
-    clientId: credential.clientId,
-    scopes: [...new Set(requestedScopes.map((scope) => scope.toLowerCase()))].sort(),
-    refreshFingerprint
-  })).digest("base64url");
-}
-function pruneAccessTokenCache(now = Date.now()) {
-  for (const [key3, cached] of accessTokenCache) if (cached.expiresAt <= now) accessTokenCache.delete(key3);
-}
-function cachedAccessToken(key3) {
-  pruneAccessTokenCache();
-  const cached = accessTokenCache.get(key3);
-  if (!cached) return void 0;
-  accessTokenCache.delete(key3);
-  accessTokenCache.set(key3, cached);
-  return cached;
-}
-function cacheAccessToken(key3, token2, expiresAt) {
-  pruneAccessTokenCache();
-  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
-  accessTokenCache.delete(key3);
-  while (accessTokenCache.size >= ACCESS_TOKEN_CACHE_MAX_ENTRIES) {
-    const oldest = accessTokenCache.keys().next().value;
-    if (oldest === void 0) break;
-    accessTokenCache.delete(oldest);
-  }
-  accessTokenCache.set(key3, { token: token2, expiresAt });
-}
-async function waitForToken(refresh, signal) {
-  signal?.throwIfAborted();
-  refresh.waiters += 1;
-  let abort;
-  try {
-    if (!signal) return await refresh.promise;
-    return await Promise.race([
-      refresh.promise,
-      new Promise((_resolve, reject) => {
-        abort = () => reject(signal.reason);
-        signal.addEventListener("abort", abort, { once: true });
-      })
-    ]);
-  } finally {
-    if (abort) signal?.removeEventListener("abort", abort);
-    refresh.waiters -= 1;
-    if (refresh.waiters === 0 && !refresh.settled) refresh.controller.abort();
-  }
-}
-function parseCredential(raw) {
-  const trimmed = raw.trim();
-  if (!trimmed) throw new Error("credential_unavailable");
-  let value = {};
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) value = parsed;
-  } catch {
-    for (const line of trimmed.split(/\r?\n/)) {
-      const match = line.match(/^\s*([^:=]+)\s*[:=]\s*(.*?)\s*$/);
-      if (match) value[match[1]] = match[2];
-    }
-  }
-  const clientId = value.clientId ?? value.client_id;
-  const refreshToken = value.refreshToken ?? value.refresh_token;
-  const tenant = value.tenant ?? "common";
-  const rawScopes = value.scopes;
-  if (typeof clientId !== "string" || !clientId || typeof refreshToken !== "string" || !refreshToken || rawScopes === void 0) {
-    throw new Error("credential_unavailable");
-  }
-  const scopes = Array.isArray(rawScopes) ? rawScopes.map(String) : String(rawScopes).split(/\s+/);
-  return { clientId, refreshToken, tenant: String(tenant), scopes: [...new Set(scopes.filter(Boolean).concat("offline_access"))] };
-}
-async function readCredential(secretRef, signal) {
-  if (!/^[A-Za-z0-9._/@+-]+$/.test(secretRef)) throw new Error("invalid_secret_reference");
-  signal?.throwIfAborted();
-  try {
-    const { stdout } = await execFileAsync("pass", ["show", secretRef], { encoding: "utf8", timeout: 1e4, maxBuffer: 64 * 1024, signal });
-    return parseCredential(stdout);
-  } catch {
-    if (signal?.aborted) throw signal.reason;
-    throw new Error("credential_unavailable");
-  }
-}
-function selectScope(credential, allowed) {
-  const present = new Set(credential.scopes.map((scope) => scope.toLowerCase()));
-  const impliedBy = {
-    "files.read": ["files.readwrite"],
-    "calendars.read": ["calendars.readwrite"],
-    "mail.read": ["mail.readwrite"],
-    "contacts.read": ["contacts.readwrite"],
-    "tasks.read": ["tasks.readwrite"]
-  };
-  for (const scope of allowed) {
-    if (present.has(scope.toLowerCase())) return scope;
-    const superset = (impliedBy[scope.toLowerCase()] ?? []).find((candidate) => present.has(candidate));
-    if (superset) return credential.scopes.find((candidate) => candidate.toLowerCase() === superset);
-  }
-  throw new Error("credential_scope_missing");
-}
-async function boundedJson(response, maximum = 64 * 1024) {
-  const length = Number(response.headers.get("content-length"));
-  if (Number.isFinite(length) && length > maximum) throw new Error("authentication_failed");
-  if (!response.body) return {};
-  const reader = response.body.getReader();
-  const chunks = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maximum) {
-        await reader.cancel();
-        throw new Error("authentication_failed");
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  try {
-    const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)), total)));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    throw new Error("authentication_failed");
-  }
-}
-async function performTokenExchange(credential, requestedScopes, signal, fetchFn, requestTimeoutMs, quarantineOnTransportFailure) {
-  const url = `https://login.microsoftonline.com/${encodeURIComponent(credential.tenant)}/oauth2/v2.0/token`;
-  const body = new URLSearchParams({
-    grant_type: "refresh_token",
-    client_id: credential.clientId,
-    refresh_token: credential.refreshToken,
-    scope: [...new Set(requestedScopes)].join(" ")
-  });
-  signal?.throwIfAborted();
-  const controller = new AbortController();
-  const timeoutReason = new DOMException("OAuth token exchange timed out", "TimeoutError");
-  const timer = setTimeout(() => controller.abort(timeoutReason), requestTimeoutMs);
-  let abortParent;
-  if (signal) {
-    abortParent = () => controller.abort(signal.reason);
-    signal.addEventListener("abort", abortParent, { once: true });
-  }
-  let dispatched = false;
-  try {
-    let responsePromise;
-    try {
-      responsePromise = fetchFn(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, signal: controller.signal });
-      dispatched = true;
-    } catch (error) {
-      if (signal?.aborted) throw signal.reason;
-      throw error;
-    }
-    let response;
-    try {
-      response = await responsePromise;
-    } catch (error) {
-      if (quarantineOnTransportFailure && dispatched) throw new Error("credential_refresh_outcome_uncertain");
-      if (controller.signal.aborted) throw controller.signal.reason;
-      throw error;
-    }
-    if (!response.ok) {
-      if (quarantineOnTransportFailure) {
-        if ([429, 500, 502, 503, 504].includes(response.status)) throw new Error("credential_refresh_temporarily_unavailable");
-        if (response.status !== 400 && response.status !== 401) throw new Error("credential_refresh_outcome_uncertain");
-        let payload;
-        try {
-          payload = await boundedJson(response);
-        } catch {
-          throw new Error("authentication_failed");
-        }
-        if (["invalid_grant", "interaction_required", "login_required", "consent_required", "invalid_client", "unauthorized_client"].includes(String(payload.error))) throw new Error("credential_reauthorization_required");
-        if (["server_error", "temporarily_unavailable"].includes(String(payload.error))) throw new Error("credential_refresh_temporarily_unavailable");
-      }
-      throw new Error("authentication_failed");
-    }
-    try {
-      const payload = await boundedJson(response);
-      if (typeof payload.access_token !== "string" || payload.access_token.length < 1 || payload.access_token.length > ACCESS_TOKEN_MAX_LENGTH || !ACCESS_TOKEN_PATTERN.test(payload.access_token)) throw new Error("authentication_failed");
-      if (payload.refresh_token !== void 0 && (typeof payload.refresh_token !== "string" || !payload.refresh_token || payload.refresh_token.length > 32 * 1024)) throw new Error("credential_reauthorization_required");
-      if (typeof payload.expires_in !== "number" || !Number.isSafeInteger(payload.expires_in) || payload.expires_in < 1 || payload.expires_in > EXPIRES_IN_MAX_SECONDS) throw new Error("authentication_failed");
-      const cacheResidencyMs = Math.min(payload.expires_in * 1e3, ACCESS_TOKEN_CACHE_MAX_RESIDENCY_MS);
-      const expiresAt = Date.now() + cacheResidencyMs - ACCESS_TOKEN_EXPIRY_SKEW_MS;
-      return {
-        accessToken: payload.access_token,
-        ...typeof payload.refresh_token === "string" ? { replacementRefreshToken: payload.refresh_token } : {},
-        expiresAt
-      };
-    } catch (error) {
-      if (quarantineOnTransportFailure) throw new Error("credential_refresh_outcome_uncertain");
-      throw error;
-    }
-  } finally {
-    clearTimeout(timer);
-    if (abortParent) signal?.removeEventListener("abort", abortParent);
-  }
-}
-async function exchangeRefreshTokenDetailed(credential, requestedScopes, signal, fetchFn = fetch, options = {}) {
-  if (!requestedScopes.length) throw new Error("credential_scope_missing");
-  const exchangeScopes = [...new Set(requestedScopes.map((scope) => selectScope(credential, [scope])))];
-  signal?.throwIfAborted();
-  const requestTimeoutMs = options.requestTimeoutMs ?? 1e4;
-  if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 3e4) throw new Error("invalid_request_timeout");
-  const cacheKey = accessTokenCacheKey(credential, exchangeScopes, options.transactionalCacheIdentity);
-  const cached = cachedAccessToken(cacheKey);
-  if (cached) return { accessToken: cached.token, expiresAt: cached.expiresAt };
-  if (options.transactionalCacheIdentity) {
-    try {
-      return await performTokenExchange(credential, exchangeScopes, signal, fetchFn, requestTimeoutMs, options.quarantineOnTransportFailure === true);
-    } catch (error) {
-      if (error instanceof Error && ["authentication_failed", "credential_reauthorization_required", "credential_refresh_outcome_uncertain", "credential_refresh_temporarily_unavailable"].includes(error.message)) throw error;
-      if (signal?.aborted) throw signal.reason;
-      throw new Error("authentication_failed");
-    }
-  }
-  const existing = accessTokenRefreshes.get(cacheKey);
-  if (existing) return waitForToken(existing, signal);
-  const controller = new AbortController();
-  const refresh = { controller, waiters: 0, settled: false };
-  refresh.promise = (async () => {
-    const result2 = await performTokenExchange(credential, exchangeScopes, controller.signal, fetchFn, requestTimeoutMs, false);
-    if (result2.expiresAt !== void 0) cacheAccessToken(cacheKey, result2.accessToken, result2.expiresAt);
-    return result2;
-  })().finally(() => {
-    refresh.settled = true;
-    if (accessTokenRefreshes.get(cacheKey) === refresh) accessTokenRefreshes.delete(cacheKey);
-  });
-  accessTokenRefreshes.set(cacheKey, refresh);
-  try {
-    return await waitForToken(refresh, signal);
-  } catch (error) {
-    if (signal?.aborted) throw signal.reason;
-    if (error instanceof DOMException && error.name === "TimeoutError") throw error;
-    if (error instanceof Error && (error.message === "authentication_failed" || error.message === "credential_reauthorization_required")) throw error;
-    throw new Error("authentication_failed");
-  }
-}
-function vaultCacheIdentity(binding) {
-  return `vault:${binding.generation}:${binding.keyId}:${binding.digest}:${binding.binding}`;
-}
-async function tokenForAuthorizedOperation(params) {
-  if (!params.stateDir) throw new Error("credential_vault_unavailable");
-  const key3 = params.config.credentialVaultKey;
-  decodeVaultKey(key3);
-  let exchangedCredential;
-  let exchangedScopes;
-  return refreshVaultCredential({
-    stateDir: params.stateDir,
-    key: key3,
-    signal: params.signal,
-    preflight: (credential) => {
-      exchangedCredential = credential;
-      exchangedScopes = [selectScope(credential, params.allowedScopes)];
-      const requestTimeoutMs = params.requestTimeoutMs ?? 1e4;
-      if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 3e4) throw new Error("invalid_request_timeout");
-    },
-    exchange: async (credential, binding) => {
-      return exchangeRefreshTokenDetailed(credential, exchangedScopes, params.signal, params.fetchFn ?? fetch, {
-        requestTimeoutMs: params.requestTimeoutMs,
-        transactionalCacheIdentity: vaultCacheIdentity(binding),
-        quarantineOnTransportFailure: true
-      });
-    },
-    onDurableResult: (result2, predecessor, durable) => {
-      if (!exchangedCredential || !exchangedScopes || result2.expiresAt === void 0) return;
-      const oldKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(predecessor));
-      const durableKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(durable));
-      if (oldKey !== durableKey) accessTokenCache.delete(oldKey);
-      cacheAccessToken(durableKey, result2.accessToken, result2.expiresAt);
-    },
-    testHooks: params.vaultTestHooks
-  });
-}
 
 // src/service-health.ts
 import { createHash as createHash17 } from "node:crypto";
