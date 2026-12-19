@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 function fixture(enabled = true, aliases = false, installed = false,
-  legacy?: { label: string; storageAccount?: string; unpinned?: boolean; policyOnly?: boolean }) {
+  legacy?: { label: string; storageAccount?: string; unpinned?: boolean; policyOnly?: boolean }, automatic = false) {
   const policy = graphPolicyFixture();
   const root = policy.services.onedrive.allowed_roots[0];
   delete root.agents_instructions;
@@ -101,7 +101,9 @@ function fixture(enabled = true, aliases = false, installed = false,
     await setup({ params: { action, accountId: binding.account, rootLabel: binding.root, agentId: binding.agent, ...extra }, respond });
     return respond.mock.calls[0];
   };
+  let service: any;
   const api = {
+    ...(automatic ? {registerService(value: any) {service = value;}} : {}),
     registerGatewayMethod(name: string, handler: unknown) {
       if (name === "microsoft-graph.search.setup") setup = handler;
     },
@@ -124,7 +126,7 @@ function fixture(enabled = true, aliases = false, installed = false,
   const download = async (hit: any) => (await downloadTool.execute("download", {
     accountId: hit.accountId, rootLabel: hit.root_label, relativePath: hit.relative_path,
   })).details;
-  return { config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
+  return { service: () => service, config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
 
 it.each(["filename_exact", "filename_contains", "filename_stem", "filename_ranked", undefined])(
@@ -1417,4 +1419,28 @@ it("requires both aliases and separates direct from recursive managed snapshots"
   expect(await f.run({ ...params, directOnly: false })).toMatchObject({ freshness: "catalog_snapshot", items: [{ id: "f0" }] });
   expect(f.calls).toContain("/drives/A/items/a/children");
   expect(f.deltaQueries).toEqual([]);
+});
+
+it.each([false,true])("indexes before first search, respects opt-out and restart (legacy=%s)", async legacy => {
+  vi.useFakeTimers();
+  const f = fixture(false,false,true,legacy ? {label:"library",policyOnly:true} : undefined,true);
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(f.calls.some(p=>p.endsWith("/children"))).toBe(true);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{files:8}});
+    f.calls.length = 0;
+    expect(await f.run({mode:"filename_ranked",findAll:false,limit:1})).toMatchObject({ranking_available:true});
+    expect(f.calls.some(p=>p.endsWith("/children"))).toBe(false);
+    expect((await f.rpc("disable"))[1].status).toBe("disabled");
+    await f.service().stop();
+    f.restart();
+    f.calls.length = 0;
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(f.calls).toEqual([]);
+    expect((await f.rpc("enable"))[1].status).toBe("preparing");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await f.rpc("status"))[1].status).toBe("ready");
+  } finally { await f.service()?.stop(); vi.useRealTimers(); }
 });

@@ -1,6 +1,11 @@
 # Changelog
 
-## 3.53.0-rc.8 (unreleased)
+## 3.53.0-rc.9
+
+- Default eligible OneDrive metadata catalogs on, preserve opt-outs, and synchronize in a bounded Gateway service without a search session. See README for migration and rollback.
+- Expose background state in search setup and keep interactive result verification separate.
+
+## 3.53.0-rc.8
 
 - Distinguish missing search sessions, missing recursive catalogs and incomplete checkpoints. Document agent skill filters and direct folder recovery.
 

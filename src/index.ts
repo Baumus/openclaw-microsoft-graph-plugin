@@ -1,3 +1,4 @@
+import { catalogWorker } from "./catalog-worker.js";
 export { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 import { registerSearchSetup, type CatalogHealth, type SearchScope } from "./onedrive-search-setup.js";
 import { attachCatalogHost, catalogMode, catalogSession, endCatalogSession, stopCatalogSession, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
@@ -2373,8 +2374,21 @@ const plugin = defineToolPlugin({
               account, agent, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey,
               root, token, signal: bounded, path, query: search.query, variants, mode: ranked ? mode : search.mode,
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
-              current, discovery, exhaustive: search.exhaustive,
+              current, discovery, automatic: catalogWorkers.has(api), exhaustive: search.exhaustive,
               blockLiveFallback: () => { blockLiveFallback = true; },
+              prepareDirectories: async relativeDirectories => {
+                if (!rootPin || !agent || !toolContext.sessionId || !current()) throw Error("access_denied");
+                await oneDriveAgentsSessionCache.discoverMany({
+                  sessionId:toolContext.sessionId, agentId:agent, rootPin, rootLabel, relativeDirectories,
+                  parallelism:1, signal:bounded,
+                  load: async (relative, signal) => {
+                    if (!current()) throw Error("access_denied");
+                    if (root.shortcut_bindings?.some(pin=>relative.startsWith(pin.path+"/"))) return null;
+                    return driveReadInstructionsCandidate(root,relative,token,ONEDRIVE_AGENTS_MAX_FILE_BYTES,
+                      AbortSignal.any(signal ? [bounded,signal] : [bounded]),fetch);
+                  },
+                });
+              },
               instructionReady: directory => !!rootPin && !!agent && !!toolContext.sessionId &&
                 oneDriveAgentsSessionCache.cachedAcknowledgement({
                   sessionId: toolContext.sessionId, agentId: agent, rootPin,
@@ -2396,7 +2410,7 @@ const plugin = defineToolPlugin({
             ...(!blockLiveFallback && root.agents_instructions === "trusted" && enumerate && !pathQuery &&
               !search.exhaustive && (discovery || ranked) && searchMode === "legacy"
               ? { search_recovery: "try_literal_filename" } : {}),
-            coverage: { status: "partial", terminal_reason: "catalog_unavailable" } };
+            coverage: { status: "partial", terminal_reason: "catalog_unavailable", catalog_reason: searchMode === "disabled" ? "disabled" : searchMode === "invalid" ? "unsafe_storage" : catalogWorkers.get(api)?.health({stateDir:stateDirForVault()!,account:account ?? "@legacy",agent:agent!,root:rootLabel}).state ?? "unavailable" } };
           const liveFetch: typeof fetch = (input, init) => {
             if (!current()) throw Error("access_denied");
             return fetch(input, init);
@@ -4955,8 +4969,40 @@ plugin.register = (api) => {
       const policyDigest = createHash("sha256").update(normalizedCriteria(config.policy)).digest("hex");
       return { accountId, config, policyDigest, location };
     };
+    const serviceApi = api as unknown as { registerService?: (service: ReturnType<typeof catalogWorker>["service"]) => void };
+    const worker = serviceApi.registerService ? catalogWorker(() => {
+      const live = api.pluginConfig as RuntimeConfig;
+      const scopes: SearchScope[] = [];
+      if (live.enabled !== true) return scopes;
+      for (const account of ["@legacy",...Object.keys(live.accounts ?? {})]) {
+        try {
+          const selected = selectAccount(live,account === "@legacy" ? undefined : account);
+          for (const root of validatePolicy(selected.policy).services.onedrive.allowed_roots)
+            for (const agent of Object.keys(root.agents))
+              scopes.push({stateDir:stateResolver(process.env),account,root:root.label,agent});
+        } catch { /* isolate missing or invalid accounts */ }
+      }
+      return scopes;
+    }, scope => {
+      if ((api.pluginConfig as RuntimeConfig).enabled !== true || stateResolver(process.env) !== scope.stateDir) throw Error("access_denied");
+      return setupGrant(scope).policyDigest;
+    }, async (scope, abort, current) => {
+      const {accountId,config,policyDigest} = setupGrant(scope);
+      return accountContext.run(accountId, () => withDrive(config,scope.agent,scope.root,"read",abort,async (root,token,signal): Promise<CatalogHealth> => {
+        let health: CatalogHealth = {state:"failed"};
+        await catalogSearch(registrationApi,{account:accountId,agent:scope.agent,root,token,signal,
+          path:"",query:"",mode:"filename_contains",filters:{},limit:1,policyDigest,current,discovery:true,
+          exhaustive:false,automatic:true,maintenance:value=>{health=value;}});
+        return health;
+      },()=>{if (!current()) throw Error("access_denied");}));
+    }) : undefined;
+    if (worker) {
+      serviceApi.registerService!(worker.service);
+      catalogWorkers.set(registrationApi,worker);
+    }
     registerSearchSetup(api as unknown as Parameters<typeof registerSearchSetup>[0], () => stateResolver(process.env),
       scope => setupGrant(scope).policyDigest, async scope => {
+        if (worker) return worker.health(scope);
         // Never synthesize a trusted session or accept a session key over RPC.
         const session = catalogSession(registrationApi, scope);
         if (!session) return { state: "awaiting-session" };
@@ -4988,7 +5034,7 @@ plugin.register = (api) => {
             return current() ? health : { state: "policy-blocked" } as const;
           });
         });
-      }, scope => stopCatalogSession(registrationApi, scope));
+      }, scope => { worker?.cancel(scope); return stopCatalogSession(registrationApi, scope); }, !!worker);
     registerUpdateStatusMethod(api as unknown as Parameters<typeof registerUpdateStatusMethod>[0]);
     registerCredentialGatewayMethods(
       api as unknown as Parameters<typeof registerCredentialGatewayMethods>[0],
@@ -5035,3 +5081,5 @@ export default plugin;
 export { syncOneDriveCatalog, inspectOneDriveCatalog } from "./onedrive-sync.js";
 export { manageOneDriveCatalog, readOneDriveCatalog, replaceOneDriveCatalog } from "./onedrive-catalog.js";
 export { authorizeOperation, authorizeRoot, normalizeRelativePath, validatePolicy } from "./policy.js";
+
+const catalogWorkers = new WeakMap<object, ReturnType<typeof catalogWorker>>();
