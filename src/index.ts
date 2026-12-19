@@ -2368,6 +2368,17 @@ const plugin = defineToolPlugin({
           };
           if (!current()) throw Error("access_denied");
           let blockLiveFallback = false;
+          let requestReason: string | undefined;
+          const catalogReason = () => {
+            if (searchMode === "disabled") return "disabled";
+            if (searchMode === "invalid") return "unsafe_storage";
+            // Background readiness cannot attest to this request's live checks.
+            const state = catalogWorkers.get(api)?.health({
+              stateDir: getResolvePluginStateDir()!(), account: account ?? "@legacy", agent: agent!, root: rootLabel,
+            }).state;
+            if (state === "stale" && requestReason === "rebuilding") return "stale";
+            return requestReason ?? (state === "ready" ? "request_unavailable" : state ?? "unavailable");
+          };
           if (enumerate && (!searchState || searchState.catalog)) {
             const rootPin = root.agents_instructions === "trusted" ? instructionRootPin(root) : undefined;
             const cached = await catalogSearch(api, {
@@ -2376,6 +2387,7 @@ const plugin = defineToolPlugin({
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
               current, discovery, automatic: catalogWorkers.has(api), exhaustive: search.exhaustive,
               blockLiveFallback: () => { blockLiveFallback = true; },
+              unavailable: reason => { requestReason = reason; },
               prepareDirectories: async relativeDirectories => {
                 if (!rootPin || !agent || !toolContext.sessionId || !current()) throw Error("access_denied");
                 await oneDriveAgentsSessionCache.discoverMany({
@@ -2410,7 +2422,7 @@ const plugin = defineToolPlugin({
             ...(!blockLiveFallback && root.agents_instructions === "trusted" && enumerate && !pathQuery &&
               !search.exhaustive && (discovery || ranked) && searchMode === "legacy"
               ? { search_recovery: "try_literal_filename" } : {}),
-            coverage: { status: "partial", terminal_reason: "catalog_unavailable", catalog_reason: searchMode === "disabled" ? "disabled" : searchMode === "invalid" ? "unsafe_storage" : catalogWorkers.get(api)?.health({stateDir:getResolvePluginStateDir()!(),account:account ?? "@legacy",agent:agent!,root:rootLabel}).state ?? "unavailable" } };
+            coverage: { status: "partial", terminal_reason: "catalog_unavailable", catalog_reason: catalogReason() } };
           const liveFetch: typeof fetch = (input, init) => {
             if (!current()) throw Error("access_denied");
             return fetch(input, init);

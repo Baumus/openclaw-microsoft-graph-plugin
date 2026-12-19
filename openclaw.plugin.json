@@ -1044,7 +1044,7 @@
     }
   },
   "controlUi": {
-    "entry": "dist/control-ui/dcf1ae6a5cc6f3e2e00acd414eea96af46149c38d7c31de013c12eb1314bfee8/index.js"
+    "entry": "dist/control-ui/c5360858663c4488418cfe2c14128460e1bf56743378212b2dc2300dc371f432/index.js"
   },
   "contracts": {
     "tools": [

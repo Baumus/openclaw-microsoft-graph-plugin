@@ -30,6 +30,7 @@ try {
       const second = structuredClone(policy);
       second.services.onedrive.allowed_roots = [root("private-folder")];
       const calls = [];
+      const disabled = new Set();
       const accountConfig = { credentialVaultKey: "synthetic-ref", policy, accounts: { privat: second } };
       let pageDefinition; let listener; let delayedStatus;
       const host = { locale: "de", connection: { connected: true, canAdmin: true }, agents: { rows: [{ id: "reader", name: "Reader" }, { id: "editor", name: "Editor" }] }, subscribe: fn => { listener = fn; return () => {}; },
@@ -43,6 +44,20 @@ try {
             return { ok: true };
           }
           if (method === "microsoft-graph.credentials.status") return { ok: true, value: { policyVersion: 2, credential: { result: params?.accountId ? "missing" : "valid" } } };
+          if (method === "microsoft-graph.search.setup") {
+            if (params.action === "status" && !window.releaseSearch)
+              await new Promise(resolve => { window.releaseSearch = resolve; });
+            const key = JSON.stringify([params.accountId, params.agentId, params.rootLabel]);
+            if (params.action === "disable") {
+              await new Promise(resolve => { window.finishDisable = resolve; });
+              disabled.add(key);
+            } else if (params.action === "enable") {
+              if (window.denyEnable) return { status: "degraded", reason: "access_denied" };
+              disabled.delete(key);
+              return { status: "preparing" };
+            } else if (params.action !== "status") throw Error("Unexpected search action");
+            if (disabled.has(key)) return { status: "disabled" };
+          }
           if (method === "microsoft-graph.search.setup" && params.action === "status") return {
             status: "degraded", reason: "catalog_not_ready", protection: "private-key",
             catalog: window.searchHealth ?? { state: "ready", complete: false, lastSync: 1700000000000, freshness: "fresh", files: 8 },
@@ -95,19 +110,60 @@ try {
     assert.equal(await page.locator(".mg-root-card h3[data-folder=foo]").evaluate(node => document.activeElement === node), true);
     await inputs.first().waitFor(); await settleRender();
     assert.equal(await inputs.count(), 2); assert.equal(await inputs.nth(0).isChecked(), false); assert.equal(await inputs.nth(1).isChecked(), true);
+    const switches = page.getByRole("switch", { name: /Suchindex/ });
+    const toggle = page.getByRole("switch", { name: /Reader.*help-foo/ });
+    await page.waitForFunction(() => !!window.releaseSearch);
+    assert.equal(await switches.count(), 4);
+    assert.equal(await toggle.isDisabled(), true);
+    assert.match(await toggle.innerText(), /unbekannt/);
+    await page.evaluate(() => window.releaseSearch());
+    await page.waitForFunction(() => document.querySelectorAll('[role="switch"][aria-checked="true"]:enabled').length === 4);
+    assert.equal(await toggle.isEnabled(), true);
+    const initial = await page.evaluate(() => window.fixture.calls.filter(c => c.method === "microsoft-graph.search.setup").map(c => c.params));
+    assert.deepEqual(initial.map(p => JSON.stringify(p)).sort(), ["foo", "help-foo"].flatMap(rootLabel =>
+      ["reader", "editor"].map(agentId => JSON.stringify({ action: "status", accountId: "@legacy", agentId, rootLabel }))).sort());
     await page.getByRole("button", { name: "Suchindex prüfen: Reader" }).last().click();
     const panel = page.locator(".mg-search-setup");
     await panel.getByText("Rangfolge bereit. Abdeckung ist unvollständig.").waitFor();
     assert.match(await panel.innerText(), /2023-11-14T22:13:20.000Z · Stand: aktuell · Autorisierte Dateien: 8/);
     assert.deepEqual(await page.evaluate(() => window.fixture.calls.filter(c => c.method === "microsoft-graph.search.setup").map(c => c.params)),
-      [{ action: "status", accountId: "@legacy", agentId: "reader", rootLabel: "help-foo" }]);
+      [...initial, { action: "status", accountId: "@legacy", agentId: "reader", rootLabel: "help-foo" }]);
     for (const [state, label] of [["awaiting-session", "Keine Suchsitzung"], ["missing", "Kein rekursiver Katalog"], ["incomplete", "Unvollständiger Zwischenstand"]]) {
       await page.evaluate(value => { window.searchHealth = { state: value }; }, state);
       await page.getByRole("button", { name: "Suchindex prüfen: Reader" }).last().click();
       await panel.getByText(label, { exact: false }).waitFor();
       assert.doesNotMatch(await panel.innerText(), /Im Aufbau/);
     }
+    const check = page.getByRole("button", { name: "Suchindex prüfen: Reader" });
+    for (const [state, label] of [["refreshing", "Katalog belegt"], ["stale", "Veraltet:"], ["failed", "Fehler:"]]) {
+      await page.evaluate(state => { window.searchHealth = { state, lastSync: 1700000000000 }; }, state);
+      await check.last().click();
+      await panel.getByText(label, { exact: false }).waitFor();
+      assert.match(await panel.innerText(), /2023-11-14T22:13:20.000Z/);
+      assert.equal(await toggle.getAttribute("aria-checked"), "true");
+    }
     await page.evaluate(() => { delete window.searchHealth; });
+    await toggle.click();
+    await page.waitForFunction(() => !!window.finishDisable);
+    assert.equal(await toggle.isDisabled(), true);
+    assert.equal(await toggle.getAttribute("aria-checked"), "true");
+    await page.evaluate(() => window.finishDisable());
+    await panel.getByText("Deaktiviert", { exact: true }).waitFor();
+    await check.first().click();
+    assert.equal(await page.getByRole("switch", { name: /Reader.* · foo$/ }).getAttribute("aria-checked"), "true");
+    await check.last().click();
+    assert.equal(await toggle.getAttribute("aria-checked"), "false");
+    await page.evaluate(() => { window.denyEnable = true; });
+    await toggle.click();
+    await panel.getByText("Blockiert:", { exact: false }).waitFor();
+    assert.equal(await toggle.getAttribute("aria-checked"), "false");
+    await page.evaluate(() => { window.denyEnable = false; });
+    await toggle.click();
+    await panel.getByText("In Vorbereitung", { exact: true }).waitFor();
+    assert.equal(await toggle.getAttribute("aria-checked"), "true");
+    await check.last().click();
+    await panel.getByText("Rangfolge bereit. Abdeckung ist unvollständig.").waitFor();
+    assert.equal(await toggle.getAttribute("aria-checked"), "true");
     // R-001: these exact labels formerly aliased the first info button and
     // second checkbox. Each control must retain its own focus on rerender.
     for (const index of [0, 1]) {

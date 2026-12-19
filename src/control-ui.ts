@@ -40,9 +40,10 @@ type SearchSetup = {
   status: "disabled" | "preparing" | "ready" | "degraded";
   protection?: "private-key" | "system-bound";
 };
+type SearchSwitch = { eligible: () => boolean; loading: boolean; enabled?: boolean; update?: () => void };
 type SearchPanel = {
   root: Root; agentId: string; eligible: () => boolean; busy: boolean; result?: SearchSetup;
-  timer?: ReturnType<typeof setTimeout>; catalogPending?: boolean; purgeUnconfirmed?: boolean;
+  enabled?: boolean; timer?: ReturnType<typeof setTimeout>; catalogPending?: boolean; purgeUnconfirmed?: boolean;
 };
 type DocumentRuntime = { trustedDedicatedHost: true; image: string; agents: string[]; launcher?: "packaged" | "hardened" };
 const documentProblems: Record<string, string> = {
@@ -1083,6 +1084,9 @@ class ConfigurationPage {
     }
   }
   private render() {
+    for (const [key, state] of this.searchSwitches) {
+      if (!state.eligible()) this.searchSwitches.delete(key);
+    }
     if (this.searchPanel && !this.searchPanel.eligible()) this.closeSearchPanel();
     if (this.disposed || this.signal.aborted) return;
     setLocale(this.host.locale);
@@ -2042,6 +2046,8 @@ class ConfigurationPage {
     append(body, add);
   }
 
+  private searchSwitches = new Map<string, SearchSwitch>();
+  private searchReads = Promise.resolve();
   private searchPanel?: SearchPanel;
   private closeSearchPanel = () => {
     if (this.searchPanel?.timer !== undefined) clearTimeout(this.searchPanel.timer);
@@ -2058,17 +2064,41 @@ class ConfigurationPage {
       && root.permissions.read && root.agents[agentId]?.permissions.read === true;
     const de = currentLocale() === "de";
     const scope = [this.accountName, agentName, root.label].join(" · ");
+    const key = JSON.stringify([accountId, rootLabel, agentId]);
+    const existing = this.searchSwitches.get(key);
+    const state: SearchSwitch = existing ?? { eligible, loading: true };
+    const valid = () => this.searchSwitches.get(key) === state && eligible();
+    if (!existing) {
+      this.searchSwitches.set(key, state);
+      // One observational read per eligible scope, serialized across renders.
+      this.searchReads = this.searchReads.then(async () => {
+        if (!valid()) return;
+        try {
+          const result = await this.read<SearchSetup>("microsoft-graph.search.setup",
+            { action: "status", accountId: accountId ?? "@legacy", agentId, rootLabel });
+          if (!valid()) return;
+          if (result.status === "disabled") state.enabled = false;
+          else if (result.status === "ready" || result.status === "preparing" ||
+            (result.status === "degraded" && result.reason === "catalog_not_ready")) state.enabled = true;
+        } catch { /* Unknown until an explicit status retry. */ }
+        if (valid()) {
+          state.loading = false;
+          state.update?.();
+        }
+      });
+    }
     const current = this.searchPanel;
     const request = async (action: "status" | "enable" | "disable" | "purge") => {
-      if (!eligible() || this.searchPanel !== current || current?.busy) return;
+      if (!valid() || state.loading || this.searchPanel !== current || current?.busy) return;
       if (action === "purge" && !window.confirm((de
         ? "Lokalen Index endgültig löschen? Die OneDrive-Dateien bleiben erhalten."
         : "Permanently delete the local index? OneDrive files will be kept.") + "\n" + scope)) return;
       this.closeSearchPanel();
-      const panel: SearchPanel = { root, agentId, eligible, busy: true };
+      const panel: SearchPanel = { root, agentId, eligible, busy: true,
+        enabled: state.enabled };
       this.searchPanel = panel;
       this.render();
-      const active = () => this.searchPanel === panel && eligible();
+      const active = () => this.searchPanel === panel && valid();
       const run = async (operation: typeof action, remaining: number): Promise<void> => {
         if (!active()) return;
         let result: SearchSetup | undefined;
@@ -2082,6 +2112,13 @@ class ConfigurationPage {
         if (!active()) return;
         panel.busy = false;
         panel.result = result;
+        // A degraded reply is not confirmation of a requested change.
+        if (result?.status === "disabled") panel.enabled = false;
+        else if (result?.status === "ready" || result?.status === "preparing" ||
+          (operation === "status" && result?.reason === "catalog_not_ready")) panel.enabled = true;
+        else if (!result || operation === "purge" || result.reason === "setup_unavailable")
+          panel.enabled = undefined;
+        state.enabled = panel.enabled;
         panel.purgeUnconfirmed = operation === "purge" && result?.status !== "disabled";
         // Keep controls available during background reads; replacing the panel invalidates late replies.
         if (result?.status === "preparing" && remaining > 0)
@@ -2092,8 +2129,24 @@ class ConfigurationPage {
       await run(action, action === "enable" || action === "status" ? 37 : 0);
     };
     const check = this.action((de ? "Suchindex prüfen: " : "Check search index: ") + agentName, () => void request("status"), "ghost");
-    check.disabled = !!current?.busy;
-    append(card, check);
+    const toggle = this.action("", () => {
+      if (state.enabled !== undefined) void request(state.enabled ? "disable" : "enable");
+    });
+    toggle.setAttribute("role", "switch");
+    state.update = () => {
+      const on = state.enabled;
+      const unknown = de ? "Suchindex: unbekannt" : "Search index: unknown";
+      toggle.textContent = on === undefined ? unknown : on
+        ? (de ? "AN · Suchindex deaktivieren" : "ON · Disable search index")
+        : (de ? "AUS · Suchindex aktivieren" : "OFF · Enable search index");
+      toggle.setAttribute("aria-label", (on === undefined ? unknown : de ? "Suchindex" : "Search index") + ": " + scope);
+      toggle.setAttribute("aria-checked", String(on === true));
+      toggle.setAttribute("aria-busy", String(state.loading));
+      check.disabled = state.loading || !!current?.busy;
+      toggle.disabled = check.disabled || on === undefined;
+    };
+    state.update();
+    append(card, toggle, check);
     if (current?.root !== root || current.agentId !== agentId) return;
 
     const section = el("section", "mg-status mg-search-setup");
@@ -2139,7 +2192,7 @@ class ConfigurationPage {
       if (state && Object.hasOwn(messages, state))
         append(section, el("p", "mg-hint", messages[state][de ? 1 : 0]));
       const unknown = de ? "unbekannt" : "unknown";
-      const at = health?.state === "ready" || health?.state === "stale" ? health.lastSync : undefined;
+      const at = health?.lastSync;
       const time = typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at <= Date.now()
         ? new Date(at).toISOString() : unknown;
       const files = health?.state === "ready" && Number.isSafeInteger(health.files) && health.files >= 0 ? health.files : unknown;
@@ -2158,13 +2211,11 @@ class ConfigurationPage {
         append(section, el("p", "", result.protection === "private-key"
           ? (de ? "Schutz: privater Schlüssel" : "Protection: private key")
           : (de ? "Schutz: systemgebunden" : "Protection: system-bound")));
-      const actions = el("div", "mg-root-actions");
-      append(actions, result.status === "disabled"
-        ? this.action(de ? "Suchindex aktivieren" : "Enable search index", () => void request("enable"), "primary")
-        : this.action(de ? "Suchindex deaktivieren" : "Disable search index", () => void request("disable")),
-        this.action(de ? "Lokalen Index löschen …" : "Delete local index…", () => void request("purge"), "danger"));
-      append(section, actions);
     }
+    const actions = el("div", "mg-root-actions");
+    if (result) append(actions,
+      this.action(de ? "Lokalen Index löschen …" : "Delete local index…", () => void request("purge"), "danger"));
+    append(section, actions);
     append(card, section);
   }
 

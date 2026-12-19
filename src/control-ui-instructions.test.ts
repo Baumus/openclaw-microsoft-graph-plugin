@@ -69,17 +69,36 @@ describe("OneDrive local search setup", () => {
     let reply: unknown = { status: "disabled" };
     const h = mount("en", [root("Documents")], "Reader", () => reply);
     const run = async (label: string) => { h.click(label); await h.settle(); };
-    await h.settle(); await run("OneDrive folders"); await run("Check search index: Reader");
+    await h.settle(); await run("OneDrive folders");
+    expect(h.calls.filter(c => c.method === "microsoft-graph.search.setup").map(c => c.params.action)).toEqual(["status", "status"]);
     reply = { status: "preparing" };
     await run("Enable search index");
     const actions = () => h.calls.filter(c => c.method === "microsoft-graph.search.setup").map(c => c.params.action);
     return { ...h, run, actions, respond: (value: unknown) => { reply = value; } };
   }
 
+  it("discards stale initial reads and skips queued reads after authority loss", async () => {
+    let finish!: (value: unknown) => void;
+    let reply: unknown = new Promise(resolve => { finish = resolve; });
+    const h = mount("en", [root("Documents")], "Reader", () => reply);
+    await h.settle(); h.click("OneDrive folders"); await h.settle();
+    const switches = () => [...h.container.querySelectorAll<HTMLButtonElement>('[role="switch"]')];
+    expect(switches().map(s => s.disabled)).toEqual([true, true]);
+    h.notify();
+    h.connection.canAdmin = false; h.notify();
+    reply = { status: "disabled" };
+    h.connection.canAdmin = true; h.notify();
+    finish({ status: "ready" });
+    await h.settle();
+    expect(switches().map(s => [s.disabled, s.getAttribute("aria-checked")])).toEqual([[false, "false"], [false, "false"]]);
+    expect(h.calls.filter(c => c.method === "microsoft-graph.search.setup").map(c => c.params.action))
+      .toEqual(["status", "status", "status"]);
+  });
+
   it("bounds status-only polling without replaying enable", async () => {
     const h = await preparing();
     await vi.advanceTimersByTimeAsync(240000);
-    expect(h.actions()).toEqual(["status", "enable", ...Array(37).fill("status")]);
+    expect(h.actions()).toEqual(["status", "status", "enable", ...Array(37).fill("status")]);
   });
 
   it("observes slow provisioning through the server deadline", async () => {
@@ -88,14 +107,14 @@ describe("OneDrive local search setup", () => {
     h.respond({ status: "ready" });
     await vi.advanceTimersByTimeAsync(20000);
     expect(h.container.textContent).toContain("Ready");
-    expect(h.actions()).toEqual(["status", "enable", ...Array(36).fill("status")]);
+    expect(h.actions()).toEqual(["status", "status", "enable", ...Array(36).fill("status")]);
   });
 
   it("stops on catalog degradation and explains the authorized search", async () => {
     const h = await preparing();
     h.respond({ status: "degraded", reason: "catalog_not_ready" });
     await vi.advanceTimersByTimeAsync(60000);
-    expect(h.actions()).toEqual(["status", "enable", "status"]);
+    expect(h.actions()).toEqual(["status", "status", "enable", "status"]);
     expect(h.container.textContent).toContain("normal authorized OneDrive search");
     expect(h.container.textContent).not.toContain("catalog_not_ready");
   });
@@ -116,7 +135,8 @@ describe("OneDrive local search setup", () => {
     if (change === "grant") h.container.querySelector<HTMLButtonElement>('[data-agent="reader"][data-right="read"]')!.click();
     if (change === "agent") { h.respond({ status: "ready" }); await h.run("Check search index: Editor"); }
     await vi.advanceTimersByTimeAsync(60000);
-    expect(h.actions()).toEqual(change === "agent" ? ["status", "enable", "status"] : ["status", "enable"]);
+    const reads = change === "authority" ? ["status", "status"] : change === "agent" ? ["status"] : [];
+    expect(h.actions()).toEqual(["status", "status", "enable", ...reads]);
   });
 
   it.each(["disable", "purge"])("ignores an outstanding poll after %s", async action => {
@@ -129,7 +149,7 @@ describe("OneDrive local search setup", () => {
     await h.run(action === "disable" ? "Disable search index" : "Delete local index");
     finish({ status: "preparing" });
     await vi.advanceTimersByTimeAsync(60000);
-    expect(h.actions()).toEqual(["status", "enable", "status", action]);
+    expect(h.actions()).toEqual(["status", "status", "enable", "status", action]);
     expect(h.container.textContent).toContain(action === "disable" ? "Disabled" : "not confirmed");
     expect(h.container.textContent).not.toContain("secret-path");
   });
@@ -142,7 +162,8 @@ describe("OneDrive local search setup", () => {
     const panel = () => h.container.querySelector(".mg-search-setup")!.textContent;
     const run = async (label: string) => { h.click(label); await h.settle(); };
     const check = "Check search index: Reader";
-    expect(calls()).toEqual([]);
+    const initial = ["reader", "editor"].map(agentId => ({ action: "status", accountId: "work", agentId, rootLabel: "documents" }));
+    expect(calls()).toEqual(initial);
     await run(check);
     for (const text of ["Disabled", "encrypted search index", "metadata, not file contents", "private key", "full system backup alone cannot unlock the index", "original host remains a risk", "Protection: system-bound"])
       expect(panel()).toContain(text);
@@ -157,10 +178,10 @@ describe("OneDrive local search setup", () => {
     const confirm = vi.fn(() => false); vi.stubGlobal("confirm", confirm);
     await run("Delete local index");
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining("work · Reader · documents"));
-    expect(calls()).toHaveLength(5);
+    expect(calls()).toHaveLength(7);
     confirm.mockReturnValue(true); await run("Delete local index");
-    expect(calls()).toEqual(["status", "enable", "status", "status", "disable", "purge"].map(action =>
-      ({ action, accountId: "work", agentId: "reader", rootLabel: "documents" })));
+    expect(calls()).toEqual([...initial, ...["status", "enable", "status", "status", "disable", "purge"].map(action =>
+      ({ action, accountId: "work", agentId: "reader", rootLabel: "documents" }))]);
     expect(h.calls.some(c => c.method === "config.patch")).toBe(false);
   });
 
