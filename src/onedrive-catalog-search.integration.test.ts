@@ -1444,3 +1444,37 @@ it.each([false,true])("indexes before first search, respects opt-out and restart
     expect((await f.rpc("status"))[1].status).toBe("ready");
   } finally { await f.service()?.stop(); vi.useRealTimers(); }
 });
+
+it("builds a trusted tree unattended and checks four parents before disclosure", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false,false,true,{label:"library",policyOnly:true},true);
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  const folders = f.files.slice(0,4).map((file,i)=>({...file,id:"dir"+i,name:"Folder"+i,file:undefined,folder:{}}));
+  const rows = folders.map((dir,i)=>({...f.files[i],name:"report"+i+".txt",parentReference:{driveId:"A",id:dir.id}}));
+  const base="/drives/A/items/a";
+  const visited = new Set<string>();
+  vi.stubGlobal("fetch",async (input:string)=>{
+    const path=decodeURIComponent(new URL(input).pathname.slice(5));
+    if (path===base) return Response.json({...folders[0],id:"a",name:"Documents"});
+    if (path===base+"/children") return Response.json({value:folders});
+    for (const [i,d] of folders.entries()) {
+      if (path===base+":/"+d.name+":") return Response.json(d);
+      if (path==="/drives/A/items/"+d.id+"/children") {visited.add(d.id);return Response.json({value:[rows[i]]});}
+      if (path===base+":/"+d.name+"/"+rows[i].name+":" || path==="/drives/A/items/"+d.id+":/"+rows[i].name+":") return Response.json(rows[i]);
+    }
+    if (path.endsWith("AGENTS.md:") || path.endsWith("AGENTS.md:/content")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    throw Error("unexpected request "+path);
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(visited.size).toBe(4);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{files:4}});
+    const params={...f.context,rootLabel:f.root.label,rootPin:JSON.stringify(["A","a"]),load:async()=>null};
+    await instructions.discover({...params,relativeDirectory:""});
+    const result=await f.run({query:"report",mode:"filename_ranked",findAll:false,limit:5});
+    expect(result.freshness).toBe("catalog_snapshot");
+    expect(result.items).toHaveLength(4);
+  } finally {await f.service().stop();vi.useRealTimers();}
+});

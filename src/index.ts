@@ -2410,7 +2410,7 @@ const plugin = defineToolPlugin({
             ...(!blockLiveFallback && root.agents_instructions === "trusted" && enumerate && !pathQuery &&
               !search.exhaustive && (discovery || ranked) && searchMode === "legacy"
               ? { search_recovery: "try_literal_filename" } : {}),
-            coverage: { status: "partial", terminal_reason: "catalog_unavailable", catalog_reason: searchMode === "disabled" ? "disabled" : searchMode === "invalid" ? "unsafe_storage" : catalogWorkers.get(api)?.health({stateDir:stateDirForVault()!,account:account ?? "@legacy",agent:agent!,root:rootLabel}).state ?? "unavailable" } };
+            coverage: { status: "partial", terminal_reason: "catalog_unavailable", catalog_reason: searchMode === "disabled" ? "disabled" : searchMode === "invalid" ? "unsafe_storage" : catalogWorkers.get(api)?.health({stateDir:getResolvePluginStateDir()!(),account:account ?? "@legacy",agent:agent!,root:rootLabel}).state ?? "unavailable" } };
           const liveFetch: typeof fetch = (input, init) => {
             if (!current()) throw Error("access_denied");
             return fetch(input, init);

@@ -1,3 +1,4 @@
+import { ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES as batchSize } from "./onedrive-agents-instructions.js";
 import { createHash, createHmac } from "node:crypto";
 import { installedStorage, protectedBytes } from "./onedrive-search-storage.js";
 import { searchMode, type CatalogHealth, type SearchScope } from "./onedrive-search-setup.js";
@@ -259,7 +260,7 @@ export async function catalogSearch(api: object, request: {
         const validTree = snapshot.items.every(item => item.aliases.length && item.aliases.every(alias => {
           const index = alias.lastIndexOf("/");
           const directory = index < 0 ? "" : alias.slice(0, index);
-          if (managed && !directories.has(directory)) return false;
+          if (managed && (!request.automatic || direct) && !directories.has(directory)) return false;
           const parent = folders.get(directory);
           return parent && alias.slice(index + 1) === item.name && item.identity.drive === parent.drive &&
             item.parent?.drive === parent.drive && item.parent.item === parent.item;
@@ -391,7 +392,12 @@ export async function catalogSearch(api: object, request: {
     if (managed && request.automatic && !direct) {
       const parents = [...new Set(page.flatMap(hit => hit.item.aliases.map(alias =>
         alias.slice(0, Math.max(0, alias.lastIndexOf("/"))))))];
-      if (parents.length) await request.prepareDirectories?.(parents);
+      for (let i=0; i<parents.length; i+=batchSize) {
+        if (!authorized()) return;
+        const batch = parents.slice(i,i+batchSize);
+        await request.prepareDirectories?.(batch);
+        if (!batch.every(ready)) return;
+      }
       if (!parents.every(ready) || !current()) return;
     }
     const width = 6;
