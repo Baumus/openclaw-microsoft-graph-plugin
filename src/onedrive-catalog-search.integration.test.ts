@@ -1576,3 +1576,19 @@ it("reports an expired pending checkpoint with no recent files as stale", async 
     expect(pages).toBe(32);
   } finally { globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
 });
+
+it.each([[500, "request"], [200, "page"]] as const)("limits maintenance diagnostics to a safe stage for HTTP %i", async (code, stage) => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, undefined, true);
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async (...args) => String(args[0]).includes("/children")
+      ? Response.json({ error: "private-fixture" }, { status: code })
+      : original(...args);
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1700);
+    const status = (await f.rpc("status"))[1];
+    expect(status.catalog).toEqual({state: "failed", stage});
+    expect(JSON.stringify(status)).not.toContain("private-fixture");
+  } finally { globalThis.fetch = original; await f.service()?.stop(); vi.useRealTimers(); }
+});

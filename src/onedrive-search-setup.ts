@@ -13,7 +13,8 @@ export type CatalogHealth =
   | { state: "ready"; continuing?: boolean; freshness: "fresh"; files: number; lastSync: number; complete: boolean }
   | { state: "stale"; freshness: "stale"; lastSync?: number }
   | { state: "refreshing"; lastSync?: number }
-  | { state: "queued" | "awaiting-session" | "missing" | "incomplete" | "building" | "policy-blocked" | "failed" | "unsupported" };
+  | { state: "queued" | "awaiting-session" | "missing" | "incomplete" | "building" | "policy-blocked" | "unsupported" }
+  | { state: "failed"; stage?: import("./onedrive-sync.js").MaintenanceStage };
 type Status = { catalog?: CatalogHealth; status: "disabled" | "preparing" | "ready" | "degraded";
   protection?: "private-key" | "system-bound"; reason?: string };
 const unavailable = (reason: string): Status => ({ status: "degraded", reason });
