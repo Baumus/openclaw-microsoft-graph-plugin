@@ -288,7 +288,13 @@ export async function catalogSearch(api: object, request: {
         recoverCheckpoint: true, maintenance: true, allowMaintenance: true });
       if (!authorized()) return;
       if (result.status !== "fresh") {
-        request.maintenance({state: result.status === "rebuilding" || result.status === "throttled" ? "building" : "failed"});
+        if (result.status === "stale") {
+          request.maintenance({ state: "stale", freshness: "stale", lastSync: "lastSync" in result ? result.lastSync : undefined });
+        } else if ("denied" in result && result.denied) {
+          request.maintenance({ state: "policy-blocked" });
+        } else {
+          request.maintenance({ state: result.status === "rebuilding" || result.status === "throttled" ? "building" : "failed" });
+        }
         return;
       }
       const snapshot = readOneDriveCatalog(scope);

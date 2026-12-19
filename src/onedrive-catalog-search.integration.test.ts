@@ -1478,3 +1478,46 @@ it("builds a trusted tree unattended and checks four parents before disclosure",
     expect(result.items).toHaveLength(4);
   } finally {await f.service().stop();vi.useRealTimers();}
 });
+
+it("reports expired unattended builds as stale, not failed or rankable", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  try {
+    const original = globalThis.fetch;
+    let advanced = false;
+    globalThis.fetch = async (...args) => {
+      const response = await original(...args);
+      if (!advanced && String(args[0]).includes("/children")) {
+        advanced = true;
+        vi.setSystemTime(Date.now() + 301000);
+      }
+      return response;
+    };
+    try {
+      f.service().start();
+      await vi.advanceTimersByTimeAsync(1700);
+      expect(advanced).toBe(true);
+      expect((await f.rpc("status"))[1]).toMatchObject({ status: "degraded", catalog: { state: "stale" } });
+      await instructions.discover({...f.context,rootLabel:f.root.label,rootPin:JSON.stringify(["A","a"]),load:async()=>null,relativeDirectory:""});
+      expect((await f.run({mode:"filename_ranked",findAll:false,limit:1}))).toMatchObject({ranking_available:false,items:[],coverage:{catalog_reason:"stale"}});
+    } finally { globalThis.fetch = original; }
+  } finally { await f.service()?.stop(); vi.useRealTimers(); }
+});
+
+it("reports an explicit maintenance denial without exposing provider text", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, undefined, true);
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async (...args) => String(args[0]).includes("/children")
+      ? Response.json({ error: { code: "accessDenied", message: "private-fixture" } }, { status: 403 })
+      : original(...args);
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1700);
+    const status = (await f.rpc("status"))[1];
+    expect(status).toMatchObject({ status: "degraded", catalog: { state: "policy-blocked" } });
+    expect(JSON.stringify(status)).not.toContain("private-fixture");
+  } finally { globalThis.fetch = original; await f.service()?.stop(); vi.useRealTimers(); }
+});
