@@ -1,5 +1,5 @@
 export { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
-import { registerSearchSetup, type SearchScope } from "./onedrive-search-setup.js";
+import { registerSearchSetup, type CatalogHealth, type SearchScope } from "./onedrive-search-setup.js";
 import { attachCatalogHost, catalogMode, catalogSession, endCatalogSession, stopCatalogSession, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
 export { bindOneDriveCatalogSearch } from "./onedrive-catalog-search.js";
 import { dispatch } from "./routine-dispatch.js";
@@ -4937,7 +4937,10 @@ plugin.register = (api) => {
       const root = authorizeRoot(validatePolicy(config.policy), agent, rootLabel, "read");
       const location = callerCapabilities(config, agent).locations?.find(l => l.rootLabel === rootLabel)?.location;
       const routes = live.sessionAccounts?.filter(r => r.agentId === agent && r.accountId === accountId);
-      if (!location || !root.include_descendants || (root.path === "/" && !root.shortcut_bindings) ||
+      if (!root.include_descendants || (root.path === "/" && !root.shortcut_bindings) ||
+          (root.agents_instructions === "trusted" && (accountId === undefined) !== (root.shortcut_bindings === undefined)))
+        throw Error("unsupported_scope");
+      if (!location ||
           !(routes ?? [{ sessionKey: undefined }]).some(({ sessionKey }) => {
             try {
               return routeToolAccount(live, { agentId: agent, sessionKey }, "onedrive_search", accountId,
@@ -4951,31 +4954,33 @@ plugin.register = (api) => {
       scope => setupGrant(scope).policyDigest, async scope => {
         // Never synthesize a trusted session or accept a session key over RPC.
         const session = catalogSession(registrationApi, scope);
-        if (!session) return false;
+        if (!session) return { state: "building" };
         const { accountId, config, policyDigest, location } = setupGrant(scope);
         const { agent, root: rootLabel } = scope;
         const current = () => catalogSession(registrationApi, scope) === session &&
           setupGrant(scope).policyDigest === policyDigest &&
           routeToolAccount(api.pluginConfig as RuntimeConfig, { agentId: agent, sessionKey: session.sessionKey },
             "onedrive_search", accountId, { rootLabel, location }) === accountId;
-        if (!current()) return false;
-        return accountContext.run(accountId, async () => {
-          await preflightLogicalRead(config, { ...session, agentId: agent }, "onedrive_search",
-            { rootLabel, location, relativePath: "" });
-          if (!current()) return false;
+        if (!current()) return { state: "policy-blocked" };
+        return accountContext.run(accountId, async (): Promise<CatalogHealth> => {
+          try {
+            await preflightLogicalRead(config, { ...session, agentId: agent }, "onedrive_search",
+              { rootLabel, location, relativePath: "" });
+          } catch { return { state: "policy-blocked" }; }
+          if (!current()) return { state: "policy-blocked" };
           return withDrive(config, agent, rootLabel, "read", undefined,
           async (root, token, signal) => {
-            let ready = false;
+            let health: CatalogHealth = { state: "failed" };
             await catalogSearch(registrationApi, {
               account: accountId, agent, ...session, root, token, signal, path: "", query: "",
               mode: "filename_contains", filters: {}, limit: 1, policyDigest, current,
-              discovery: true, exhaustive: false, probe: value => { ready = value; },
+              discovery: true, exhaustive: false, probe: value => { health = value; },
               instructionReady: directory => oneDriveAgentsSessionCache.cachedAcknowledgement({
                 sessionId: session.sessionId, agentId: agent, rootPin: instructionRootPin(root),
                 relativeDirectories: [directory],
               }) === "ready",
             });
-            return ready && current();
+            return current() ? health : { state: "policy-blocked" } as const;
           });
         });
       }, scope => stopCatalogSession(registrationApi, scope));

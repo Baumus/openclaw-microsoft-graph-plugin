@@ -11,7 +11,7 @@ type Row = CatalogUnit["rows"][number];
 type State = NonNullable<CatalogSnapshot["sync"]>;
 export type { SyncAccess } from "./onedrive-catalog.js";
 type Options = { token: string; fetchFn?: typeof fetch; signal?: AbortSignal;
-  pages?: number; maintenance?: boolean; allowMaintenance?: boolean };
+  pages?: number; recoverCheckpoint?: boolean; maintenance?: boolean; allowMaintenance?: boolean };
 
 function check(condition: unknown): asserts condition {
   if (!condition) throw Error("sync_unavailable");
@@ -241,6 +241,7 @@ function inspectWindow(scope: SyncAccess, reserve: number) {
   const now = Date.now();
   const fresh = (at: number) => at <= now && now - at < catalogFreshMs - reserve;
   return {
+    lastSync: state.running ? undefined : state.started,
     status: state.running ? "rebuilding" : fresh(state.started) ? "fresh" : "stale",
     units: state.units.map(unit => ({
       identity: unit.identity, mode: unit.mode,
@@ -275,6 +276,7 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
     const budget = options.pages ?? 4;
     check(Number.isInteger(budget) && budget > 0 && budget <= 32);
     persist();
+    let recoverCheckpoint = options.recoverCheckpoint === true;
     for (let page = 0; page < budget; page++) {
       const { work } = plan(scope, state);
       check(work);
@@ -309,9 +311,18 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
         if (code === 410) {
           state.units[state.units.indexOf(unit)] = { ...start(unit.identity, unit.mode), routes: unit.routes };
           persist();
+          // Ignore Location. Re-plan the same verified feed, at most once,
+          // within the original page/deadline limits. Never retry a fresh 410.
+          if (recoverCheckpoint && unit.mode === "subtree" && (unit.delta || unit.next)) {
+            recoverCheckpoint = false;
+            continue;
+          }
           return { status: "rebuilding" };
         }
-        if (code === 401 || code === 403 || code === 404) forgetCatalogProgress(scope);
+        if (code === 401 || code === 403 || code === 404) {
+          forgetCatalogProgress(scope);
+          return { status: "unavailable", denied: true };
+        }
         throw error;
       }
       check(await permitted());

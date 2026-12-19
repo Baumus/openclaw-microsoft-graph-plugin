@@ -43,9 +43,15 @@ try {
             return { ok: true };
           }
           if (method === "microsoft-graph.credentials.status") return { ok: true, value: { policyVersion: 2, credential: { result: params?.accountId ? "missing" : "valid" } } };
+          if (method === "microsoft-graph.search.setup" && params.action === "status") return {
+            status: "degraded", reason: "catalog_not_ready", protection: "private-key",
+            catalog: { state: "ready", complete: false, lastSync: 1700000000000, freshness: "fresh", files: 8 },
+          };
           if (method === "microsoft-graph.updateStatus") return { updateAvailable: false };
           if (method === "microsoft-graph.documents.setup" && params.action === "status") return { state: "idle", supported: true, hardenedAvailable: false, version: "1" };
-          if (method === "microsoft-graph.configuration.applicationStatus") { if (delayedStatus) await delayedStatus; return { activePolicyHash: null }; }
+          if (method === "microsoft-graph.configuration.validate") return { requiredScopes: [], policyHash: "a".repeat(64) };
+          if (method === "microsoft-graph.configuration.activation") return null;
+          if (method === "microsoft-graph.configuration.applicationStatus") { if (delayedStatus) await delayedStatus; return { activePolicyHash: "a".repeat(64) }; }
           throw new Error(`Disallowed fixture RPC: ${method}`);
         }, ui: { registerPage: definition => { pageDefinition = definition; return () => {}; }, registerNavigation: () => () => {} } };
       const stop = GraphFixture.default.activate(host); const controller = new AbortController();
@@ -89,6 +95,12 @@ try {
     assert.equal(await page.locator(".mg-root-card h3[data-folder=foo]").evaluate(node => document.activeElement === node), true);
     await inputs.first().waitFor(); await settleRender();
     assert.equal(await inputs.count(), 2); assert.equal(await inputs.nth(0).isChecked(), false); assert.equal(await inputs.nth(1).isChecked(), true);
+    await page.getByRole("button", { name: "Suchindex prüfen: Reader" }).last().click();
+    const panel = page.locator(".mg-search-setup");
+    await panel.getByText("Rangfolge bereit. Abdeckung ist unvollständig.").waitFor();
+    assert.match(await panel.innerText(), /2023-11-14T22:13:20.000Z · Stand: aktuell · Autorisierte Dateien: 8/);
+    assert.deepEqual(await page.evaluate(() => window.fixture.calls.filter(c => c.method === "microsoft-graph.search.setup").map(c => c.params)),
+      [{ action: "status", accountId: "@legacy", agentId: "reader", rootLabel: "help-foo" }]);
     // R-001: these exact labels formerly aliased the first info button and
     // second checkbox. Each control must retain its own focus on rerender.
     for (const index of [0, 1]) {

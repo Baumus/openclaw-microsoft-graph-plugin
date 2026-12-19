@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 function fixture(enabled = true, aliases = false, installed = false,
-  legacy?: { label: string; storageAccount?: string; unpinned?: boolean }) {
+  legacy?: { label: string; storageAccount?: string; unpinned?: boolean; policyOnly?: boolean }) {
   const policy = graphPolicyFixture();
   const root = policy.services.onedrive.allowed_roots[0];
   delete root.agents_instructions;
@@ -107,7 +107,7 @@ function fixture(enabled = true, aliases = false, installed = false,
     },
     ...(installed ? { runtime: { state: { resolveStateDir: () => stateDir } } } : {}),
     pluginConfig: { enabled: true, ...(legacy
-      ? { policy, accounts: { legacy: policy } } : { accounts: { work: policy } }) },
+      ? { policy, ...(!legacy.policyOnly && { accounts: { legacy: policy } }) } : { accounts: { work: policy } }) },
     registerTool(factory: any) {
       const t = (typeof factory === "function" ? factory : factory.create)(context);
       if (t.name === "onedrive_search") tool = t;
@@ -159,7 +159,8 @@ it("enables scoped managed search without a config flag and requires live comple
   expect((await f.rpc("enable"))[1].status).toBe("preparing");
   expect((await f.rpc("status"))[1].status).toBe("degraded");
   expect(await f.run(params)).toMatchObject({ ranking_available: true, scan_complete: false });
-  expect(await f.rpc("status")).toEqual([true, { status: "ready", protection: "private-key" }]);
+  expect(await f.rpc("status")).toEqual([true, { status: "ready", protection: "private-key",
+    catalog: { state: "ready", freshness: "fresh", lastSync: expect.any(Number), files: 8, complete: true } }]);
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301000);
   expect((await f.rpc("status"))[1].status).toBe("degraded");
   f.root.agents["fixture-reader"].permissions.read = false;
@@ -314,8 +315,8 @@ function managedFixture() {
   return { ...fixtureState, discover };
 }
 
-function trustedLegacyFixture(enabled = true) {
-  const f = fixture(enabled, false, true, { label: "legacy_root" });
+function trustedLegacyFixture(enabled = true, policyOnly = false) {
+  const f = fixture(enabled, false, true, { label: "legacy_root", policyOnly });
   delete f.root.shortcut_bindings;
   f.root.path = "/Library";
   f.root.agents_instructions = "trusted";
@@ -328,6 +329,20 @@ function trustedLegacyFixture(enabled = true) {
   };
   return { ...f, discover };
 }
+
+it("reports protected partial ranking after trusted policy-only opt-in and restart", async () => {
+  const f = trustedLegacyFixture(false, true);
+  await f.discover("");
+  expect((await f.rpc("enable"))[1]).toMatchObject({ status: "preparing" });
+  for (const restart of [false, true]) {
+    if (restart) f.restart();
+    expect(await f.run(ranked)).toMatchObject({ ranking_available: true, freshness: "catalog_snapshot" });
+    expect((await f.rpc("status"))[1]).toMatchObject({
+      status: "degraded", catalog: { state: "ready", freshness: "fresh", files: 8, lastSync: expect.any(Number) },
+    });
+  }
+  expect(f.calls.filter(p => p.endsWith("/children"))).toHaveLength(1);
+});
 
 it("guides trusted discovery without storage to a separate literal request", async () => {
   const f = trustedLegacyFixture(false);
@@ -656,6 +671,52 @@ function provision({ binding }: ReturnType<typeof fixture>, drives: string[],
   writeFileSync(path, lines.join(""), { mode: 0o600 });
   return path;
 }
+
+it("recovers an expired confirmed checkpoint once within the same page budget", async () => {
+  const f = fixture(true, false, true);
+  provision(f, ["A"]);
+  expect((await f.rpc("enable"))[1].status).toBe("preparing");
+  expect(await f.run(ranked)).toMatchObject({ freshness: "catalog_snapshot" });
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301000);
+  const stale = (await f.rpc("status"))[1].catalog;
+  expect(stale).toEqual({ state: "stale", freshness: "stale", lastSync: expect.any(Number) });
+  f.restart();
+  const original = globalThis.fetch;
+  let expired = 0;
+  vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
+    if (input.endsWith("?token=done")) {
+      expired++;
+      return Response.json({}, { status: 410, headers: { Location: "https://example.invalid/" } });
+    }
+    return original(input, init);
+  });
+  expect(await f.run(ranked)).toMatchObject({ freshness: "catalog_snapshot", ranking_available: true });
+  expect(expired).toBe(1);
+  expect(f.deltaQueries).toEqual([expect.stringContaining("$select"), expect.stringContaining("$select")]);
+  expect(f.calls.some(p => p.endsWith("/children"))).toBe(false);
+});
+
+it("does not bypass provider denial with a live walk", async () => {
+  const f = fixture(true, false, true);
+  provision(f, ["A"]);
+  expect((await f.rpc("enable"))[1].status).toBe("preparing");
+  const original = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
+    input.includes("/delta?") ? Response.json({}, { status: 403 }) : original(input, init));
+  expect(await f.run(ranked)).toMatchObject({ ranking_available: false, items: [],
+    coverage: { status: "partial", terminal_reason: "catalog_unavailable" } });
+  expect(f.calls.some(p => p.endsWith("/children"))).toBe(false);
+});
+
+it("rejects unsupported scope and denied setup without creating a catalog", async () => {
+  const f = trustedLegacyFixture(false, true);
+  f.root.path = "/";
+  expect((await f.rpc("enable"))[1].reason).toBe("unsupported_scope");
+  f.root.agents["fixture-reader"].permissions.read = false;
+  expect((await f.rpc("enable"))[1].reason).toBe("access_denied");
+  expect(readdirSync(f.stateDir)).toEqual([]);
+  expect(f.calls).toEqual([]);
+});
 
 it.each(["A", "B"])("resumes only the confirmed %s item feed across installed restart", async drive => {
   const f = fixture(true, true, true);

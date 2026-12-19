@@ -35,6 +35,8 @@ function isPreCommitRejection(error: unknown): boolean {
 }
 const id = "microsoft-graph";
 type SearchSetup = {
+  catalog?: import("./onedrive-search-setup.js").CatalogHealth;
+  reason?: string;
   status: "disabled" | "preparing" | "ready" | "degraded";
   protection?: "private-key" | "system-bound";
 };
@@ -2048,7 +2050,7 @@ class ConfigurationPage {
 
   private renderSearchSetup(card: HTMLElement, root: Root, agentId: string, agentName: string) {
     const accountId = this.accountId;
-    if (!accountId || !root.permissions.read || !root.agents[agentId]?.permissions.read) return;
+    if (!root.permissions.read || !root.agents[agentId]?.permissions.read) return;
     const rootLabel = root.label;
     const eligible = () => this.step === 6 && root.label === rootLabel && this.authorized && !this.disposed && !this.signal.aborted && !this.locked
       && this.accountId === accountId && this.applicationStatus === "applied" && !this.statusError
@@ -2071,11 +2073,11 @@ class ConfigurationPage {
         if (!active()) return;
         let result: SearchSetup | undefined;
         try {
-          const { status, protection, reason } = await this.read<SearchSetup & { reason?: unknown }>(
-            "microsoft-graph.search.setup", { action: operation, accountId, agentId, rootLabel });
+          const { status, protection, reason, catalog } = await this.read<SearchSetup>(
+            "microsoft-graph.search.setup", { action: operation, accountId: accountId ?? "@legacy", agentId, rootLabel });
           if (status === "disabled" || status === "preparing" || status === "ready" || status === "degraded")
-            result = { status, protection };
-          panel.catalogPending = status === "degraded" && reason === "catalog_not_ready";
+            result = { status, protection, catalog, reason };
+          panel.catalogPending = !catalog && status === "degraded" && reason === "catalog_not_ready";
         } catch { /* Never replay an interrupted action. */ }
         if (!active()) return;
         panel.busy = false;
@@ -2112,6 +2114,35 @@ class ConfigurationPage {
       ? "Der Katalog ist noch nicht bereit. Lass diesen Agenten mit seinen bestehenden Berechtigungen eine normale OneDrive-Suche in diesem Ordner ausführen und prüfe den Status erneut."
       : "The catalog is not ready. Have this agent run a normal authorized OneDrive search in this folder, then check the status again."));
     if (result) {
+      // Only display local translations and bounded numeric values, never raw RPC text.
+      const health = result.catalog;
+      const state = health?.state ?? (result.reason === "access_denied" ? "policy-blocked"
+        : result.reason === "unsupported_scope" ? "unsupported"
+        : result.status === "preparing" ? "building"
+        : result.status === "degraded" && !current.catalogPending ? "failed" : undefined);
+      const messages = {
+        ready: health?.state === "ready" && health.complete === true
+          ? ["Ranking ready. Coverage verified.", "Rangfolge bereit. Abdeckung geprüft."]
+          : ["Ranking ready. Coverage is partial.", "Rangfolge bereit. Abdeckung ist unvollständig."],
+        building: ["Building: run an authorized search in this folder with this agent, then check again.", "Im Aufbau: Mit diesem Agenten eine autorisierte Suche in diesem Ordner ausführen und erneut prüfen."],
+        refreshing: ["Refreshing: check again shortly.", "Aktualisierung läuft: In Kürze erneut prüfen."],
+        stale: ["Stale: run a new authorized search to refresh.", "Veraltet: Mit einer neuen autorisierten Suche aktualisieren."],
+        "policy-blocked": ["Blocked: check read access, session and folder instructions.", "Blockiert: Lesezugriff, Sitzung und Ordneranweisungen prüfen."],
+        unsupported: ["Unsupported scope: choose an authorized subfolder.", "Nicht unterstützt: Einen autorisierten Unterordner wählen."],
+        failed: ["Failed: check storage permissions, original key and connection. Do not reset the key.", "Fehler: Speicherrechte, ursprünglichen Schlüssel und Verbindung prüfen. Schlüssel nicht zurücksetzen."],
+      };
+      if (state && Object.hasOwn(messages, state))
+        append(section, el("p", "mg-hint", messages[state][de ? 1 : 0]));
+      const unknown = de ? "unbekannt" : "unknown";
+      const at = health?.state === "ready" || health?.state === "stale" ? health.lastSync : undefined;
+      const time = typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at <= Date.now()
+        ? new Date(at).toISOString() : unknown;
+      const files = health?.state === "ready" && Number.isSafeInteger(health.files) && health.files >= 0 ? health.files : unknown;
+      const freshness = health?.state === "ready" ? (de ? "aktuell" : "fresh")
+        : health?.state === "stale" ? (de ? "veraltet" : "stale") : unknown;
+      append(section, el("p", "mg-hint", de
+        ? `Letzte erfolgreiche Synchronisierung: ${time} · Stand: ${freshness} · Autorisierte Dateien: ${files}`
+        : `Last successful sync: ${time} · Freshness: ${freshness} · Authorized files: ${files}`));
       append(section, el("p", "", de
         ? "Der Suchindex wird lokal verschlüsselt gespeichert. Er enthält Metadaten, keine Dateiinhalte."
         : "The encrypted search index is stored locally. It contains metadata, not file contents."));
@@ -2143,7 +2174,7 @@ class ConfigurationPage {
     this.renderFolderInput(body);
     if (!roots.length) { append(body, el("p", "mg-message", "Noch kein OneDrive-Ordner freigegeben.")); return; }
     append(body, el("h2", "mg-folder-list-title", "Freigegebene Ordner"));
-    const showSearch = this.accountId && !this.locked && this.applicationStatus === "applied" && !this.statusError && !this.dirty;
+    const showSearch = !this.locked && this.applicationStatus === "applied" && !this.statusError && !this.dirty;
     const grid = el("div", "mg-root-grid");
     for (const [index, root] of roots.entries()) {
       const card = el("article", "mg-root-card");
