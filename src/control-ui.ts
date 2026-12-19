@@ -2673,8 +2673,8 @@ export default defineControlUiPlugin({ id, activate(host) {
     if (failure) throw failure;
   };
   try {
-    disposers.push(host.ui.registerPage({ id: pageId, label: "Connect Microsoft 365 (M365) to OpenClaw", mount(container, context) { const view = new ConfigurationPage(container, context.host, context.signal); return { dispose: () => view.dispose() }; } }));
-    disposers.push(host.ui.registerNavigation({ id: "configure", label: "Connect Microsoft 365 (M365) to OpenClaw", page: { id: pageId }, icon: "settings", order: 80 }));
+    disposers.push(host.ui.registerPage({ id: pageId, label: "Microsoft 365 (M365): Outlook, OneDrive & Microsoft To Do", mount(container, context) { const view = new ConfigurationPage(container, context.host, context.signal); return { dispose: () => view.dispose() }; } }));
+    disposers.push(host.ui.registerNavigation({ id: "configure", label: "Microsoft 365 (M365): Outlook, OneDrive & Microsoft To Do", page: { id: pageId }, icon: "settings", order: 80 }));
     return dispose;
   } catch (error) { dispose(); throw error; }
 } });
