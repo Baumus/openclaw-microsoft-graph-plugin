@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.53.0-rc.9.2
+
+- Identify OneDrive catalog maintenance failure stages without exposing provider data. Diagnostic prerelease; live qualification pending.
+
 ## 3.53.0-rc.9.1
 
 - Separate stale and denied maintenance from unexpected failure. Offer bounded, live-verified partial ranking during slow recursive children scans without shortcut mounts. Preserve checkpoints, freshness and opt-outs. See README for rollback.
