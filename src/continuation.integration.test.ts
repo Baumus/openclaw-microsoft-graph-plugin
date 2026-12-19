@@ -376,7 +376,7 @@ describe("opaque continuation tool integration", () => {
     }
 
     const oneDriveSchemas = {
-      onedrive_search: ["rootLabel", "location", "findAll", "agentsInstructionAck", "relativePath", "directOnly", "fileName", "fileExtension", "fileExtensions", "sortBy", "strategy", "includeRecentUnmatched", "modifiedAfter", "modifiedBefore", "query", "variants", "mode", "exhaustive", "limit", "continuation"],
+      onedrive_search: ["rootLabel", "location", "findAll", "agentsInstructionAck", "relativePath", "directOnly", "fileName", "fileExtensions", "sortBy", "strategy", "includeRecentUnmatched", "fileExtension", "modifiedAfter", "modifiedBefore", "query", "variants", "mode", "exhaustive", "limit", "continuation"],
       onedrive_list: ["rootLabel", "relativePath", "agentsInstructionAck", "limit", "continuation"],
       onedrive_read: ["rootLabel", "relativePath", "agentsInstructionAck", "mode"],
       onedrive_download: ["rootLabel", "relativePath", "agentsInstructionAck", "bindVersion", "sandboxCopy"],
