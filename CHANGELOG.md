@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.53.0-rc.9.3
+
+- Yield slow unattended catalog walks between checkpointed pages to allow earlier partial ranking. Existing authorization, read deadlines and freshness limits remain unchanged.
+
 ## 3.53.0-rc.9.2
 
 - Identify OneDrive catalog maintenance failure stages without exposing provider data. Diagnostic prerelease; live qualification pending.
