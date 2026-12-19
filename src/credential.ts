@@ -12,8 +12,8 @@ const ACCESS_TOKEN_MAX_LENGTH = 16 * 1024;
 const ACCESS_TOKEN_PATTERN = /^[A-Za-z0-9._~+\/-]+=*$/;
 const EXPIRES_IN_MAX_SECONDS = 86_400;
 
-type CachedAccessToken = { token: string; expiresAt: number };
-export type TokenExchangeResult = { accessToken: string; replacementRefreshToken?: string; expiresAt?: number };
+type CachedAccessToken = { principal?: string; token: string; expiresAt: number };
+export type TokenExchangeResult = { principal?: string; accessToken: string; replacementRefreshToken?: string; expiresAt?: number };
 type AccessTokenRefresh = { promise: Promise<TokenExchangeResult>; controller: AbortController; waiters: number; settled: boolean };
 const accessTokenCache = new Map<string, CachedAccessToken>();
 const accessTokenRefreshes = new Map<string, AccessTokenRefresh>();
@@ -41,7 +41,7 @@ function cachedAccessToken(key: string): CachedAccessToken | undefined {
   return cached;
 }
 
-function cacheAccessToken(key: string, token: string, expiresAt: number): void {
+function cacheAccessToken(key: string, token: string, expiresAt: number, principal?: string): void {
   pruneAccessTokenCache();
   if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
   accessTokenCache.delete(key);
@@ -50,7 +50,7 @@ function cacheAccessToken(key: string, token: string, expiresAt: number): void {
     if (oldest === undefined) break;
     accessTokenCache.delete(oldest);
   }
-  accessTokenCache.set(key, { token, expiresAt });
+  accessTokenCache.set(key, { token, expiresAt, principal });
 }
 
 async function waitForToken(refresh: AccessTokenRefresh, signal?: AbortSignal): Promise<TokenExchangeResult> {
@@ -174,10 +174,33 @@ export type TokenExchangeOptions = {
   quarantineOnTransportFailure?: boolean;
 };
 
+// Trust client_info only from the fixed Microsoft token endpoint, never a decoded access token.
+const principals = new WeakMap<AbortSignal, { token: string; principal: string }>();
+export function catalogPrincipal(signal: AbortSignal, token: string) {
+  const proof = principals.get(signal);
+  return proof?.token === token ? proof.principal : undefined;
+}
+
+function exchangePrincipal(credential: Credential, payload: Record<string, unknown>, requested: string[]) {
+  const info = payload.client_info;
+  if (typeof info !== "string" || info.length > 4096 || !/^[a-zA-Z0-9_-]+={0,2}$/.test(info) ||
+      typeof payload.scope !== "string") return;
+  try {
+    const {uid, utid} = JSON.parse(Buffer.from(info, "base64url").toString("utf8"));
+    const id = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+    if (![uid,utid].every(v => typeof v === "string" && id.test(v) && /[1-9a-f]/i.test(v))) return;
+    const grants = [...new Set(payload.scope.toLowerCase().split(/\s+/).filter(Boolean))].sort();
+    if (!requested.every(scope => grants.includes(scope.toLowerCase()))) return;
+    return createHash("sha256").update(JSON.stringify(["ms-client-v1",credential.clientId,
+      credential.tenant.toLowerCase(),uid.toLowerCase(),utid.toLowerCase(),grants])).digest("hex");
+  } catch { return; }
+}
+
 async function performTokenExchange(credential: Credential, requestedScopes: string[], signal: AbortSignal | undefined, fetchFn: typeof fetch, requestTimeoutMs: number, quarantineOnTransportFailure: boolean): Promise<TokenExchangeResult> {
   const url = `https://login.microsoftonline.com/${encodeURIComponent(credential.tenant)}/oauth2/v2.0/token`;
   const body = new URLSearchParams({
     grant_type: "refresh_token",
+    client_info: "1",
     client_id: credential.clientId,
     refresh_token: credential.refreshToken,
     scope: [...new Set(requestedScopes)].join(" "),
@@ -195,7 +218,7 @@ async function performTokenExchange(credential: Credential, requestedScopes: str
   try {
     let responsePromise: Promise<Response>;
     try {
-      responsePromise = fetchFn(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, signal: controller.signal });
+      responsePromise = fetchFn(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, redirect: "error", signal: controller.signal });
       dispatched = true;
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
@@ -231,7 +254,9 @@ async function performTokenExchange(credential: Credential, requestedScopes: str
       if (typeof payload.expires_in !== "number" || !Number.isSafeInteger(payload.expires_in) || payload.expires_in < 1 || payload.expires_in > EXPIRES_IN_MAX_SECONDS) throw new Error("authentication_failed");
       const cacheResidencyMs = Math.min(payload.expires_in * 1_000, ACCESS_TOKEN_CACHE_MAX_RESIDENCY_MS);
       const expiresAt = Date.now() + cacheResidencyMs - ACCESS_TOKEN_EXPIRY_SKEW_MS;
+      const principal = exchangePrincipal(credential, payload, requestedScopes);
       return {
+        ...(principal && {principal}),
         accessToken: payload.access_token,
         ...(typeof payload.refresh_token === "string" ? { replacementRefreshToken: payload.refresh_token } : {}),
         expiresAt,
@@ -254,7 +279,7 @@ export async function exchangeRefreshTokenDetailed(credential: Credential, reque
   if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 30_000) throw new Error("invalid_request_timeout");
   const cacheKey = accessTokenCacheKey(credential, exchangeScopes, options.transactionalCacheIdentity);
   const cached = cachedAccessToken(cacheKey);
-  if (cached) return { accessToken: cached.token, expiresAt: cached.expiresAt };
+  if (cached) return { accessToken: cached.token, expiresAt: cached.expiresAt, ...(cached.principal && {principal: cached.principal}) };
   if (options.transactionalCacheIdentity) {
     try {
       return await performTokenExchange(credential, exchangeScopes, signal, fetchFn, requestTimeoutMs, options.quarantineOnTransportFailure === true);
@@ -270,7 +295,7 @@ export async function exchangeRefreshTokenDetailed(credential: Credential, reque
   const refresh = { controller, waiters: 0, settled: false } as AccessTokenRefresh;
   refresh.promise = (async () => {
     const result = await performTokenExchange(credential, exchangeScopes, controller.signal, fetchFn, requestTimeoutMs, false);
-    if (result.expiresAt !== undefined) cacheAccessToken(cacheKey, result.accessToken, result.expiresAt);
+    if (result.expiresAt !== undefined) cacheAccessToken(cacheKey, result.accessToken, result.expiresAt, result.principal);
     return result;
   })().finally(() => {
     refresh.settled = true;
@@ -314,6 +339,8 @@ export async function tokenForAuthorizedOperation(params: {
   if (!params.stateDir) throw new Error("credential_vault_unavailable");
   const key = params.config.credentialVaultKey;
   decodeVaultKey(key);
+  let principal: string | undefined;
+  if (params.signal) principals.delete(params.signal);
   let exchangedCredential: Credential | undefined;
   let exchangedScopes: string[] | undefined;
   return refreshVaultCredential({
@@ -325,18 +352,21 @@ export async function tokenForAuthorizedOperation(params: {
       if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 30_000) throw new Error("invalid_request_timeout");
     },
     exchange: async (credential, binding) => {
-      return exchangeRefreshTokenDetailed(credential, exchangedScopes!, params.signal, params.fetchFn ?? fetch, {
+      const result = await exchangeRefreshTokenDetailed(credential, exchangedScopes!, params.signal, params.fetchFn ?? fetch, {
         requestTimeoutMs: params.requestTimeoutMs,
         transactionalCacheIdentity: vaultCacheIdentity(binding),
         quarantineOnTransportFailure: true,
       });
+      principal = result.principal;
+      return result;
     },
     onDurableResult: (result, predecessor, durable) => {
       if (!exchangedCredential || !exchangedScopes || result.expiresAt === undefined) return;
       const oldKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(predecessor));
       const durableKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(durable));
       if (oldKey !== durableKey) accessTokenCache.delete(oldKey);
-      cacheAccessToken(durableKey, result.accessToken, result.expiresAt);
+      cacheAccessToken(durableKey, result.accessToken, result.expiresAt, principal);
+      if (params.signal && principal) principals.set(params.signal, { token: result.accessToken, principal });
     },
     testHooks: params.vaultTestHooks,
   });
