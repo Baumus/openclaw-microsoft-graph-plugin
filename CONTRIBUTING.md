@@ -234,3 +234,24 @@ SQLite secure delete and freelist reuse apply from the first freed page;
 no routine VACUUM, journal removal or key rotation. File size can remain at
 the high-water mark until explicit purge. Measure allocated file length
 and non-freelist page bytes separately, not as plaintext payload sizes.
+
+### RC10 synthetic package comparison
+
+Use only trusted, digest-checked archives. Unpack RC9 (GitHub tag
+v3.53.0-rc.9, SHA256 b6843c039e2c0a9f27bd2420926705f95a5e02128fd708e307ddae09a4ab0e20)
+and the freshly built npm pack archive into separate disposable directories
+under the checkout so dependencies resolve. Point RC_ENTRY at the absolute
+unpacked dist/index.js and run `npm test -- src/rc-host.test.ts` first for
+RC9, then for RC10 with RC_PREVIOUS set to RC9's entry. Use a disposable
+OPENCLAW_STATE_DIR. The harness registers each bundle with mocked Graph
+and temporary synthetic credentials. The SQLite header counter measures
+change transactions, not physical I/O. Review and archive the digest and
+CI links separately to avoid self-referential package hashes.
+
+Eight-file single-page fixture, first tick at 1 s, refresh and first ranked
+search at 61 s: RC9 → RC10 children pages 3 → 1, rotation-only builds 1 → 0,
+refresh change counter delta 4 → 0, final counter 9 → 4, both 16384 bytes.
+Both ready at 1 s; initial snapshot age 60 s at refresh. RC10 reuses the
+partial snapshot rather than falling back live. Compare idle and storage
+separately with catalog-worker and onedrive-catalog tests; these synthetic
+measurements are not production latency guarantees.

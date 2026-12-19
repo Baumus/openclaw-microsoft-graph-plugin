@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.53.0-rc.10
+
+- OneDrive encrypted metadata: reuse verified identity across token rotation, fence revoked scopes and expire disabled storage after 168 hours without resetting opt-outs. No new permissions or remote deletion.
+- Due-time maintenance, provider backoff and bounded SQLite page reuse. Five-minute freshness; partial coverage is not completeness.
+- Upgrade the plugin only; keep protected state and preferences. For rollback stop the worker, reinstall the verified RC9 package without restoring old catalogs or keys, retain opt-out markers and recheck policy. RC9 treats timestamped disabled markers as invalid and fails closed. See CONTRIBUTING for qualification.
+
 ## 3.53.0-rc.9.4
 
 - Show per-scope OneDrive catalog switches before opening details and preserve sync diagnostics. Includes RC9.3 checkpoint yielding. Roll back to RC9.3 with existing protected storage and preferences intact.
