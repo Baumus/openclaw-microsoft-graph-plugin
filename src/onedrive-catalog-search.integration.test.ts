@@ -21,6 +21,7 @@ afterEach(() => {
   instructions.clear();
   tpm.mockReset();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
 });
@@ -77,6 +78,7 @@ function fixture(enabled = true, aliases = false, installed = false,
     calls.push(path);
     if (path.endsWith("/delta")) deltaQueries.push(url.search);
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    if (path === "/drives/B/items/f0/content") return new Response("hello");
     if (path === "/drives/A/items/f0/children") return Response.json({ value: [] });
     if (revoke && path.includes(":/")) root.agents["fixture-reader"].permissions.read = false;
     for (const drive of ["A", "B"]) {
@@ -91,7 +93,7 @@ function fixture(enabled = true, aliases = false, installed = false,
     }
     throw Error("unexpected request");
   });
-  let tool: any;
+  let tool: any, downloadTool: any;
   const context = { agentId: binding.agent, sessionId: binding.sessionId, sessionKey: "fixture-key" };
   let setup: any;
   const rpc = async (action: string, extra = {}) => {
@@ -109,6 +111,7 @@ function fixture(enabled = true, aliases = false, installed = false,
     registerTool(factory: any) {
       const t = (typeof factory === "function" ? factory : factory.create)(context);
       if (t.name === "onedrive_search") tool = t;
+      if (t.name === "onedrive_download") downloadTool = t;
     },
     on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   };
@@ -118,8 +121,33 @@ function fixture(enabled = true, aliases = false, installed = false,
     ...(legacy ? { rootLabel: root.label } : { location: "Documents" }),
     query: "MU\u0308LLER-007.txt", findAll: true, ...params,
   }, signal)).details;
-  return { run, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
+  const download = async (hit: any) => (await downloadTool.execute("download", {
+    accountId: hit.accountId, rootLabel: hit.root_label, relativePath: hit.relative_path,
+  })).details;
+  return { run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
+
+it.each(["filename_exact", "filename_contains", "filename_stem", "filename_ranked", undefined])(
+  "round-trips the named account hit for %s without another search", async mode => {
+    const f = fixture(true, true, true);
+    vi.stubEnv("OPENCLAW_STATE_DIR", f.stateDir);
+    Object.assign(f.files[0], { size: 5, file: { mimeType: "text/plain" } });
+    const query = mode === "filename_stem" ? "Müller-007" : "Müller-007.txt";
+    const deterministic = !!mode && mode !== "filename_ranked";
+    const result = await f.run({ query, mode, limit: 1, findAll: deterministic });
+    const hit = result.items[0];
+    expect(hit).toMatchObject({ accountId: "work", root_label: f.root.label,
+      relative_path: deterministic ? "Shared/Müller-007.txt" : "Mirror/Müller-007.txt",
+      downloadable: true, source: deterministic ? "live" : "catalog", verification: "live_metadata" });
+    f.calls.length = 0;
+    const downloaded = await f.download(hit);
+    expect(downloaded, JSON.stringify([downloaded.error, f.calls])).toMatchObject({ ok: true, bytes: 5 });
+    expect(f.calls.some(path => /search\(|children|delta/.test(path))).toBe(false);
+    f.root.agents["fixture-reader"].permissions.read = false;
+    f.calls.length = 0;
+    expect(await f.download(hit)).toMatchObject({ ok: false });
+    expect(f.calls).toEqual([]);
+  });
 
 it("enables scoped managed search without a config flag and requires live complete coverage", async () => {
   const f = fixture(true, false, true);

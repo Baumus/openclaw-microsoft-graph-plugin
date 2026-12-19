@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { advanceLink, type PageTrail } from "./search-page-trail.js";
-import type { AllowedRoot } from "./policy.js";
+import { normalizeRelativePath, type AllowedRoot } from "./policy.js";
 
 export const GRAPH = "https://graph.microsoft.com/v1.0";
 const MAX_JSON_BYTES = 512 * 1024;
@@ -716,7 +716,29 @@ export type DriveSearchBudgets = {
   revalidateResume?: boolean;
 };
 
-type DriveAncestryNode = { parentId: string | null; driveMatches: boolean };
+type DriveAncestryNode = { parentId: string | null; driveMatches: boolean; metadata?: any };
+
+// Consume only the live nodes already fetched for containment. Never parse a
+// display URL or infer a missing parent from an indexed path.
+function childRoute(parent: string | undefined, name: unknown) {
+  if (parent === undefined || typeof name !== "string" || !name || name.length > 255 || name.includes("/")) return;
+  const path = parent ? parent + "/" + name : name;
+  try { if (path.length <= 1024 && normalizeRelativePath(path) === path) return path; } catch { return; }
+}
+
+function provenRoute(root: AllowedRoot, id: string, proof: DriveAncestryProof) {
+  const names: string[] = [];
+  while (id !== root.item_id && names.length < proof.maxDepth) {
+    const node = proof.nodes.get(id);
+    if (!node?.parentId || !node.driveMatches || (names.length && !node.metadata?.folder)) return;
+    names.push(node.metadata?.name);
+    id = node.parentId;
+  }
+  if (id !== root.item_id || !names.length) return;
+  let path: string | undefined = "";
+  for (const name of names.reverse()) path = childRoute(path, name);
+  return path;
+}
 type DriveAncestryProof = {
   maxDepth: number;
   maxRequests: number;
@@ -754,8 +776,8 @@ async function loadDriveAncestryNode(
   if (proof.nodes.has(itemId)) return proof.nodes.get(itemId)!;
   if (proof.requests >= proof.maxRequests) throw new Error("search_budget_exhausted");
   proof.requests += 1;
-  const payload = await graphRequest(token, `${driveItemByIdPath(root, itemId)}?$select=id%2CparentReference`, { signal }, fetchFn);
-  if (payload?.id !== itemId) {
+  const payload = await graphRequest(token, `${driveItemByIdPath(root, itemId)}?$select=id%2CparentReference%2Cname%2Cfile%2Cfolder%2CremoteItem%2Csize%2ClastModifiedDateTime`, { signal }, fetchFn);
+  if (payload?.id !== itemId || payload.remoteItem != null) {
     proof.nodes.set(itemId, null);
     return null;
   }
@@ -766,7 +788,7 @@ async function loadDriveAncestryNode(
   }
   const parent = payload?.parentReference;
   const node = parent && typeof parent === "object" && validStateId(parent.id) && typeof parent.driveId === "string"
-    ? { parentId: parent.id, driveMatches: parent.driveId.toLowerCase() === root.drive_id.toLowerCase() }
+    ? { metadata: payload, parentId: parent.id, driveMatches: parent.driveId.toLowerCase() === root.drive_id.toLowerCase() }
     : null;
   proof.nodes.set(itemId, node);
   return node;
@@ -834,7 +856,12 @@ async function driveSearchPage(
   const contained: any[] = [];
   for (const item of values) if ((!excludeRemoteItems || (item?.remoteItem == null &&
     (item?.parentReference?.driveId === undefined || item.parentReference.driveId === root.drive_id))) && await searchItemInsideRoot(root, item, token, proof, signal, fetchFn)) contained.push(item);
-  const items = contained.map((item: any) => safeDriveItem(root, item));
+  const items = contained.map(item => {
+    const live = proof.nodes.get(item.id)?.metadata;
+    const relative_path = live?.file || live?.folder ? provenRoute(root, item.id, proof) : undefined;
+    const projected = safeDriveItem(root, live?.name ? { ...item, ...live, folder: live.folder, file: live.file } : item);
+    return { ...projected, relative_path };
+  });
   const rawNext = payload?.["@odata.nextLink"];
   const providerNextLink = rawNext === undefined ? undefined : providerContinuationUrl(rawNext, prefix, "invalid_provider_response");
   return { items, truncated: providerNextLink !== undefined, ...(providerNextLink ? { providerNextLink } : {}), scanned: values.length };
@@ -997,10 +1024,17 @@ async function exactFilenameFallback(
   const resumed = budgets.revalidateResume && inputState?.kind === "exact_fallback";
   const carried = new Set(resumed ? [state.current?.folderId, ...state.queue] : []);
   const proof = ancestryProof(budgets);
+  const routes = new Map<string, string>([[root.item_id, ""]]);
   for (const item of state.pendingItems.splice(0, limit)) {
     signal?.throwIfAborted();
     try {
-      if (!resumed || await searchItemInsideRoot(root, item, token, proof, signal, fetchFn)) items.push(item);
+      if (!resumed) items.push(item);
+      else if (await searchItemInsideRoot(root, item, token, proof, signal, fetchFn)) {
+        const live = proof.nodes.get(item.id!)?.metadata;
+        const relative_path = live?.file && live.name === item.name ? provenRoute(root, item.id!, proof) : undefined;
+        const fresh = { ...item, relative_path };
+        items.push(fresh);
+      }
       else state.scanIncomplete = true;
     } catch (error) {
       if (signal?.aborted || !skippableExactDescendantError(error)) throw error;
@@ -1025,9 +1059,13 @@ async function exactFilenameFallback(
       if (folderId !== root.item_id && carried.has(folderId) &&
           !await searchItemInsideRoot(root, { id: folderId }, token, proof, signal, fetchFn))
         throw new Error("invalid_provider_response");
+      if (folderId !== root.item_id && carried.has(folderId)) {
+        const route = provenRoute(root, folderId, proof);
+        if (route) routes.set(folderId, route);
+      }
       const payload = state.current.nextLink
         ? await graphContinuationRequest(token, state.current.nextLink, prefix, signal, fetchFn)
-        : await graphRequest(token, `${prefix}?$top=${pageTop}&$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
+        : await graphRequest(token, `${prefix}?$top=${pageTop}&$select=${encodeURIComponent(budgets.excludeRemoteItems ? DRIVE_SELECT + ",remoteItem" : DRIVE_SELECT)}`, { signal }, fetchFn);
       if (!Array.isArray(payload?.value) || payload.value.length > pageTop) throw new Error("invalid_provider_response");
       values = payload.value;
       const rawNext = payload?.["@odata.nextLink"];
@@ -1049,15 +1087,20 @@ async function exactFilenameFallback(
     for (let index = 0; index < values.length && scanned < maxItems; index += 1) {
       const item = values[index];
       scanned += 1;
-      if (!directDriveChild(root, folderId, item)) continue;
+      if (!directDriveChild(root, folderId, item) || item.remoteItem != null) continue;
+      const relative_path = childRoute(routes.get(folderId), item.name);
       const id = item?.id;
       if (item?.folder !== undefined) {
-        if (!seenFolders.has(id)) { seenFolders.add(id); state.queue.push(id); }
+        if (!seenFolders.has(id)) {
+          seenFolders.add(id);
+          state.queue.push(id);
+          if (relative_path) routes.set(id, relative_path);
+        }
         continue;
       }
       if (item?.file !== undefined && typeof item?.name === "string" && filenameMatches(item.name, search.query, search.mode) && !seenItems.has(id)) {
         seenItems.add(id);
-        const safeItem = safeDriveItem(root, item);
+        const safeItem = { ...safeDriveItem(root, item), relative_path };
         if (items.length < limit) items.push(safeItem);
         else state.pendingItems.push(safeItem);
         if (!search.exhaustive) {

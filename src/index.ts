@@ -5,6 +5,7 @@ export { bindOneDriveCatalogSearch } from "./onedrive-catalog-search.js";
 import { dispatch } from "./routine-dispatch.js";
 import { version, unchanged, verifyBytes, verifyCopy, createCopy, replaceOriginal } from "./routine-drive.js";
 import { type Pin, discardCopy, claimCopy, copyForApproval, documentTool, documentSchema, documentHelp, documentConfig, admitDownload, processDocument, endDocuments } from "./documents.js";
+import { searchResults } from "./onedrive-search-results.js";
 import { oneDriveRequestTrace } from "./onedrive-request-trace.js";
 import { shortcutCacheFile, shortcutTargetKnown, rememberShortcutTarget } from "./onedrive-shortcut-target-cache.js";
 import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation } from "./onedrive-shortcuts.js";
@@ -2337,16 +2338,19 @@ const plugin = defineToolPlugin({
           const expectedPath = cursorPath(root);
           const epoch = createHmac("sha256", searchEpochKey).update(token).digest("hex");
           if (searchState && searchState.epoch !== epoch) throw Error("invalid_continuation");
-          const searchPage = (page: Record<string, unknown> & { continuationState?: object }) =>
-            publicStatePage({ ...page,
+          const searchPage = (raw: Parameters<typeof searchResults>[0]) => {
+            const page = searchResults(raw, indexed, accountContext.getStore());
+            const rows = page.items as Record<string,unknown>[];
+            return publicStatePage({ ...page,
               ...(enhanced ? { sort_by: options.sortBy, ordering_scope: searchState?.catalog || page.freshness === "catalog_snapshot" ? "catalog_snapshot" : "children_page",
                 document_date_verified: false, ...(includeRecentUnmatched && Array.isArray(page.items) ? {
-                  match_satisfied: page.items.some(item => item.match_type !== "recent_unmatched"),
-                  groups: { matches: page.items.flatMap((item,i) => item.match_type !== "recent_unmatched" ? [i] : []),
-                    recent_unmatched: page.items.flatMap((item,i) => item.match_type === "recent_unmatched" ? [i] : []) },
+                  match_satisfied: rows.some(item => item.match_type !== "recent_unmatched"),
+                  groups: { matches: rows.flatMap((item,i) => item.match_type !== "recent_unmatched" ? [i] : []),
+                    recent_unmatched: rows.flatMap((item,i) => item.match_type === "recent_unmatched" ? [i] : []) },
                 } : {}) } : {}),
               ...(page.continuationState ? { continuationState: { ...page.continuationState, epoch } } : {})
             }, binding, expectedPath);
+          };
           const account = accountContext.getStore();
           const agent = toolContext.agentId;
           const current = () => {
@@ -2399,7 +2403,7 @@ const plugin = defineToolPlugin({
               token, max, state as Record<string, unknown> | undefined, bounded, liveFetch)
             : followsOneDriveShortcuts(root)
             ? searchOneDriveShortcuts(root, search, token, max, state as Record<string, unknown> | undefined, bounded)
-            : driveSearchScoped(root, search.query, token, max, state, bounded, undefined, { revalidateResume: true }, search.mode, search.exhaustive);
+            : driveSearchScoped(root, search.query, token, max, state, bounded, liveFetch, { excludeRemoteItems: true, revalidateResume: true }, search.mode, search.exhaustive);
           // Absorb fast empty traversal batches internally (one extra for legacy calls).
           // Keep the original operation signal and mint only the final cursor.
           const advanceBefore = performance.now() + 2_000;

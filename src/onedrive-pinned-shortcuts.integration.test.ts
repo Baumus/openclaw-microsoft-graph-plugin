@@ -80,7 +80,7 @@ function setup(options: { readOnly?: boolean; mount?: "changed" | "cycle" | "rep
       return method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(report);
     }
     if (path.endsWith("/content")) return new Response("hello");
-    if (path.includes("/search(")) return Response.json({ value: path.includes("/library/") ? [report] : [] });
+    if (path.includes("/search(")) return Response.json(items.get("index") ?? { value: path.includes("/library/") ? [report] : [] });
     return items.has(path) ? Response.json(items.get(path)) : new Response(null, { status: 404 });
   }));
   let sequence = 0;
@@ -98,6 +98,56 @@ function setup(options: { readOnly?: boolean; mount?: "changed" | "cycle" | "rep
   }
   return { call, requests, root, policy, items };
 }
+
+it.each(["full_text", "provider"])("downloads a %s hit using live ancestry without path hints", async mode => {
+  const { call, items, root, requests } = setup({ readOnly: true });
+  delete root.shortcut_bindings;
+  root.path = "/Projects";
+  const name = "Müller #10%.txt";
+  const file = { id: "hit", name, size: 5, file: { mimeType: "text/plain" },
+    parentReference: { driveId: "one", id: "folder" } };
+  items.set("index", { value: [{ ...file, webUrl: "https://example.sharepoint.com/Excluded/fake" }] });
+  items.set("/drives/one/items/hit", file);
+  items.set("/drives/one/items/folder", { id: "folder", name: "2025", folder: {},
+    parentReference: { driveId: "one", id: "root" } });
+  items.set("/drives/one/items/root:/2025/" + name + ":", file);
+  const found = await call("onedrive_search", { query: "needle", mode });
+  expect(found).toMatchObject({ ok: true, items: [{ root_label: root.label, relative_path: "2025/" + name,
+    downloadable: true, source: "provider_index", verification: "scope_only", is_folder: false }] });
+  expect(requests).toHaveLength(4); // index + leaf + parent + root, no extra path calls
+  const hit = found.items[0];
+  expect(await call("onedrive_download", { rootLabel: hit.root_label, relativePath: hit.relative_path }))
+    .toMatchObject({ ok: true, bytes: 5 });
+  expect(requests.filter(r => r.path.includes("/search("))).toHaveLength(1);
+});
+
+it("marks missing live names partial, keeps folders distinct and hides foreign hits", async () => {
+  const { call, items, root } = setup({ readOnly: true });
+  delete root.shortcut_bindings;
+  root.path = "/Projects";
+  const parentReference = { driveId: "one", id: "root" };
+  const folder = { id: "folder", name: "2025", folder: {}, parentReference };
+  const file = { id: "hit", file: {}, parentReference };
+  items.set("index", { value: [folder, { ...file, name: "receipt.txt", webUrl: "https://example.sharepoint.com/secret" },
+    { id: "excluded", name: "secret", parentReference: { driveId: "foreign" } }] });
+  items.set("/drives/one/items/hit", file);
+  items.set("/drives/one/items/folder", folder);
+  const found = await call("onedrive_search", { query: "needle", mode: "full_text" });
+  expect(found).toMatchObject({ scan_complete: false, coverage: { status: "partial", unresolved_paths: 1 },
+    items: [{ is_folder: true, downloadable: false, relative_path: "2025" },
+      { downloadable: false, relative_path: null, recovery: expect.stringContaining("onedrive_list") }] });
+  expect(JSON.stringify(found)).not.toContain("secret");
+});
+
+it("resolves a missing shortcut parent hint by ID then verifies the alias forward", async () => {
+  const { call, items, requests } = setup({ readOnly: true });
+  items.set("index", { value: [{ id: "report", name: "Report.txt", parentReference: { driveId: "sp", id: "deep" } }] });
+  items.set("/drives/sp/items/deep", items.get("/drives/sp/items/library:/Deep:"));
+  const found = await call("onedrive_search", { query: "needle", mode: "full_text", relativePath: "Local/Shared" });
+  expect(found.items[0]).toMatchObject({ downloadable: true, relative_path: logical });
+  expect(requests.filter(r => r.path === "/drives/sp/items/deep")).toHaveLength(1);
+  expect(await call("onedrive_download", { relativePath: found.items[0].relative_path })).toMatchObject({ ok: true, bytes: 5 });
+});
 
 it.each([true, false])("does not import instructions across a linked folder (explicit: %s)", async explicit => {
   const { root, requests, policy } = setup({ readOnly: true });

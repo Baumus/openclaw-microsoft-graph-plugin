@@ -386,8 +386,29 @@ async function verifyTargetHit(target: Awaited<ReturnType<typeof resolveOneDrive
     // canonical target name separately for comparing indexed parent paths.
     const name = target.canonicalName;
     const parent = indexPathParts(hit.parentReference.path);
-    if (!parent) return;
-    if (base && segment(name)) {
+    if (!parent) {
+      if (hit.parentReference.path != null) return;
+      // No path hint: collect candidate names by parent ID in this drive.
+      // The forward walk below must still verify every edge and both IDs.
+      const seen = new Set<string>();
+      let parentId = hit.parentReference.id;
+      while (parentId !== target.ref.id) {
+        if (!parentId || seen.has(parentId) || seen.size >= MAX_DEPTH - 1) return;
+        seen.add(parentId);
+        let folder;
+        try {
+          folder = await shortcutRequest("target_hit_verification", token,
+            `${itemPath({ drive: target.ref.drive, id: parentId })}?$select=${SELECT}`, signal, fetchFn);
+        } catch (error) {
+          if (signal?.aborted || !disconnectedBranch(error)) throw error;
+          return;
+        }
+        if (folder?.id !== parentId || !folder.folder || folder.remoteItem != null || !segment(folder.name) ||
+            folder.parentReference?.driveId !== target.ref.drive) return;
+        folders.unshift(folder.name);
+        parentId = folder.parentReference.id;
+      }
+    } else if (base && segment(name)) {
       const prefix = [...base, name];
       if (parent.length <= prefix.length || !prefix.every((part, i) => part === parent[i])) return;
       folders = parent.slice(prefix.length);
@@ -436,7 +457,8 @@ async function localIndexItems(root: AllowedRoot, page: Awaited<ReturnType<typeo
   state: { incomplete: boolean }, token: string, signal: AbortSignal | undefined, fetchFn: typeof fetch) {
   const verified = [];
   for (const item of page.items) {
-    const folders = localIndexFolders(root, item.parent);
+    const folders = item.parent?.path == null && "relative_path" in item && item.relative_path
+      ? item.relative_path.split("/").slice(0, -1) : localIndexFolders(root, item.parent);
     if (!folders || !segment(item.name)) { state.incomplete = true; continue; }
     const path = [...folders, item.name].join("/");
     if (path.length > 1024 || folders.length >= MAX_DEPTH) { state.incomplete = true; continue; }
