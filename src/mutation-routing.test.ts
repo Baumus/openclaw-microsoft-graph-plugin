@@ -1,3 +1,4 @@
+import { resolveMutationRoute } from "./onedrive-mutation.js";
 import { expect, it, vi } from "vitest";
 import { driveCreateFolder, drivePath } from "./graph.js";
 import { resolveOneDriveShortcutPath, resolvePinnedMutation } from "./onedrive-shortcuts.js";
@@ -76,4 +77,25 @@ it.each([
   });
   await expect(driveCreateFolder(root,"Link","Year","fail","test",undefined,fetchFn,parent)).rejects.toThrow(code);
   expect(calls).toEqual(["POST /v1.0"+parent+"/children"]);
+});
+
+it.each([root, {...root, shortcut_bindings: []}])("refuses unbound folder and file mutations before crossing a mount", async candidate => {
+  for (const kind of ["folder", "item"] as const) {
+    const { calls, fetchFn } = fixture();
+    await expect(resolveMutationRoute(candidate,kind === "folder" ? "Link" : "Link/a.txt",kind,"test",undefined,fetchFn))
+      .rejects.toThrow("access_denied_shortcut_binding_required");
+    expect(calls).toEqual(["GET "+home+":/Link:"]);
+  }
+});
+
+it("requires a unique pin and denies moving a boundary itself", async () => {
+  const { calls, fetchFn } = fixture();
+  const bound = {...root, shortcut_bindings:[pin]};
+  await expect(resolveMutationRoute(bound,"Link","item","test",undefined,fetchFn)).rejects.toThrow("access_denied");
+  await expect(resolveMutationRoute({...root,shortcut_bindings:[pin,{...pin,path:"link"}]},"Link","folder","test",undefined,fetchFn))
+    .rejects.toThrow("ambiguous_shortcut_binding");
+  expect(calls).toEqual([]);
+  const file = await resolveMutationRoute(bound,"Link/a.txt","item","test",undefined,fetchFn);
+  expect(file.pathname).toBe("/drives/lib/items/a");
+  expect(file.eTag).toBe('"v1"');
 });
