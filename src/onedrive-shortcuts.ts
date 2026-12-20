@@ -1090,3 +1090,49 @@ export async function resolvePinnedMutation(root: AllowedRoot, path: string, mod
   if (isItem && (typeof eTag !== "string" || !eTag || eTag === "*")) throw new Error("invalid_provider_response");
   return { ...target, eTag: eTag as string, pathname: name ? target.pathname + ":/" + encodeURIComponent(name) + ":" : target.pathname };
 }
+
+// Resolve only inside the granted namespace. Never delete an alias, its
+// mounted root or an ancestor containing another mounted boundary.
+export async function inspectDelete(root: AllowedRoot, path: string, folder: boolean, token: string, signal?: AbortSignal) {
+  if (!path || root.shortcut_bindings?.some(pin => pin.path === path || pin.path.startsWith(path + "/")))
+    throw Error("access_denied");
+  const target = await resolveOneDriveShortcutPath({ ...root, shortcut_bindings: root.shortcut_bindings ?? [] },
+    path, token, signal, fetch, undefined, undefined, undefined, true, true);
+  const item = target.metadata;
+  if (folder ? !item.folder || item.file : !item.file || item.folder) throw Error("access_denied");
+  const version = (value: any) => {
+    if (typeof value !== "string" || !value.trim() || /[*\r\n]/.test(value)) throw Error("invalid_provider_response");
+    return value;
+  };
+  const eTag = version(item.eTag);
+  const rows: string[] = [];
+  const seen = new Set(target.seen);
+  const queue = folder ? [item] : [];
+  for (const parent of queue) {
+    const prefix = itemPath({ drive: target.ref.drive, id: parent.id }) + "/children";
+    let next = prefix + "?$top=200&$select=" + ITEM_METADATA_SELECT;
+    let count = 0;
+    const pages = new Set<string>();
+    while (next) {
+      if (pages.has(next) || pages.size >= 100) throw Error("invalid_provider_response");
+      pages.add(next);
+      const page = await graphRequest(token, next, { signal });
+      if (!Array.isArray(page?.value)) throw Error("invalid_provider_response");
+      for (const child of page.value) {
+        if (!segment(child?.name) || child.remoteItem != null || child.package != null ||
+            !!child.file === !!child.folder || child.parentReference?.id !== parent.id ||
+            child.parentReference.driveId !== target.ref.drive) throw Error("access_denied");
+        const identity = itemPath({ drive: target.ref.drive, id: child.id });
+        if (seen.has(identity) || rows.length >= 10000) throw Error("invalid_provider_response");
+        seen.add(identity);
+        rows.push(JSON.stringify([parent.id, child.id, child.name, !!child.folder, version(child.eTag)]));
+        if (child.folder) queue.push(child);
+        count++;
+      }
+      next = page["@odata.nextLink"] == null ? "" : canonicalProviderContinuation(page["@odata.nextLink"], prefix);
+    }
+    if (parent.folder.childCount !== count) throw Error("invalid_provider_response");
+  }
+  return { pathname: target.pathname, route: target.route, eTag, descendants: rows.length,
+    digest: createHash("sha256").update(JSON.stringify(rows.sort())).digest("hex") };
+}

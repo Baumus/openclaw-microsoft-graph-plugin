@@ -303,3 +303,15 @@ it("rejects duplicate, traversal and URL-derived policy IDs", () => {
     expect(() => validatePolicy(policy)).toThrow();
   }
 });
+
+it.each([true, false])("recycles a linked folder using the common delete grant (empty: %s)", async empty => {
+  const { call, requests, items } = setup();
+  const deep = items.get("/drives/sp/items/library:/Deep:") as any;
+  deep.folder.childCount = empty ? 0 : 1;
+  if (empty) items.set("/drives/sp/items/deep/children", { value: [] });
+  const params = { relativePath: "Local/Shared/Deep", folder: true };
+  expect(await call("onedrive_delete", params, "deny")).toMatchObject({ error: "denied_by_host" });
+  expect(await call("onedrive_delete", { relativePath: params.relativePath })).toMatchObject({ ok: false });
+  expect(await call("onedrive_delete", params)).toMatchObject({ ok: true });
+  expect(requests.filter(r => r.method === "DELETE")).toEqual([{ method: "DELETE", path: "/drives/sp/items/deep", ifMatch: '"v1"' }]);
+});
