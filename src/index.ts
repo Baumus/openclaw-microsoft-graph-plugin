@@ -1,7 +1,7 @@
 import { catalogWorker } from "./catalog-worker.js";
 export { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 import { registerSearchSetup, type CatalogHealth, type SearchScope } from "./onedrive-search-setup.js";
-import { attachCatalogHost, catalogMode, catalogSession, endCatalogSession, stopCatalogSession, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
+import { invalidateMutationIndex, attachCatalogHost, catalogMode, catalogSession, endCatalogSession, stopCatalogSession, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
 export { bindOneDriveCatalogSearch } from "./onedrive-catalog-search.js";
 import { dispatch } from "./routine-dispatch.js";
 import { version, unchanged, verifyBytes, verifyCopy, createCopy, replaceOriginal } from "./routine-drive.js";
@@ -9,7 +9,7 @@ import { type Pin, discardCopy, claimCopy, copyForApproval, documentTool, docume
 import { searchResults } from "./onedrive-search-results.js";
 import { oneDriveRequestTrace } from "./onedrive-request-trace.js";
 import { shortcutCacheFile, shortcutTargetKnown, rememberShortcutTarget } from "./onedrive-shortcut-target-cache.js";
-import { createVerifiedFolder, planMutation } from "./onedrive-mutation.js";
+import { createVerifiedFolder, moveVerified, planMutation } from "./onedrive-mutation.js";
 import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation } from "./onedrive-shortcuts.js";
 import { readTodoAggregate } from "./todo-aggregate.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -454,8 +454,10 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   const rejected = conflict || [400, 401, 403, 404, 405, 413, 415, 422, 423, 429].includes(Number(record.httpStatus));
   const uncertain = !rejected && mutation && !ok && record.writeAttempted !== false && !credentialFailure && (code === "invalid_provider_response" || !/^(invalid_|unsupported_|access_denied|connector_disabled|trusted_|approval_context_|instruction_|onedrive_agents_instructions_required|workspace_|exactly_one_)/.test(code));
   const operations = Array.isArray(record.operations) ? record.operations as Array<Record<string, unknown>> : undefined;
-  const mutationApplied = !mutation ? false : operations ? operations.some((entry) => entry.applied === true) ? true : operations.some((entry) => entry.status === 0) ? "unknown" : false : ok ? true : uncertain ? "unknown" : false;
-  const driveRecoveryAction = toolName === "onedrive_create_folder" && record.appliedButUnverified
+  const mutationApplied = !mutation || record.noOp === true ? false : operations ? operations.some((entry) => entry.applied === true) ? true : operations.some((entry) => entry.status === 0) ? "unknown" : false : ok ? true : uncertain ? "unknown" : false;
+  const driveRecoveryAction = toolName === "onedrive_metadata_update" && record.appliedButUnverified
+    ? "Move accepted but not verified. Stop. Compare source and destination IDs before continuing; do not repeat."
+    : toolName === "onedrive_create_folder" && record.appliedButUnverified
     ? "Folder request accepted but not verified. Stop. Read back the exact parent and child before continuing; do not repeat."
     : !ok && (toolName === "onedrive_upload" || toolName === "onedrive_update")
     ? code === "access_denied_shortcut_binding_required"
@@ -2661,7 +2663,9 @@ const plugin = defineToolPlugin({
           const plan = await planMutation(root, path, changes.destinationRelativePath, token, bounded);
           if (!plan.source || ((changes.name !== undefined || changes.destinationRelativePath !== undefined) && plan.identity !== approvedIdentity)) throw Error("approval_context_invalid_or_changed");
           const { source: target, destination } = plan;
-          return driveMetadataUpdate(root, path, token, changes, bounded, fetch, { ...target, destinationId: destination?.ref.id });
+          if (changes.name !== undefined || destination)
+            return moveVerified(root, path, target, destination, changes, token, bounded).finally(() => invalidateMutationIndex(api));
+          return driveMetadataUpdate(root, path, token, changes, bounded, fetch, target);
         });
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "onedrive_create_folder", label: "OneDrive Create Folder", optional: true, description: "Create a folder below one exact allowlisted root.", parameters: folderSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_create_folder", folderSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, parentRelativePath = "", name, agentsInstructionAck, conflictBehavior = "fail" }, signal, _shortcut, approvedIdentity) => {

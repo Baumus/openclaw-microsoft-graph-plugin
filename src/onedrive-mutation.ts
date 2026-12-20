@@ -1,3 +1,4 @@
+import { driveCreateFolder, driveMetadataUpdate, graphRequest, safeDriveItem, safeId, validateDriveFolderInput } from "./graph.js";
 import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { normalizeRelativePath, type AllowedRoot } from "./policy.js";
 
@@ -33,7 +34,6 @@ export async function planMutation(root: AllowedRoot, sourcePath: string | undef
   return { source, destination, identity };
 }
 
-import { driveCreateFolder, graphRequest, safeDriveItem, safeId, validateDriveFolderInput } from "./graph.js";
 
 type Route = Awaited<ReturnType<typeof resolveMutationRoute>>;
 export async function inspectChild(parent: Pick<Route,"pathname"|"ref">, name: string, token: string,
@@ -89,4 +89,40 @@ export async function createVerifiedFolder(root: AllowedRoot, parentPath: string
   // HTTP acceptance is not verification. Never expose an unrelated response item.
   return { ok:true, operation:"create_folder", verified:false, incomplete:true, appliedButUnverified:true,
     outcome:"applied_with_warning", warning:"item_folder_readback_failed" };
+}
+
+export async function moveVerified(root: AllowedRoot, path: string, source: Route, destination: Route | undefined,
+  changes: Parameters<typeof driveMetadataUpdate>[3], token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
+  const name = changes.name ?? source.metadata.name;
+  validateDriveFolderInput(name);
+  if (destination && source.ref.drive !== destination.ref.drive) throw Error("invalid_destination");
+  const originalParent = source.metadata.parentReference;
+  const parent = destination ?? {
+    pathname: "/drives/" + safeId(source.ref.drive) + "/items/" + safeId(originalParent.id),
+    ref: {drive:source.ref.drive,id:originalParent.id},
+  };
+  const finalPath = [changes.destinationRelativePath ?? path.split("/").slice(0,-1).join("/"),name].filter(Boolean).join("/");
+  if (root.shortcut_bindings?.some(pin => pin.path === finalPath || pin.path.startsWith(finalPath+"/")))
+    throw Error("access_denied");
+  const same = originalParent.id === parent.ref.id && name === source.metadata.name;
+  if (same && changes.description === undefined && changes.fileSystemInfo === undefined)
+    return {ok:true, operation:"metadata_update", verified:true, noOp:true, relative_path:finalPath, item:safeDriveItem(root,source.metadata)};
+  const read = () => inspectChild(parent,name,token,signal,fetchFn);
+  if (!same && await read()) throw Object.assign(Error("item_name_conflict"), {providerStatus:409});
+  let receipt;
+  try {
+    receipt = await driveMetadataUpdate(root,path,token,changes,signal,fetchFn,{...source,destinationId:destination?.ref.id});
+  } catch (error) {
+    const status = (error as {providerStatus?: number})?.providerStatus;
+    if (status === 412) throw Object.assign(Error("item_version_changed"),{providerStatus:412});
+    if (status && status < 500 && status !== 408) throw error;
+    const observed = !signal?.aborted ? await read().catch(()=>undefined) : undefined;
+    throw Error(observed?.id === source.ref.id ? "item_move_observed_after_uncertain_write" : "item_write_uncertain");
+  }
+  const current = await read().catch(()=>undefined);
+  if (receipt.item.id === source.ref.id && current?.id === source.ref.id &&
+      Boolean(current.file) === Boolean(source.metadata.file) && Boolean(current.folder) === Boolean(source.metadata.folder))
+    return {ok:true,operation:"metadata_update",verified:true,relative_path:finalPath,item:safeDriveItem(root,current)};
+  return {ok:true,operation:"metadata_update",verified:false,incomplete:true,appliedButUnverified:true,
+    outcome:"applied_with_warning",warning:"item_move_readback_failed"};
 }
