@@ -9,7 +9,7 @@ import {graphPolicyFixture} from "./fixtures/graph-access-policy.js";
 const dirs:string[]=[];
 afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();for(const dir of dirs.splice(0))rmSync(dir,{recursive:true,force:true})});
 
-it.each(["direct","linked","legacy","authorized","upgrade"])("filing through registered tools %s",async mode=>{
+it.each(["direct","linked","legacy","authorized","upgrade","trusted"])("filing through registered tools %s",async mode=>{
   const linked=mode!=="direct";
   const dir=mkdtempSync(join(tmpdir(),"filing-"));
   dirs.push(dir);
@@ -17,15 +17,16 @@ it.each(["direct","linked","legacy","authorized","upgrade"])("filing through reg
   const key=randomBytes(32).toString("base64url");
   const policy=graphPolicyFixture();
   const root=policy.services.onedrive.allowed_roots[0];
-  delete root.agents_instructions;
+  if(mode==="trusted"){root.path="/";root.agents_instructions="trusted";}
+  else delete root.agents_instructions;
   const agentId="fixture-reader";
   root.agents={[agentId]:{permissions:{read:true,write:true,delete:false}}};
-  if(mode==="upgrade")root.agents["readonly"]={permissions:{read:true,write:false,delete:false}};
+  if((mode==="upgrade" || mode==="trusted"))root.agents["readonly"]={permissions:{read:true,write:false,delete:false}};
   let remoteId="b";
   const prefix=linked?"Library/":"";
   Object.assign(root,{drive_id:linked?"A":"B",item_id:linked?"a":"b",shortcut_bindings:linked?
     [{path:"Library",alias_drive_id:"A",alias_item_id:"link",drive_id:"B",item_id:"b"}]:[]});
-  if(mode==="legacy" || mode==="upgrade") Reflect.deleteProperty(root,"shortcut_bindings");
+  if(mode==="legacy" || (mode==="upgrade" || mode==="trusted")) Reflect.deleteProperty(root,"shortcut_bindings");
   const item=(id:string,name:string,parent:string,file=false)=>({id,name,eTag:'"v1"',parentReference:{driveId:"B",id:parent},...(file?{file:{}}:{folder:{}})});
   const names=["Jan","Feb","Mar","Apr"].map(n=>n+".pdf");
   const rows:any[]=[item("b","Documents","top"),item("in","Inbox","b"),item("out","Archive","b"),
@@ -38,6 +39,7 @@ it.each(["direct","linked","legacy","authorized","upgrade"])("filing through reg
     const url=new URL(input);
     if(url.hostname==="login.microsoftonline.com") return Response.json({access_token:"test",expires_in:3600,scope:"Files.Read Files.ReadWrite"});
     const path=decodeURIComponent(url.pathname.slice(5));
+    if(path.endsWith("/AGENTS.md:"))return Response.json({error:{code:"itemNotFound"}},{status:404});
     if(path==="/drives/A/items/a")return Response.json({id:"a",folder:{},parentReference:{driveId:"A"}});
     if(path==="/drives/A/items/a/children")return Response.json({value:[{id:"link",name:"Library",folder:{},parentReference:{driveId:"A",id:"a"},remoteItem:{...rows[0],id:remoteId}}]});
     if(path==="/drives/A/items/a:/Library:") return Response.json({id:"link",name:"Library",folder:{},parentReference:{driveId:"A",id:"a"},remoteItem:{...rows[0],id:remoteId}});
@@ -69,7 +71,7 @@ it.each(["direct","linked","legacy","authorized","upgrade"])("filing through reg
     registerService(service:any){hooks[service.id]=service},
     registerTool(factory:any){const t=(typeof factory==="function"?factory:factory.create)(context);tools[t.name]=t},
     on(name:string,h:any){hooks[name]=h},logger:{info:vi.fn(),warn:vi.fn(),error:vi.fn()}} as any);
-  if(mode==="upgrade"){
+  if((mode==="upgrade" || mode==="trusted")){
     const unchanged=structuredClone(policy);
     await hooks["microsoft-graph-folder-upgrade"].start();
     expect(policy).toEqual(unchanged);
@@ -84,7 +86,7 @@ it.each(["direct","linked","legacy","authorized","upgrade"])("filing through reg
   const archive=prefix+"Archive",year=archive+"/2026",dest=year+"/Monthly";
   const mkdir=(parentRelativePath:string,name:string)=>call("onedrive_create_folder",{parentRelativePath,name});
   const move=(args:any)=>call("onedrive_metadata_update",args);
-  if(mode==="legacy" || mode==="authorized" || mode==="upgrade"){
+  if(mode==="legacy" || mode==="authorized" || (mode==="upgrade" || mode==="trusted")){
     const parent=prefix+"Old/03/Auszu\u0308ge";
     const source=prefix+"Old/04/Transfers/January";
     const target=prefix+"New/04";
@@ -102,7 +104,7 @@ it.each(["direct","linked","legacy","authorized","upgrade"])("filing through reg
       expect(writes).toEqual([]);
       return;
     }
-    if(mode==="upgrade"){
+    if((mode==="upgrade" || mode==="trusted")){
       const denied=await hooks.before_tool_call({toolName:"onedrive_create_folder",toolCallId:randomUUID(),
         params:{rootLabel:root.label,parentRelativePath:"Library",name:"Denied"}},{...context,agentId:"readonly"});
       expect(denied?.block).toBe(true);
@@ -121,7 +123,7 @@ it.each(["direct","linked","legacy","authorized","upgrade"])("filing through reg
       expect(writes.length).toBe(count);
       const expectedMove=preview.rows[0].expectedMove;
       expect(expectedMove).toMatch(/^[a-f0-9]{64}$/);
-      if(mode==="upgrade"){
+      if((mode==="upgrade" || mode==="trusted")){
         remoteId="replacement";
         rows.push(item(remoteId,"Documents","top"));
         await hooks["microsoft-graph-folder-upgrade"].start();
