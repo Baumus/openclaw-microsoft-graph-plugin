@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.54.0-rc.2
+
+- Select a linked folder by path under one existing root. Confirm its verified target before saving; existing agent permissions still apply. Review other linked folders before replacing dynamic discovery with an explicit list.
+- Preview a single ordinary folder move (including its contents) or up to four files. A folder preview does not inventory its descendants.
+- To roll back, restore the previous policy and RC1 package together. Remote changes are not undone.
+
 ## 3.54.0-rc.1
 
 - Verify folder creation and same-drive moves under direct roots and pinned shortcuts. Preview up to four selected files with onedrive_metadata_update. No new grants.

@@ -799,6 +799,9 @@ If trusted discovery cannot rank, check the selected account, agent and root in 
 
 ### Filing selected files
 
+In the existing folder picker, enter the full OneDrive path to the shortcut under one configured parent. Check the original folder name and affected agents, accept and save. No IDs need to be entered. A binding applies to **all grants on that root**; do not confirm if the scope differs from your intent. Legacy dynamic root discovery is replaced by the explicit list; verify other required links before saving. Existing verified bindings need no migration. For nested links confirm outer links first. Ambiguous roots or changed targets require operator review, not a retry or automatic replacement. Never add a broader root to work around denial. To roll back, restore the previous policy and build together.
+
+
 Synthetic allowed-root fragments (use the existing policy editor, not these fragments as a complete policy):
 
 ```json
@@ -812,6 +815,6 @@ Choose one layout, never both for a move. Require existing agent read and write 
 
 1. Check microsoft_graph_capabilities and keep the exact accountId and rootLabel. Inspect trusted AGENTS.md rules for both source and destination chains; acknowledge as prompted. Stop on denial or changed bindings.
 2. For Direct use parent Archive; for Linked use Library/Archive. Use onedrive_create_folder with parentRelativePath and name 2026, conflictBehavior fail. Verify the returned folder and parent before creating a subfolder. On 409 inspect exact metadata; reuse only a verified existing folder. A file or unexplained conflict stops work.
-3. Record source IDs and digests. Example onedrive_metadata_update preview (normal approval policy, no mutation): `{"rootLabel":"Linked","relativePath":"Library/Inbox/Jan.pdf","destinationRelativePath":"Library/Archive/2026","moveSources":["Library/Inbox/Jan.pdf","Library/Inbox/Feb.pdf"]}`. For Direct remove Library/ everywhere and use Direct. Preview up to four explicitly selected files; stop on any blocker.
+3. Record source IDs and digests. Example onedrive_metadata_update preview (normal approval policy, no mutation): `{"rootLabel":"Linked","relativePath":"Library/Inbox/Jan.pdf","destinationRelativePath":"Library/Archive/2026","moveSources":["Library/Inbox/Jan.pdf","Library/Inbox/Feb.pdf"]}`. For Direct remove Library/ everywhere and use Direct. Preview up to four explicitly selected files or one ordinary folder alone. Moving a folder moves its entire subtree; verify its contents separately (the preview checks the folder identity and eTag, not a recursive snapshot). Stop on any blocker.
 4. Send each row's relativePath, destinationRelativePath and expectedMove separately to onedrive_metadata_update with the same account and root. Keep native approval per call. Check verified, destination ID, name, parent, digest and source absence. For separate renames use name and verify the actual returned path.
 5. Not atomic. Stop at first failure, drift or uncertainty. Report verified, failed, uncertain and unattempted files separately. Respect Retry-After; reconcile both paths before re-previewing only confirmed remaining files. Never automatically repeat, roll back, overwrite or copy/delete.

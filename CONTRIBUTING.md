@@ -130,6 +130,8 @@ digest, surface URL, viewport, sanitized captures, discrepancies and status
 
 ### Before release
 
+For linked filing, separately from automated tests, require explicit operator permission for a disposable synthetic-data area on the actual link. Before publishing, the affected agent must complete both correspondence and monthly folder filing using its real grants and the exact staged package. Independently verify destination, source absence, IDs and content digests. Record only sanitized results and package SHA-256. Missing or failed acceptance blocks release; roll back and retest any changed artifact.
+
 - Start from the exact proposed tag in a clean worktree. Record
   `git rev-parse HEAD` and confirm the tag resolves to it. Run the
   [contributor checks](#required-checks) and CI matrix for that revision.

@@ -38,6 +38,8 @@ function mount(locale = "de", roots?: Root[], readerName = "Reader", search?: ()
         if (params.shortcut) return { root_drive_id: "synthetic-drive", root_item_id: "Documents",
           binding: { path: "Local/Shared", alias_drive_id: "synthetic-drive", alias_item_id: "alias", drive_id: "sp", item_id: "original" },
           targetName: "Shared library" };
+        if (params.path === "/Synthetic/Documents/Local/Shared")
+          return { path: params.path, drive_id: "synthetic-drive", item_id: "alias", linked: true };
         return { path: params.path, drive_id: "synthetic-drive", item_id: "new-item" };
       }
       if (method === "config.patch") { const patch = JSON.parse(params.raw as string).plugins.entries["microsoft-graph"].config.policy; saved.services.onedrive.allowed_roots = patch.services.onedrive.allowed_roots; return {}; }
@@ -397,4 +399,20 @@ it("previews an explicit shortcut, shows the original and the resulting scope be
   h.container.querySelector<HTMLInputElement>(".mg-body input[type=checkbox]")!.click();
   h.click("Speichern und anwenden"); await h.settle();
   expect(h.saved()).toEqual(candidate);
+});
+
+it("resolves a selected link from its ordinary folder path without granting extra agents", async () => {
+  const h = mount(); await h.settle(); h.click("OneDrive-Ordner"); await h.settle();
+  h.container.querySelector<HTMLInputElement>(".mg-add-folder input")!.value = "/Synthetic/Documents/Local/Shared";
+  h.click("Pfad prüfen"); await h.settle();
+  expect(h.container.textContent).toContain("Shared library");
+  expect(h.calls.some(call => call.method === "config.patch")).toBe(false);
+  h.click("Geprüftes Ziel übernehmen");
+  const candidate = validatePolicy(await h.candidate());
+  expect(() => authorizeRoot(candidate,"reader","documents","write")).toThrow("access_denied");
+  expect(authorizeRoot(candidate,"editor","documents","write").shortcut_bindings).toHaveLength(1);
+  const roots = candidate.services.onedrive.allowed_roots;
+  expect(roots).toEqual([{...h.baseline.services.onedrive.allowed_roots[0], shortcut_bindings:[
+    {path:"Local/Shared",alias_drive_id:"synthetic-drive",alias_item_id:"alias",drive_id:"sp",item_id:"original"}
+  ]},h.baseline.services.onedrive.allowed_roots[1]]);
 });
