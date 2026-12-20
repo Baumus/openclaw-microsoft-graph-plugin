@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.54.0-rc.1
+
+- Verify folder creation and same-drive moves under direct roots and pinned shortcuts. Preview up to four selected files with onedrive_metadata_update. No new grants.
+- Upgrade from v3.53.0: retain policy and credentials, verify bindings before filing. Roll back by restoring the verified v3.53.0 archive and restarting the host; reconcile outstanding moves separately. Downgrade does not undo remote changes.
+
 ## 3.53.0-rc.10
 
 - OneDrive encrypted metadata: reuse verified identity across token rotation, fence revoked scopes and expire disabled storage after 168 hours without resetting opt-outs. No new permissions or remote deletion.

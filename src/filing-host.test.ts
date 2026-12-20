@@ -1,0 +1,102 @@
+import {it,expect,vi,afterEach} from "vitest";
+import {createHash,randomBytes,randomUUID} from "node:crypto";
+import {mkdtempSync,rmSync} from "node:fs";
+import {join} from "node:path";
+import {tmpdir} from "node:os";
+import {createVaultCredential} from "./credential-vault.js";
+import {graphPolicyFixture} from "./fixtures/graph-access-policy.js";
+
+const dirs:string[]=[];
+afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();for(const dir of dirs.splice(0))rmSync(dir,{recursive:true,force:true})});
+
+it.each([false,true])("filing through registered tools linked=%s",async linked=>{
+  const dir=mkdtempSync(join(tmpdir(),"filing-"));
+  dirs.push(dir);
+  vi.stubEnv("OPENCLAW_STATE_DIR",dir);
+  const key=randomBytes(32).toString("base64url");
+  const policy=graphPolicyFixture();
+  const root=policy.services.onedrive.allowed_roots[0];
+  delete root.agents_instructions;
+  const agentId="fixture-reader";
+  root.agents={[agentId]:{permissions:{read:true,write:true,delete:false}}};
+  const prefix=linked?"Library/":"";
+  Object.assign(root,{drive_id:linked?"A":"B",item_id:linked?"a":"b",shortcut_bindings:linked?
+    [{path:"Library",alias_drive_id:"A",alias_item_id:"link",drive_id:"B",item_id:"b"}]:[]});
+  const item=(id:string,name:string,parent:string,file=false)=>({id,name,eTag:'"v1"',parentReference:{driveId:"B",id:parent},...(file?{file:{}}:{folder:{}})});
+  const names=["Jan","Feb","Mar","Apr"].map(n=>n+".pdf");
+  const rows:any[]=[item("b","Documents","top"),item("in","Inbox","b"),item("out","Archive","b"),
+    ...[...names,"other.pdf","letter.pdf"].map((n,i)=>item("f"+i,n,"in",true))];
+  const bytes=new Map(rows.filter(r=>r.file).map(r=>[r.id,Buffer.from("synthetic:"+r.name)]));
+  const digest=(id:string)=>createHash("sha256").update(bytes.get(id)!).digest("hex");
+  const original=rows.filter(r=>r.file).map(r=>digest(r.id));
+  const writes:string[]=[];
+  vi.stubGlobal("fetch",async(input:string,init:any={})=>{
+    const url=new URL(input);
+    if(url.hostname==="login.microsoftonline.com") return Response.json({access_token:"test",expires_in:3600,scope:"Files.Read Files.ReadWrite"});
+    const path=decodeURIComponent(url.pathname.slice(5));
+    if(path==="/drives/A/items/a:/Library:") return Response.json({id:"link",name:"Library",folder:{},parentReference:{driveId:"A",id:"a"},remoteItem:rows[0]});
+    const match=path.match(/^\/drives\/B\/items\/([^:/]+)(?::\/(.+):|\/children)?$/);
+    if(!match) throw Error("unexpected request");
+    const [,id,child]=match;
+    let row=rows.find(r=>r.id===id);
+    if(child) for(const name of child.split("/")) row=rows.find(r=>r.parentReference.id===row?.id&&r.name===name);
+    if(!row) return Response.json({},{status:404});
+    if(init.method==="POST"){
+      const {name}=JSON.parse(init.body);
+      writes.push("POST:"+name);
+      row=item("dir"+name,name,row.id);
+      rows.push(row);
+      if(name==="2026") return Response.json({},{status:409});
+    }else if(init.method==="PATCH"){
+      const change=JSON.parse(init.body);
+      writes.push("PATCH:"+id);
+      if(change.parentReference) row.parentReference.id=change.parentReference.id;
+      if(change.name) row.name=change.name;
+      if(id==="f1") throw Error("response lost");
+    }else if(init.method && init.method!=="GET") throw Error("unexpected method");
+    return Response.json(row);
+  });
+  await createVaultCredential(dir,{tenant:"common",clientId:"test",refreshToken:"fixture",scopes:["Files.Read","Files.ReadWrite","offline_access"]},key);
+  const entry=(process.env.RC_ENTRY?await import(process.env.RC_ENTRY):await import("./index.js")).default;
+  const tools:any={},hooks:any={},context={agentId,sessionId:randomUUID()};
+  entry.register({pluginConfig:{enabled:true,policy,credentialVaultKey:key},runtime:{state:{resolveStateDir:()=>dir}},
+    registerTool(factory:any){const t=(typeof factory==="function"?factory:factory.create)(context);tools[t.name]=t},
+    on(name:string,h:any){hooks[name]=h},logger:{info:vi.fn(),warn:vi.fn(),error:vi.fn()}} as any);
+  async function call(toolName:string,args:any){
+    const params={rootLabel:root.label,...args},toolCallId=randomUUID();
+    const gate=await hooks.before_tool_call({toolName,toolCallId,params},context);
+    if(gate?.block)return {error:gate.blockReason};
+    await gate?.requireApproval?.onResolution("allow-once");
+    return (await tools[toolName].execute(toolCallId,gate?.params??params)).details;
+  }
+  const archive=prefix+"Archive",year=archive+"/2026",dest=year+"/Monthly";
+  const mkdir=(parentRelativePath:string,name:string)=>call("onedrive_create_folder",{parentRelativePath,name});
+  const move=(args:any)=>call("onedrive_metadata_update",args);
+  expect(await mkdir(archive,"2026")).toMatchObject({error:"item_folder_exists"});
+  expect(await mkdir(year,"Monthly")).toMatchObject({verified:true});
+  expect(await move({relativePath:prefix+"Inbox/letter.pdf",destinationRelativePath:year,name:"Filed.pdf"})).toMatchObject({verified:true});
+  const paths=names.map(n=>prefix+"Inbox/"+n);
+  async function preview(moveSources:string[]){
+    const count=writes.length;
+    const p=await move({relativePath:moveSources[0],destinationRelativePath:dest,moveSources});
+    expect(p).toMatchObject({preview:true,blocked:false,mutationApplied:false});
+    expect(writes.length).toBe(count);
+    return p.rows.map(({relativePath,destinationRelativePath,expectedMove}:any)=>({relativePath,destinationRelativePath,expectedMove}));
+  }
+  const batch=await preview(paths);
+  const count=writes.length;
+  expect(await move({...batch[0],rootLabel:"outside"})).toHaveProperty("error");
+  const first=rows.find(r=>r.id==="f0");
+  first.eTag='"changed"';
+  expect(await move(batch[0])).toMatchObject({error:"item_version_changed"});
+  first.eTag='"v1"';
+  expect(writes.length).toBe(count);
+  expect(await move(batch[0])).toMatchObject({verified:true});
+  expect(await move(batch[1])).toMatchObject({error:"item_move_observed_after_uncertain_write"});
+  expect(rows.find(r=>r.id==="f1").parentReference.id).toBe("dirMonthly");
+  for(const next of await preview(paths.slice(2)))expect(await move(next)).toMatchObject({verified:true});
+  expect(writes).toEqual(["POST:2026","POST:Monthly","PATCH:f5","PATCH:f0","PATCH:f1","PATCH:f2","PATCH:f3"]);
+  expect(rows.filter(r=>r.parentReference.id==="dirMonthly").map(r=>r.name)).toEqual(names);
+  expect(rows.filter(r=>r.parentReference.id==="in").map(r=>r.name)).toEqual(["other.pdf"]);
+  expect(rows.filter(r=>r.file).map(r=>digest(r.id))).toEqual(original);
+},30000);
