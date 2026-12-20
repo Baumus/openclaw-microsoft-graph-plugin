@@ -9,7 +9,8 @@ import {graphPolicyFixture} from "./fixtures/graph-access-policy.js";
 const dirs:string[]=[];
 afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();for(const dir of dirs.splice(0))rmSync(dir,{recursive:true,force:true})});
 
-it.each([false,true])("filing through registered tools linked=%s",async linked=>{
+it.each(["direct","linked","legacy"])("filing through registered tools %s",async mode=>{
+  const linked=mode!=="direct";
   const dir=mkdtempSync(join(tmpdir(),"filing-"));
   dirs.push(dir);
   vi.stubEnv("OPENCLAW_STATE_DIR",dir);
@@ -22,6 +23,7 @@ it.each([false,true])("filing through registered tools linked=%s",async linked=>
   const prefix=linked?"Library/":"";
   Object.assign(root,{drive_id:linked?"A":"B",item_id:linked?"a":"b",shortcut_bindings:linked?
     [{path:"Library",alias_drive_id:"A",alias_item_id:"link",drive_id:"B",item_id:"b"}]:[]});
+  if(mode==="legacy") Reflect.deleteProperty(root,"shortcut_bindings");
   const item=(id:string,name:string,parent:string,file=false)=>({id,name,eTag:'"v1"',parentReference:{driveId:"B",id:parent},...(file?{file:{}}:{folder:{}})});
   const names=["Jan","Feb","Mar","Apr"].map(n=>n+".pdf");
   const rows:any[]=[item("b","Documents","top"),item("in","Inbox","b"),item("out","Archive","b"),
@@ -72,6 +74,19 @@ it.each([false,true])("filing through registered tools linked=%s",async linked=>
   const archive=prefix+"Archive",year=archive+"/2026",dest=year+"/Monthly";
   const mkdir=(parentRelativePath:string,name:string)=>call("onedrive_create_folder",{parentRelativePath,name});
   const move=(args:any)=>call("onedrive_metadata_update",args);
+  if(mode==="legacy"){
+    const errors=[];
+    for(const result of [
+      await mkdir(archive,"2026"),await mkdir(archive,"Beiträge – März"),
+      ...await Promise.all([["letter.pdf"],names].map(files=>{
+        const moveSources=files.map(n=>prefix+"Inbox/"+n);
+        return move({relativePath:moveSources[0],destinationRelativePath:archive,moveSources});
+      }))
+    ]) errors.push(result.error);
+    expect(writes).toEqual([]);
+    expect(errors).toEqual(Array(4).fill("access_denied_shortcut_binding_required"));
+    return;
+  }
   expect(await mkdir(archive,"2026")).toMatchObject({error:"item_folder_exists"});
   expect(await mkdir(year,"Monthly")).toMatchObject({verified:true});
   expect(await move({relativePath:prefix+"Inbox/letter.pdf",destinationRelativePath:year,name:"Filed.pdf"})).toMatchObject({verified:true});
