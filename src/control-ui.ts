@@ -2019,6 +2019,7 @@ class ConfigurationPage {
     finally { this.busy = false; this.render(); }
   }
 
+  private readonly freshFolders = new WeakSet<Root>();
   private acceptFolder() {
     const resolved = this.folderPreview;
     if (!resolved || this.locked) return;
@@ -2035,6 +2036,7 @@ class ConfigurationPage {
     let label = "folder_" + (roots.length + 1); let suffix = roots.length + 1;
     while (roots.some(root => root.label === label)) label = "folder_" + ++suffix;
     roots.push({ label, path: resolved.path, drive_id: resolved.drive_id, item_id: resolved.item_id, include_descendants: true, shortcut_bindings: [], permissions: { read: false, write: false, delete: false }, agents: {} });
+    this.freshFolders.add(roots[roots.length-1]!);
     this.newFolderPath = ""; this.success = "Ordner geprüft. Wähle jetzt die Rechte für den Agenten.";
     this.render();
   }
@@ -2325,7 +2327,17 @@ class ConfigurationPage {
       this.renderInstructionsControl(instructions, root, index);
       const shortcuts = el("section");
       append(shortcuts, el("h4", "mg-folder-heading", "Verknüpfte Unterordner"));
-      this.renderShortcutBindings(shortcuts, root);
+      if (this.freshFolders.has(root) || root.shortcut_bindings === undefined) {
+        append(shortcuts, el("p","mg-hint",currentLocale()==="de"
+          ? "Bei Lese- und Schreibrecht prüft das Plugin direkt verknüpfte Ordner beim Start automatisch. Geänderte Ziele bleiben gesperrt."
+          : "With read and write access, the plugin verifies directly linked folders at startup. Changed targets remain blocked."));
+        if (!this.freshFolders.has(root)) {
+          const advanced = el("details");
+          append(advanced, el("summary", "", currentLocale()==="de" ? "Optional: Zugriff auf ausgewählte Ziele beschränken" : "Optional: restrict access to selected targets"));
+          this.renderShortcutBindings(advanced, root);
+          append(shortcuts, advanced);
+        }
+      } else this.renderShortcutBindings(shortcuts, root);
       append(settings, instructions, shortcuts);
       append(card, settings);
       const actions = el("div", "mg-root-actions");
@@ -2515,6 +2527,8 @@ class ConfigurationPage {
     const actions = el("div", "mg-editor-actions");
     append(actions, this.action("Abbrechen", () => { this.editingAccess = undefined; this.render(); }, "ghost"));
     append(actions, this.action("In Entwurf übernehmen", () => {
+      if (this.freshFolders.has(root) && root.shortcut_bindings?.length===0 && Object.values(editing.permissions).some(Boolean))
+        delete root.shortcut_bindings;
       if (Object.values(editing.permissions).some(Boolean)) root.agents[editing.agentId] = { permissions: { ...editing.permissions } };
       else delete root.agents[editing.agentId];
       for (const op of ["read", "write", "delete"] as const) root.permissions[op] = Object.values(root.agents).some(agent => agent.permissions[op] === true);

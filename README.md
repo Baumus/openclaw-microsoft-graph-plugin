@@ -747,14 +747,11 @@ Use `get_task` with the same account and the exact `listId` and `taskId` to get 
 
 See [the scoped benchmark guide](https://github.com/Baumus/openclaw-microsoft-graph-plugin/blob/v3.35.0/ONEDRIVE-INDEX-SPIKE.md). The probe is off unless the Gateway operator explicitly selects one named account and root.
 
-### Explicit OneDrive folder shortcuts
+### OneDrive folder shortcuts
 
-In the Control UI, open a OneDrive folder grant and enter the relative path of an
-actual OneDrive folder shortcut (for example, 'Local/Shared library'). Verify
-and accept the displayed target, then review the resulting alias-to-target
-mapping and per-agent permissions before saving. To authorize a nested shortcut,
-first accept its outer shortcut. This never accepts a URL or creates a Microsoft
-sharing invitation.
+For a folder with descendant access, assign read and write to the intended agent in Control UI. No extra setup is needed for direct folder shortcuts on a grant without an explicit restriction list. At service startup the plugin lists direct children, verifies each alias against its path and original folder, and stores the first complete result encrypted in account-local vault storage. This never changes the policy, creates a sharing invitation or grants deletion. A write request cannot register a target.
+
+The first successful startup inventory establishes the baseline for existing grants without prior identities. It cannot prove where a link pointed before that observation. Protect and back up the vault including the registration markers; losing all state removes the baseline. Restore damaged state from a trusted backup, not by deleting records. Missing, changed or conflicting targets block linked filing. Explicit restrictions (including an empty deny list) take precedence. Existing nested restrictions remain supported; automatic inventory does not crawl entire libraries.
 
 The root label is unchanged; agents use paths such as
 'Local/Shared library/Reports/2026/report.txt'. Local and explicitly linked
@@ -768,10 +765,8 @@ tool.
 
 The policy pins the relative alias path, alias drive/item and original drive/item.
 New, replaced, retargeted or cyclic shortcuts are not automatically followed.
-Removing a binding disables that path, including any bindings below it. New
-Control UI grants start with an empty explicit list. Existing grants are not
-migrated; the legacy whole-drive read behavior remains until an administrator
-explicitly switches that grant to a pinned list.
+Removing an explicit binding disables that path, including bindings below it.
+Legacy whole-drive discovery remains dynamic for listing and search.
 
 **Discovery and coverage.** Listing and recursive search compare paged children
 with the selected folder’s direct bindings. A missing row, missing remote facet
@@ -799,8 +794,7 @@ If trusted discovery cannot rank, check the selected account, agent and root in 
 
 ### Filing selected files
 
-In the existing folder picker, enter the full OneDrive path to the shortcut under one configured parent. Check the original folder name and affected agents, accept and save. No IDs need to be entered. A binding applies to **all grants on that root**; do not confirm if the scope differs from your intent. Legacy dynamic root discovery is replaced by the explicit list; verify other required links before saving. Existing verified bindings need no migration. For nested links confirm outer links first. Ambiguous roots or changed targets require operator review, not a retry or automatic replacement. Never add a broader root to work around denial. To roll back, restore the previous policy and build together.
-
+Use the existing folder grant unchanged. Preview the selected file or single folder with moveSources, then supply the exact expectedMove from the unblocked row. Stop on drift. Never broaden permissions to work around denial. To roll back, restore the previous build and retain the protected state.
 
 Synthetic allowed-root fragments (use the existing policy editor, not these fragments as a complete policy):
 
