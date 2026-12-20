@@ -2648,11 +2648,13 @@ const plugin = defineToolPlugin({
           );
         } finally { await source?.close(); }
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId))) }),
-      accountTool({ name: "onedrive_metadata_update", label: "OneDrive Metadata Update", optional: true, description: "Rename, move within one allowlisted root, or update stable driveItem metadata; description is OneDrive Personal only.", parameters: metadataSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_metadata_update", metadataSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, destinationRelativePath, chatConfirmed: confirmed, chatConfirmationToken: confirmationToken, ...rawChanges }, signal, _shortcut, approvedIdentity) => {
+      accountTool({ name: "onedrive_metadata_update", label: "OneDrive Metadata Update", optional: true, description: "Rename, move within one allowlisted root, or update stable driveItem metadata; description is OneDrive Personal only.", parameters: metadataSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_metadata_update", metadataSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, destinationRelativePath, agentsInstructionAck, chatConfirmed: confirmed, chatConfirmationToken: confirmationToken, ...rawChanges }, signal, _shortcut, approvedIdentity) => {
         void confirmed; void confirmationToken;
         const path = normalizeRelativePath(relativePath);
         const changes = { ...rawChanges, ...(destinationRelativePath !== undefined ? { destinationRelativePath: normalizeRelativePath(destinationRelativePath) } : {}) };
         validateDriveMetadataInput(path, changes);
+        await enforceOneDriveInstructionExecution(config, toolContext, "onedrive_metadata_update",
+          { rootLabel, relativePath: path, destinationRelativePath: changes.destinationRelativePath, agentsInstructionAck }, signal);
         return withDrive(config, toolContext.agentId, rootLabel, "write", signal, async (root, token, bounded) => {
           const plan = await planMutation(root, path, changes.destinationRelativePath, token, bounded);
           if (!plan.source || ((changes.name !== undefined || changes.destinationRelativePath !== undefined) && plan.identity !== approvedIdentity)) throw Error("approval_context_invalid_or_changed");
@@ -2660,9 +2662,11 @@ const plugin = defineToolPlugin({
           return driveMetadataUpdate(root, path, token, changes, bounded, fetch, { ...target, destinationId: destination?.ref.id });
         });
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
-      accountTool({ name: "onedrive_create_folder", label: "OneDrive Create Folder", optional: true, description: "Create a folder below one exact allowlisted root.", parameters: folderSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_create_folder", folderSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, parentRelativePath = "", name, conflictBehavior = "fail" }, signal, _shortcut, approvedIdentity) => {
+      accountTool({ name: "onedrive_create_folder", label: "OneDrive Create Folder", optional: true, description: "Create a folder below one exact allowlisted root.", parameters: folderSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_create_folder", folderSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, parentRelativePath = "", name, agentsInstructionAck, conflictBehavior = "fail" }, signal, _shortcut, approvedIdentity) => {
         const parentPath = normalizeRelativePath(parentRelativePath);
         validateDriveFolderInput(name);
+        await enforceOneDriveInstructionExecution(config, toolContext, "onedrive_create_folder",
+          { rootLabel, parentRelativePath: parentPath, agentsInstructionAck }, signal);
         return withDrive(config, toolContext.agentId, rootLabel, "write", signal, async (root, token, bounded) => {
           if (root.shortcut_bindings?.some(pin => pin.path === [parentPath, name].filter(Boolean).join("/"))) throw new Error("access_denied");
           const { destination: parent, identity } = await planMutation(root, undefined, parentPath, token, bounded);
