@@ -143,10 +143,12 @@ const Config = Type.Object({
 
 export type RuntimeConfig = AccountConfig & { oneDriveSemanticSearch?: boolean; documentRuntime?: {launcher?:"packaged"|"hardened"; image:string; agents:string[]; trustedDedicatedHost:true}; enabled?: boolean; warningApprovalsRequired?: boolean; credentialVaultKey?: unknown; requestTimeoutMs?: number; readOperationTimeoutMs?: number; calendarMultiwriteTimeoutMs?: number; maxConcurrent?: number; maxReadBytes?: number; maxReadOutputBytes?: number; maxAttachmentDownloadBytes?: number; attachmentDownloadTimeoutMs?: number; oneDriveTransferTimeoutMs?: number };
 function folderAccess<T extends RuntimeConfig>(config:T,agent:string|undefined,tool:string,label:unknown){
-  if(!tool.startsWith("onedrive_") || tool==="onedrive_delete" || !agent)return config;
+  if(!tool.startsWith("onedrive_") || !agent)return config;
   const root=config.policy?.services.onedrive.allowed_roots.find(r=>r.label===label);
   const grant=root?.agents[agent]?.permissions;
-  if(!grant?.read || !grant.write)return config;
+  if (tool === "onedrive_delete") {
+    if (!grant?.delete || !root?.permissions.delete) return config;
+  } else if (!grant?.read || !(grant.write || (grant.delete && tool === "onedrive_agents_instructions"))) return config;
   // Preserve legacy dynamic discovery for the drive root, including unlisted aliases.
   if(root?.path==="/" && ["onedrive_list","onedrive_search"].includes(tool))return config;
   return effectiveLinks(config,stateDirForVault(),label);
@@ -5051,7 +5053,9 @@ plugin.register = (api) => {
           const config=selectAccount(live,account);
           for(const root of validatePolicy(config.policy).services.onedrive.allowed_roots){
             if(!eligible(root))continue;
-            const agent=Object.keys(root.agents).find(a=>root.agents[a]?.permissions.read && root.agents[a]?.permissions.write &&
+            const agent=Object.keys(root.agents).find(a=>root.agents[a]?.permissions.read &&
+              ((root.permissions.write && root.agents[a]?.permissions.write) ||
+               (root.permissions.delete && root.agents[a]?.permissions.delete)) &&
               (!live.sessionAccounts || live.sessionAccounts.some(r=>r.agentId===a && r.accountId===account)));
             if(!agent)continue;
             try {

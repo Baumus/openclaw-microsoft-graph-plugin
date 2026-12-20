@@ -1096,7 +1096,10 @@ export async function resolvePinnedMutation(root: AllowedRoot, path: string, mod
 export async function inspectDelete(root: AllowedRoot, path: string, folder: boolean, token: string, signal?: AbortSignal) {
   if (!path || root.shortcut_bindings?.some(pin => pin.path === path || pin.path.startsWith(path + "/")))
     throw Error("access_denied");
-  const target = await resolveOneDriveShortcutPath({ ...root, shortcut_bindings: root.shortcut_bindings ?? [] },
+  const pins = root.shortcut_bindings ?? [];
+  if (new Set(pins.map(pin => pin.path.normalize("NFC").toLowerCase())).size !== pins.length)
+    throw Error("access_denied_ambiguous_shortcut_binding");
+  const target = await resolveOneDriveShortcutPath({ ...root, shortcut_bindings: pins },
     path, token, signal, fetch, undefined, undefined, undefined, true, true);
   const item = target.metadata;
   if (folder ? !item.folder || item.file : !item.file || item.folder) throw Error("access_denied");

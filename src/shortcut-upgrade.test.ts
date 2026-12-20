@@ -36,7 +36,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {graphPolicyFixture} from "./fixtures/graph-access-policy.js";
 import {vaultCredentialDirectory} from "./credential-vault.js";
-import {recordLinks,effectiveLinks} from "./shortcut-upgrade.js";
+import {eligible,recordLinks,effectiveLinks} from "./shortcut-upgrade.js";
 
 it("keeps the first complete registration across competing starts, isolates accounts and honors opt-out",async()=>{
   const dir=mkdtempSync(join(tmpdir(),"link-test-"));
@@ -56,4 +56,11 @@ it("keeps the first complete registration across competing starts, isolates acco
     writeFileSync(join(directory,readdirSync(directory)[0]!),"damaged");
     expect(()=>effectiveLinks(config,dir,root.label)).toThrow();
   }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+it("discovers for read and delete without requiring write, preserving explicit exclusions", () => {
+  const grant = { ...root, permissions: {read:true,write:false,delete:true} };
+  expect(eligible(grant)).toBe(true);
+  expect(eligible({...grant, shortcut_bindings:[]})).toBe(false);
+  expect(eligible({...grant, permissions:{read:true,write:false,delete:false}})).toBe(false);
 });
