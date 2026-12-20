@@ -1,4 +1,4 @@
-import { resolveMutationRoute } from "./onedrive-mutation.js";
+import { planMutation, resolveMutationRoute } from "./onedrive-mutation.js";
 import { expect, it, vi } from "vitest";
 import { driveCreateFolder, drivePath } from "./graph.js";
 import { resolveOneDriveShortcutPath, resolvePinnedMutation } from "./onedrive-shortcuts.js";
@@ -98,4 +98,26 @@ it("requires a unique pin and denies moving a boundary itself", async () => {
   const file = await resolveMutationRoute(bound,"Link/a.txt","item","test",undefined,fetchFn);
   expect(file.pathname).toBe("/drives/lib/items/a");
   expect(file.eTag).toBe('"v1"');
+});
+
+it("rejects cross-drive moves and traversal without writes", async () => {
+  const { calls, fetchFn } = fixture();
+  const bound = {...root, shortcut_bindings:[pin]};
+  await expect(planMutation(bound,"Link/a.txt","Local","test",undefined,fetchFn)).rejects.toThrow("invalid_destination");
+  expect(calls.splice(0)).toEqual(["GET "+home+":/Link:", "GET "+lib, "GET "+lib+":/a.txt:", "GET "+home+":/Local:"]);
+  await expect(planMutation(bound,"../a.txt","Link","test",undefined,fetchFn)).rejects.toThrow("invalid_relative_path");
+  expect(calls).toEqual([]);
+});
+
+it("changes the approval identity when the source version changes", async () => {
+  const { fetchFn } = fixture();
+  const bound = {...root, shortcut_bindings:[pin]};
+  const before = await planMutation(bound,"Link/a.txt","Link","test",undefined,fetchFn);
+  const changed: typeof fetch = async (input,init) => {
+    const response = await fetchFn(input,init);
+    const item = await response.json();
+    return Response.json(item.file ? {...item,eTag:'"v2"'} : item);
+  };
+  const after = await planMutation(bound,"Link/a.txt","Link","test",undefined,changed);
+  expect(after.identity).not.toEqual(before.identity);
 });
