@@ -812,3 +812,14 @@ Choose one layout, never both for a move. Require existing agent read and write 
 3. Record source IDs and digests. Example onedrive_metadata_update preview (normal approval policy, no mutation): `{"rootLabel":"Linked","relativePath":"Library/Inbox/Jan.pdf","destinationRelativePath":"Library/Archive/2026","moveSources":["Library/Inbox/Jan.pdf","Library/Inbox/Feb.pdf"]}`. For Direct remove Library/ everywhere and use Direct. Preview up to four explicitly selected files or one ordinary folder alone. Moving a folder moves its entire subtree; verify its contents separately (the preview checks the folder identity and eTag, not a recursive snapshot). Stop on any blocker.
 4. Send each row's relativePath, destinationRelativePath and expectedMove separately to onedrive_metadata_update with the same account and root. Keep native approval per call. Check verified, destination ID, name, parent, digest and source absence. For separate renames use name and verify the actual returned path.
 5. Not atomic. Stop at first failure, drift or uncertainty. Report verified, failed, uncertain and unattempted files separately. Respect Retry-After; reconcile both paths before re-previewing only confirmed remaining files. Never automatically repeat, roll back, overwrite or copy/delete.
+
+### Delete files and folders
+The same Control UI **Delete** grant and critical approval setting apply to both.
+Use `onedrive_delete` with the exact root label and relative path. Set `folder: true`
+only for a folder, including its entire contents. No separate folder grant or manual IDs.
+By default the native one-time prompt includes the descendant count. The plugin
+checks the tree again before one conditional Graph DELETE (recycle, not purge).
+Roots, mount boundaries, nested links, incomplete listings, changed snapshots,
+over 10,000 descendants or over 100 pages per directory fail closed.
+Graph has no atomic recursive version check: avoid concurrent edits and verify
+the parent listing after deletion. Never blindly retry an uncertain result.

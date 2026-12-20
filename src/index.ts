@@ -12,7 +12,7 @@ import { searchResults } from "./onedrive-search-results.js";
 import { oneDriveRequestTrace } from "./onedrive-request-trace.js";
 import { shortcutCacheFile, shortcutTargetKnown, rememberShortcutTarget } from "./onedrive-shortcut-target-cache.js";
 import { createVerifiedFolder, moveVerified, planMutation, previewMoves, moveFingerprint } from "./onedrive-mutation.js";
-import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation } from "./onedrive-shortcuts.js";
+import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation, inspectDelete } from "./onedrive-shortcuts.js";
 import { readTodoAggregate } from "./todo-aggregate.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AccountSelector, AccountsSchema, SessionAccountsSchema, routedAccountId, accountStateDir, selectAccount, type AccountConfig } from "./accounts.js";
@@ -143,10 +143,12 @@ const Config = Type.Object({
 
 export type RuntimeConfig = AccountConfig & { oneDriveSemanticSearch?: boolean; documentRuntime?: {launcher?:"packaged"|"hardened"; image:string; agents:string[]; trustedDedicatedHost:true}; enabled?: boolean; warningApprovalsRequired?: boolean; credentialVaultKey?: unknown; requestTimeoutMs?: number; readOperationTimeoutMs?: number; calendarMultiwriteTimeoutMs?: number; maxConcurrent?: number; maxReadBytes?: number; maxReadOutputBytes?: number; maxAttachmentDownloadBytes?: number; attachmentDownloadTimeoutMs?: number; oneDriveTransferTimeoutMs?: number };
 function folderAccess<T extends RuntimeConfig>(config:T,agent:string|undefined,tool:string,label:unknown){
-  if(!tool.startsWith("onedrive_") || tool==="onedrive_delete" || !agent)return config;
+  if(!tool.startsWith("onedrive_") || !agent)return config;
   const root=config.policy?.services.onedrive.allowed_roots.find(r=>r.label===label);
   const grant=root?.agents[agent]?.permissions;
-  if(!grant?.read || !grant.write)return config;
+  if (tool === "onedrive_delete") {
+    if (!grant?.delete || !root?.permissions.delete) return config;
+  } else if (!grant?.read || !(grant.write || (grant.delete && tool === "onedrive_agents_instructions"))) return config;
   // Preserve legacy dynamic discovery for the drive root, including unlisted aliases.
   if(root?.path==="/" && ["onedrive_list","onedrive_search"].includes(tool))return config;
   return effectiveLinks(config,stateDirForVault(),label);
@@ -970,7 +972,7 @@ const TOOL_GUIDANCE: Readonly<Record<string, string>> = {
   onedrive_update: "Replace an existing file in OneDrive or SharePoint with ETag protection. Discover the authorized rootLabel and any accountId with microsoft_graph_capabilities({}). Find the exact relativePath with onedrive_list or onedrive_search, and use the same connection for the replacement. For an explicitly requested original XLSX routine update, pass the returned routineId and target unchanged for one-time approval, without source fields. Otherwise supply exactly one source: sourceWorkspacePath for a finished file in this agent's workspace, or an existing sourceMediaUri returned by a tool. The plugin stages workspace files and computes SHA-256 and size in this call. Make the write from an authorized interactive run so OpenClaw can surface native approval when required. Swarm collectors cannot prompt for approval. Wait for the tool result and read back the exact file after an uncertain timeout.",
   onedrive_metadata_update: "Rename, move, or change metadata of exact rootLabel/relativePath; destination stays in the same root. Discover path first. Native warning approval is required unless policy permits bypass; read back on uncertain outcome.",
   onedrive_create_folder: "Create a folder below authorized rootLabel/parentRelativePath. Discover parent first. Native warning approval is required unless policy permits bypass; inspect returned path before further writes.",
-  onedrive_delete: "Delete one exact rootLabel/relativePath only when both root and caller-agent policy permit delete. Discover and inspect target first. Native critical allow-once approval is the default; timeoutMs should cover the 120-second prompt. Read back on uncertain outcome.",
+  onedrive_delete: "Delete a file or, with folder=true, a folder including all descendants at one exact rootLabel/relativePath only when both root and caller-agent policy permit delete. Discover and inspect target first. Native critical allow-once approval is the default; timeoutMs should cover the 120-second prompt. Read back on uncertain outcome.",
   outlook_calendar_read: "For availability use find_slots; report gaps and tentative separately, not as free. A suggestion reserves nothing. Read own or policy-authorized calendar. Start with list_calendars for exact calendarId, then list/search events, get_event, get_schedule, or attachments. Follow continuation; narrow date range if capped. Downloads return private media.",
   outlook_calendar_write: "For an explicitly authorized booking use create with expectedOptionalConflicts from find_slots and identical calendars, guests, buffers and onsite requirements. Never bypass a changed result. Create/update/multiwrite/respond/attach/delete an event. Discover calendarId/eventId with calendar_read. Native approval is the default for critical respond/delete and normally warning mutations. Multiwrite is non-atomic; inspect per-operation outcomes and read back before retry. Include timeoutMs up to 600000 for approval and work.",
   outlook_mail_read: "Read own mailbox. Start with list_folders to obtain folderId, list/search messages to obtain messageId, then get_message or attachments. delta_messages manually reads change metadata for one exact folder ID within the existing Outlook read scope; explicit Delta folder restrictions still apply. Follow continuation and narrow capped searches; attachment downloads return private media.",
@@ -2259,7 +2261,7 @@ const plugin = defineToolPlugin({
       moveSources: Type.Optional(Type.Array(Type.String({minLength:1,maxLength:1024,description:"Exact selected file path or a single folder path (moves its entire subtree)."}),{minItems:1,maxItems:4,description:"Preview only. First source must equal relativePath. Requires destinationRelativePath. Never combine with changes."})),
       expectedMove: Type.Optional(Type.String({pattern:"^[a-f0-9]{64}$",description:"Copy from one unblocked onedrive_metadata_update moveSources row; move only, no rename or extra changes. Stop on drift."})), relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })), destinationRelativePath: Type.Optional(Type.String({ maxLength: 1024 })), description: Type.Optional(Type.Union([Type.String({ maxLength: 4096 }), Type.Null()])), fileSystemInfo: Type.Optional(fileSystemInfoInput) }, { additionalProperties: false });
     const folderSchema = Type.Object({ rootLabel, parentRelativePath: optionalRelative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.String({ minLength: 1, maxLength: 255 }), conflictBehavior: Type.Optional(Type.Union([Type.Literal("fail"), Type.Literal("rename")], { default: "fail" })) }, { additionalProperties: false });
-    const deleteSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken }, { additionalProperties: false });
+    const deleteSchema = Type.Object({ folder: Type.Optional(Type.Boolean({ description: "Set true only for a folder and all its contents. Omit for a file." })), rootLabel, relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken }, { additionalProperties: false });
     const agentsInstructionsSchema = Type.Object({
       rootLabel,
       relativeDirectory: Type.Optional(Type.String({ maxLength: 1024, default: "", description: "Descendant-relative directory. Empty means the allowlisted root." })),
@@ -2731,11 +2733,16 @@ const plugin = defineToolPlugin({
           return createVerifiedFolder(root, parentPath, parent, name, conflictBehavior, token, bounded);
         });
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
-      accountTool({ name: "onedrive_delete", label: "OneDrive Delete", optional: true, description: "Delete exactly one relativePath in an authorized root. Defaults to OpenClaw-native critical allow-once approval bound to this call; a chat token cannot authorize it. If approval fails, including missing operator.approvals scope, nothing is deleted. Repair the approval route and request fresh approval for the exact target.", parameters: deleteSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_delete", deleteSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, agentsInstructionAck }, signal) => {
+      accountTool({ name: "onedrive_delete", label: "OneDrive Delete", optional: true, description: "Delete exactly one relativePath in an authorized root. Defaults to OpenClaw-native critical allow-once approval bound to this call; a chat token cannot authorize it. If approval fails, including missing operator.approvals scope, nothing is deleted. Repair the approval route and request fresh approval for the exact target.", parameters: deleteSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_delete", deleteSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, agentsInstructionAck, folder = false }, signal, _update, approved) => {
         const path = normalizeRelativePath(relativePath);
         if (!path) throw new Error("invalid_relative_path");
         await enforceOneDriveInstructionExecution(config, { agentId: toolContext.agentId, sessionId: toolContext.sessionId }, "onedrive_delete", { rootLabel, relativePath: path, agentsInstructionAck }, signal);
-        return withDrive(config, toolContext.agentId, rootLabel, "delete", signal, async (root, token, bounded) => driveDelete(root, path, token, bounded, await resolvePinnedMutation(root, path, "item", token, bounded)));
+        return withDrive(config, toolContext.agentId, rootLabel, "delete", signal, async (root, token, bounded) => {
+          const current = await inspectDelete(root, path, folder, token, bounded);
+          if (folder && (!approved || normalizedCriteria(current) !== approved))
+            throw Error("approval_context_invalid_or_changed");
+          return driveDelete(root, path, token, bounded, current);
+        });
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "outlook_calendar_read", label: "Outlook Calendar Read", optional: true, description: "Bounded default or explicitly authorized calendar reads, selected stable event fields, event search, free/busy, attachment metadata, and direct file downloads.", parameters: calendarReadSchema, factory: ({ config, toolContext, api }) => concrete("outlook_calendar_read", calendarReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => calendarRead(config, toolContext.agentId, params, signal, toolContext)) }),
       accountTool({ name: "outlook_calendar_write", label: "Outlook Calendar Write", optional: true, description: "Create, update, or non-atomically multiwrite stable Microsoft Graph v1.0 event settings, respond, attach private media up to 150 MB, or delete. Multiwrite is capped at 100 operations, ordered, and chunked into Graph batches of 20. Warning-level actions use configurable native approval; critical actions default to native allow-once approval.", parameters: calendarWriteSchema, factory: ({ config, toolContext, api }) => concrete("outlook_calendar_write", calendarWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => calendarWrite(config, toolContext.agentId, toolContext.workspaceDir, params, signal), undefined, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
@@ -4847,6 +4854,15 @@ async function beforeAccountToolCall(
   };
 
   if (severity === "critical") {
+    let folderDelete: Awaited<ReturnType<typeof inspectDelete>> | undefined;
+    if (event.toolName === "onedrive_delete" && params.folder === true) {
+      try {
+        const path = normalizeRelativePath(String(params.relativePath));
+        folderDelete = await withDrive(runtimeConfig, ctx.agentId, String(params.rootLabel), "delete", ctx.abortSignal,
+          (root, token, bounded) => inspectDelete(root, path, true, token, bounded));
+        mutationIdentity = normalizedCriteria(folderDelete);
+      } catch (error) { return { block: true, blockReason: errorCode(error) }; }
+    }
     const service = criticalGraphService(event.toolName, params.action);
     if (service && runtimeConfig.policy?.rules.criticalApprovalsByService?.[service] === false) {
       try { await bindExecutionSnapshot(); bindOwnedLease(); }
@@ -4861,6 +4877,7 @@ async function beforeAccountToolCall(
       if (approvalSnapshots.matchesApprovedDelete(event.toolCallId, executionBinding())) return { params: hookParams() };
     }
     const approval = mutationApprovalText(event.toolName, params);
+    if (folderDelete) approval.description += " Recycles the folder and ALL contents (" + folderDelete.descendants + " descendants).";
     if (event.toolName === "onedrive_delete" && authorizedRoot?.shortcut_bindings) {
       const path = normalizeRelativePath(String(params.relativePath));
       const pin = authorizedRoot.shortcut_bindings.filter(pin => path.startsWith(pin.path + "/"))
@@ -5036,7 +5053,9 @@ plugin.register = (api) => {
           const config=selectAccount(live,account);
           for(const root of validatePolicy(config.policy).services.onedrive.allowed_roots){
             if(!eligible(root))continue;
-            const agent=Object.keys(root.agents).find(a=>root.agents[a]?.permissions.read && root.agents[a]?.permissions.write &&
+            const agent=Object.keys(root.agents).find(a=>root.agents[a]?.permissions.read &&
+              ((root.permissions.write && root.agents[a]?.permissions.write) ||
+               (root.permissions.delete && root.agents[a]?.permissions.delete)) &&
               (!live.sessionAccounts || live.sessionAccounts.some(r=>r.agentId===a && r.accountId===account)));
             if(!agent)continue;
             try {

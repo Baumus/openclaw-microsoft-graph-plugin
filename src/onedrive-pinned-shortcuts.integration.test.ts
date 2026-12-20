@@ -18,8 +18,9 @@ import { validatePolicy } from "./policy.js";
 
 const logical = "Local/Shared/Deep/Report.txt";
 const bindings = [{ path: "Local/Shared", alias_drive_id: "one", alias_item_id: "alias", drive_id: "sp", item_id: "library" }];
-function setup(options: { readOnly?: boolean; mount?: "changed" | "cycle" | "replaced" | "missing" | "new"; status?: number; outside?: boolean; wrongDrive?: boolean } = {}) {
+function setup(options: { bypass?: boolean; afterApproval?: () => void; readOnly?: boolean; mount?: "changed" | "cycle" | "replaced" | "missing" | "new"; status?: number; outside?: boolean; wrongDrive?: boolean } = {}) {
   const policy = graphPolicyFixture();
+  if (options.bypass) Object.assign(policy.rules, { criticalApprovalsByService: { onedrive: false } });
   const root = policy.services.onedrive.allowed_roots[0]!;
   Object.assign(root, {
     drive_id: "one", item_id: "root", shortcut_bindings: options.mount === "new" ? [] : options.mount === "cycle" ? [{ ...bindings[0]!, drive_id: "one", item_id: "root" }] : structuredClone(bindings),
@@ -91,7 +92,9 @@ function setup(options: { readOnly?: boolean; mount?: "changed" | "cycle" | "rep
     if (gate?.block) return { ok: false, error: gate.blockReason };
     if (gate?.requireApproval) {
       if (toolName === "onedrive_delete") expect(gate.requireApproval.allowedDecisions).toEqual(["allow-once", "deny"]);
+      expect(options.bypass).not.toBe(true);
       await gate.requireApproval.onResolution(decision);
+      options.afterApproval?.();
       if (decision === "deny") return { ok: false, error: "denied_by_host" };
     }
     return (await registry[toolName].execute(toolCallId, gate?.params ?? input)).details;
@@ -302,4 +305,26 @@ it("rejects duplicate, traversal and URL-derived policy IDs", () => {
     root.shortcut_bindings = bad;
     expect(() => validatePolicy(policy)).toThrow();
   }
+});
+
+it.each([true, false])("recycles a linked folder using the common delete grant (empty: %s)", async empty => {
+  const { call, requests, items } = setup();
+  const deep = items.get("/drives/sp/items/library:/Deep:") as any;
+  deep.folder.childCount = empty ? 0 : 1;
+  if (empty) items.set("/drives/sp/items/deep/children", { value: [] });
+  const params = { relativePath: "Local/Shared/Deep", folder: true };
+  expect(await call("onedrive_delete", params, "deny")).toMatchObject({ error: "denied_by_host" });
+  expect(await call("onedrive_delete", { relativePath: params.relativePath })).toMatchObject({ ok: false });
+  expect(await call("onedrive_delete", params)).toMatchObject({ ok: true });
+  expect(requests.filter(r => r.method === "DELETE")).toEqual([{ method: "DELETE", path: "/drives/sp/items/deep", ifMatch: '"v1"' }]);
+});
+
+it.each(["bypass", "drift", "denied", "mount", "incomplete", "nested link"])("folder delete: %s", async mode => {
+  const { call, items, requests } = setup({ bypass: mode === "bypass", readOnly: mode === "denied",
+    afterApproval: () => { if (mode === "drift") (items.get("/drives/sp/items/deep/children") as any).value[0].eTag = '"changed"'; } });
+  (items.get("/drives/sp/items/library:/Deep:") as any).folder.childCount = mode === "incomplete" ? 2 : 1;
+  if (mode === "nested link") (items.get("/drives/sp/items/deep/children") as any).value[0].remoteItem = {};
+  const result = await call("onedrive_delete", { relativePath: mode === "mount" ? "Local/Shared" : "Local/Shared/Deep", folder: true });
+  expect(result.ok).toBe(mode === "bypass");
+  expect(requests.filter(r => r.method === "DELETE")).toHaveLength(mode === "bypass" ? 1 : 0);
 });

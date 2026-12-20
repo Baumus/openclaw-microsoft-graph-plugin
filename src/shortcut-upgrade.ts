@@ -7,7 +7,7 @@ import type {AccountConfig} from "./accounts.js";
 
 export function eligible(root:AllowedRoot){
   return root.include_descendants && root.shortcut_bindings===undefined &&
-    root.permissions.read && root.permissions.write;
+    root.permissions.read && (root.permissions.write || root.permissions.delete);
 }
 function store(dir:string,secret:unknown,root:AllowedRoot){
   const scope=createHash("sha256").update(JSON.stringify([dir,root.label,root.drive_id,root.item_id])).digest("hex");
