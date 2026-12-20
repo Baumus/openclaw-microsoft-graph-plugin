@@ -121,3 +121,63 @@ it("changes the approval identity when the source version changes", async () => 
   const after = await planMutation(bound,"Link/a.txt","Link","test",undefined,changed);
   expect(after.identity).not.toEqual(before.identity);
 });
+
+import { previewMoves } from "./onedrive-mutation.js";
+it("previews only explicit files, with no writes or executable rows on conflict",async()=>{
+  const files = ["a","b","c","d"];
+  let occupied = false;
+  const methods:string[]=[];
+  const mock:typeof fetch = async(url,init)=>{
+    methods.push(init?.method??"GET");
+    const path = new URL(String(url)).pathname;
+    if(path.endsWith("base:/year:")) return Response.json(folder("home","y","year","base"));
+    const name=path.split("/").at(-1)!.slice(0,-1);
+    const dest=path.includes("/y:/");
+    if(dest && !(occupied && name==="b")) return new Response(null,{status:404});
+    return Response.json({id:dest?"other":name,name,file:{},eTag:'"1"',parentReference:{driveId:"home",id:dest?"y":"base"}});
+  };
+  const preview=(paths:string[])=>previewMoves(root,paths,"year","test",undefined,mock);
+  await expect(preview([...files,"e"])).rejects.toThrow("invalid_destination");
+  expect(methods).toHaveLength(0);
+  expect(await preview(files)).toMatchObject({blocked:false,rows:files.map(name=>({target:"year/"+name,expectedMove:expect.any(String)}))});
+  expect((await preview(["a","a"])).rows.every(r=>r.duplicate)).toBe(true);
+  occupied=true;
+  const result=await preview(files);
+  expect(result.blocked).toBe(true);
+  expect(result.rows[1]?.collision).toBe(true);
+  expect(result.rows.some(r=>"expectedMove" in r)).toBe(false);
+  expect(new Set(methods)).toEqual(new Set(["GET"]));
+});
+
+it("reconciles an interrupted second move before resuming the untouched selection",async()=>{
+  const applied:string[]=[];
+  const files=["a","b","c","d"];
+  const mock:typeof fetch=async(url,init)=>{
+    const path=new URL(String(url)).pathname;
+    if(path.endsWith("base:/year:")) return Response.json(folder("home","y","year","base"));
+    const name=path.split("/").at(-1)!.replace(/:$/,"");
+    if(init?.method==="PATCH"){
+      applied.push(name);
+      if(name==="b") throw Error("lost response");
+    } else if(path.includes("/y:/")!==applied.includes(name)) return new Response(null,{status:404});
+    return Response.json({id:name,name,file:{},eTag:'"1"',parentReference:{driveId:"home",id:applied.includes(name)?"y":"base"}});
+  };
+  const {moveVerified,moveFingerprint,inspectChild}=await import("./onedrive-mutation.js");
+  async function run(paths:string[]){
+    const preview=await previewMoves(root,paths,"year","test",undefined,mock);
+    expect(preview.blocked).toBe(false);
+    for(const row of preview.rows){
+      const plan=await planMutation(root,row.relativePath,"year","test",undefined,mock);
+      expect(row).toMatchObject({expectedMove:moveFingerprint(plan.identity)});
+      const result=await moveVerified(root,row.relativePath,plan.source!,plan.destination,{destinationRelativePath:"year"},"test",undefined,mock);
+      expect(result.verified).toBe(true);
+    }
+  }
+  await expect(run(files)).rejects.toThrow("item_move_observed_after_uncertain_write");
+  expect(applied).toEqual(["a","b"]);
+  const year=await resolveMutationRoute(root,"year","folder","test",undefined,mock);
+  expect((await inspectChild(year,"b","test",undefined,mock)).id).toBe("b");
+  expect(await inspectChild({ref:{drive:"home",id:"base"},pathname:home},"b","test",undefined,mock)).toBeUndefined();
+  await run(files.slice(2));
+  expect(applied).toEqual(files);
+});

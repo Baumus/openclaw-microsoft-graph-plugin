@@ -9,7 +9,7 @@ import { type Pin, discardCopy, claimCopy, copyForApproval, documentTool, docume
 import { searchResults } from "./onedrive-search-results.js";
 import { oneDriveRequestTrace } from "./onedrive-request-trace.js";
 import { shortcutCacheFile, shortcutTargetKnown, rememberShortcutTarget } from "./onedrive-shortcut-target-cache.js";
-import { createVerifiedFolder, moveVerified, planMutation } from "./onedrive-mutation.js";
+import { createVerifiedFolder, moveVerified, planMutation, previewMoves, moveFingerprint } from "./onedrive-mutation.js";
 import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation } from "./onedrive-shortcuts.js";
 import { readTodoAggregate } from "./todo-aggregate.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -726,7 +726,12 @@ function parentDirectory(relativePath: string): string {
 export function oneDriveInstructionDirectories(toolName: string, params: Record<string, unknown>): string[] | undefined {
   if (!INSTRUCTION_GATED_ONEDRIVE_TOOLS.has(toolName)) return undefined;
   const unique = new Set<string>();
-  if (toolName === "onedrive_search" || toolName === "onedrive_list") unique.add(normalizeRelativePath(typeof params.relativePath === "string" ? params.relativePath : ""));
+  if (toolName === "onedrive_read" && params.moveSources !== undefined) {
+    if (params.mode !== "metadata" || !Array.isArray(params.moveSources) || !params.moveSources.length || params.moveSources.length > 4)
+      throw Error("invalid_destination");
+    unique.add(normalizeRelativePath(String(params.relativePath)));
+    for (const source of params.moveSources) unique.add(parentDirectory(source));
+  } else if (toolName === "onedrive_search" || toolName === "onedrive_list") unique.add(normalizeRelativePath(typeof params.relativePath === "string" ? params.relativePath : ""));
   else if (toolName === "onedrive_create_folder") unique.add(normalizeRelativePath(typeof params.parentRelativePath === "string" ? params.parentRelativePath : ""));
   else if (toolName === "onedrive_metadata_update") {
     if (typeof params.relativePath !== "string") throw new Error("invalid_relative_path");
@@ -753,7 +758,7 @@ export async function enforceOneDriveInstructionPreflight(
   dependencies: OneDriveAgentsDependencies = {},
 ): Promise<{ block: true; blockReason: string } | undefined> {
   if (config.enabled !== true) return undefined;
-  const inspection = toolName === "onedrive_read" && params.mode === "metadata" ? metadataPath(params) : undefined;
+  const inspection = toolName === "onedrive_read" && params.mode === "metadata" && params.moveSources === undefined ? metadataPath(params) : undefined;
   const directories = oneDriveInstructionDirectories(toolName, params);
   if (!directories) return undefined;
   if (!context.sessionId) return { block: true, blockReason: "trusted_session_identity_required" };
@@ -2200,7 +2205,8 @@ const plugin = defineToolPlugin({
       continuation,
     }, { additionalProperties: false });
     const listSchema = Type.Object({ rootLabel, relativePath: optionalRelative, agentsInstructionAck, limit, continuation }, { additionalProperties: false });
-    const readSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, mode: Type.Union([Type.Literal("text"), Type.Literal("digest"), Type.Literal("metadata")]) }, { additionalProperties: false });
+    const readSchema = Type.Object({ rootLabel,
+      moveSources: Type.Optional(Type.Array(Type.String({minLength:1,maxLength:1024,description:"Exact selected source file path within this root."}),{minItems:1,maxItems:4,description:"Read-only move preview: 1–4 explicit files, metadata mode, relativePath is the destination folder. Stop if blocked."})), relativePath: relative, agentsInstructionAck, mode: Type.Union([Type.Literal("text"), Type.Literal("digest"), Type.Literal("metadata")]) }, { additionalProperties: false });
     const downloadSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, bindVersion: Type.Optional(Type.Boolean({description:"Require a version-bound documentId for a fixed document routine."})), sandboxCopy }, { additionalProperties: false });
     const uploadSchema = Type.Object({
       rootLabel,
@@ -2220,7 +2226,8 @@ const plugin = defineToolPlugin({
     const createSchema = Type.Object({...uploadSchema.properties,
       routineId: Type.Optional(Type.String({pattern:"^[a-f0-9]{64}$",description:"Verified new-copy continuation. No other source fields."})),
     },{additionalProperties:false});
-    const metadataSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })), destinationRelativePath: Type.Optional(Type.String({ maxLength: 1024 })), description: Type.Optional(Type.Union([Type.String({ maxLength: 4096 }), Type.Null()])), fileSystemInfo: Type.Optional(fileSystemInfoInput) }, { additionalProperties: false });
+    const metadataSchema = Type.Object({ rootLabel,
+      expectedMove: Type.Optional(Type.String({pattern:"^[a-f0-9]{64}$",description:"Copy from one unblocked onedrive_read moveSources row; move only, no rename or extra changes. Stop on drift."})), relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })), destinationRelativePath: Type.Optional(Type.String({ maxLength: 1024 })), description: Type.Optional(Type.Union([Type.String({ maxLength: 4096 }), Type.Null()])), fileSystemInfo: Type.Optional(fileSystemInfoInput) }, { additionalProperties: false });
     const folderSchema = Type.Object({ rootLabel, parentRelativePath: optionalRelative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.String({ minLength: 1, maxLength: 255 }), conflictBehavior: Type.Optional(Type.Union([Type.Literal("fail"), Type.Literal("rename")], { default: "fail" })) }, { additionalProperties: false });
     const deleteSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken }, { additionalProperties: false });
     const agentsInstructionsSchema = Type.Object({
@@ -2494,6 +2501,12 @@ const plugin = defineToolPlugin({
       }) }),
       accountTool({ name: "onedrive_read", label: "OneDrive Read", optional: true, description: TOOL_GUIDANCE.onedrive_read, parameters: readSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_read", readSchema, toolContext.agentId, toolContext.sessionId, api.logger, async (params, signal) => {
         const { rootLabel, relativePath, mode } = params;
+        if (params.moveSources !== undefined) {
+          if (mode !== "metadata") throw Error("invalid_destination");
+          await enforceOneDriveInstructionExecution(config,toolContext,"onedrive_read",params,signal);
+          return withDrive(config, toolContext.agentId, rootLabel, "read", signal, (root,token,bounded) =>
+            previewMoves(root,params.moveSources,normalizeRelativePath(relativePath),token,bounded));
+        }
         await preflightLogicalRead(config, toolContext, "onedrive_read", params, signal);
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
           const path = normalizeRelativePath(relativePath);
@@ -2652,7 +2665,7 @@ const plugin = defineToolPlugin({
           );
         } finally { await source?.close(); }
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId))) }),
-      accountTool({ name: "onedrive_metadata_update", label: "OneDrive Metadata Update", optional: true, description: "Rename, move within one allowlisted root, or update stable driveItem metadata; description is OneDrive Personal only.", parameters: metadataSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_metadata_update", metadataSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, destinationRelativePath, agentsInstructionAck, chatConfirmed: confirmed, chatConfirmationToken: confirmationToken, ...rawChanges }, signal, _shortcut, approvedIdentity) => {
+      accountTool({ name: "onedrive_metadata_update", label: "OneDrive Metadata Update", optional: true, description: "Rename, move within one allowlisted root, or update stable driveItem metadata; description is OneDrive Personal only.", parameters: metadataSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_metadata_update", metadataSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, destinationRelativePath, expectedMove, agentsInstructionAck, chatConfirmed: confirmed, chatConfirmationToken: confirmationToken, ...rawChanges }, signal, _shortcut, approvedIdentity) => {
         void confirmed; void confirmationToken;
         const path = normalizeRelativePath(relativePath);
         const changes = { ...rawChanges, ...(destinationRelativePath !== undefined ? { destinationRelativePath: normalizeRelativePath(destinationRelativePath) } : {}) };
@@ -2662,6 +2675,9 @@ const plugin = defineToolPlugin({
         return withDrive(config, toolContext.agentId, rootLabel, "write", signal, async (root, token, bounded) => {
           const plan = await planMutation(root, path, changes.destinationRelativePath, token, bounded);
           if (!plan.source || ((changes.name !== undefined || changes.destinationRelativePath !== undefined) && plan.identity !== approvedIdentity)) throw Error("approval_context_invalid_or_changed");
+          if (expectedMove !== undefined && (!plan.destination || !plan.source.metadata.file ||
+              Object.keys(rawChanges).length || moveFingerprint(plan.identity) !== expectedMove))
+            throw Error("item_version_changed");
           const { source: target, destination } = plan;
           if (changes.name !== undefined || destination)
             return moveVerified(root, path, target, destination, changes, token, bounded).finally(() => invalidateMutationIndex(api));
