@@ -26,6 +26,15 @@ type Host = {
 };
 const hosts = new WeakMap<object, Host>();
 
+// A write may have succeeded even if its response was lost. Drop the derived
+// filename index; persisted candidates still require live identity verification.
+export function invalidateMutationIndex(api: object) {
+  const host = hosts.get(api);
+  if (!host?.cached) return;
+  clearTimeout(host.cached.timer);
+  host.cached = undefined;
+}
+
 // Host-only, before registration. No policy predicates or credentials from tool arguments.
 export function bindOneDriveCatalogSearch(api: object, bindings: Binding[]) {
   const host = hosts.get(api) ?? { bindings: [], busy: new Set<string>() };

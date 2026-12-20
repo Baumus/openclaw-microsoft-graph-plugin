@@ -203,6 +203,8 @@ function isStrictDateTimeOffset(value: unknown): value is string {
 }
 
 export function validateDriveFolderInput(name: string): void {
+  if (typeof name !== "string" || name !== name.trim() || /[. ]$|[\x00-\x1f\x7f]|^~\$|_vti_|^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)|^(?:desktop\.ini|\.lock)$/i.test(name))
+    throw new Error("invalid_drive_name");
   if (!name || name.length > 255 || /[\\/:*?"<>|]/.test(name)) throw new Error("invalid_drive_name");
 }
 
