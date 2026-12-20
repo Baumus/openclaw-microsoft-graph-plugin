@@ -454,8 +454,8 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   const rejected = conflict || [400, 401, 403, 404, 405, 413, 415, 422, 423, 429].includes(Number(record.httpStatus));
   const uncertain = !rejected && mutation && !ok && record.writeAttempted !== false && !credentialFailure && (code === "invalid_provider_response" || !/^(invalid_|unsupported_|access_denied|connector_disabled|trusted_|approval_context_|instruction_|onedrive_agents_instructions_required|workspace_|exactly_one_)/.test(code));
   const operations = Array.isArray(record.operations) ? record.operations as Array<Record<string, unknown>> : undefined;
-  const mutationApplied = !mutation || record.noOp === true ? false : operations ? operations.some((entry) => entry.applied === true) ? true : operations.some((entry) => entry.status === 0) ? "unknown" : false : ok ? true : uncertain ? "unknown" : false;
-  const filingAction = toolName === "onedrive_read" && record.preview === true
+  const mutationApplied = !mutation || (toolName === "onedrive_metadata_update" && record.preview === true) || record.noOp === true ? false : operations ? operations.some((entry) => entry.applied === true) ? true : operations.some((entry) => entry.status === 0) ? "unknown" : false : ok ? true : uncertain ? "unknown" : false;
+  const filingAction = toolName === "onedrive_metadata_update" && record.preview === true
     ? record.blocked ? "Stop. Resolve every collision, duplicate or reserved target before a new preview."
       : "Preview only. Use onedrive_metadata_update separately with each expectedMove and normal approval."
     : ["onedrive_create_folder","onedrive_metadata_update","onedrive_read"].includes(toolName) && !ok
@@ -742,11 +742,12 @@ function parentDirectory(relativePath: string): string {
 export function oneDriveInstructionDirectories(toolName: string, params: Record<string, unknown>): string[] | undefined {
   if (!INSTRUCTION_GATED_ONEDRIVE_TOOLS.has(toolName)) return undefined;
   const unique = new Set<string>();
-  if (toolName === "onedrive_read" && params.mode && typeof params.mode === "object") {
-    const {moveSources} = params.mode as {moveSources?: unknown};
+  if (toolName === "onedrive_metadata_update" && params.moveSources !== undefined) {
+    const {moveSources} = params;
     if (!Array.isArray(moveSources) || !moveSources.length || moveSources.length > 4)
       throw Error("invalid_destination");
-    unique.add(normalizeRelativePath(String(params.relativePath)));
+    if (typeof params.destinationRelativePath !== "string" || params.relativePath !== moveSources[0]) throw Error("invalid_destination");
+    unique.add(normalizeRelativePath(params.destinationRelativePath));
     for (const source of moveSources) unique.add(parentDirectory(source));
   } else if (toolName === "onedrive_search" || toolName === "onedrive_list") unique.add(normalizeRelativePath(typeof params.relativePath === "string" ? params.relativePath : ""));
   else if (toolName === "onedrive_create_folder") unique.add(normalizeRelativePath(typeof params.parentRelativePath === "string" ? params.parentRelativePath : ""));
@@ -951,7 +952,7 @@ const TOOL_GUIDANCE: Readonly<Record<string, string>> = {
   microsoft_graph_stage_sandbox_upload: "Pass the finished sandbox relativePath under graph-transfer/ and the existing upload target. Returns a same-session one-use sourceMediaUri; use it as attachmentMediaUri for attachments. No Microsoft write or approval occurs until the existing upload tool is called.",
   onedrive_search: "For latest documents use mode auto, strategy latest_candidates, includeRecentUnmatched true, a listed relativePath, fileExtensions and limit >=2. For immediate files only set directOnly true; this excludes descendants and uses a separate managed snapshot. Inspect recent_unmatched separately from matches. Download candidates using returned paths and verify originals and coverage; modified order is not document order. Start with location + query from capabilities; no library fan-out. For a known filename use filename_exact; for an exact root-relative path use filename_ranked with the path as query. For topical requests derive a few relevant variants yourself from task context (synonyms, abbreviations, translations when useful); pass them together in variants in the same onedrive_search call. Preserve names, numbers, years and scope. Catalog discovery is partial; suggestions and misses never prove completeness. Use findAll for all deterministic matches and follow result continuation. Read items[].relative_path with returned root_label and accountId if present. Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, filename_ranked for approximate catalog matches (live fallback ranks one children page at a time where allowed; coverage is partial), or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. On search_recovery=try_literal_filename, start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, without variants or cursor. Respect instruction checks. An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
   onedrive_list: "List direct children of an allowlisted root or exact relative directory. Use returned folder relativePath to narrow onedrive_search; never guess a folder path. Continue only as needed. Trusted AGENTS.md instructions may require acknowledgement first.",
-  onedrive_read: "For read-only move preview use mode {moveSources:[...]} and destination folder as relativePath. Known OneDrive or SharePoint file/folder status, existence, type, size, last modified, child count, ID or eTag: use mode metadata directly with rootLabel and exact relativePath, without opening it. Use microsoft_graph_capabilities for roots/accounts; clarify ambiguity, never switch. Unknown path: onedrive_list or onedrive_search. For readable content use text (bounded); for SHA-256 use digest (reads bytes); private copy: onedrive_download; rename: onedrive_metadata_update. Null means unknown or inapplicable. Compare IDs only with a prior same-drive observation. Changed eTag proves neither content change nor recursive freshness. Unavailable does not prove deletion. For trusted AGENTS.md use onedrive_agents_instructions separately if required.",
+  onedrive_read: "Known OneDrive or SharePoint file/folder status, existence, type, size, last modified, child count, ID or eTag: use mode metadata directly with rootLabel and exact relativePath, without opening it. Use microsoft_graph_capabilities for roots/accounts; clarify ambiguity, never switch. Unknown path: onedrive_list or onedrive_search. For readable content use text (bounded); for SHA-256 use digest (reads bytes); private copy: onedrive_download; rename: onedrive_metadata_update. Null means unknown or inapplicable. Compare IDs only with a prior same-drive observation. Changed eTag proves neither content change nor recursive freshness. Unavailable does not prove deletion. For trusted AGENTS.md use onedrive_agents_instructions separately if required.",
   onedrive_download: "Download any file type from a read-authorized rootLabel and exact relativePath to private media, never inline bytes or a host path. Use list/search if the path is unknown. Download transfers opaque bytes; it does not parse, render, execute, or trust file content. Content reading remains type-restricted; uploading has separate authorization and source-integrity checks. Large transfers may exceed the host's 600-second outer limit; an aborted result may need readback.",
   onedrive_upload: "Create one file without overwrite. For a file you created in your workspace, pass sourceWorkspacePath relative to your workspace; the plugin stages it privately, hashes it, requests native approval, and uploads in this same call. Alternatively pass an existing media://inbound/... sourceMediaUri. Supply exactly one source, plus authorized rootLabel and destination relativePath. On uncertain timeout, read back before retrying.",
   onedrive_update: "Replace an existing file in OneDrive or SharePoint with ETag protection. Discover the authorized rootLabel and any accountId with microsoft_graph_capabilities({}). Find the exact relativePath with onedrive_list or onedrive_search, and use the same connection for the replacement. For an explicitly requested original XLSX routine update, pass the returned routineId and target unchanged for one-time approval, without source fields. Otherwise supply exactly one source: sourceWorkspacePath for a finished file in this agent's workspace, or an existing sourceMediaUri returned by a tool. The plugin stages workspace files and computes SHA-256 and size in this call. Make the write from an authorized interactive run so OpenClaw can surface native approval when required. Swarm collectors cannot prompt for approval. Wait for the tool result and read back the exact file after an uncertain timeout.",
@@ -2222,11 +2223,7 @@ const plugin = defineToolPlugin({
       continuation,
     }, { additionalProperties: false });
     const listSchema = Type.Object({ rootLabel, relativePath: optionalRelative, agentsInstructionAck, limit, continuation }, { additionalProperties: false });
-    const readSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck,
-      mode: Type.Union([Type.Literal("text"), Type.Literal("digest"), Type.Literal("metadata"),
-        Type.Object({moveSources: Type.Array(Type.String({minLength:1,maxLength:1024,description:"Exact selected source file path within this root."}),
-          {minItems:1,maxItems:4,description:"Read-only preview of 1–4 explicit files. relativePath is the destination folder."})},
-          {additionalProperties:false,description:"Preview only. Stop if blocked."})]) }, { additionalProperties: false });
+    const readSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, mode: Type.Union([Type.Literal("text"), Type.Literal("digest"), Type.Literal("metadata")]) }, { additionalProperties: false });
     const downloadSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, bindVersion: Type.Optional(Type.Boolean({description:"Require a version-bound documentId for a fixed document routine."})), sandboxCopy }, { additionalProperties: false });
     const uploadSchema = Type.Object({
       rootLabel,
@@ -2247,7 +2244,8 @@ const plugin = defineToolPlugin({
       routineId: Type.Optional(Type.String({pattern:"^[a-f0-9]{64}$",description:"Verified new-copy continuation. No other source fields."})),
     },{additionalProperties:false});
     const metadataSchema = Type.Object({ rootLabel,
-      expectedMove: Type.Optional(Type.String({pattern:"^[a-f0-9]{64}$",description:"Copy from one unblocked onedrive_read moveSources row; move only, no rename or extra changes. Stop on drift."})), relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })), destinationRelativePath: Type.Optional(Type.String({ maxLength: 1024 })), description: Type.Optional(Type.Union([Type.String({ maxLength: 4096 }), Type.Null()])), fileSystemInfo: Type.Optional(fileSystemInfoInput) }, { additionalProperties: false });
+      moveSources: Type.Optional(Type.Array(Type.String({minLength:1,maxLength:1024,description:"Exact selected file path."}),{minItems:1,maxItems:4,description:"Preview only. First source must equal relativePath. Requires destinationRelativePath. Never combine with changes."})),
+      expectedMove: Type.Optional(Type.String({pattern:"^[a-f0-9]{64}$",description:"Copy from one unblocked onedrive_metadata_update moveSources row; move only, no rename or extra changes. Stop on drift."})), relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })), destinationRelativePath: Type.Optional(Type.String({ maxLength: 1024 })), description: Type.Optional(Type.Union([Type.String({ maxLength: 4096 }), Type.Null()])), fileSystemInfo: Type.Optional(fileSystemInfoInput) }, { additionalProperties: false });
     const folderSchema = Type.Object({ rootLabel, parentRelativePath: optionalRelative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.String({ minLength: 1, maxLength: 255 }), conflictBehavior: Type.Optional(Type.Union([Type.Literal("fail"), Type.Literal("rename")], { default: "fail" })) }, { additionalProperties: false });
     const deleteSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken }, { additionalProperties: false });
     const agentsInstructionsSchema = Type.Object({
@@ -2521,11 +2519,6 @@ const plugin = defineToolPlugin({
       }) }),
       accountTool({ name: "onedrive_read", label: "OneDrive Read", optional: true, description: TOOL_GUIDANCE.onedrive_read, parameters: readSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_read", readSchema, toolContext.agentId, toolContext.sessionId, api.logger, async (params, signal) => {
         const { rootLabel, relativePath, mode } = params;
-        if (mode && typeof mode === "object") {
-          await enforceOneDriveInstructionExecution(config,toolContext,"onedrive_read",params,signal);
-          return withDrive(config, toolContext.agentId, rootLabel, "read", signal, (root,token,bounded) =>
-            previewMoves(root,mode.moveSources,normalizeRelativePath(relativePath),token,bounded));
-        }
         await preflightLogicalRead(config, toolContext, "onedrive_read", params, signal);
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
           const path = normalizeRelativePath(relativePath);
@@ -2684,9 +2677,17 @@ const plugin = defineToolPlugin({
           );
         } finally { await source?.close(); }
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId))) }),
-      accountTool({ name: "onedrive_metadata_update", label: "OneDrive Metadata Update", optional: true, description: "Use expectedMove for each previewed file. Rename, move within one allowlisted root and drive, or update stable driveItem metadata; description is OneDrive Personal only.", parameters: metadataSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_metadata_update", metadataSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, destinationRelativePath, expectedMove, agentsInstructionAck, chatConfirmed: confirmed, chatConfirmationToken: confirmationToken, ...rawChanges }, signal, _shortcut, approvedIdentity) => {
+      accountTool({ name: "onedrive_metadata_update", label: "OneDrive Metadata Update", optional: true, description: "For a read-only preview pass moveSources, its first path as relativePath and destinationRelativePath. For execution omit moveSources and use expectedMove per file. Rename, move within one allowlisted root and drive, or update stable driveItem metadata; description is OneDrive Personal only.", parameters: metadataSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_metadata_update", metadataSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, destinationRelativePath, expectedMove, moveSources, agentsInstructionAck, chatConfirmed: confirmed, chatConfirmationToken: confirmationToken, ...rawChanges }, signal, _shortcut, approvedIdentity) => {
         void confirmed; void confirmationToken;
         const path = normalizeRelativePath(relativePath);
+        if (moveSources !== undefined) {
+          if (!Array.isArray(moveSources) || moveSources[0] !== relativePath || typeof destinationRelativePath !== "string" ||
+              expectedMove !== undefined || Object.keys(rawChanges).length) throw Error("invalid_destination");
+          await enforceOneDriveInstructionExecution(config,toolContext,"onedrive_metadata_update",
+            {rootLabel,relativePath,destinationRelativePath,moveSources,agentsInstructionAck},signal);
+          return withDrive(config, toolContext.agentId, rootLabel, "read", signal, (root,token,bounded) =>
+            previewMoves(root,moveSources,normalizeRelativePath(destinationRelativePath),token,bounded));
+        }
         const changes = { ...rawChanges, ...(destinationRelativePath !== undefined ? { destinationRelativePath: normalizeRelativePath(destinationRelativePath) } : {}) };
         validateDriveMetadataInput(path, changes);
         await enforceOneDriveInstructionExecution(config, toolContext, "onedrive_metadata_update",
