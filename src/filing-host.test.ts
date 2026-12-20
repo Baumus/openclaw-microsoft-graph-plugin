@@ -9,7 +9,7 @@ import {graphPolicyFixture} from "./fixtures/graph-access-policy.js";
 const dirs:string[]=[];
 afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();for(const dir of dirs.splice(0))rmSync(dir,{recursive:true,force:true})});
 
-it.each(["direct","linked","legacy"])("filing through registered tools %s",async mode=>{
+it.each(["direct","linked","legacy","authorized"])("filing through registered tools %s",async mode=>{
   const linked=mode!=="direct";
   const dir=mkdtempSync(join(tmpdir(),"filing-"));
   dirs.push(dir);
@@ -74,17 +74,42 @@ it.each(["direct","linked","legacy"])("filing through registered tools %s",async
   const archive=prefix+"Archive",year=archive+"/2026",dest=year+"/Monthly";
   const mkdir=(parentRelativePath:string,name:string)=>call("onedrive_create_folder",{parentRelativePath,name});
   const move=(args:any)=>call("onedrive_metadata_update",args);
-  if(mode==="legacy"){
-    const errors=[];
-    for(const result of [
-      await mkdir(archive,"2026"),await mkdir(archive,"Beiträge – März"),
-      ...await Promise.all([["letter.pdf"],names].map(files=>{
-        const moveSources=files.map(n=>prefix+"Inbox/"+n);
-        return move({relativePath:moveSources[0],destinationRelativePath:archive,moveSources});
-      }))
-    ]) errors.push(result.error);
-    expect(writes).toEqual([]);
-    expect(errors).toEqual(Array(4).fill("access_denied_shortcut_binding_required"));
+  if(mode==="legacy" || mode==="authorized"){
+    const parent=prefix+"Old/03/Auszu\u0308ge";
+    const source=prefix+"Old/04/Transfers/January";
+    const target=prefix+"New/04";
+    rows.push(item("old","Old","b"),item("m3","03","old"),item("nfd","Auszu\u0308ge","m3"),
+      item("doc","one.pdf","nfd",true),item("m4","04","old"),item("tx","Transfers","m4"),
+      item("jan","January","tx"));
+    for(const id of ["left","right"]) rows.push(item(id,id,"jan"),item(id+"p","sample.pdf",id,true),item(id+"x","sample.xml",id,true));
+    const one=(relativePath:string,destinationRelativePath:string)=>move({relativePath,destinationRelativePath,moveSources:[relativePath]});
+    const letter=parent+"/one.pdf";
+    const folder=parent+"/Letters";
+    if(mode==="legacy"){
+      for(const result of [await mkdir(prefix.slice(0,-1),"New"),await mkdir(parent,"Letters"),
+        await one(letter,folder),await one(source,target)])
+        expect(result.error).toBe("access_denied_shortcut_binding_required");
+      expect(writes).toEqual([]);
+      return;
+    }
+    for(const [path,name] of [["Library","New"],["Library/New","04"],[parent,"Letters"]] as const)
+      expect(await mkdir(path,name)).toMatchObject({verified:true});
+    const subtree=()=>JSON.stringify(rows.filter(r=>["jan","left","right"].includes(r.parentReference.id)));
+    const children=subtree();
+    expect((await one(source,source+"/left")).error).toBeTruthy();
+    expect((await move({relativePath:source,destinationRelativePath:target,moveSources:[source,prefix+"Inbox/Jan.pdf"]})).error).toBeTruthy();
+    for(const [relativePath,destinationRelativePath] of [[letter,folder],[source,target]] as const){
+      const count=writes.length;
+      const preview=await one(relativePath,destinationRelativePath);
+      expect(preview).toMatchObject({preview:true,blocked:false,mutationApplied:false});
+      expect(writes.length).toBe(count);
+      const expectedMove=preview.rows[0].expectedMove;
+      expect(expectedMove).toMatch(/^[a-f0-9]{64}$/);
+      expect(await move({relativePath,destinationRelativePath,expectedMove})).toMatchObject({verified:true});
+    }
+    expect(rows.find(r=>r.id==="jan")?.parentReference.id).toBe("dir04");
+    expect(subtree()).toBe(children);
+    expect(writes).toEqual(["POST:New","POST:04","POST:Letters","PATCH:doc","PATCH:jan"]);
     return;
   }
   expect(await mkdir(archive,"2026")).toMatchObject({error:"item_folder_exists"});

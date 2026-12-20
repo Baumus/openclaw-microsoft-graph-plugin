@@ -145,7 +145,9 @@ export async function previewMoves(root: AllowedRoot, sources: string[], directo
     const target = [directory,name].filter(Boolean).join("/");
     const duplicate = keys.indexOf(keys[i]!) !== keys.lastIndexOf(keys[i]!);
     const plan = await planMutation(root,path,directory,token,signal,fetchFn);
-    if (!plan.source?.metadata.file || !plan.destination || plan.source.metadata.name !== name)
+    if (!plan.source || !plan.destination || plan.source.metadata.name !== name ||
+        Boolean(plan.source.metadata.file) === Boolean(plan.source.metadata.folder) ||
+        (plan.source.metadata.folder && paths.length !== 1))
       throw Error("invalid_destination");
     const collision = Boolean(await inspectChild(plan.destination,name,token,signal,fetchFn));
     const reserved = Boolean(root.shortcut_bindings?.some(pin => pin.path === target || pin.path.startsWith(target+"/")));

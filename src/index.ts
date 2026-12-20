@@ -2244,7 +2244,7 @@ const plugin = defineToolPlugin({
       routineId: Type.Optional(Type.String({pattern:"^[a-f0-9]{64}$",description:"Verified new-copy continuation. No other source fields."})),
     },{additionalProperties:false});
     const metadataSchema = Type.Object({ rootLabel,
-      moveSources: Type.Optional(Type.Array(Type.String({minLength:1,maxLength:1024,description:"Exact selected file path."}),{minItems:1,maxItems:4,description:"Preview only. First source must equal relativePath. Requires destinationRelativePath. Never combine with changes."})),
+      moveSources: Type.Optional(Type.Array(Type.String({minLength:1,maxLength:1024,description:"Exact selected file path or a single folder path (moves its entire subtree)."}),{minItems:1,maxItems:4,description:"Preview only. First source must equal relativePath. Requires destinationRelativePath. Never combine with changes."})),
       expectedMove: Type.Optional(Type.String({pattern:"^[a-f0-9]{64}$",description:"Copy from one unblocked onedrive_metadata_update moveSources row; move only, no rename or extra changes. Stop on drift."})), relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.Optional(Type.String({ minLength: 1, maxLength: 255 })), destinationRelativePath: Type.Optional(Type.String({ maxLength: 1024 })), description: Type.Optional(Type.Union([Type.String({ maxLength: 4096 }), Type.Null()])), fileSystemInfo: Type.Optional(fileSystemInfoInput) }, { additionalProperties: false });
     const folderSchema = Type.Object({ rootLabel, parentRelativePath: optionalRelative, agentsInstructionAck, chatConfirmed, chatConfirmationToken, name: Type.String({ minLength: 1, maxLength: 255 }), conflictBehavior: Type.Optional(Type.Union([Type.Literal("fail"), Type.Literal("rename")], { default: "fail" })) }, { additionalProperties: false });
     const deleteSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, chatConfirmed, chatConfirmationToken }, { additionalProperties: false });
@@ -2695,7 +2695,7 @@ const plugin = defineToolPlugin({
         return withDrive(config, toolContext.agentId, rootLabel, "write", signal, async (root, token, bounded) => {
           const plan = await planMutation(root, path, changes.destinationRelativePath, token, bounded);
           if (!plan.source || ((changes.name !== undefined || changes.destinationRelativePath !== undefined) && plan.identity !== approvedIdentity)) throw Error("approval_context_invalid_or_changed");
-          if (expectedMove !== undefined && (!plan.destination || !plan.source.metadata.file ||
+          if (expectedMove !== undefined && (!plan.destination || Boolean(plan.source.metadata.file) === Boolean(plan.source.metadata.folder) ||
               Object.keys(rawChanges).length || moveFingerprint(plan.identity) !== expectedMove))
             throw Error("item_version_changed");
           const { source: target, destination } = plan;
