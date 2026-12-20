@@ -15702,6 +15702,11 @@ plugin.register = (api) => {
                 await withDrive(config, agent, root3.label, "read", void 0, async (r, token2, signal) => {
                   const pins2 = await previewOneDriveShortcutTree(r, token2, signal, fetch, "direct");
                   signal.throwIfAborted();
+                  for (const pin of pins2) {
+                    const file = shortcutCacheFile(dir, [r.label, r.drive_id, r.item_id, pin.path]);
+                    await shortcutTargetKnown(file, `/drives/${safeId(pin.drive_id)}/items/${safeId(pin.item_id)}`);
+                  }
+                  signal.throwIfAborted();
                   recordLinks(dir, config.credentialVaultKey, r, pins2);
                 });
               });

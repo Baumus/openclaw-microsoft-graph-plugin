@@ -3,13 +3,14 @@ import {createHash,randomBytes,randomUUID} from "node:crypto";
 import {mkdtempSync,rmSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
+import {rememberShortcutTarget,shortcutCacheFile} from "./onedrive-shortcut-target-cache.js";
 import {createVaultCredential} from "./credential-vault.js";
 import {graphPolicyFixture} from "./fixtures/graph-access-policy.js";
 
 const dirs:string[]=[];
 afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();for(const dir of dirs.splice(0))rmSync(dir,{recursive:true,force:true})});
 
-it.each(["direct","linked","legacy","authorized","upgrade","trusted"])("filing through registered tools %s",async mode=>{
+it.each(["direct","linked","legacy","authorized","upgrade","trusted","prior-conflict"])("filing through registered tools %s",async mode=>{
   const linked=mode!=="direct";
   const dir=mkdtempSync(join(tmpdir(),"filing-"));
   dirs.push(dir);
@@ -26,7 +27,7 @@ it.each(["direct","linked","legacy","authorized","upgrade","trusted"])("filing t
   const prefix=linked?"Library/":"";
   Object.assign(root,{drive_id:linked?"A":"B",item_id:linked?"a":"b",shortcut_bindings:linked?
     [{path:"Library",alias_drive_id:"A",alias_item_id:"link",drive_id:"B",item_id:"b"}]:[]});
-  if(mode==="legacy" || (mode==="upgrade" || mode==="trusted")) Reflect.deleteProperty(root,"shortcut_bindings");
+  if(mode==="prior-conflict" || mode==="legacy" || (mode==="upgrade" || mode==="trusted")) Reflect.deleteProperty(root,"shortcut_bindings");
   const item=(id:string,name:string,parent:string,file=false)=>({id,name,eTag:'"v1"',parentReference:{driveId:"B",id:parent},...(file?{file:{}}:{folder:{}})});
   const names=["Jan","Feb","Mar","Apr"].map(n=>n+".pdf");
   const rows:any[]=[item("b","Documents","top"),item("in","Inbox","b"),item("out","Archive","b"),
@@ -82,6 +83,13 @@ it.each(["direct","linked","legacy","authorized","upgrade","trusted"])("filing t
     if(gate?.block)return {error:gate.blockReason};
     await gate?.requireApproval?.onResolution("allow-once");
     return (await tools[toolName].execute(toolCallId,gate?.params??params)).details;
+  }
+  if(mode==="prior-conflict"){
+    await rememberShortcutTarget(shortcutCacheFile(dir,[root.label,"A","a","Library"]),"/drives/B/items/prior");
+    await hooks["microsoft-graph-folder-upgrade"].start();
+    expect((await call("onedrive_create_folder",{parentRelativePath:"Library",name:"New"})).error).toBeTruthy();
+    expect(writes).toEqual([]);
+    return;
   }
   const archive=prefix+"Archive",year=archive+"/2026",dest=year+"/Monthly";
   const mkdir=(parentRelativePath:string,name:string)=>call("onedrive_create_folder",{parentRelativePath,name});
