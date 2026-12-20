@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.53.0
+
+Stable promotion of RC10 with unchanged runtime code. OneDrive maintains encrypted metadata catalogs in the background, reuses verified identity across token rotation and bounds cleanup work. Disabled catalogs expire after seven days; opt-outs persist. Search confirms hits against live metadata and reports incomplete coverage. No additional Microsoft permissions required.
+
+To roll back, reinstall the verified RC10 commit and retain protected state and preferences.
+
 ## 3.53.0-rc.10
 
 - OneDrive encrypted metadata: reuse verified identity across token rotation, fence revoked scopes and expire disabled storage after 168 hours without resetting opt-outs. No new permissions or remote deletion.
