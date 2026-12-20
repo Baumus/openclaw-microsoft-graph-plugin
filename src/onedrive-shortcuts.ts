@@ -161,8 +161,8 @@ async function children(root: AllowedRoot, cursor: Cursor, token: string, limit:
   return { values, parsed, target, receivedRemoteItemFacets, prefix, next: next === undefined ? undefined : canonicalProviderContinuation(next, prefix, "invalid_provider_response") };
 }
 
-/** Review-time discovery only: never changes runtime permissions or live policy. */
-export async function previewOneDriveShortcutTree(root: AllowedRoot, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
+/** Read-only discovery. At upgrade, inspect direct links without crawling their libraries. */
+export async function previewOneDriveShortcutTree(root: AllowedRoot, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, scope: "tree" | "direct" = "tree") {
   const pins: ShortcutBinding[] = [];
   const candidate = { ...root, shortcut_bindings: pins };
   const directories = [""];
@@ -192,7 +192,7 @@ export async function previewOneDriveShortcutTree(root: AllowedRoot, token: stri
           pins.push(observed);
         }
         paths.add(logical);
-        directories.push(logical);
+        if (scope === "tree") directories.push(logical);
       }
       cursor = { path, parent: page.prefix, next: page.next };
     } while (cursor.next);

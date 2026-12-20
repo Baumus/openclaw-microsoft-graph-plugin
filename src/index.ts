@@ -1,3 +1,5 @@
+import {eligible,recordLinks,effectiveLinks} from "./shortcut-upgrade.js";
+import {previewOneDriveShortcutTree} from "./onedrive-shortcuts.js";
 import { catalogWorker } from "./catalog-worker.js";
 export { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 import { registerSearchSetup, type CatalogHealth, type SearchScope } from "./onedrive-search-setup.js";
@@ -140,6 +142,16 @@ const Config = Type.Object({
 }, { additionalProperties: false });
 
 export type RuntimeConfig = AccountConfig & { oneDriveSemanticSearch?: boolean; documentRuntime?: {launcher?:"packaged"|"hardened"; image:string; agents:string[]; trustedDedicatedHost:true}; enabled?: boolean; warningApprovalsRequired?: boolean; credentialVaultKey?: unknown; requestTimeoutMs?: number; readOperationTimeoutMs?: number; calendarMultiwriteTimeoutMs?: number; maxConcurrent?: number; maxReadBytes?: number; maxReadOutputBytes?: number; maxAttachmentDownloadBytes?: number; attachmentDownloadTimeoutMs?: number; oneDriveTransferTimeoutMs?: number };
+function folderAccess<T extends RuntimeConfig>(config:T,agent:string|undefined,tool:string,label:unknown){
+  if(!tool.startsWith("onedrive_") || tool==="onedrive_delete" || !agent)return config;
+  const root=config.policy?.services.onedrive.allowed_roots.find(r=>r.label===label);
+  const grant=root?.agents[agent]?.permissions;
+  if(!grant?.read || !grant.write)return config;
+  // Preserve legacy dynamic discovery for the drive root, including unlisted aliases.
+  if(root?.path==="/" && ["onedrive_list","onedrive_search"].includes(tool))return config;
+  return effectiveLinks(config,stateDirForVault(),label);
+}
+
 type OneDriveApprovalRoot = Pick<AllowedRoot, "label" | "drive_id" | "item_id" | "shortcut_bindings">;
 function oneDriveApprovalRoot(root: AllowedRoot): OneDriveApprovalRoot {
   return { label: root.label, drive_id: root.drive_id, item_id: root.item_id,
@@ -460,7 +472,7 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
       : "Preview only. Use onedrive_metadata_update separately with each expectedMove and normal approval."
     : ["onedrive_create_folder","onedrive_metadata_update","onedrive_read"].includes(toolName) && !ok
     ? new Map([
-      ["access_denied_shortcut_binding_required","Stop. Ask the operator to verify the shortcut binding. Never write via an alias."],
+      ["access_denied_shortcut_binding_required","Stop. Automatic folder verification is unavailable. Never write via an alias."],
       ["access_denied_ambiguous_shortcut_binding","Stop. Ask the operator to resolve ambiguous bindings."],
       ["invalid_destination_cross_drive","Stop. Select a folder on the same physical drive. Never emulate with copy/delete."],
       ["invalid_destination_not_folder","Select an exact existing folder, not a file."],
@@ -477,7 +489,7 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
     ? "Folder request accepted but not verified. Stop. Read back the exact parent and child before continuing; do not repeat."
     : !ok && (toolName === "onedrive_upload" || toolName === "onedrive_update")
     ? code === "access_denied_shortcut_binding_required"
-      ? "No write was attempted. Ask the operator to review and pin the shortcut in the allowed root, or use a separately authorized direct library root. Do not retry unchanged."
+      ? "No write was attempted. Automatic folder verification could not review and pin this target. Stop without changing permissions or retrying unchanged."
       : record.httpStatus === 423
         ? "Microsoft reports a locked item. Do not retry automatically or force an unlock. Check editing and checkout status in OneDrive or SharePoint; this response does not identify the lock holder. After release, read back the exact target before making a fresh authorized call."
         : undefined
@@ -2276,9 +2288,12 @@ const plugin = defineToolPlugin({
               catch { return Promise.resolve(result({ ok: false, error: "access_denied" })); }
               return accountContext.run(accountId as string | undefined, async () => {
                 let config: typeof context.config;
-                try { config = selectAccount(context.config, accountId); }
+                try {
+                  config = selectAccount(context.config, accountId);
+                  config=folderAccess(config,context.toolContext.agentId,definition.name,params.rootLabel);
+                }
                 catch { return result({ ok: false, error: "access_denied" }); }
-                const selected = accountId === undefined ? original : factory({ ...context, config });
+                const selected = accountId === undefined && config===context.config ? original : factory({ ...context, config });
                 if (!selected || Array.isArray(selected)) throw new Error("invalid_account_tool");
                 return selected.execute(id, params, signal, ...rest);
               });
@@ -4614,6 +4629,8 @@ export async function beforeMicrosoftGraphToolCall(
   try {
     accountId = routeToolAccount(runtimeConfig, ctx, event.toolName, requested, accountParams);
     runtimeConfig = selectAccount(runtimeConfig, accountId);
+    if(event.toolName.startsWith("onedrive_")) runtimeConfig=accountContext.run(accountId as string|undefined,
+      ()=>folderAccess(runtimeConfig,ctx.agentId,event.toolName,accountParams.rootLabel));
   } catch { return { block: true, blockReason: "access_denied" }; }
   return accountContext.run(accountId as string | undefined, () => beforeAccountToolCall(runtimeConfig, { ...event, params: accountParams }, ctx, instructionDependencies, warningApprovalTrustStore, approvalSnapshots, onCleanupDeferred, lookupSession, diagnosticLogger));
 }
@@ -5009,6 +5026,35 @@ plugin.register = (api) => {
   const stateResolver = (api as unknown as { runtime?: { state?: { resolveStateDir?: (env?: NodeJS.ProcessEnv) => string } } }).runtime?.state?.resolveStateDir;
   if (stateResolver) {
     setResolvePluginStateDir(() => stateResolver(process.env));
+    api.registerService?.({
+      id:"microsoft-graph-folder-upgrade",
+      async start(){
+        const live=api.pluginConfig as RuntimeConfig;
+        if(!live?.enabled || !live.credentialVaultKey)return;
+        for(const account of [...(live.policy?[undefined]:[]),...Object.keys(live.accounts??{})]){
+          if(account && live.retiredAccountIds?.[account])continue;
+          const config=selectAccount(live,account);
+          for(const root of validatePolicy(config.policy).services.onedrive.allowed_roots){
+            if(!eligible(root))continue;
+            const agent=Object.keys(root.agents).find(a=>root.agents[a]?.permissions.read && root.agents[a]?.permissions.write &&
+              (!live.sessionAccounts || live.sessionAccounts.some(r=>r.agentId===a && r.accountId===account)));
+            if(!agent)continue;
+            try {
+              await accountContext.run(account,async()=>{
+                const dir=stateDirForVault();
+                if(!dir || effectiveLinks(config,dir,root.label)!==config)return;
+                await withDrive(config,agent,root.label,"read",undefined,async(r,token,signal)=>{
+                  const pins=await previewOneDriveShortcutTree(r,token,signal,fetch,"direct");
+                  signal.throwIfAborted();
+                  recordLinks(dir,config.credentialVaultKey,r,pins);
+                });
+              });
+            }catch{api.logger.warn("Microsoft Graph folder identity check unavailable");}
+          }
+        }
+      }
+    });
+
     workspaceStagingStore.startReconciliation(stateResolver(process.env), () => api.logger.warn("Microsoft Graph transfer reconciliation failed; retrying on the next interval"), reconcileTransfers);
   }
   const sandboxAwareTools = new Set([documentTool, "onedrive_download", "onedrive_upload", "onedrive_update", "outlook_mail_read", "outlook_calendar_read", "microsoft_graph_stage_sandbox_upload"]);
