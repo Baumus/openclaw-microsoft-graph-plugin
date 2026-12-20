@@ -796,3 +796,22 @@ Use the [OneDrive discovery skill](skills/graph-onedrive-search/SKILL.md) for ex
 For latest_candidates with includeRecentUnmatched, supply an exact nonempty relativePath, extension filter and limit ≥2. On each ranked source page, matching files get the rounded-up half and unrelated recent files the rest; unused slots flow to the other group. Groups contain zero-based indices into items. Within each group, newer modifications come first, ties use rank cost then logical path and identity; files without usable times cannot qualify as recent. Ordering is provisional, not document evidence. A snapshot can miss changes; live ordering is within a provider page only. Resume with identical criteria. Never infer a receipt date from metadata.
 
 If trusted discovery cannot rank, check the selected account, agent and root in search setup. Check for explicit opt-out and confirm protected storage, then use an authorized session to satisfy each required directory acknowledgement. Do not remove protection files or grant wider access. A disabled or unsupported scope is not an empty folder.
+
+### Filing selected files
+
+Synthetic allowed-root fragments (use the existing policy editor, not these fragments as a complete policy):
+
+```json
+[
+  {"label":"Direct","path":"/","drive_id":"lib","item_id":"docs","include_descendants":true,"permissions":{"read":true,"write":true,"delete":false}},
+  {"label":"Linked","path":"/","drive_id":"home","item_id":"base","include_descendants":true,"permissions":{"read":true,"write":true,"delete":false},"shortcut_bindings":[{"path":"Library","alias_drive_id":"home","alias_item_id":"alias","drive_id":"lib","item_id":"docs"}]}
+]
+```
+
+Choose one layout, never both for a move. Require existing agent read and write grants, Files.Read and Files.ReadWrite credentials and tool opt-ins. No delete grant. A discovered link is not permission: require operator-verified bindings at every mount. This is not general SharePoint support.
+
+1. Check microsoft_graph_capabilities and keep the exact accountId and rootLabel. Inspect trusted AGENTS.md rules for both source and destination chains; acknowledge as prompted. Stop on denial or changed bindings.
+2. For Direct use parent Archive; for Linked use Library/Archive. Use onedrive_create_folder with parentRelativePath and name 2026, conflictBehavior fail. Verify the returned folder and parent before creating a subfolder. On 409 inspect exact metadata; reuse only a verified existing folder. A file or unexplained conflict stops work.
+3. Record source IDs and digests. Example onedrive_read: `{"rootLabel":"Linked","mode":"metadata","relativePath":"Library/Archive/2026","moveSources":["Library/Inbox/Jan.pdf","Library/Inbox/Feb.pdf"]}`. For Direct remove Library/ everywhere and use Direct. Preview up to four explicitly selected files; stop on any blocker.
+4. Send each row's relativePath, destinationRelativePath and expectedMove separately to onedrive_metadata_update with the same account and root. Keep native approval per call. Check verified, destination ID, name, parent, digest and source absence. For separate renames use name and verify the actual returned path.
+5. Not atomic. Stop at first failure, drift or uncertainty. Report verified, failed, uncertain and unattempted files separately. Respect Retry-After; reconcile both paths before re-previewing only confirmed remaining files. Never automatically repeat, roll back, overwrite or copy/delete.

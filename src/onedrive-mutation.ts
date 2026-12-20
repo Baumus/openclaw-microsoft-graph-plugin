@@ -10,11 +10,11 @@ export async function resolveMutationRoute(root: AllowedRoot, relative: string, 
   if (kind === "item" && (!path || pins.some(pin => pin.path === path || pin.path.startsWith(path + "/"))))
     throw Error("access_denied");
   if (new Set(pins.map(pin => pin.path.normalize("NFC").toLowerCase())).size !== pins.length)
-    throw Error("ambiguous_shortcut_binding");
+    throw Error("access_denied_ambiguous_shortcut_binding");
   const target = await resolveOneDriveShortcutPath({ ...root, shortcut_bindings: pins }, path,
     token, signal, fetchFn, undefined, undefined, undefined, true);
   const { metadata, ref, pathname, route } = target;
-  if (kind === "folder" && !metadata.folder) throw Error("not_folder");
+  if (kind === "folder" && !metadata.folder) throw Error("invalid_destination_not_folder");
   const eTag = metadata.eTag;
   if (kind === "item" && (typeof eTag !== "string" || !eTag.trim() || eTag.trim() === "*" || /[\r\n]/.test(eTag)))
     throw Error("invalid_provider_response");
@@ -26,7 +26,7 @@ export async function planMutation(root: AllowedRoot, sourcePath: string | undef
   const source = sourcePath === undefined ? undefined : await resolveMutationRoute(root, sourcePath, "item", token, signal, fetchFn);
   const destination = destinationPath === undefined ? undefined : await resolveMutationRoute(root, destinationPath, "folder", token, signal, fetchFn);
   if (!source && !destination) throw Error("invalid_destination");
-  if (source && destination && source.ref.drive !== destination.ref.drive) throw Error("invalid_destination");
+  if (source && destination && source.ref.drive !== destination.ref.drive) throw Error("invalid_destination_cross_drive");
   if (source && destination?.route && destination.metadata.folder &&
       (sourcePath === destinationPath || destinationPath?.startsWith(sourcePath + "/") || source.pathname === destination.pathname))
     throw Error("invalid_destination");
@@ -95,7 +95,7 @@ export async function moveVerified(root: AllowedRoot, path: string, source: Rout
   changes: Parameters<typeof driveMetadataUpdate>[3], token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
   const name = changes.name ?? source.metadata.name;
   validateDriveFolderInput(name);
-  if (destination && source.ref.drive !== destination.ref.drive) throw Error("invalid_destination");
+  if (destination && source.ref.drive !== destination.ref.drive) throw Error("invalid_destination_cross_drive");
   const originalParent = source.metadata.parentReference;
   const parent = destination ?? {
     pathname: "/drives/" + safeId(source.ref.drive) + "/items/" + safeId(originalParent.id),
