@@ -9,7 +9,7 @@ import { type Pin, discardCopy, claimCopy, copyForApproval, documentTool, docume
 import { searchResults } from "./onedrive-search-results.js";
 import { oneDriveRequestTrace } from "./onedrive-request-trace.js";
 import { shortcutCacheFile, shortcutTargetKnown, rememberShortcutTarget } from "./onedrive-shortcut-target-cache.js";
-import { planMutation } from "./onedrive-mutation.js";
+import { createVerifiedFolder, planMutation } from "./onedrive-mutation.js";
 import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation } from "./onedrive-shortcuts.js";
 import { readTodoAggregate } from "./todo-aggregate.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -37,7 +37,7 @@ import { prepareMailDelta } from "./mail-delta.js";
 import { ContinuationStore, normalizedCriteria, type ContinuationBinding } from "./continuation.js";
 import { boundedCollectionOutput, modelTextBytes } from "./collection-output.js";
 import { authorizeOperation, authorizeRoot, GraphPolicySchema, mailDeltaResource, mailDeltaScope, normalizeRelativePath, validatePolicy, type AllowedRoot, type GraphPolicy, type OneDriveOperation } from "./policy.js";
-import { base64DecodedByteLengthStrict, base64JsonResponseLimit, canonicalGraphContinuation, validTransferContentType, decodeBase64Strict, DIRECT_ATTACHMENT_MAX_BYTES, driveCreateFolder, driveDelete, driveList, driveListContinuation, driveMetadataUpdate, drivePath, driveRead, driveReadInstructionsCandidate, driveSearchPath, driveSearchScoped, driveWriteSource, graphOperationSignal, graphRequest, normalizeDriveSearch, ONEDRIVE_READ_MAX_BYTES, ONEDRIVE_SIMPLE_UPLOAD_MAX_BYTES, ONEDRIVE_WRITE_MAX_BYTES, OUTLOOK_ATTACHMENT_MAX_BYTES, safeId, TODO_ATTACHMENT_MAX_BYTES, uploadAttachmentSession, validateDriveFolderInput, validateDriveMetadataInput, validateDriveWriteBytes, type DriveUploadSource } from "./graph.js";
+import { base64DecodedByteLengthStrict, base64JsonResponseLimit, canonicalGraphContinuation, validTransferContentType, decodeBase64Strict, DIRECT_ATTACHMENT_MAX_BYTES, driveDelete, driveList, driveListContinuation, driveMetadataUpdate, drivePath, driveRead, driveReadInstructionsCandidate, driveSearchPath, driveSearchScoped, driveWriteSource, graphOperationSignal, graphRequest, normalizeDriveSearch, ONEDRIVE_READ_MAX_BYTES, ONEDRIVE_SIMPLE_UPLOAD_MAX_BYTES, ONEDRIVE_WRITE_MAX_BYTES, OUTLOOK_ATTACHMENT_MAX_BYTES, safeId, TODO_ATTACHMENT_MAX_BYTES, uploadAttachmentSession, validateDriveFolderInput, validateDriveMetadataInput, validateDriveWriteBytes, type DriveUploadSource } from "./graph.js";
 import { ONEDRIVE_AGENTS_MAX_FILE_BYTES, ONEDRIVE_AGENTS_MAX_PARALLEL, OneDriveAgentsSessionCache, oneDriveAgentsSessionCache } from "./onedrive-agents-instructions.js";
 
 import { MAX_REPLY_HISTORY_BYTES, prependReplyHtml, replyFragment } from "./mail-reply.js";
@@ -455,7 +455,9 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   const uncertain = !rejected && mutation && !ok && record.writeAttempted !== false && !credentialFailure && (code === "invalid_provider_response" || !/^(invalid_|unsupported_|access_denied|connector_disabled|trusted_|approval_context_|instruction_|onedrive_agents_instructions_required|workspace_|exactly_one_)/.test(code));
   const operations = Array.isArray(record.operations) ? record.operations as Array<Record<string, unknown>> : undefined;
   const mutationApplied = !mutation ? false : operations ? operations.some((entry) => entry.applied === true) ? true : operations.some((entry) => entry.status === 0) ? "unknown" : false : ok ? true : uncertain ? "unknown" : false;
-  const driveRecoveryAction = !ok && (toolName === "onedrive_upload" || toolName === "onedrive_update")
+  const driveRecoveryAction = toolName === "onedrive_create_folder" && record.appliedButUnverified
+    ? "Folder request accepted but not verified. Stop. Read back the exact parent and child before continuing; do not repeat."
+    : !ok && (toolName === "onedrive_upload" || toolName === "onedrive_update")
     ? code === "access_denied_shortcut_binding_required"
       ? "No write was attempted. Ask the operator to review and pin the shortcut in the allowed root, or use a separately authorized direct library root. Do not retry unchanged."
       : record.httpStatus === 423
@@ -2671,7 +2673,7 @@ const plugin = defineToolPlugin({
           if (root.shortcut_bindings?.some(pin => pin.path === [parentPath, name].filter(Boolean).join("/"))) throw new Error("access_denied");
           const { destination: parent, identity } = await planMutation(root, undefined, parentPath, token, bounded);
           if (!parent || identity !== approvedIdentity) throw Error("approval_context_invalid_or_changed");
-          return driveCreateFolder(root, parentPath, name, conflictBehavior, token, bounded, fetch, parent.pathname);
+          return createVerifiedFolder(root, parentPath, parent, name, conflictBehavior, token, bounded);
         });
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "onedrive_delete", label: "OneDrive Delete", optional: true, description: "Delete exactly one relativePath in an authorized root. Defaults to OpenClaw-native critical allow-once approval bound to this call; a chat token cannot authorize it. If approval fails, including missing operator.approvals scope, nothing is deleted. Repair the approval route and request fresh approval for the exact target.", parameters: deleteSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_delete", deleteSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, agentsInstructionAck }, signal) => {
