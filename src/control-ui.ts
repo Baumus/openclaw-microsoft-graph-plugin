@@ -1976,7 +1976,8 @@ class ConfigurationPage {
     append(body, section);
   }
 
-  private folderPreview?: { path: string; drive_id: string; item_id: string };
+  private folderPreview?: { path: string; drive_id: string; item_id: string;
+    link?: { root: Root; snapshot: string; binding: ShortcutBinding; target: string; account?: string } };
 
   private async addFolder(selectDriveRoot = false) {
     if (this.locked || (this.accountId !== undefined && this.credential?.oneDriveRead === false)) return;
@@ -1992,9 +1993,28 @@ class ConfigurationPage {
     this.folderPreview = undefined;
     this.busy = true; this.error = ""; this.render();
     try {
-      const resolved = await this.host.request<{ path: string; drive_id: string; item_id: string }>("microsoft-graph.configuration.resolveFolder", this.scoped({ path }));
+      const account = this.accountId;
+      const resolved = await this.host.request<{ path: string; drive_id: string; item_id: string; linked?: boolean }>("microsoft-graph.configuration.resolveFolder", this.scoped({ path }));
       if (this.disposed || this.signal.aborted || !this.host.connection.connected || !this.host.connection.canAdmin) return;
-      this.folderPreview = resolved;
+      if (account !== this.accountId) return;
+      if (resolved.linked) {
+        const parents = this.policy.services.onedrive.allowed_roots.filter(root =>
+          resolved.path.startsWith(root.path === "/" ? "/" : root.path + "/"));
+        const root = parents[0];
+        if (!root || parents.length !== 1) throw Error("shortcut_scope_ambiguous");
+        const relativePath = resolved.path.slice(root.path === "/" ? 1 : root.path.length + 1);
+        const snapshot = canonicalPolicy(root);
+        const bindings = clone(root.shortcut_bindings ?? []);
+        const verified = await this.read<{ root_drive_id: string; root_item_id: string; binding: ShortcutBinding; targetName?: string }>(
+          "microsoft-graph.configuration.resolveFolder", { path: root.path, shortcut: { relativePath, bindings } });
+        const pin = verified.binding;
+        if (this.disposed || account !== this.accountId || snapshot !== canonicalPolicy(root) ||
+            verified.root_drive_id !== root.drive_id || verified.root_item_id !== root.item_id ||
+            pin.path !== relativePath || pin.alias_drive_id !== resolved.drive_id || pin.alias_item_id !== resolved.item_id ||
+            bindings.some(b => b.path.normalize("NFC").toLowerCase() === relativePath.normalize("NFC").toLowerCase() &&
+              canonicalPolicy(b) !== canonicalPolicy(pin))) throw Error("shortcut_scope_changed");
+        this.folderPreview = { ...resolved, link: { root, snapshot, binding: pin, target: verified.targetName || pin.path, account } };
+      } else this.folderPreview = resolved;
     } catch { this.error = "Ordner nicht gefunden oder nicht prüfbar. Prüfe den Pfad und die OneDrive-Verbindung."; }
     finally { this.busy = false; this.render(); }
   }
@@ -2004,6 +2024,13 @@ class ConfigurationPage {
     if (!resolved || this.locked) return;
     this.folderPreview = undefined;
     const roots = this.policy.services.onedrive.allowed_roots;
+    if (resolved.link) {
+      const { root, snapshot, binding, account } = resolved.link;
+      if (account !== this.accountId || !roots.includes(root) || snapshot !== canonicalPolicy(root)) return;
+      if (!root.shortcut_bindings?.some(pin => pin.path === binding.path))
+        root.shortcut_bindings = [...(root.shortcut_bindings ?? []), binding];
+      this.newFolderPath = ""; this.confirmedRemoval = false; this.render(); return;
+    }
     if (roots.some(root => root.drive_id === resolved.drive_id && root.item_id === resolved.item_id)) { this.error = "Dieser Ordner ist bereits freigegeben. Wähle in der Ordnerkachel die Rechte für den Agenten."; this.render(); return; }
     let label = "folder_" + (roots.length + 1); let suffix = roots.length + 1;
     while (roots.some(root => root.label === label)) label = "folder_" + ++suffix;
@@ -2038,7 +2065,14 @@ class ConfigurationPage {
     }
     if (this.folderPreview) {
       const preview = el("div", "mg-folder-preview mg-status");
-      if (this.folderPreview.path === "/") {
+      if (this.folderPreview.link) {
+        const { root, target } = this.folderPreview.link;
+        append(preview, el("p", "", this.folderPreview.path + " → " + target),
+          el("p", "mg-warning", root.label + ": " + Object.keys(root.agents).join(", ")),
+          this.action("Geprüftes Ziel übernehmen", () => this.acceptFolder(), "primary"));
+        if (root.shortcut_bindings === undefined && root.path === "/")
+          append(preview, el("p", "mg-warning", "Bestandsschutz: bisherige dynamische Verknüpfungen bleiben aktiv. Eine explizite Liste ersetzt dieses Verhalten."));
+      } else if (this.folderPreview.path === "/") {
         append(preview, el("p", "mg-warning", "Eigene Dateien umfasst das gesamte OneDrive des ausgewählten Kontos, einschließlich aller heutigen und zukünftigen Unterordner."), this.action("OneDrive-Stamm übernehmen", () => this.acceptFolder(), "primary"));
       } else append(preview, el("p", "", format("Im verbundenen OneDrive gefunden: {path}", { path: this.folderPreview.path })), this.action("Ordner übernehmen", () => this.acceptFolder(), "primary"));
       append(add, preview);

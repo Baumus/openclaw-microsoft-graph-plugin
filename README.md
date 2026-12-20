@@ -799,6 +799,9 @@ If trusted discovery cannot rank, check the selected account, agent and root in 
 
 ### Filing selected files
 
+In the existing folder picker, enter the full OneDrive path to the shortcut under one configured parent. Check the original folder name and affected agents, accept and save. No IDs need to be entered. A binding applies to **all grants on that root**; do not confirm if the scope differs from your intent. Legacy dynamic root discovery is replaced by the explicit list; verify other required links before saving. Existing verified bindings need no migration. For nested links confirm outer links first. Ambiguous roots or changed targets require operator review, not a retry or automatic replacement. Never add a broader root to work around denial. To roll back, restore the previous policy and build together.
+
+
 Synthetic allowed-root fragments (use the existing policy editor, not these fragments as a complete policy):
 
 ```json

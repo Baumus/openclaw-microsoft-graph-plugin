@@ -142,7 +142,8 @@ function registerConfigurationHandlers(api: GatewayApi, config?: { policy?: unkn
           respond(true, { root_drive_id: root.drive_id, root_item_id: root.item_id, binding: observed, targetName });
           return;
         }
-        respond(true, { path, drive_id: item.parentReference.driveId, item_id: item.id });
+        respond(true, { path, drive_id: item.parentReference.driveId, item_id: item.id,
+          ...(item.remoteItem != null ? { linked: true } : {}) });
       } finally { clearTimeout(timer); }
     } catch (error) {
       const reason = error instanceof Error ? error.message : "";

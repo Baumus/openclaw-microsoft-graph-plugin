@@ -8141,7 +8141,7 @@ async function previewMoves(root3, sources2, directory, token2, signal, fetchFn 
     const target = [directory, name3].filter(Boolean).join("/");
     const duplicate = keys.indexOf(keys[i]) !== keys.lastIndexOf(keys[i]);
     const plan2 = await planMutation(root3, path, directory, token2, signal, fetchFn);
-    if (!plan2.source?.metadata.file || !plan2.destination || plan2.source.metadata.name !== name3)
+    if (!plan2.source || !plan2.destination || plan2.source.metadata.name !== name3 || Boolean(plan2.source.metadata.file) === Boolean(plan2.source.metadata.folder) || plan2.source.metadata.folder && paths2.length !== 1)
       throw Error("invalid_destination");
     const collision = Boolean(await inspectChild(plan2.destination, name3, token2, signal, fetchFn));
     const reserved = Boolean(root3.shortcut_bindings?.some((pin) => pin.path === target || pin.path.startsWith(target + "/")));
@@ -10188,7 +10188,12 @@ function registerConfigurationHandlers(api, config, stateDir) {
           respond(true, { root_drive_id: root3.drive_id, root_item_id: root3.item_id, binding: observed, targetName });
           return;
         }
-        respond(true, { path, drive_id: item2.parentReference.driveId, item_id: item2.id });
+        respond(true, {
+          path,
+          drive_id: item2.parentReference.driveId,
+          item_id: item2.id,
+          ...item2.remoteItem != null ? { linked: true } : {}
+        });
       } finally {
         clearTimeout(timer);
       }
@@ -12719,7 +12724,7 @@ var plugin = defineToolPlugin({
     }, { additionalProperties: false });
     const metadataSchema = Type5.Object({
       rootLabel,
-      moveSources: Type5.Optional(Type5.Array(Type5.String({ minLength: 1, maxLength: 1024, description: "Exact selected file path." }), { minItems: 1, maxItems: 4, description: "Preview only. First source must equal relativePath. Requires destinationRelativePath. Never combine with changes." })),
+      moveSources: Type5.Optional(Type5.Array(Type5.String({ minLength: 1, maxLength: 1024, description: "Exact selected file path or a single folder path (moves its entire subtree)." }), { minItems: 1, maxItems: 4, description: "Preview only. First source must equal relativePath. Requires destinationRelativePath. Never combine with changes." })),
       expectedMove: Type5.Optional(Type5.String({ pattern: "^[a-f0-9]{64}$", description: "Copy from one unblocked onedrive_metadata_update moveSources row; move only, no rename or extra changes. Stop on drift." })),
       relativePath: relative,
       agentsInstructionAck,
@@ -13273,7 +13278,7 @@ var plugin = defineToolPlugin({
           await source2?.close();
         }
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId))) }),
-      accountTool({ name: "onedrive_metadata_update", label: "OneDrive Metadata Update", optional: true, description: "For a read-only preview pass moveSources, its first path as relativePath and destinationRelativePath. For execution omit moveSources and use expectedMove per file. Rename, move within one allowlisted root and drive, or update stable driveItem metadata; description is OneDrive Personal only.", parameters: metadataSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_metadata_update", metadataSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel: rootLabel2, relativePath, destinationRelativePath, expectedMove, moveSources, agentsInstructionAck: agentsInstructionAck2, chatConfirmed: confirmed, chatConfirmationToken: confirmationToken, ...rawChanges }, signal, _shortcut, approvedIdentity) => {
+      accountTool({ name: "onedrive_metadata_update", label: "OneDrive Metadata Update", optional: true, description: "For a read-only preview pass moveSources, its first path as relativePath and destinationRelativePath. For execution omit moveSources and use expectedMove per file or one whole folder including its contents. Rename, move within one allowlisted root and drive, or update stable driveItem metadata; description is OneDrive Personal only.", parameters: metadataSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_metadata_update", metadataSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel: rootLabel2, relativePath, destinationRelativePath, expectedMove, moveSources, agentsInstructionAck: agentsInstructionAck2, chatConfirmed: confirmed, chatConfirmationToken: confirmationToken, ...rawChanges }, signal, _shortcut, approvedIdentity) => {
         void confirmed;
         void confirmationToken;
         const path = normalizeRelativePath(relativePath);
@@ -13300,7 +13305,7 @@ var plugin = defineToolPlugin({
         return withDrive(config, toolContext.agentId, rootLabel2, "write", signal, async (root3, token2, bounded2) => {
           const plan2 = await planMutation(root3, path, changes.destinationRelativePath, token2, bounded2);
           if (!plan2.source || (changes.name !== void 0 || changes.destinationRelativePath !== void 0) && plan2.identity !== approvedIdentity) throw Error("approval_context_invalid_or_changed");
-          if (expectedMove !== void 0 && (!plan2.destination || !plan2.source.metadata.file || Object.keys(rawChanges).length || moveFingerprint(plan2.identity) !== expectedMove))
+          if (expectedMove !== void 0 && (!plan2.destination || Boolean(plan2.source.metadata.file) === Boolean(plan2.source.metadata.folder) || Object.keys(rawChanges).length || moveFingerprint(plan2.identity) !== expectedMove))
             throw Error("item_version_changed");
           const { source: target, destination } = plan2;
           if (changes.name !== void 0 || destination)
