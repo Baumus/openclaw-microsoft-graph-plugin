@@ -5079,7 +5079,15 @@ plugin.register = (api) => {
                   recordLinks(dir,config.credentialVaultKey,r,pins,revision,2);
                 });
               });
-            }catch{api.logger.warn("Microsoft Graph folder identity check unavailable");}
+            } catch (error) {
+              // Never log provider text, paths, connection names or item IDs.
+              const reason = error instanceof Error ? error.message : "";
+              const codes = ["shortcut_upgrade_unverified", "shortcut_preview_limit", "invalid_provider_response",
+                "invalid_continuation", "item_not_found", "shortcut_target_changed", "shortcut_target_cache_unavailable",
+                "access_denied", "credential_reauthorization_required", "credential_scope_missing", "not_folder"];
+              const code = codes.find(value => value === reason) ?? (error instanceof Error && error.name === "AbortError" ? "aborted" : "other");
+              api.logger.warn("Microsoft Graph folder identity check unavailable: " + code);
+            }
           }
         }
       }
