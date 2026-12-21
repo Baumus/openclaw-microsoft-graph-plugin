@@ -678,12 +678,12 @@ function store(dir, secret, root3, revision = "") {
   const key3 = hkdfSync("sha256", decodeVaultKey(secret), scope, "graph-links-v1" + revision, 32);
   return { file, key: key3 };
 }
-function recordLinks(dir, secret, root3, pins2, revision = "", inventoryVersion = 1) {
+function recordLinks(dir, secret, root3, pins2, revision = "", inventoryVersion = 1, retryBefore) {
   if (!eligible(root3)) throw Error("access_denied");
   const { file, key: key3 } = store(dir, secret, root3, revision);
   const nonce = randomBytes2(12);
   const cipher = createCipheriv2("aes-256-gcm", key3, nonce);
-  const body = Buffer.concat([cipher.update(JSON.stringify(inventoryVersion === 2 ? { version: 2, pins: pins2 } : pins2)), cipher.final()]);
+  const body = Buffer.concat([cipher.update(JSON.stringify(inventoryVersion === 2 ? { version: 2, pins: pins2, retryBefore } : pins2)), cipher.final()]);
   try {
     writeFileSync(file + ".registered", "v1", { flag: "wx", mode: 384, flush: true });
     writeFileSync(file, Buffer.concat([nonce, cipher.getAuthTag(), body]), { flag: "wx", mode: 384, flush: true });
@@ -694,7 +694,15 @@ function recordLinks(dir, secret, root3, pins2, revision = "", inventoryVersion 
 function successor(bytes) {
   return ".direct-" + createHash2("sha256").update(bytes).digest("hex");
 }
-function effectiveLinks(config, dir, label, legacyEmpty, revision = "") {
+function extendsLinks(previous2, pins2) {
+  for (const old of previous2) {
+    const current = pins2.find((pin) => pin.path === old.path);
+    if (!current || current.alias_drive_id !== old.alias_drive_id || current.alias_item_id !== old.alias_item_id || current.drive_id !== old.drive_id || current.item_id !== old.item_id)
+      throw Error("shortcut_target_changed");
+  }
+  return pins2.length > previous2.length;
+}
+function effectiveLinks(config, dir, label, legacyEmpty, revision = "", prior) {
   if (!dir || !config.policy || !config.credentialVaultKey) return config;
   const policy = validatePolicy(config.policy);
   const root3 = policy.services.onedrive.allowed_roots.find((r) => r.label === label);
@@ -722,15 +730,21 @@ function effectiveLinks(config, dir, label, legacyEmpty, revision = "") {
   const payload = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString());
   const pins2 = payload?.version === 2 ? payload.pins : payload;
   if (!Array.isArray(pins2)) throw Error("access_denied");
-  if (!revision && Array.isArray(payload) && pins2.length === 0) {
-    const next = successor(bytes);
-    const restored = effectiveLinks(config, dir, label, void 0, next);
-    if (restored !== config) return restored;
-    legacyEmpty?.(next, Math.min(stat2.birthtimeMs, stat2.mtimeMs, lstatSync(file + ".registered").mtimeMs));
-  }
   const copy = structuredClone(policy);
   copy.services.onedrive.allowed_roots.find((r) => r.label === label).shortcut_bindings = pins2;
-  return { ...config, policy: validatePolicy(copy) };
+  const result2 = { ...config, policy: validatePolicy(copy) };
+  if (prior && !extendsLinks(prior.pins, pins2)) throw Error("access_denied");
+  let before;
+  if (!revision && Array.isArray(payload) && pins2.length === 0) {
+    before = Math.min(stat2.birthtimeMs, stat2.mtimeMs, lstatSync(file + ".registered").mtimeMs);
+  } else if (prior && payload?.version === 2 && Number.isFinite(payload.retryBefore) && pins2.length < 64) {
+    before = Math.min(prior.before, payload.retryBefore);
+  } else return result2;
+  const next = successor(bytes);
+  const restored = effectiveLinks(config, dir, label, legacyEmpty, next, { before, pins: pins2 });
+  if (restored !== config) return restored;
+  legacyEmpty?.(next, before);
+  return result2;
 }
 
 // src/onedrive-filename-index.ts
@@ -15816,16 +15830,22 @@ plugin.register = (api) => {
                 });
                 if (current !== config && !revision) return;
                 await withDrive(config, agent, root3.label, "read", void 0, async (r, token2, signal) => {
+                  let partial = false;
                   const pins2 = await previewOneDriveShortcutTree(r, token2, signal, fetch, "direct", before, () => {
-                    api.logger.warn("Microsoft Graph folder identity check partial: shortcut_upgrade_unverified");
+                    partial = true;
                   });
+                  if (revision) {
+                    const previous2 = current.policy.services.onedrive.allowed_roots.find((item2) => item2.label === r.label).shortcut_bindings;
+                    if (!extendsLinks(previous2, pins2)) return;
+                  }
                   signal.throwIfAborted();
                   for (const pin of pins2) {
                     const file = shortcutCacheFile(dir, [r.label, r.drive_id, r.item_id, pin.path]);
                     await shortcutTargetKnown(file, `/drives/${safeId(pin.drive_id)}/items/${safeId(pin.item_id)}`);
                   }
                   signal.throwIfAborted();
-                  recordLinks(dir, config.credentialVaultKey, r, pins2, revision, 2);
+                  recordLinks(dir, config.credentialVaultKey, r, pins2, revision, 2, before);
+                  if (partial) api.logger.warn("Microsoft Graph folder identity check partial: shortcut_upgrade_unverified");
                 });
               });
             } catch (error) {

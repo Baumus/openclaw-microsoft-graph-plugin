@@ -1,4 +1,4 @@
-import {eligible,recordLinks,effectiveLinks} from "./shortcut-upgrade.js";
+import {extendsLinks,eligible,recordLinks,effectiveLinks} from "./shortcut-upgrade.js";
 import {previewOneDriveShortcutTree} from "./onedrive-shortcuts.js";
 import { catalogWorker } from "./catalog-worker.js";
 export { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
@@ -5069,16 +5069,22 @@ plugin.register = (api) => {
                 });
                 if(current!==config && !revision)return;
                 await withDrive(config,agent,root.label,"read",undefined,async(r,token,signal)=>{
+                  let partial=false;
                   const pins=await previewOneDriveShortcutTree(r,token,signal,fetch,"direct",before,()=>{
-                    api.logger.warn("Microsoft Graph folder identity check partial: shortcut_upgrade_unverified");
+                    partial=true;
                   });
+                  if (revision) {
+                    const previous = current.policy!.services.onedrive.allowed_roots.find(item => item.label === r.label)!.shortcut_bindings!;
+                    if (!extendsLinks(previous,pins)) return;
+                  }
                   signal.throwIfAborted();
                   for(const pin of pins){
                     const file=shortcutCacheFile(dir,[r.label,r.drive_id,r.item_id,pin.path]);
                     await shortcutTargetKnown(file,`/drives/${safeId(pin.drive_id)}/items/${safeId(pin.item_id)}`);
                   }
                   signal.throwIfAborted();
-                  recordLinks(dir,config.credentialVaultKey,r,pins,revision,2);
+                  recordLinks(dir,config.credentialVaultKey,r,pins,revision,2,before);
+                  if (partial) api.logger.warn("Microsoft Graph folder identity check partial: shortcut_upgrade_unverified");
                 });
               });
             } catch (error) {

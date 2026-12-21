@@ -15,12 +15,12 @@ function store(dir:string,secret:unknown,root:AllowedRoot, revision=""){
   const key=hkdfSync("sha256",decodeVaultKey(secret),scope,"graph-links-v1"+revision,32);
   return {file,key};
 }
-export function recordLinks(dir:string,secret:unknown,root:AllowedRoot,pins:ShortcutBinding[], revision="", inventoryVersion=1){
+export function recordLinks(dir:string,secret:unknown,root:AllowedRoot,pins:ShortcutBinding[], revision="", inventoryVersion=1, retryBefore?:number){
   if(!eligible(root))throw Error("access_denied");
   const {file,key}=store(dir,secret,root,revision);
   const nonce=randomBytes(12);
   const cipher=createCipheriv("aes-256-gcm",key,nonce);
-  const body=Buffer.concat([cipher.update(JSON.stringify(inventoryVersion === 2 ? {version:2,pins} : pins)),cipher.final()]);
+  const body=Buffer.concat([cipher.update(JSON.stringify(inventoryVersion === 2 ? {version:2,pins,retryBefore} : pins)),cipher.final()]);
   try {
     // Reserve the identity once. A crash or lost payload must not allow re-learning.
     writeFileSync(file+".registered","v1",{flag:"wx",mode:0o600,flush:true});
@@ -34,7 +34,19 @@ export function recordLinks(dir:string,secret:unknown,root:AllowedRoot,pins:Shor
 function successor(bytes: Buffer) {
   return ".direct-" + createHash("sha256").update(bytes).digest("hex");
 }
-export function effectiveLinks<T extends AccountConfig & {credentialVaultKey?:unknown}>(config:T,dir:string|undefined,label:unknown, legacyEmpty?: (revision:string,before:number)=>void, revision=""):T{
+// Only strict extensions of the authenticated snapshot may be appended.
+// No re-binding, dropping a pin or moving an alias to another path.
+export function extendsLinks(previous: ShortcutBinding[], pins: ShortcutBinding[]) {
+  for (const old of previous) {
+    const current = pins.find(pin => pin.path === old.path);
+    if (!current || current.alias_drive_id !== old.alias_drive_id || current.alias_item_id !== old.alias_item_id ||
+        current.drive_id !== old.drive_id || current.item_id !== old.item_id)
+      throw Error("shortcut_target_changed");
+  }
+  return pins.length > previous.length;
+}
+
+export function effectiveLinks<T extends AccountConfig & {credentialVaultKey?:unknown}>(config:T,dir:string|undefined,label:unknown, legacyEmpty?: (revision:string,before:number)=>void, revision="", prior?: {before:number; pins:ShortcutBinding[]}):T{
   if(!dir || !config.policy || !config.credentialVaultKey)return config;
   const policy=validatePolicy(config.policy);
   const root=policy.services.onedrive.allowed_roots.find(r=>r.label===label);
@@ -60,13 +72,19 @@ export function effectiveLinks<T extends AccountConfig & {credentialVaultKey?:un
   const payload=JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)),decipher.final()]).toString());
   const pins = payload?.version === 2 ? payload.pins : payload;
   if (!Array.isArray(pins)) throw Error("access_denied");
-  if (!revision && Array.isArray(payload) && pins.length === 0) {
-    const next = successor(bytes);
-    const restored = effectiveLinks(config,dir,label,undefined,next);
-    if (restored !== config) return restored;
-    legacyEmpty?.(next, Math.min(stat.birthtimeMs,stat.mtimeMs,lstatSync(file+".registered").mtimeMs));
-  }
   const copy=structuredClone(policy);
   copy.services.onedrive.allowed_roots.find(r=>r.label===label)!.shortcut_bindings=pins;
-  return {...config,policy:validatePolicy(copy)};
+  const result={...config,policy:validatePolicy(copy)};
+  if (prior && !extendsLinks(prior.pins,pins)) throw Error("access_denied");
+  let before:number;
+  if (!revision && Array.isArray(payload) && pins.length === 0) {
+    before=Math.min(stat.birthtimeMs,stat.mtimeMs,lstatSync(file+".registered").mtimeMs);
+  } else if (prior && payload?.version === 2 && Number.isFinite(payload.retryBefore) && pins.length < 64) {
+    before=Math.min(prior.before,payload.retryBefore);
+  } else return result;
+  const next=successor(bytes);
+  const restored=effectiveLinks(config,dir,label,legacyEmpty,next,{before,pins});
+  if (restored !== config) return restored;
+  legacyEmpty?.(next,before);
+  return result;
 }
