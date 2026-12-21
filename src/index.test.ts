@@ -531,6 +531,25 @@ describe("microsoft-graph plugin contract", () => {
     }
   });
 
+  it("binds OData message attachment pages to the exact message without leaking file bytes", () => {
+    const prefix = "/me/messages/A_B%3D%3D/attachments";
+    const query = "?$skiptoken=opaque%2Bpage";
+    const root = "https://graph.microsoft.com/v1.0/me";
+    const item = { id: "image", isInline: true };
+    const page = (link: string) => boundedCollectionPage({
+      value: [{ ...item, contentBytes: "private" }], "@odata.nextLink": link + query,
+    }, ["id", "isInline"], 1, prefix);
+    for (const link of [root + "/messages('A_B==')/attachments", "/me/messages(%27A_B%3D%3D%27)/attachments"]) {
+      expect(page(link)).toEqual({ items: [item], truncated: true, providerNextLink: prefix + query });
+    }
+    for (const link of [
+      root + "/messages('other')/attachments",
+      root + "/messages('A_B==')/extensions",
+      root + "/messages('A_B==')/%2e%2e/attachments",
+      "https://evil.invalid/v1.0/me/messages('A_B==')/attachments",
+    ]) expect(() => page(link), link).toThrow("invalid_provider_response");
+  });
+
   it("keeps provider nextLinks internal while reporting truncation honestly", () => {
     for (const prefix of ["/me/calendars", "/me/messages", "/me/todo/lists/list/tasks"]) {
       const nextLink = `https://graph.microsoft.com/v1.0${prefix}?$skiptoken=next`;

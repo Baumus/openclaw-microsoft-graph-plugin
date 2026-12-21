@@ -1140,7 +1140,8 @@ function canonicalGraphContinuation(value, expectedPathname, message = "invalid_
     invalidContinuation(message);
   }
   const canonicalMailFolderKey = (path) => path.replace(/\/mail[Ff]olders\('([^'/]+)'\)(?=\/|$)/g, "/mailFolders/$1");
-  if (canonicalMailFolderKey(decodedRaw) !== decodedExpected || canonicalMailFolderKey(decodedUrl) !== decodedExpected) invalidContinuation(message);
+  const canonicalCollection = (path) => canonicalMailFolderKey(path).replace(/^(\/(?:v1\.0\/)?me\/messages)\('([A-Za-z0-9_+=-]+)'\)\/attachments$/, "$1/$2/attachments");
+  if (canonicalCollection(decodedRaw) !== decodedExpected || canonicalCollection(decodedUrl) !== decodedExpected) invalidContinuation(message);
   return `${expectedPathname}${url.search}`;
 }
 function base64DecodedByteLengthStrict(value, message = "invalid_write_input") {
