@@ -132,7 +132,11 @@ export function canonicalGraphContinuation(value: unknown, expectedPathname: str
   // mailFolders/id. Accept only that equivalent form, still bound to the
   // exact expected collection after all traversal and origin checks.
   const canonicalMailFolderKey = (path: string) => path.replace(/\/mail[Ff]olders\('([^'/]+)'\)(?=\/|$)/g, "/mailFolders/$1");
-  if (canonicalMailFolderKey(decodedRaw) !== decodedExpected || canonicalMailFolderKey(decodedUrl) !== decodedExpected) invalidContinuation(message);
+  // Attachment nextLinks may use an OData message key. Only normalize
+  // this exact route; return the caller-bound path, never the supplied path.
+  const canonicalCollection = (path: string) => canonicalMailFolderKey(path)
+    .replace(/^(\/(?:v1\.0\/)?me\/messages)\('([A-Za-z0-9_+=-]+)'\)\/attachments$/, "$1/$2/attachments");
+  if (canonicalCollection(decodedRaw) !== decodedExpected || canonicalCollection(decodedUrl) !== decodedExpected) invalidContinuation(message);
   return `${expectedPathname}${url.search}`;
 }
 
