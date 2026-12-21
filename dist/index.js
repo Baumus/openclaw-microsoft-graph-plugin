@@ -2429,7 +2429,8 @@ async function children(root3, cursor2, token2, limit2, signal, fetchFn = fetch,
   const receivedRemoteItemFacets = !cursor2.path && debug.enabled ? parsed.filter((item2) => item2?.remoteItem != null).length : 0;
   return { values, parsed, target, receivedRemoteItemFacets, prefix, next: next === void 0 ? void 0 : canonicalProviderContinuation(next, prefix, "invalid_provider_response") };
 }
-async function previewOneDriveShortcutTree(root3, token2, signal, fetchFn = fetch, scope = "tree", before) {
+async function previewOneDriveShortcutTree(root3, token2, signal, fetchFn = fetch, scope = "tree", before, onPartial) {
+  let skipped = 0;
   const pins2 = [];
   const candidate = { ...root3, shortcut_bindings: pins2 };
   const directories = [""];
@@ -2450,11 +2451,16 @@ async function previewOneDriveShortcutTree(root3, token2, signal, fetchFn = fetc
         if (logical.length > 1024 || logical.split("/").length > MAX_DEPTH || paths2.has(logical) || directories.length >= 128)
           throw new Error("shortcut_preview_limit");
         if (item2.remoteItem != null) {
+          if (pins2.length + skipped >= 64) throw new Error("shortcut_preview_limit");
           if (before !== void 0) {
             const created = item2.createdDateTime, modified = item2.lastModifiedDateTime;
-            if (typeof created !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(created) || typeof modified !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(modified) || !(Date.parse(created) <= Date.parse(modified) && Date.parse(modified) < Math.floor(before / 1e3) * 1e3)) throw Error("shortcut_upgrade_unverified");
+            if (typeof created !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(created) || typeof modified !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(modified) || !(Date.parse(created) <= Date.parse(modified) && Date.parse(modified) < Math.floor(before / 1e3) * 1e3)) {
+              if (scope !== "direct") throw Error("shortcut_upgrade_unverified");
+              paths2.add(logical);
+              skipped++;
+              continue;
+            }
           }
-          if (pins2.length >= 64) throw new Error("shortcut_preview_limit");
           let observed;
           await resolveOneDriveShortcutPath(candidate, logical, token2, signal, fetchFn, {
             id: item2.id,
@@ -2470,6 +2476,10 @@ async function previewOneDriveShortcutTree(root3, token2, signal, fetchFn = fetc
       }
       cursor2 = { path, parent: page3.prefix, next: page3.next };
     } while (cursor2.next);
+  }
+  if (skipped) {
+    if (!pins2.length) throw Error("shortcut_upgrade_unverified");
+    onPartial?.();
   }
   return pins2;
 }
@@ -15806,7 +15816,9 @@ plugin.register = (api) => {
                 });
                 if (current !== config && !revision) return;
                 await withDrive(config, agent, root3.label, "read", void 0, async (r, token2, signal) => {
-                  const pins2 = await previewOneDriveShortcutTree(r, token2, signal, fetch, "direct", before);
+                  const pins2 = await previewOneDriveShortcutTree(r, token2, signal, fetch, "direct", before, () => {
+                    api.logger.warn("Microsoft Graph folder identity check partial: shortcut_upgrade_unverified");
+                  });
                   signal.throwIfAborted();
                   for (const pin of pins2) {
                     const file = shortcutCacheFile(dir, [r.label, r.drive_id, r.item_id, pin.path]);

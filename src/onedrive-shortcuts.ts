@@ -162,7 +162,8 @@ async function children(root: AllowedRoot, cursor: Cursor, token: string, limit:
 }
 
 /** Read-only discovery. At upgrade, inspect direct links without crawling their libraries. */
-export async function previewOneDriveShortcutTree(root: AllowedRoot, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, scope: "tree" | "direct" = "tree", before?: number) {
+export async function previewOneDriveShortcutTree(root: AllowedRoot, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, scope: "tree" | "direct" = "tree", before?: number, onPartial?: () => void) {
+  let skipped = 0;
   const pins: ShortcutBinding[] = [];
   const candidate = { ...root, shortcut_bindings: pins };
   const directories = [""];
@@ -183,14 +184,19 @@ export async function previewOneDriveShortcutTree(root: AllowedRoot, token: stri
         if (logical.length > 1024 || logical.split("/").length > MAX_DEPTH || paths.has(logical) || directories.length >= 128)
           throw new Error("shortcut_preview_limit");
         if (item.remoteItem != null) {
+          if (pins.length + skipped >= 64) throw new Error("shortcut_preview_limit");
           if (before !== undefined) {
             // Alias creation, not the creation date of its remote target.
             const created = item.createdDateTime, modified = item.lastModifiedDateTime;
             if (typeof created !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(created) ||
                 typeof modified !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(modified) ||
-                !(Date.parse(created) <= Date.parse(modified) && Date.parse(modified) < Math.floor(before / 1000) * 1000)) throw Error("shortcut_upgrade_unverified");
+                !(Date.parse(created) <= Date.parse(modified) && Date.parse(modified) < Math.floor(before / 1000) * 1000)) {
+              if (scope !== "direct") throw Error("shortcut_upgrade_unverified");
+              paths.add(logical);
+              skipped++;
+              continue;
+            }
           }
-          if (pins.length >= 64) throw new Error("shortcut_preview_limit");
           let observed: ShortcutBinding | undefined;
           await resolveOneDriveShortcutPath(candidate, logical, token, signal, fetchFn, {
             id: item.id, remote: itemPath({ drive: item.remoteItem.parentReference?.driveId, id: item.remoteItem.id }),
@@ -203,6 +209,10 @@ export async function previewOneDriveShortcutTree(root: AllowedRoot, token: stri
       }
       cursor = { path, parent: page.prefix, next: page.next };
     } while (cursor.next);
+  }
+  if (skipped) {
+    if (!pins.length) throw Error("shortcut_upgrade_unverified");
+    onPartial?.();
   }
   return pins;
 }
