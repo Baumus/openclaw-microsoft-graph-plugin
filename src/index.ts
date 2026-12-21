@@ -5069,7 +5069,9 @@ plugin.register = (api) => {
                 });
                 if(current!==config && !revision)return;
                 await withDrive(config,agent,root.label,"read",undefined,async(r,token,signal)=>{
-                  const pins=await previewOneDriveShortcutTree(r,token,signal,fetch,"direct",before);
+                  const pins=await previewOneDriveShortcutTree(r,token,signal,fetch,"direct",before,()=>{
+                    api.logger.warn("Microsoft Graph folder identity check partial: shortcut_upgrade_unverified");
+                  });
                   signal.throwIfAborted();
                   for(const pin of pins){
                     const file=shortcutCacheFile(dir,[r.label,r.drive_id,r.item_id,pin.path]);

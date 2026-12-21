@@ -13,7 +13,7 @@ vi.mock("./credential.js", async actual => ({
   ...await actual<typeof import("./credential.js")>(), tokenForAuthorizedOperation: async () => "synthetic",
 }));
 
-it.each(["existing","new","renamed","unknown","provider"])("named account startup to first create: %s hidden alias", async scenario => {
+it.each(["existing","mixed-first","mixed-last","new","renamed","unknown","provider"])("named account startup to first create: %s hidden alias", async scenario => {
   const dir = mkdtempSync(join(tmpdir(), "startup-"));
   try {
     const policy = graphPolicyFixture();
@@ -39,8 +39,11 @@ it.each(["existing","new","renamed","unknown","provider"])("named account startu
     } as any);
     const parent = {id:root.item_id,driveId:root.drive_id};
     const target = {id:"target",name:"Site",folder:{},parentReference:{driveId:"other",id:"top"}};
+    const mixed = scenario.startsWith("mixed-");
     const alias = {id:"alias",name:"Shared",createdDateTime:scenario==="new"?"2099-01-01T00:00:00Z":"2020-01-01T00:00:00Z",
-      lastModifiedDateTime:scenario==="unknown"?undefined:scenario==="existing"?"2020-01-01T00:00:00Z":"2099-01-01T00:00:00Z",parentReference:parent,remoteItem:target};
+      lastModifiedDateTime:scenario==="unknown"?undefined:(mixed || scenario==="existing")?"2020-01-01T00:00:00Z":"2099-01-01T00:00:00Z",parentReference:parent,remoteItem:target};
+    const unknown = {...alias, id:"unknown", name:"Unknown", lastModifiedDateTime:undefined};
+    const links = scenario==="mixed-first" ? [unknown,alias] : mixed ? [alias,unknown] : [alias];
     const base = "/drives/"+root.drive_id+"/items/"+root.item_id;
     const writes:string[]=[];
     vi.stubGlobal("fetch",async (url:string,init:RequestInit)=>{
@@ -48,7 +51,8 @@ it.each(["existing","new","renamed","unknown","provider"])("named account startu
       if(init.method==="POST"){writes.push(path);return Response.json({id:"created",name:"New",folder:{},parentReference:{driveId:"other",id:"target"}});}
       if(path===base) return Response.json({id:root.item_id,folder:{},parentReference:{driveId:root.drive_id}});
       if(path===base+"/children" && scenario==="provider") throw Error("private provider details");
-      if(path===base+"/children") return Response.json({value:new Headers(init.headers).get("prefer")==="Include-Feature=AddToOneDrive"?[alias]:[]});
+      if(path===base+"/children") return Response.json({value:new Headers(init.headers).get("prefer")==="Include-Feature=AddToOneDrive"?links:[]});
+      if(path===base+":/Unknown:") return Response.json(unknown);
       if(path===base+":/Shared:") return Response.json(alias);
       if(path==="/drives/other/items/target")return Response.json(target);
       return new Response(null,{status:404});
@@ -58,7 +62,12 @@ it.each(["existing","new","renamed","unknown","provider"])("named account startu
     const toolName="onedrive_create_folder",toolCallId="first";
     const params={accountId,rootLabel:root.label,parentRelativePath:"Shared",name:"New"};
     const gate=await before({toolName,toolCallId,params},context);
-    if (scenario!=="existing") {
+    if (mixed) {
+      await start();
+      expect(warn.mock.calls).toEqual([["Microsoft Graph folder identity check partial: shortcut_upgrade_unverified"]]);
+      const denied = await before({toolName,toolCallId:"skipped",params:{...params,parentRelativePath:"Unknown"}},context);
+      expect(denied?.blockReason).toBe("access_denied_shortcut_binding_required");
+    } else if (scenario!=="existing") {
       expect(warn.mock.calls).toEqual([["Microsoft Graph folder identity check unavailable: " +
         (scenario === "provider" ? "other" : "shortcut_upgrade_unverified")]]);
       expect(gate?.blockReason).toBe("access_denied_shortcut_binding_required");
