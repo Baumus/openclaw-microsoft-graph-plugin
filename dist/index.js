@@ -672,18 +672,18 @@ function normalizeRelativePath(value = "") {
 function eligible(root3) {
   return root3.include_descendants && root3.shortcut_bindings === void 0 && root3.permissions.read && (root3.permissions.write || root3.permissions.delete);
 }
-function store(dir, secret, root3) {
+function store(dir, secret, root3, revision = "") {
   const scope = createHash2("sha256").update(JSON.stringify([dir, root3.label, root3.drive_id, root3.item_id])).digest("hex");
-  const file = join2(vaultCredentialDirectory(dir), "links-" + scope);
-  const key3 = hkdfSync("sha256", decodeVaultKey(secret), scope, "graph-links-v1", 32);
+  const file = join2(vaultCredentialDirectory(dir), "links-" + scope + revision);
+  const key3 = hkdfSync("sha256", decodeVaultKey(secret), scope, "graph-links-v1" + revision, 32);
   return { file, key: key3 };
 }
-function recordLinks(dir, secret, root3, pins2) {
+function recordLinks(dir, secret, root3, pins2, revision = "", inventoryVersion = 1) {
   if (!eligible(root3)) throw Error("access_denied");
-  const { file, key: key3 } = store(dir, secret, root3);
+  const { file, key: key3 } = store(dir, secret, root3, revision);
   const nonce = randomBytes2(12);
   const cipher = createCipheriv2("aes-256-gcm", key3, nonce);
-  const body = Buffer.concat([cipher.update(JSON.stringify(pins2)), cipher.final()]);
+  const body = Buffer.concat([cipher.update(JSON.stringify(inventoryVersion === 2 ? { version: 2, pins: pins2 } : pins2)), cipher.final()]);
   try {
     writeFileSync(file + ".registered", "v1", { flag: "wx", mode: 384, flush: true });
     writeFileSync(file, Buffer.concat([nonce, cipher.getAuthTag(), body]), { flag: "wx", mode: 384, flush: true });
@@ -691,12 +691,15 @@ function recordLinks(dir, secret, root3, pins2) {
     if (error.code !== "EEXIST") throw error;
   }
 }
-function effectiveLinks(config, dir, label) {
+function successor(bytes) {
+  return ".direct-" + createHash2("sha256").update(bytes).digest("hex");
+}
+function effectiveLinks(config, dir, label, legacyEmpty, revision = "") {
   if (!dir || !config.policy || !config.credentialVaultKey) return config;
   const policy = validatePolicy(config.policy);
   const root3 = policy.services.onedrive.allowed_roots.find((r) => r.label === label);
   if (!root3 || !eligible(root3)) return config;
-  const { file, key: key3 } = store(dir, config.credentialVaultKey, root3);
+  const { file, key: key3 } = store(dir, config.credentialVaultKey, root3, revision);
   let bytes;
   try {
     const marker2 = lstatSync(file + ".registered");
@@ -716,7 +719,15 @@ function effectiveLinks(config, dir, label) {
   bytes = readFileSync(file);
   const decipher = createDecipheriv2("aes-256-gcm", key3, bytes.subarray(0, 12));
   decipher.setAuthTag(bytes.subarray(12, 28));
-  const pins2 = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString());
+  const payload = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString());
+  const pins2 = payload?.version === 2 ? payload.pins : payload;
+  if (!Array.isArray(pins2)) throw Error("access_denied");
+  if (!revision && Array.isArray(payload) && pins2.length === 0) {
+    const next = successor(bytes);
+    const restored = effectiveLinks(config, dir, label, void 0, next);
+    if (restored !== config) return restored;
+    legacyEmpty?.(next, Math.min(stat2.birthtimeMs, stat2.mtimeMs, lstatSync(file + ".registered").mtimeMs));
+  }
   const copy = structuredClone(policy);
   copy.services.onedrive.allowed_roots.find((r) => r.label === label).shortcut_bindings = pins2;
   return { ...config, policy: validatePolicy(copy) };
@@ -2278,9 +2289,9 @@ async function driveCreateFolder(root3, parentRelativePath, name3, conflictBehav
 var SELECT = "id,name,size,file,folder,webUrl,createdDateTime,lastModifiedDateTime,parentReference,remoteItem";
 var MAX_DEPTH = 48;
 var debug = debuglog("openclaw-onedrive-shortcuts");
-async function shortcutRequest(stage, token2, pathname, signal, fetchFn) {
+async function shortcutRequest(stage, token2, pathname, signal, fetchFn, inventory = false) {
   try {
-    return await graphRequest(token2, pathname, { signal }, fetchFn);
+    return await graphRequest(token2, pathname, { signal, ...inventory ? { headers: { Prefer: "Include-Feature=AddToOneDrive" } } : {} }, fetchFn);
   } catch (error) {
     const status = graphHttpErrorStatus(error);
     if (status !== void 0) debug("stage=%s http_status=%d", stage, status);
@@ -2398,7 +2409,7 @@ async function resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn 
   }
   return { metadata, pathname: itemPath(ref), ref, canonicalName, followedShortcut, route: routeKey(seen), seen };
 }
-async function children(root3, cursor2, token2, limit2, signal, fetchFn = fetch, folderMemo, prefixIdentities) {
+async function children(root3, cursor2, token2, limit2, signal, fetchFn = fetch, folderMemo, prefixIdentities, inventory = false) {
   const target = await resolveOneDriveShortcutPath(root3, cursor2.path, token2, signal, fetchFn, cursor2.edge, folderMemo, void 0, false, false, prefixIdentities);
   if (target.metadata && !target.metadata.folder) throw new Error("not_folder");
   const prefix = target.pathname + "/children";
@@ -2408,7 +2419,8 @@ async function children(root3, cursor2, token2, limit2, signal, fetchFn = fetch,
     token2,
     cursor2.next ? canonicalProviderContinuation(cursor2.next, prefix) : `${prefix}?$top=${limit2}&$select=${SELECT}`,
     signal,
-    fetchFn
+    fetchFn,
+    inventory
   );
   if (!Array.isArray(payload?.value) || payload.value.length > limit2) throw new Error("invalid_provider_response");
   const next = payload["@odata.nextLink"];
@@ -2417,7 +2429,7 @@ async function children(root3, cursor2, token2, limit2, signal, fetchFn = fetch,
   const receivedRemoteItemFacets = !cursor2.path && debug.enabled ? parsed.filter((item2) => item2?.remoteItem != null).length : 0;
   return { values, parsed, target, receivedRemoteItemFacets, prefix, next: next === void 0 ? void 0 : canonicalProviderContinuation(next, prefix, "invalid_provider_response") };
 }
-async function previewOneDriveShortcutTree(root3, token2, signal, fetchFn = fetch, scope = "tree") {
+async function previewOneDriveShortcutTree(root3, token2, signal, fetchFn = fetch, scope = "tree", before) {
   const pins2 = [];
   const candidate = { ...root3, shortcut_bindings: pins2 };
   const directories = [""];
@@ -2429,7 +2441,7 @@ async function previewOneDriveShortcutTree(root3, token2, signal, fetchFn = fetc
     do {
       signal?.throwIfAborted();
       if (++pages2 > 128) throw new Error("shortcut_preview_limit");
-      const page3 = await children(candidate, cursor2, token2, 100, signal, fetchFn, memo);
+      const page3 = await children(candidate, cursor2, token2, 100, signal, fetchFn, memo, void 0, true);
       for (const item2 of page3.values) {
         if (!item2) throw new Error("invalid_provider_response");
         if (!item2.folder && !item2.remoteItem?.folder) continue;
@@ -2438,6 +2450,10 @@ async function previewOneDriveShortcutTree(root3, token2, signal, fetchFn = fetc
         if (logical.length > 1024 || logical.split("/").length > MAX_DEPTH || paths2.has(logical) || directories.length >= 128)
           throw new Error("shortcut_preview_limit");
         if (item2.remoteItem != null) {
+          if (before !== void 0) {
+            const created = item2.createdDateTime, modified = item2.lastModifiedDateTime;
+            if (typeof created !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(created) || typeof modified !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(modified) || !(Date.parse(created) <= Date.parse(modified) && Date.parse(modified) < Math.floor(before / 1e3) * 1e3)) throw Error("shortcut_upgrade_unverified");
+          }
           if (pins2.length >= 64) throw new Error("shortcut_preview_limit");
           let observed;
           await resolveOneDriveShortcutPath(candidate, logical, token2, signal, fetchFn, {
@@ -15782,16 +15798,22 @@ plugin.register = (api) => {
             try {
               await accountContext.run(account, async () => {
                 const dir = stateDirForVault();
-                if (!dir || effectiveLinks(config, dir, root3.label) !== config) return;
+                if (!dir) return;
+                let revision = "", before;
+                const current = effectiveLinks(config, dir, root3.label, (suffix2, cutoff) => {
+                  revision = suffix2;
+                  before = cutoff;
+                });
+                if (current !== config && !revision) return;
                 await withDrive(config, agent, root3.label, "read", void 0, async (r, token2, signal) => {
-                  const pins2 = await previewOneDriveShortcutTree(r, token2, signal, fetch, "direct");
+                  const pins2 = await previewOneDriveShortcutTree(r, token2, signal, fetch, "direct", before);
                   signal.throwIfAborted();
                   for (const pin of pins2) {
                     const file = shortcutCacheFile(dir, [r.label, r.drive_id, r.item_id, pin.path]);
                     await shortcutTargetKnown(file, `/drives/${safeId(pin.drive_id)}/items/${safeId(pin.item_id)}`);
                   }
                   signal.throwIfAborted();
-                  recordLinks(dir, config.credentialVaultKey, r, pins2);
+                  recordLinks(dir, config.credentialVaultKey, r, pins2, revision, 2);
                 });
               });
             } catch {

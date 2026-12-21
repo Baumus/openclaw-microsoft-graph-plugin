@@ -11,9 +11,9 @@ const MAX_DEPTH = 48;
 const debug = debuglog("openclaw-onedrive-shortcuts");
 type ShortcutStage = "alias_metadata" | "remote_target_metadata" | "target_children" | "root_children" | "target_index" | "target_hit_verification";
 
-async function shortcutRequest(stage: ShortcutStage, token: string, pathname: string, signal: AbortSignal | undefined, fetchFn: typeof fetch) {
+async function shortcutRequest(stage: ShortcutStage, token: string, pathname: string, signal: AbortSignal | undefined, fetchFn: typeof fetch, inventory = false) {
   try {
-    return await graphRequest(token, pathname, { signal }, fetchFn);
+    return await graphRequest(token, pathname, { signal, ...(inventory ? { headers: { Prefer: "Include-Feature=AddToOneDrive" } } : {}) }, fetchFn);
   } catch (error) {
     const status = graphHttpErrorStatus(error);
     if (status !== undefined) debug("stage=%s http_status=%d", stage, status);
@@ -144,13 +144,13 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
   return { metadata, pathname: itemPath(ref), ref, canonicalName, followedShortcut, route: routeKey(seen), seen };
 }
 
-async function children(root: AllowedRoot, cursor: Cursor, token: string, limit: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, folderMemo?: Map<string, any>, prefixIdentities?: ReadonlySet<string>) {
+async function children(root: AllowedRoot, cursor: Cursor, token: string, limit: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, folderMemo?: Map<string, any>, prefixIdentities?: ReadonlySet<string>, inventory = false) {
   const target = await resolveOneDriveShortcutPath(root, cursor.path, token, signal, fetchFn, cursor.edge, folderMemo, undefined, false, false, prefixIdentities);
   if (target.metadata && !target.metadata.folder) throw new Error("not_folder");
   const prefix = target.pathname + "/children";
   if (cursor.parent !== undefined && cursor.parent !== prefix) throw new Error("invalid_continuation");
   const payload = await shortcutRequest(cursor.path ? "target_children" : "root_children", token,
-    cursor.next ? canonicalProviderContinuation(cursor.next, prefix) : `${prefix}?$top=${limit}&$select=${SELECT}`, signal, fetchFn);
+    cursor.next ? canonicalProviderContinuation(cursor.next, prefix) : `${prefix}?$top=${limit}&$select=${SELECT}`, signal, fetchFn, inventory);
   if (!Array.isArray(payload?.value) || payload.value.length > limit) throw new Error("invalid_provider_response");
   const next = payload["@odata.nextLink"];
   const parsed = payload.value as any[];
@@ -162,7 +162,7 @@ async function children(root: AllowedRoot, cursor: Cursor, token: string, limit:
 }
 
 /** Read-only discovery. At upgrade, inspect direct links without crawling their libraries. */
-export async function previewOneDriveShortcutTree(root: AllowedRoot, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, scope: "tree" | "direct" = "tree") {
+export async function previewOneDriveShortcutTree(root: AllowedRoot, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, scope: "tree" | "direct" = "tree", before?: number) {
   const pins: ShortcutBinding[] = [];
   const candidate = { ...root, shortcut_bindings: pins };
   const directories = [""];
@@ -174,7 +174,7 @@ export async function previewOneDriveShortcutTree(root: AllowedRoot, token: stri
     do {
       signal?.throwIfAborted();
       if (++pages > 128) throw new Error("shortcut_preview_limit");
-      const page = await children(candidate, cursor, token, 100, signal, fetchFn, memo);
+      const page = await children(candidate, cursor, token, 100, signal, fetchFn, memo, undefined, true);
       for (const item of page.values) {
         if (!item) throw new Error("invalid_provider_response");
         if (!item.folder && !item.remoteItem?.folder) continue;
@@ -183,6 +183,13 @@ export async function previewOneDriveShortcutTree(root: AllowedRoot, token: stri
         if (logical.length > 1024 || logical.split("/").length > MAX_DEPTH || paths.has(logical) || directories.length >= 128)
           throw new Error("shortcut_preview_limit");
         if (item.remoteItem != null) {
+          if (before !== undefined) {
+            // Alias creation, not the creation date of its remote target.
+            const created = item.createdDateTime, modified = item.lastModifiedDateTime;
+            if (typeof created !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(created) ||
+                typeof modified !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(modified) ||
+                !(Date.parse(created) <= Date.parse(modified) && Date.parse(modified) < Math.floor(before / 1000) * 1000)) throw Error("shortcut_upgrade_unverified");
+          }
           if (pins.length >= 64) throw new Error("shortcut_preview_limit");
           let observed: ShortcutBinding | undefined;
           await resolveOneDriveShortcutPath(candidate, logical, token, signal, fetchFn, {
