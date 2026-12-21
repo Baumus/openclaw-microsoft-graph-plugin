@@ -2412,7 +2412,8 @@ const plugin = defineToolPlugin({
                 { rootLabel, location }) !== account) return false;
             const selected = selectAccount(live, account);
             authorizeRoot(validatePolicy(selected.policy), agent, rootLabel, "read");
-            return createHash("sha256").update(normalizedCriteria(selected.policy)).digest("hex") === policyDigest;
+            const effective = folderAccess(selected, agent, "onedrive_search", rootLabel);
+            return createHash("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
           };
           if (!current()) throw Error("access_denied");
           let blockLiveFallback = false;
@@ -5136,9 +5137,9 @@ plugin.register = (api) => {
     const setupGrant = ({ account, agent, root: rootLabel }: SearchScope) => {
       const accountId = account === "@legacy" ? undefined : account;
       const live = api.pluginConfig as RuntimeConfig;
-      const config = selectAccount(live, accountId);
-      const root = authorizeRoot(validatePolicy(config.policy), agent, rootLabel, "read");
-      const location = callerCapabilities(config, agent).locations?.find(l => l.rootLabel === rootLabel)?.location;
+      const selected = selectAccount(live, accountId);
+      const root = authorizeRoot(validatePolicy(selected.policy), agent, rootLabel, "read");
+      const location = callerCapabilities(selected, agent).locations?.find(l => l.rootLabel === rootLabel)?.location;
       const routes = live.sessionAccounts?.filter(r => r.agentId === agent && r.accountId === accountId);
       if (!root.include_descendants || (root.path === "/" && !root.shortcut_bindings) ||
           (root.agents_instructions === "trusted" && (accountId === undefined) !== (root.shortcut_bindings === undefined)))
@@ -5150,6 +5151,8 @@ plugin.register = (api) => {
                 { rootLabel, location }) === accountId;
             } catch { return false; }
           })) throw Error("access_denied");
+      // Setup and worker callbacks run outside the tool's account context.
+      const config = accountContext.run(accountId, () => folderAccess(selected, agent, "onedrive_search", rootLabel));
       const policyDigest = createHash("sha256").update(normalizedCriteria(config.policy)).digest("hex");
       return { accountId, config, policyDigest, location };
     };
