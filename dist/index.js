@@ -733,7 +733,10 @@ function effectiveLinks(config, dir, label, legacyEmpty, revision = "", prior) {
   const copy = structuredClone(policy);
   copy.services.onedrive.allowed_roots.find((r) => r.label === label).shortcut_bindings = pins2;
   const result2 = { ...config, policy: validatePolicy(copy) };
-  if (prior && !extendsLinks(prior.pins, pins2)) throw Error("access_denied");
+  if (prior && !extendsLinks(prior.pins, pins2)) {
+    if (prior.pins.length === 0 && pins2.length === 0 && payload.version === 2 && !Object.hasOwn(payload, "retryBefore") && Object.keys(payload).length === 2) return result2;
+    throw Error("access_denied");
+  }
   let before;
   if (!revision && Array.isArray(payload) && pins2.length === 0) {
     before = Math.min(stat2.birthtimeMs, stat2.mtimeMs, lstatSync(file + ".registered").mtimeMs);

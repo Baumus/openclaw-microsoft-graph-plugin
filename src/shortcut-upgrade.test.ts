@@ -64,3 +64,27 @@ it("discovers for read and delete without requiring write, preserving explicit e
   expect(eligible({...grant, shortcut_bindings:[]})).toBe(false);
   expect(eligible({...grant, permissions:{read:true,write:false,delete:false}})).toBe(false);
 });
+
+it.each([
+  {version:2, cutoff:undefined, accepted:true},
+  {version:1, cutoff:undefined, accepted:false},
+  {version:2, cutoff:123, accepted:false},
+])("checks empty direct completion from #322: %o", ({version, cutoff, accepted}) => {
+  const dir = mkdtempSync(join(tmpdir(), "empty-completion-"));
+  try {
+    mkdirSync(vaultCredentialDirectory(dir), {recursive:true, mode:0o700});
+    const config = {policy:graphPolicyFixture(), credentialVaultKey:randomBytes(32).toString("base64url")};
+    config.policy.services.onedrive.allowed_roots = [structuredClone(root)];
+    recordLinks(dir, config.credentialVaultKey, root, []);
+    let suffix = "";
+    effectiveLinks(config, dir, root.label, revision => { suffix = revision; });
+    expect(suffix).toMatch(/^\.direct-/);
+    recordLinks(dir, config.credentialVaultKey, root, [], suffix, version, cutoff);
+    if (!accepted) {
+      expect(() => effectiveLinks(config, dir, root.label)).toThrow("access_denied");
+      return;
+    }
+    const restored = effectiveLinks(config, dir, root.label, () => { throw Error("unexpected retry"); });
+    expect(restored.policy.services.onedrive.allowed_roots[0]?.shortcut_bindings).toEqual([]);
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});

@@ -75,7 +75,13 @@ export function effectiveLinks<T extends AccountConfig & {credentialVaultKey?:un
   const copy=structuredClone(policy);
   copy.services.onedrive.allowed_roots.find(r=>r.label===label)!.shortcut_bindings=pins;
   const result={...config,policy:validatePolicy(copy)};
-  if (prior && !extendsLinks(prior.pins,pins)) throw Error("access_denied");
+  if (prior && !extendsLinks(prior.pins,pins)) {
+    // #322 persisted a terminal v2 completion even when the legacy empty
+    // inventory had no direct links. Keep the explicit empty binding set.
+    if (prior.pins.length === 0 && pins.length === 0 && payload.version === 2 &&
+        !Object.hasOwn(payload, "retryBefore") && Object.keys(payload).length === 2) return result;
+    throw Error("access_denied");
+  }
   let before:number;
   if (!revision && Array.isArray(payload) && pins.length === 0) {
     before=Math.min(stat.birthtimeMs,stat.mtimeMs,lstatSync(file+".registered").mtimeMs);
