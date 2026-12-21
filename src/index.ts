@@ -4877,18 +4877,27 @@ async function beforeAccountToolCall(
       if (approvalSnapshots.matchesApprovedDelete(event.toolCallId, executionBinding())) return { params: hookParams() };
     }
     const approval = mutationApprovalText(event.toolName, params);
-    if (folderDelete) approval.description += " Recycles the folder and ALL contents (" + folderDelete.descendants + " descendants).";
-    if (event.toolName === "onedrive_delete" && authorizedRoot?.shortcut_bindings) {
-      const path = normalizeRelativePath(String(params.relativePath));
-      const pin = authorizedRoot.shortcut_bindings.filter(pin => path.startsWith(pin.path + "/"))
+    if (event.toolName === "onedrive_delete") {
+      // Only shorten display fields. The execution binding still covers the full target.
+      let path: string;
+      try { path = normalizeRelativePath(String(params.relativePath)); }
+      catch (error) { return { block: true, blockReason: errorCode(error) }; }
+      const pin = authorizedRoot?.shortcut_bindings?.filter(pin => path.startsWith(pin.path + "/"))
         .sort((a, b) => b.path.length - a.path.length)[0];
-      if (pin) approval.description += " Deletes the original in the linked folder: " +
-        pin.path + " (drive " + pin.drive_id + ", folder " + pin.item_id + ").";
+      const clip = clipShortcutApprovalField;
+      const scope = folderDelete ? "Recycle folder and ALL contents (" + folderDelete.descendants + " descendants)." : "Delete file.";
+      const link = pin ? " Linked original: " + clip(pin.path, 48) +
+        " (drive " + clip(pin.drive_id, 32, true) + ", folder " + clip(pin.item_id, 32, true) + ")." : "";
+      const ref = createHash("sha256").update(JSON.stringify([accountId, params.rootLabel, path, pin])).digest("hex").slice(0, 16);
+      approval.description = "Action: delete. Target: OneDrive root " + clip(approvalDisplayValue(params.rootLabel, "unknown"), 32) +
+        ", path " + clip(path.replace(/[\x00-\x1f\x7f]/g, " "), 120, true) + ". Risk: " + scope +
+        link + " Connection: " + clip(accountId ?? "default", 32) + ". Ref: " + ref + ".";
+    } else if (accountId) {
+      approval.description += " Connection: " + accountId + ".";
     }
     try { bindOwnedLease(); } catch (error) { return { block: true, blockReason: errorCode(error) }; }
     return { params: hookParams(), requireApproval: {
       ...approval,
-      ...(accountId ? { description: `${approval.description} Connection: ${accountId}.` } : {}),
       severity,
       allowedDecisions: ["allow-once", "deny"] as Array<"allow-once" | "deny">,
       timeoutMs: 120_000,
