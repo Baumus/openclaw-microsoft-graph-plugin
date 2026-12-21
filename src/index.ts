@@ -4879,7 +4879,9 @@ async function beforeAccountToolCall(
     const approval = mutationApprovalText(event.toolName, params);
     if (event.toolName === "onedrive_delete") {
       // Only shorten display fields. The execution binding still covers the full target.
-      const path = normalizeRelativePath(String(params.relativePath));
+      let path: string;
+      try { path = normalizeRelativePath(String(params.relativePath)); }
+      catch (error) { return { block: true, blockReason: errorCode(error) }; }
       const pin = authorizedRoot?.shortcut_bindings?.filter(pin => path.startsWith(pin.path + "/"))
         .sort((a, b) => b.path.length - a.path.length)[0];
       const clip = clipShortcutApprovalField;

@@ -15618,7 +15618,12 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
       }
       const approval2 = mutationApprovalText(event.toolName, params);
       if (event.toolName === "onedrive_delete") {
-        const path = normalizeRelativePath(String(params.relativePath));
+        let path;
+        try {
+          path = normalizeRelativePath(String(params.relativePath));
+        } catch (error) {
+          return { block: true, blockReason: errorCode(error) };
+        }
         const pin = authorizedRoot?.shortcut_bindings?.filter((pin2) => path.startsWith(pin2.path + "/")).sort((a, b) => b.path.length - a.path.length)[0];
         const clip = clipShortcutApprovalField;
         const scope2 = folderDelete ? "Recycle folder and ALL contents (" + folderDelete.descendants + " descendants)." : "Delete file.";
