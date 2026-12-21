@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.3
+
+- Fix offline document preparation after OneDrive downloads with automatically resolved folder bindings. Account, run, policy and content checks remain in force. No configuration change required.
+
 ## 3.54.0-rc.2
 
 - Select a linked folder by path under one existing root. Confirm its verified target before saving; existing agent permissions still apply. Review other linked folders before replacing dynamic discovery with an explicit list.

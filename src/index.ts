@@ -2292,7 +2292,9 @@ const plugin = defineToolPlugin({
                 let config: typeof context.config;
                 try {
                   config = selectAccount(context.config, accountId);
-                  config=folderAccess(config,context.toolContext.agentId,definition.name,params.rootLabel);
+                  // Download needs both the account policy and its path-specific projection.
+                  if (definition.name !== "onedrive_download")
+                    config=folderAccess(config,context.toolContext.agentId,definition.name,params.rootLabel);
                 }
                 catch { return result({ ok: false, error: "access_denied" }); }
                 const selected = accountId === undefined && config===context.config ? original : factory({ ...context, config });
@@ -2545,7 +2547,10 @@ const plugin = defineToolPlugin({
           return driveRead(root, path, token, mode, mode === "digest" ? config.maxReadBytes ?? ONEDRIVE_READ_MAX_BYTES : config.maxReadOutputBytes ?? DEFAULT_READ_OUTPUT_BYTES, bounded, fetch, target);
         });
       }) }),
-      accountTool({ name: "onedrive_download", label: "OneDrive Download", optional: true, description: "Stream any file type from a read-authorized OneDrive root into OpenClaw's private media store without exposing bytes or host paths. Opaque transfer only: no content parsing, rendering, or execution; content-reading restrictions remain separate.", parameters: downloadSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_download", downloadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async (params, signal) => {
+      accountTool({ name: "onedrive_download", label: "OneDrive Download", optional: true, description: "Stream any file type from a read-authorized OneDrive root into OpenClaw's private media store without exposing bytes or host paths. Opaque transfer only: no content parsing, rendering, or execution; content-reading restrictions remain separate.", parameters: downloadSchema, factory: ({ config: accountConfig, toolContext, api }) => concrete("onedrive_download", downloadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async (params, signal) => {
+        let config: typeof accountConfig;
+        try { config = folderAccess(accountConfig, toolContext.agentId, "onedrive_download", params.rootLabel); }
+        catch { throw new Error("access_denied"); }
         await preflightLogicalRead(config, toolContext, "onedrive_download", params, signal);
         const { rootLabel, relativePath, sandboxCopy, bindVersion, agentsInstructionAck } = params;
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
@@ -2554,7 +2559,10 @@ const plugin = defineToolPlugin({
         const downloaded = await downloadOneDriveFile({ root, relativePath:path, token, signal: bounded });
         if(pin && (downloaded.item.id!==pin.id || !(await verifyBytes(root,pin,token,bounded,downloaded.sha256))))
           throw new Error("document_version_conflict");
-        return { ok: true, operation: "download", ...downloaded, ...admitDownload(config, toolContext, accountContext.getStore(), downloaded.artifact, downloaded.sha256,pin), ...await stageDownloadedCopy(toolContext, sandboxCopy, downloaded.artifact, downloaded.sha256, bounded) };
+        // Offline prepare uses the selected account policy, not derived shortcut pins.
+        return { ok: true, operation: "download", ...downloaded,
+          ...admitDownload(accountConfig, toolContext, accountContext.getStore(), downloaded.artifact, downloaded.sha256, pin),
+          ...await stageDownloadedCopy(toolContext, sandboxCopy, downloaded.artifact, downloaded.sha256, bounded) };
       }, undefined, config.oneDriveTransferTimeoutMs ?? DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS);
       }) }),
       accountTool({ name: "onedrive_upload", label: "OneDrive Upload", optional: true, description: "Create one file without overwrite from a workspace-relative sourceWorkspacePath or existing media://inbound/... sourceMediaUri; supply exactly one. The plugin computes SHA-256 and size before native approval and rechecks them before transfer. Optional fingerprint fields are assertions, not prerequisites. A blocked preflight means no approval was requested; chat confirmation tokens cannot authorize the action. Uses a Graph upload session above 250 MB.", parameters: createSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("onedrive_upload", createSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, routineId, sourceMediaUri, sourceSha256, sourceByteSize, contentType = "application/octet-stream", chatConfirmed, chatConfirmationToken, agentsInstructionAck }, signal, approvedShortcut) => {
