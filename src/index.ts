@@ -5061,16 +5061,22 @@ plugin.register = (api) => {
             try {
               await accountContext.run(account,async()=>{
                 const dir=stateDirForVault();
-                if(!dir || effectiveLinks(config,dir,root.label)!==config)return;
+                if(!dir)return;
+                let revision = "", before: number | undefined;
+                const current = effectiveLinks(config,dir,root.label,(suffix,cutoff)=>{
+                  revision=suffix;
+                  before=cutoff;
+                });
+                if(current!==config && !revision)return;
                 await withDrive(config,agent,root.label,"read",undefined,async(r,token,signal)=>{
-                  const pins=await previewOneDriveShortcutTree(r,token,signal,fetch,"direct");
+                  const pins=await previewOneDriveShortcutTree(r,token,signal,fetch,"direct",before);
                   signal.throwIfAborted();
                   for(const pin of pins){
                     const file=shortcutCacheFile(dir,[r.label,r.drive_id,r.item_id,pin.path]);
                     await shortcutTargetKnown(file,`/drives/${safeId(pin.drive_id)}/items/${safeId(pin.item_id)}`);
                   }
                   signal.throwIfAborted();
-                  recordLinks(dir,config.credentialVaultKey,r,pins);
+                  recordLinks(dir,config.credentialVaultKey,r,pins,revision,2);
                 });
               });
             }catch{api.logger.warn("Microsoft Graph folder identity check unavailable");}
