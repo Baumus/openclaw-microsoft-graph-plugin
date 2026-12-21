@@ -84,6 +84,7 @@ function setup(options: { bypass?: boolean; afterApproval?: () => void; readOnly
     if (path.includes("/search(")) return Response.json(items.get("index") ?? { value: path.includes("/library/") ? [report] : [] });
     return items.has(path) ? Response.json(items.get(path)) : new Response(null, { status: 404 });
   }));
+  const descriptions: string[] = [];
   let sequence = 0;
   async function call(toolName: string, params: Record<string, unknown>, decision: "allow-once" | "deny" = "allow-once") {
     const toolCallId = "pinned-" + ++sequence;
@@ -91,6 +92,7 @@ function setup(options: { bypass?: boolean; afterApproval?: () => void; readOnly
     const gate = await before({ toolName, toolCallId, params: input }, context);
     if (gate?.block) return { ok: false, error: gate.blockReason };
     if (gate?.requireApproval) {
+      descriptions.push(gate.requireApproval.description);
       if (toolName === "onedrive_delete") expect(gate.requireApproval.allowedDecisions).toEqual(["allow-once", "deny"]);
       expect(options.bypass).not.toBe(true);
       await gate.requireApproval.onResolution(decision);
@@ -99,7 +101,7 @@ function setup(options: { bypass?: boolean; afterApproval?: () => void; readOnly
     }
     return (await registry[toolName].execute(toolCallId, gate?.params ?? input)).details;
   }
-  return { call, requests, root, policy, items };
+  return { call, requests, root, policy, items, descriptions };
 }
 
 it.each(["full_text", "provider"])("downloads a %s hit using live ancestry without path hints", async mode => {
@@ -327,4 +329,29 @@ it.each(["bypass", "drift", "denied", "mount", "incomplete", "nested link"])("fo
   const result = await call("onedrive_delete", { relativePath: mode === "mount" ? "Local/Shared" : "Local/Shared/Deep", folder: true });
   expect(result.ok).toBe(mode === "bypass");
   expect(requests.filter(r => r.method === "DELETE")).toHaveLength(mode === "bypass" ? 1 : 0);
+});
+
+it.each(["文", "a"])("bounds the final linked folder delete prompt without hiding the leaf or scope (%s)", async character => {
+  const { call, items, descriptions, requests, root } = setup();
+  const mount = "Shared" + "x".repeat(220);
+  root.shortcut_bindings![0]!.path = "Local/" + mount;
+  const alias = items.get("/drives/one/items/local:/Shared:") as any;
+  alias.name = mount;
+  items.set("/drives/one/items/local:/" + mount + ":", alias);
+  const leaf = character.repeat(165) + "-Test";
+  const deep = items.get("/drives/sp/items/library:/Deep:") as any;
+  deep.name = leaf;
+  deep.folder.childCount = 0;
+  items.set("/drives/sp/items/library:/" + leaf + ":", deep);
+  items.set("/drives/sp/items/deep/children", { value: [] });
+  expect(await call("onedrive_delete", { relativePath: "Local/" + mount + "/" + leaf, folder: true }, "deny"))
+    .toMatchObject({ error: "denied_by_host" });
+  expect(requests.some(r => r.method === "DELETE")).toBe(false);
+  expect(requests.some(r => r.path === "/drives/one/items/local:/" + mount + ":")).toBe(true);
+  expect(requests.some(r => r.path === "/drives/sp/items/library:/" + leaf + ":")).toBe(true);
+  const card = descriptions[0]!;
+  expect(card.length).toBeLessThanOrEqual(512);
+  expect(Buffer.byteLength(card)).toBeLessThanOrEqual(512);
+  for (const part of ["-Test", "ALL contents", "0 descendants", "original", "Local/Shared", "Connection:"])
+    expect(card).toContain(part);
 });

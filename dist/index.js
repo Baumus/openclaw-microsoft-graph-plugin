@@ -15617,11 +15617,16 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
         if (approvalSnapshots.matchesApprovedDelete(event.toolCallId, executionBinding())) return { params: hookParams() };
       }
       const approval2 = mutationApprovalText(event.toolName, params);
-      if (folderDelete) approval2.description += " Recycles the folder and ALL contents (" + folderDelete.descendants + " descendants).";
-      if (event.toolName === "onedrive_delete" && authorizedRoot?.shortcut_bindings) {
+      if (event.toolName === "onedrive_delete") {
         const path = normalizeRelativePath(String(params.relativePath));
-        const pin = authorizedRoot.shortcut_bindings.filter((pin2) => path.startsWith(pin2.path + "/")).sort((a, b) => b.path.length - a.path.length)[0];
-        if (pin) approval2.description += " Deletes the original in the linked folder: " + pin.path + " (drive " + pin.drive_id + ", folder " + pin.item_id + ").";
+        const pin = authorizedRoot?.shortcut_bindings?.filter((pin2) => path.startsWith(pin2.path + "/")).sort((a, b) => b.path.length - a.path.length)[0];
+        const clip = clipShortcutApprovalField;
+        const scope2 = folderDelete ? "Recycle folder and ALL contents (" + folderDelete.descendants + " descendants)." : "Delete file.";
+        const link3 = pin ? " Linked original: " + clip(pin.path, 48) + " (drive " + clip(pin.drive_id, 32, true) + ", folder " + clip(pin.item_id, 32, true) + ")." : "";
+        const ref = createHash23("sha256").update(JSON.stringify([accountId, params.rootLabel, path, pin])).digest("hex").slice(0, 16);
+        approval2.description = "Action: delete. Target: OneDrive root " + clip(approvalDisplayValue(params.rootLabel, "unknown"), 32) + ", path " + clip(path.replace(/[\x00-\x1f\x7f]/g, " "), 120, true) + ". Risk: " + scope2 + link3 + " Connection: " + clip(accountId ?? "default", 32) + ". Ref: " + ref + ".";
+      } else if (accountId) {
+        approval2.description += " Connection: " + accountId + ".";
       }
       try {
         bindOwnedLease();
@@ -15630,7 +15635,6 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
       }
       return { params: hookParams(), requireApproval: {
         ...approval2,
-        ...accountId ? { description: `${approval2.description} Connection: ${accountId}.` } : {},
         severity,
         allowedDecisions: ["allow-once", "deny"],
         timeoutMs: 12e4,
