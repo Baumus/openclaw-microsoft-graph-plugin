@@ -1,10 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { connect, Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { accountStateDir } from "./accounts.js";
+import { recordLinks } from "./shortcut-upgrade.js";
+import { vaultCredentialDirectory } from "./credential-vault.js";
 import entry from "./index.js";
 import { documentTool, endDocuments } from "./documents.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
@@ -62,36 +65,7 @@ sys.stdout.buffer.write(path.read_bytes())
     });
   });
 
-  // Same private transport as routine.integration.test.ts; no native command is launched.
-  const lstat = fs.lstat;
-  vi.spyOn(fs, "lstat").mockImplementation(((path: string, ...args: any[]) =>
-    lstat(path === "/run/user/" + process.getuid!() ? dir : path, ...args)) as typeof fs.lstat);
-  const listen = Server.prototype.listen;
-  const socketPath = join(dir, "worker.sock");
-  vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args: any[]) {
-    return listen.call(this, socketPath, args.at(-1));
-  } as typeof listen);
-  const factories: Record<string, any> = {};
-  const hooks: Record<string, any> = {};
-  entry.register({
-    pluginConfig: { enabled: true, policy, documentRuntime: {
-      agents: ["main"], image: "a".repeat(64), trustedDedicatedHost: true,
-    }},
-    runtime: { state: { resolveStateDir: () => dir }, agent: { session: {
-      getSessionEntryAsync: async () => ({ sessionId: ctx.sessionId }),
-    }}},
-    registerTool: (factory: any, options: any) => { factories[options.name] = factory; },
-    on: (name: string, hook: any) => { hooks[name] = hook; },
-    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  } as any);
-  async function invoke(toolName: string, params: object) {
-    const tool = factories[toolName].create(ctx);
-    const toolCallId = randomUUID();
-    const gate = await hooks.before_tool_call({ toolName, toolCallId, params }, ctx);
-    expect(gate?.block, gate?.blockReason).not.toBe(true);
-    expect(gate?.requireApproval).toBeUndefined();
-    return (await tool.execute(toolCallId, gate?.params ?? params, new AbortController().signal)).details;
-  }
+  const {invoke, socketPath} = registerDocumentTools({policy});
   const file = await invoke("onedrive_download", {
     rootLabel: root.label, relativePath: "source.xlsx", bindVersion: true,
   });
@@ -157,3 +131,77 @@ with zipfile.ZipFile("source.xlsx") as src, zipfile.ZipFile(io.BytesIO(sys.stdin
     socket.destroy();
   }
 }, 15000);
+
+it.skipIf(process.platform !== "linux" || !process.getuid?.()).each(["absent", "empty", "populated"])(
+  "prepares a named-account download with %s shortcut inventory", async inventory => {
+  dir = await fs.mkdtemp(join(tmpdir(), "doc-scope-"));
+  vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+  // Preparation transports opaque bytes; no parser or native command runs.
+  const source = Buffer.alloc(51200, 42);
+  const policy = graphPolicyFixture();
+  const root = policy.services.onedrive.allowed_roots[0];
+  delete root.agents_instructions;
+  root.agents.main.permissions.read = true;
+  root.agents.main.permissions.write = true;
+  const accountId = "fixture";
+  const credentialVaultKey = randomBytes(32).toString("base64url");
+  const accountDir = accountStateDir(dir, accountId);
+  await fs.mkdir(vaultCredentialDirectory(accountDir), {recursive:true, mode:0o700});
+  if (inventory !== "absent") recordLinks(accountDir, credentialVaultKey, root, inventory === "empty" ? [] :
+    [{path:"Library",alias_drive_id:root.drive_id!,alias_item_id:"link",drive_id:"remote",item_id:"target"}]);
+  const graph = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    expect(init?.method ?? "GET").toBe("GET");
+    if (String(url).endsWith("/content")) return new Response(new Uint8Array(source));
+    return Response.json({
+      id: "source", name: "Handbook.docx", size: source.length, file: {}, eTag: "revision",
+      parentReference: { driveId: root.drive_id, id: root.item_id },
+    });
+  });
+
+  const {invoke} = registerDocumentTools({accounts: {fixture: policy}, credentialVaultKey}, accountId);
+  const file = await invoke("onedrive_download", {
+    rootLabel: root.label, relativePath: "Handbook.docx",
+  });
+  expect(file, file.error).toMatchObject({ok:true});
+  expect(file.documentId).toMatch(/^[a-f0-9]{64}$/);
+  const reads = graph.mock.calls.length;
+  const request = {action:"prepare", code:"result=42", inputs:[{name:"source.docx",documentId:file.documentId}], outputs:[]};
+  expect(await invoke(documentTool, request)).toMatchObject({jobId: expect.stringMatching(/^[a-f0-9]{64}$/)});
+  expect(graph.mock.calls).toHaveLength(reads);
+});
+
+
+function registerDocumentTools(config: Record<string, unknown>, accountId?: string) {
+  // Same private transport as routine.integration.test.ts; no native command is launched.
+  const lstat = fs.lstat;
+  vi.spyOn(fs, "lstat").mockImplementation(((path: string, ...args: any[]) =>
+    lstat(path === "/run/user/" + process.getuid!() ? dir : path, ...args)) as typeof fs.lstat);
+  const listen = Server.prototype.listen;
+  const socketPath = join(dir, "worker.sock");
+  vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args: any[]) {
+    return listen.call(this, socketPath, args.at(-1));
+  } as typeof listen);
+  const factories: Record<string, any> = {};
+  const hooks: Record<string, any> = {};
+  entry.register({
+    pluginConfig: { enabled: true, ...config, documentRuntime: {
+      agents: ["main"], image: "a".repeat(64), trustedDedicatedHost: true,
+    }},
+    runtime: { state: { resolveStateDir: () => dir }, agent: { session: {
+      getSessionEntryAsync: async () => ({ sessionId: ctx.sessionId }),
+    }}},
+    registerTool: (factory: any, options: any) => { factories[options.name] = factory; },
+    on: (name: string, hook: any) => { hooks[name] = hook; },
+    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  } as any);
+  async function invoke(toolName: string, args: object) {
+    const params = accountId ? {accountId, ...args} : args;
+    const tool = factories[toolName].create(ctx);
+    const toolCallId = randomUUID();
+    const gate = await hooks.before_tool_call({ toolName, toolCallId, params }, ctx);
+    expect(gate?.block, gate?.blockReason).not.toBe(true);
+    expect(gate?.requireApproval).toBeUndefined();
+    return (await tool.execute(toolCallId, gate?.params ?? params, new AbortController().signal)).details;
+  }
+  return {invoke, socketPath};
+}
