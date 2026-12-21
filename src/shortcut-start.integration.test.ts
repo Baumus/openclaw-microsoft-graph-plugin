@@ -13,7 +13,7 @@ vi.mock("./credential.js", async actual => ({
   ...await actual<typeof import("./credential.js")>(), tokenForAuthorizedOperation: async () => "synthetic",
 }));
 
-it.each(["existing","new","renamed","unknown"])("named account startup to first create: %s hidden alias", async scenario => {
+it.each(["existing","new","renamed","unknown","provider"])("named account startup to first create: %s hidden alias", async scenario => {
   const dir = mkdtempSync(join(tmpdir(), "startup-"));
   try {
     const policy = graphPolicyFixture();
@@ -47,6 +47,7 @@ it.each(["existing","new","renamed","unknown"])("named account startup to first 
       const path=decodeURIComponent(new URL(url).pathname.slice(5));
       if(init.method==="POST"){writes.push(path);return Response.json({id:"created",name:"New",folder:{},parentReference:{driveId:"other",id:"target"}});}
       if(path===base) return Response.json({id:root.item_id,folder:{},parentReference:{driveId:root.drive_id}});
+      if(path===base+"/children" && scenario==="provider") throw Error("private provider details");
       if(path===base+"/children") return Response.json({value:new Headers(init.headers).get("prefer")==="Include-Feature=AddToOneDrive"?[alias]:[]});
       if(path===base+":/Shared:") return Response.json(alias);
       if(path==="/drives/other/items/target")return Response.json(target);
@@ -58,6 +59,8 @@ it.each(["existing","new","renamed","unknown"])("named account startup to first 
     const params={accountId,rootLabel:root.label,parentRelativePath:"Shared",name:"New"};
     const gate=await before({toolName,toolCallId,params},context);
     if (scenario!=="existing") {
+      expect(warn.mock.calls).toEqual([["Microsoft Graph folder identity check unavailable: " +
+        (scenario === "provider" ? "other" : "shortcut_upgrade_unverified")]]);
       expect(gate?.blockReason).toBe("access_denied_shortcut_binding_required");
       expect(writes).toEqual([]);
       return;
