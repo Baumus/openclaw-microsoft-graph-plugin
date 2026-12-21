@@ -1,3 +1,6 @@
+import { accountStateDir } from "./accounts.js";
+import { vaultCredentialDirectory } from "./credential-vault.js";
+import { effectiveLinks, recordLinks } from "./shortcut-upgrade.js";
 import { searchMode } from "./onedrive-search-setup.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { readFileSync, readdirSync, chmodSync, mkdirSync, symlinkSync, writeFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -128,6 +131,54 @@ function fixture(enabled = true, aliases = false, installed = false,
   })).details;
   return { service: () => service, config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
+
+function upgradedFolder(aliases: boolean) {
+  const f = fixture(true, aliases, true);
+  vi.stubEnv("OPENCLAW_STATE_DIR", f.stateDir);
+  const dir = accountStateDir(f.stateDir, f.binding.account);
+  mkdirSync(vaultCredentialDirectory(dir), { recursive: true, mode: 0o700 });
+  const credentialVaultKey = randomBytes(32).toString("base64url");
+  Object.assign(f.config, { credentialVaultKey });
+  f.root.agents[f.binding.agent].permissions.write = true;
+  const pins = f.root.shortcut_bindings!;
+  delete f.root.shortcut_bindings;
+  recordLinks(dir, credentialVaultKey, f.root, []);
+  let revision = "";
+  effectiveLinks({ policy: f.config.accounts!.work, credentialVaultKey }, dir, f.root.label,
+    suffix => { revision = suffix; });
+  expect(revision).toMatch(/^\.direct-/);
+  recordLinks(dir, credentialVaultKey, f.root, pins, revision, 2);
+  return f;
+}
+
+it.each([false, true])("#327 exact folder search with authenticated pins: %s", async aliases => {
+  const f = upgradedFolder(aliases);
+  for (const selector of [{ location: "Documents" }, { location: undefined, rootLabel: f.root.label, accountId: "work" }]) {
+    const page = await f.run({ ...selector, mode: "filename_exact" });
+    expect(page).toMatchObject({ ok: true, items: expect.arrayContaining([
+      expect.objectContaining({ relative_path: aliases ? "Shared/Müller-007.txt" : "Müller-007.txt" }),
+    ]) });
+  }
+  expect(f.root.shortcut_bindings).toBeUndefined();
+});
+
+it("#327 managed setup and search use the same effective folder policy", async () => {
+  const f = upgradedFolder(false);
+  provision(f, ["A"]);
+  expect((await f.rpc("enable"))[1].status).toBe("preparing");
+  expect(await f.run({ findAll: false, query: "Müller" })).toMatchObject({ ranking_available: true });
+  expect((await f.rpc("status"))[1].status).toBe("ready");
+});
+
+it.each(["read", "pins"])("#327 rejects in-flight folder drift: %s", async drift => {
+  const f = upgradedFolder(true);
+  vi.mocked(tokenForAuthorizedOperation).mockImplementationOnce(async () => {
+    if (drift === "read") f.root.agents[f.binding.agent].permissions.read = false;
+    else f.root.shortcut_bindings = [];
+    return "test-only";
+  });
+  expect(await f.run({ mode: "filename_exact" })).toMatchObject({ ok: false, error: "access_denied" });
+});
 
 it.each(["filename_exact", "filename_contains", "filename_stem", "filename_ranked", undefined])(
   "round-trips the named account hit for %s without another search", async mode => {
