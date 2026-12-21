@@ -13050,7 +13050,8 @@ var plugin = defineToolPlugin({
             ) !== account) return false;
             const selected = selectAccount(live, account);
             authorizeRoot(validatePolicy(selected.policy), agent, rootLabel2, "read");
-            return createHash23("sha256").update(normalizedCriteria(selected.policy)).digest("hex") === policyDigest;
+            const effective = folderAccess(selected, agent, "onedrive_search", rootLabel2);
+            return createHash23("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
           };
           if (!current()) throw Error("access_denied");
           let blockLiveFallback = false;
@@ -15909,9 +15910,9 @@ plugin.register = (api) => {
     const setupGrant = ({ account, agent, root: rootLabel2 }) => {
       const accountId = account === "@legacy" ? void 0 : account;
       const live = api.pluginConfig;
-      const config = selectAccount(live, accountId);
-      const root3 = authorizeRoot(validatePolicy(config.policy), agent, rootLabel2, "read");
-      const location2 = callerCapabilities(config, agent).locations?.find((l) => l.rootLabel === rootLabel2)?.location;
+      const selected = selectAccount(live, accountId);
+      const root3 = authorizeRoot(validatePolicy(selected.policy), agent, rootLabel2, "read");
+      const location2 = callerCapabilities(selected, agent).locations?.find((l) => l.rootLabel === rootLabel2)?.location;
       const routes = live.sessionAccounts?.filter((r) => r.agentId === agent && r.accountId === accountId);
       if (!root3.include_descendants || root3.path === "/" && !root3.shortcut_bindings || root3.agents_instructions === "trusted" && accountId === void 0 !== (root3.shortcut_bindings === void 0))
         throw Error("unsupported_scope");
@@ -15928,6 +15929,7 @@ plugin.register = (api) => {
           return false;
         }
       })) throw Error("access_denied");
+      const config = accountContext.run(accountId, () => folderAccess(selected, agent, "onedrive_search", rootLabel2));
       const policyDigest = createHash23("sha256").update(normalizedCriteria(config.policy)).digest("hex");
       return { accountId, config, policyDigest, location: location2 };
     };
