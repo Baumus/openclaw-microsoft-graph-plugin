@@ -285,11 +285,22 @@ export function admitDownload(
   hash: string,
   pin?:Pin,
 ) {
-  if (!config.documentRuntime) return {};
+  const failure = (error: string) => pin
+    ? { ok: false, error, documentReady: false, downloadSucceeded: true }
+    : {};
+  if (!config.documentRuntime) return failure("document_runtime_unavailable");
+  if (!(context.requesterProfile?.id || context.requesterSenderId))
+    return failure("document_requester_missing");
+  let binding: Owner;
   try {
-    return register(owner(config, context, account), source, hash, pin);
+    binding = owner(config, context, account);
   } catch {
-    return {};
+    return failure("document_context_denied");
+  }
+  try {
+    return register(binding, source, hash, pin);
+  } catch {
+    return failure("document_registration_failed");
   }
 }
 function drop(id: string) {
