@@ -39,7 +39,7 @@ with ZipFile(inputs[0]) as src, ZipFile(outputs[0], "w") as dst:
         dst.writestr(item, data)
 result = {"changed": 1}`;
 
-it.runIf(process.platform === "linux" && !!process.getuid?.())("T07: registered legacy Python edits a downloaded workbook and collects one private artifact", async () => {
+it.runIf(process.platform === "linux" && !!process.getuid?.()).each(["direct", "goal"])("T07: registered legacy Python edits a downloaded workbook and collects one private artifact (%s)", async mode => {
   dir = await fs.mkdtemp(join(tmpdir(), "legacy-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
   const python = (program: string, input?: Buffer) =>
@@ -65,7 +65,7 @@ sys.stdout.buffer.write(path.read_bytes())
     });
   });
 
-  const {invoke, socketPath} = registerDocumentTools({policy});
+  const {invoke, socketPath} = registerDocumentTools({policy}, undefined, mode === "goal");
   const file = await invoke("onedrive_download", {
     rootLabel: root.label, relativePath: "source.xlsx", bindVersion: true,
   });
@@ -171,7 +171,7 @@ it.skipIf(process.platform !== "linux" || !process.getuid?.()).each(["absent", "
 });
 
 
-function registerDocumentTools(config: Record<string, unknown>, accountId?: string) {
+function registerDocumentTools(config: Record<string, unknown>, accountId?: string, autonomous = false) {
   // Same private transport as routine.integration.test.ts; no native command is launched.
   const lstat = fs.lstat;
   vi.spyOn(fs, "lstat").mockImplementation(((path: string, ...args: any[]) =>
@@ -196,9 +196,11 @@ function registerDocumentTools(config: Record<string, unknown>, accountId?: stri
   } as any);
   async function invoke(toolName: string, args: object) {
     const params = accountId ? {accountId, ...args} : args;
-    const tool = factories[toolName].create(ctx);
+    const caller = autonomous ? { ...ctx, requesterProfile: undefined,
+      inputProvenance: {kind:"internal_system", sourceTool:"session_goal_continue"} } : ctx;
+    const tool = factories[toolName].create(caller);
     const toolCallId = randomUUID();
-    const gate = await hooks.before_tool_call({ toolName, toolCallId, params }, ctx);
+    const gate = await hooks.before_tool_call({ toolName, toolCallId, params }, caller);
     expect(gate?.block, gate?.blockReason).not.toBe(true);
     expect(gate?.requireApproval).toBeUndefined();
     return (await tool.execute(toolCallId, gate?.params ?? params, new AbortController().signal)).details;

@@ -141,7 +141,7 @@ const Config = Type.Object({
   oneDriveTransferTimeoutMs: Type.Optional(Type.Integer({ minimum: 30000, maximum: 7 * 24 * 60 * 60 * 1000, default: DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS, description: "Whole-operation deadline for OneDrive private-media downloads and uploads; each Graph request remains bounded by requestTimeoutMs." })),
 }, { additionalProperties: false });
 
-export type RuntimeConfig = AccountConfig & { oneDriveSemanticSearch?: boolean; documentRuntime?: {launcher?:"packaged"|"hardened"; image:string; agents:string[]; trustedDedicatedHost:true}; enabled?: boolean; warningApprovalsRequired?: boolean; credentialVaultKey?: unknown; requestTimeoutMs?: number; readOperationTimeoutMs?: number; calendarMultiwriteTimeoutMs?: number; maxConcurrent?: number; maxReadBytes?: number; maxReadOutputBytes?: number; maxAttachmentDownloadBytes?: number; attachmentDownloadTimeoutMs?: number; oneDriveTransferTimeoutMs?: number };
+export type RuntimeConfig = AccountConfig & { oneDriveSemanticSearch?: boolean; documentRuntime?: {autonomousByAgent?:Record<string,boolean>; launcher?:"packaged"|"hardened"; image:string; agents:string[]; trustedDedicatedHost:true}; enabled?: boolean; warningApprovalsRequired?: boolean; credentialVaultKey?: unknown; requestTimeoutMs?: number; readOperationTimeoutMs?: number; calendarMultiwriteTimeoutMs?: number; maxConcurrent?: number; maxReadBytes?: number; maxReadOutputBytes?: number; maxAttachmentDownloadBytes?: number; attachmentDownloadTimeoutMs?: number; oneDriveTransferTimeoutMs?: number };
 function folderAccess<T extends RuntimeConfig>(config:T,agent:string|undefined,tool:string,label:unknown){
   if(!tool.startsWith("onedrive_") || !agent)return config;
   const root=config.policy?.services.onedrive.allowed_roots.find(r=>r.label===label);
@@ -450,7 +450,7 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   const code = typeof record.error === "string" ? record.error : ok ? incomplete ? "partial_results" : "ok" : "operation_failed";
   if (toolName === "onedrive_download" && !ok && record.documentReady === false) {
     const nextAction = new Map([
-      ["document_requester_missing", "Start a direct authenticated request. Never supply identity in tool arguments."],
+      ["document_requester_missing", "Check autonomousByAgent or start a direct authenticated request. Never supply identity in tool arguments."],
       ["document_runtime_unavailable", "Ask the operator to check document runtime setup."],
       ["document_context_denied", "Check the agent grant and start a current interactive run."],
       ["document_registration_failed", "Check file size (1 byte to 16 MiB) and document service capacity."],

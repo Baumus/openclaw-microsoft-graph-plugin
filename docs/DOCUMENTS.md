@@ -88,7 +88,7 @@ grant. Do not enable for accounts where opaque downloads must not be interpreted
 ## Deployment prerequisites (operator only)
 
 Target: OpenClaw 2026.12.8 (8246566) public v2 tool factory with live invocation
-guard, requester, session generation, run and host state resolver. Linux x86_64,
+guard, human or autonomous agent principal, session generation, run and host state resolver. Linux x86_64,
 rootless /usr/bin/podman (tested with 4.9.3), cgroup v2 with enforced limits,
 Node 26 and private /run/user/UID. Require a dedicated trusted host UID and
 operator-controlled Podman configuration, no automatic host mounts, hooks,
@@ -214,7 +214,7 @@ command and yieldMs 1500. Immediately call the same plugin tool:
 {"action":"collect","jobId":"<prepared ticket>","timeoutMs":180000}
 ```
 
-The in-memory broker binds inputs and collection to requester, agent, session
+The in-memory broker binds inputs and collection to principal, agent, session
 key/generation, run, account, policy and runtime configuration. It rechecks
 private bytes, lengths, SHA-256 and invocation currency. Handles expire after
 ten minutes; jobs after at most five minutes or session end. The launcher
@@ -291,3 +291,16 @@ of all changed outputs. Missing worker prerequisites are not a reason to run uni
 documents a conditional recovery PUT with sourceUrl, not the required stable-ID content
 replacement guarantee. A Business/SharePoint completion POST lacks a documented
 original-version condition. Do not infer either guarantee from creation-time checks.
+
+### Autonomous processing (3.54.0-rc.5)
+Existing documentRuntime.agents entries default to autonomous processing enabled.
+Set documentRuntime.autonomousByAgent to e.g. {"finance":false} to disable it for finance.
+An override cannot enable an unlisted agent. Host internal_system and inter_session
+inputs use the receiving agent, not an inherited user, even if a transport sender
+is present. Direct calls still require a profile or sender. Missing identity and
+missing provenance together are insufficient. Hidden background forks and sandboxed
+calls remain denied. Use fresh downloads in each run, including goal continuations.
+Both principals get the same routines and expert Python path. This includes editing
+and producing private outputs. Native execution, account and resource checks and
+all write approvals still apply. No sender grants transfer. Review existing agent
+list before rollout; revert to the prior package after removing new overrides.
