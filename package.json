@@ -1,6 +1,6 @@
 {
   "name": "@baumus/openclaw-microsoft-graph",
-  "version": "3.54.0-rc.5",
+  "version": "3.54.0-rc.6",
   "description": "Use Outlook, OneDrive and Microsoft To Do across Microsoft 365 (M365) accounts. Choose what each OpenClaw agent can do with Microsoft Graph.",
   "type": "module",
   "main": "./dist/index.js",

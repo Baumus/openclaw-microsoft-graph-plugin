@@ -135,6 +135,46 @@ describe("document launcher selection", () => {
     expect(result.jobId).toMatch(/^[a-f0-9]{64}$/);
     expect(result.command).toBe("/usr/bin/env -i /usr/bin/node " + runner + " " + result.jobId);
   });
+  it.each(["timeout", "disconnect", "success"])("native handoff: %s", async (mode) => {
+    const listen = host();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const job = await invoke("packaged");
+      const collect = { action: "collect", jobId: job.jobId };
+      expect(job.execution).toMatchObject({
+        steps: ["native_exec", "collect", "process.poll"],
+        execOptions: { host: "gateway", yieldMs: 1500, awaitResults: false },
+        doNotWaitForExit: true, doNotPollBeforeCollect: true,
+        collect: { ...collect, timeoutMs: 180000 },
+      });
+      expect(lifecycleResult(documentTool, job)).toMatchObject({nextAction: expect.stringContaining("Never poll")});
+      const take = (context = ctx) => processDocument({...cfg, documentRuntime:{...cfg.documentRuntime, launcher:"packaged"}}, context, undefined, collect, read);
+      await expect(take()).rejects.toThrow("not_connected");
+      const socket = Object.assign(new (await import("node:events")).EventEmitter(), {
+        read: () => Buffer.from(job.jobId, "hex"), setTimeout: vi.fn(),
+        destroyed: false, destroy() { this.destroyed = true; }, write: vi.fn(),
+        async *[Symbol.asyncIterator]() { yield Buffer.from('{"files":[],"result":42}'); },
+      });
+      (listen.mock.instances[0] as Server).emit("connection", socket);
+      socket.emit("readable");
+      if (mode === "success") {
+        await expect(take()).resolves.toMatchObject({ok:true, result:42});
+        expect(socket.write).toHaveBeenCalledOnce();
+      } else {
+        if (mode === "disconnect") socket.emit("end");
+        else vi.advanceTimersByTime(150000);
+        expect(socket.destroyed).toBe(true);
+        expect(socket.write).not.toHaveBeenCalled();
+        const error = mode === "timeout" ? "invalid_document_collect_timeout" : "invalid_document_runner_disconnected";
+        await expect(take({...ctx, sessionId:"different"})).rejects.toThrow("invalid_document_request");
+        await expect(take()).rejects.toThrow(error);
+        expect(lifecycleResult(documentTool, {ok:false,error})).toMatchObject({
+          code:error, mutationApplied:false, nextAction:expect.stringContaining("Never replay a write"),
+        });
+      }
+      await expect(take()).rejects.toThrow();
+    } finally { endDocuments(ctx.sessionId); vi.useRealTimers(); }
+  });
   it("does not accept custom launchers or caller paths", async () => {
     await expect(invoke("/tmp/custom" as "packaged")).rejects.toThrow("access_denied");
     await expect(processDocument(cfg, ctx, undefined, { ...prepare, launcher: "packaged" }, read))
