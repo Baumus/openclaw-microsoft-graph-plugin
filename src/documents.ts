@@ -120,7 +120,7 @@ type Options = {
 };
 type Source = { uri: string; name: string; sizeBytes: number };
 type Owner = { session: string; scope: string };
-export type Pin = {rootLabel:string; relativePath:string; drive:string; root:string; id:string; etag:string; ack?:string};
+export type Pin = {rootLabel:string; relativePath:string; drive:string; root:string; id:string; etag:string; route?:string; ack?:string};
 type Entry = Owner & { pin?: Pin; source: Source; hash: string; expires: number };
 type Job = Owner & {
   routine?: Routine;
@@ -371,7 +371,7 @@ export async function processDocument(
     const pins:Pin[]=p.inputs.map(({documentId,name}:{documentId:string;name:string})=>{
       const e=sources.get(documentId);
       requireValid(e?.pin && e.scope===binding.scope && e.expires>Date.now() && name.endsWith("."+extension));
-      if (p.routine.replaceOriginal) requireValid(/\.xlsx$/i.test(e.pin.relativePath));
+      if (p.routine.replaceOriginal) requireValid(!e.pin.route && /\.xlsx$/i.test(e.pin.relativePath));
       return e.pin;
     });
     requireValid(recheck);

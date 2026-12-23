@@ -57,8 +57,9 @@ afterEach(async () => {
 });
 
 async function host({
-  original = false, append = false, value = 2, writable = true, preview = false, oversizedRead = false, mixedPdf = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
+  linkedRead = false, original = false, append = false, value = 2, writable = true, preview = false, oversizedRead = false, mixedPdf = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
 }: {
+  linkedRead?: boolean;
   original?: boolean;
   append?: boolean;
   value?: number;
@@ -77,6 +78,8 @@ async function host({
   if (original && append) Object.assign(policy.rules,{warningApprovalsByService:{onedrive:false}});
   const root = policy.services.onedrive.allowed_roots[0];
   delete root.agents_instructions;
+  if (linkedRead) root.shortcut_bindings = [{path:"Shared", alias_drive_id:root.drive_id,
+    alias_item_id:"alias", drive_id:"other-drive", item_id:"folder"}];
   root.agents.main.permissions.read = true;
   root.agents.main.permissions.write = writable;
   const sourceName = "source." + format;
@@ -126,6 +129,14 @@ sys.stdout.buffer.write(path.read_bytes())
       entered();
       await held;
     } else if (checking) controller.abort();
+    if (linkedRead) {
+      if (path.includes(":/Shared:")) return Response.json({name:"Shared", id:"alias",
+        parentReference:{driveId:root.drive_id,id:root.item_id},
+        remoteItem:{id:"folder",parentReference:{driveId:"other-drive"}}});
+      if (path.includes("/drives/other-drive/items/folder?")) return Response.json({
+        id:"folder", name:"Canonical", folder:{}, parentReference:{driveId:"other-drive"}});
+      if (path.endsWith("/content")) expect(path).toMatch(/\/drives\/other-drive\/items\/source\/content$/);
+    }
     const copy = path.includes(copyName) || path.endsWith("/items/copy/content");
     const other = path.includes("second.pdf") || path.endsWith("/items/second/content");
     if (original && state.readback==="revoked") return new Response(null,{status:403});
@@ -196,7 +207,7 @@ sys.stdout.buffer.write(out.getvalue())
       id: copy ? (replaced ? "other" : "copy") : other ? "second" : state.sourceId,
       name: copy ? copyName : other ? "second.pdf" : sourceName,
       size: data.length + (copy && state.readback === "normalized" ? 1 : 0),
-      file: {}, eTag: copy ? (advanced || readingCopy && state.readback === "later" ? "B" : "revision") : state.revision, parentReference: {driveId: root.drive_id},
+      file: {}, eTag: copy ? (advanced || readingCopy && state.readback === "later" ? "B" : "revision") : state.revision, parentReference: linkedRead ? {driveId:"other-drive",id:"folder"} : {driveId: root.drive_id},
     }, {status: init?.method === "PUT" ? 201 : 200});
   });
 
@@ -249,7 +260,7 @@ sys.stdout.buffer.write(out.getvalue())
       [{type:"text",value:"0019"}, {type:"text",value:"New"}],
       [{type:"text",value:"0020"}, {type:"text",value:"Done"}],
     ],
-  } : oversizedRead ? {action:"read_range", sheet:"Orders", range:"A1"}
+  } : oversizedRead || linkedRead ? {action:"read_range", sheet:"Orders", range:"A1"}
     : mixedPdf ? {action:"extract_pdf"}
     : format === "docx"
     ? {action:"replace_text", scope:"body", find:"{{x}}", replacement:"A & B", expectedCount:1}
@@ -257,7 +268,10 @@ sys.stdout.buffer.write(out.getvalue())
     ? {action:"merge_pdf", parts:[{source:2}, {source:1}]}
     : {action:"set_values", sheet:"Orders", range:"A1", values:[[{type:"number",value}]]};
   const copy = {rootLabel:root.label, relativePath:copyName};
-  const file = await offline(download, {rootLabel:root.label, relativePath:sourceName, bindVersion:true});
+  const sourcePath = {rootLabel:root.label, relativePath:linkedRead ? "Shared/"+sourceName : sourceName};
+  if (linkedRead) expect((await offline(download, sourcePath)).bytes).toBe(source.length);
+  const file = await offline(download, {...sourcePath, bindVersion:true, ...(linkedRead ? {sandboxCopy:true} : {})});
+  if (linkedRead) expect(file.sandboxCopy).toMatchObject({ok:false, error:"sandbox_unavailable"});
   expect(file.documentId).toMatch(/^[a-f0-9]{64}$/);
   const inputs = [{name:alias, documentId:file.documentId}];
   if (second) {
@@ -267,7 +281,7 @@ sys.stdout.buffer.write(out.getvalue())
   // Keep the registered hooks and Unix socket real; advance only the job deadline.
   if (stall) vi.useFakeTimers({toFake:["Date", "setTimeout", "clearTimeout"]});
   const prepared = await offline(documentTool, {
-    action:"prepare", inputs, routine:preview || oversizedRead || mixedPdf ? {intent} : original ? {intent,replaceOriginal:true} : {intent,copy},
+    action:"prepare", inputs, routine:linkedRead || preview || oversizedRead || mixedPdf ? {intent} : original ? {intent,replaceOriginal:true} : {intent,copy},
   });
   async function collect({jobId,command,expires}: any, verify: boolean) {
     expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
@@ -344,11 +358,17 @@ sys.stdout.buffer.write(out.getvalue())
     return result;
   }
   const first = await collect(prepared, false);
-  const result = stall === "edit" || first.noOp || oversizedRead || mixedPdf ? first : await collect(first, true);
+  const result = stall === "edit" || first.noOp || linkedRead || oversizedRead || mixedPdf ? first : await collect(first, true);
   return {result, graph, writes, state, approve: (params = result.params, tool = upload) => call(tool, params)};
 }
 
 const linuxTest = it.runIf(process.platform === "linux" && !!process.getuid?.());
+
+linuxTest("reads a bound workbook through a pinned folder without a sandbox or write grant", async () => {
+  const {result, writes} = await host({linkedRead:true, writable:false});
+  expect(result).toMatchObject({ok:true, result:{complete:true, returned:1}});
+  expect(writes).toEqual([]);
+});
 
 linuxTest("requires one-time original append approval even without standard warnings",async()=>{
   const {approve,writes}=await host({original:true,append:true});
