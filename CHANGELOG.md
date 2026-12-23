@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.54.0
+
+- Verify OneDrive folder creation and same-drive moves by identity, including authorized linked folders. Preview one folder or up to four files. Folder previews do not inventory descendants. Folder recycling uses the existing delete grant.
+- Recheck account, route, policy and version for private OneDrive documents. Required document handles now fail explicitly when unavailable. Fix Outlook attachment pagination.
+- Document jobs now return ordered execution steps and distinguish missed collection from connection failures. Start the runner, collect immediately, then poll.
+- Upgrade from 3.53.0: retain credentials and policy. **Autonomous document processing, including expert jobs, defaults to enabled for listed agents.** Review documentRuntime.autonomousByAgent and opt out where needed before upgrading. Existing write approvals still apply. Verify folder bindings before filing.
+- Rollback: restore the previous policy and verified 3.53.0 package together, restart and reconcile any moves or deletions separately. Downgrading does not undo remote changes.
+
 ## 3.54.0-rc.6
 
 - Guide agents through native document execution, report missed collection separately and close idle authenticated runners before their transport timeout.
