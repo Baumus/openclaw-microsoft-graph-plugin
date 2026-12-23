@@ -292,6 +292,16 @@ documents a conditional recovery PUT with sourceUrl, not the required stable-ID 
 replacement guarantee. A Business/SharePoint completion POST lacks a documented
 original-version condition. Do not infer either guarantee from creation-time checks.
 
+### Native handoff (3.54.0-rc.6)
+
+For each command use execution.execOptions with the exact command, then immediately
+submit execution.collect on the same account and run, before process.poll or exit.
+The runner waits for its input. Stop on denial. A missed collect closes the
+authenticated connection after 150 seconds; before job expiry a late collect
+returns invalid_document_collect_timeout once. Start fresh only if authorized;
+never reuse a consumed ticket or replay a write. A runner not connected yet is
+different: confirm startup and retry collect only while running.
+
 ### Autonomous processing (3.54.0-rc.5)
 Existing documentRuntime.agents entries default to autonomous processing enabled.
 Set documentRuntime.autonomousByAgent to e.g. {"finance":false} to disable it for finance.

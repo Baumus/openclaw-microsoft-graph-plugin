@@ -464,8 +464,18 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
     return { ...record, phase: !ok ? "failed" : unverified ? "partial" : "complete",
       code: !ok ? record.writeStatus : unverified ? "partial_results" : code };
   }
+  if (toolName === documentTool && !ok) {
+    const recovery = new Map([
+      ["invalid_document_collect_timeout", "No collect within 150s of runner authentication. Prepare a fresh job if still authorized. Never reuse the ticket."],
+      ["invalid_document_runner_disconnected", "Runner disconnected before collect. Inspect exit status. Only prepare a fresh job if still authorized."],
+      ["invalid_document_runner_not_connected", "Verify native exec started. If running, retry collect with the same jobId; do not launch twice."],
+    ]).get(code);
+    if (recovery) return { ...record, code, phase: "failed", mutationApplied: false,
+      retrySafety: "safe_after_correction",
+      nextAction: recovery + " Collect immediately while running, before process.poll or exit. No fallback on denial. Never replay a write." };
+  }
   const documentAction = toolName === documentTool && ok
-    ? record.jobId ? "Start the exact returned command via native exec, then collect with this jobId."
+    ? record.jobId ? "Start the exact returned command via native exec on gateway (yieldMs 1500), then collect immediately with this jobId in this run. Never poll or wait for exit before collect. Stop on denial."
       : record.preview === true ? "Preview only. Nothing was saved remotely."
       : record.noOp === true ? "No changes needed. No remote write was attempted."
       : record.completeness === "partial" ? "Review coverage and narrow the selection. Do not infer missing content."

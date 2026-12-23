@@ -206,6 +206,7 @@ describe("agent-facing Microsoft Graph contracts", () => {
       if (definition.name === "microsoft_graph_document_process") {
         expect(concrete.description).toContain("native exec");
         expect(concrete.description).toContain("collect immediately");
+        expect(concrete.description).toContain("Never poll or wait for exit before collect");
         expect(concrete.description).toContain("No fallback on denial");
       }
       expect(concrete.name).toBe(definition.name);

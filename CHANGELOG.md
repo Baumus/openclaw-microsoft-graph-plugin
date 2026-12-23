@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.6
+
+- Guide agents through native document execution, report missed collection separately and close idle authenticated runners before their transport timeout.
+
 ## 3.54.0-rc.5
 
 - Enable autonomous document processing for already listed agents by default, including expert jobs. Set documentRuntime.autonomousByAgent per agent to opt out. Direct user handles stay separate. No write approval changes.
