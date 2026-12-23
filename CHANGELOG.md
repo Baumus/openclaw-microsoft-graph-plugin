@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.4
+
+- Bind private document reads to verified OneDrive paths, including authorized linked folders. Reject route or version changes without expanding write access.
+
 ## 3.54.0-rc.3
 
 - Fix offline document preparation after OneDrive downloads with automatically resolved folder bindings. Account, run, policy and content checks remain in force. No configuration change required.

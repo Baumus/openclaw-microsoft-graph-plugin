@@ -2556,7 +2556,7 @@ const plugin = defineToolPlugin({
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
         const path=normalizeRelativePath(relativePath);
         const pin=bindVersion?await version(root,path,token,bounded,agentsInstructionAck):undefined;
-        const downloaded = await downloadOneDriveFile({ root, relativePath:path, token, signal: bounded });
+        const downloaded = await downloadOneDriveFile({ root, relativePath:path, token, signal: bounded, expectedRoute:pin });
         if(pin && (downloaded.item.id!==pin.id || !(await verifyBytes(root,pin,token,bounded,downloaded.sha256))))
           throw new Error("document_version_conflict");
         // Offline prepare uses the selected account policy, not derived shortcut pins.

@@ -99,9 +99,12 @@ export async function publishPrivateMediaBytes(bytes: Uint8Array, nameValue: unk
 }
 
 /** Transfer one policy-authorized OneDrive file as opaque bytes, without parsing or executing its content. */
-export async function downloadOneDriveFile(options: { root: AllowedRoot; relativePath: string; token: string; signal?: AbortSignal; fetchFn?: typeof fetch }) {
+export async function downloadOneDriveFile(options: { expectedRoute?: {route?:string; etag:string}; root: AllowedRoot; relativePath: string; token: string; signal?: AbortSignal; fetchFn?: typeof fetch }) {
   const fetchFn = options.fetchFn ?? fetch;
-  const target = options.relativePath && followsOneDriveShortcuts(options.root) ? await resolveOneDriveShortcutPath(options.root, options.relativePath, options.token, options.signal, fetchFn) : undefined;
+  const target = options.relativePath && followsOneDriveShortcuts(options.root) ? await resolveOneDriveShortcutPath(options.root, options.relativePath, options.token, options.signal, fetchFn,
+    undefined, undefined, undefined, false, !!options.expectedRoute) : undefined;
+  if (options.expectedRoute && (options.expectedRoute.route !== target?.route ||
+    (target && target.metadata.eTag !== options.expectedRoute.etag))) throw new Error("document_version_conflict");
   const metadata = target?.metadata ?? await graphRequest(options.token, `${drivePath(options.root, options.relativePath)}?$select=id,name,size,file,createdDateTime,lastModifiedDateTime,webUrl`, { signal: options.signal }, fetchFn);
   if (metadata?.folder || !metadata?.file || !Number.isSafeInteger(metadata.size) || metadata.size < 0) fail("invalid_provider_response");
   if (metadata.size > ONEDRIVE_READ_MAX_BYTES) throw new Error("provider_file_too_large");

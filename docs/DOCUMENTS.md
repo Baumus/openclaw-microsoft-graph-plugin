@@ -4,8 +4,11 @@
 
 Use the existing same-account connector and exact authorized discovery. Ask on incomplete or
 ambiguous results. Follow folder instructions and use `onedrive_download` with `bindVersion:true`
-for **each** source. Direct roots only; no shortcut traversal. A changed name, item, root, drive,
-version or digest blocks admission. Then call `microsoft_graph_document_process`:
+for **each** source. Authorized reads use the same shortcut policy as normal downloads.
+The private document service needs no `sandboxCopy`; `sandbox_unavailable` concerns only
+that optional staging step. A changed route (including aliases), name, item, root, drive,
+version or digest blocks admission. Shortcut-aware roots are read-only for routines:
+no original replacement or copy destination there. Then call `microsoft_graph_document_process`:
 
 ```json
 {"action":"prepare","inputs":[{"documentId":"<download id>","name":"orders.xlsx"}],"routine":{"intent":{"action":"set_values","table":"Orders","key":{"column":"ID","value":{"type":"text","value":"A-104"}},"columns":["Status"],"expected":[[{"type":"text","value":"open"}]],"values":[[{"type":"text","value":"paid"}]]}}}

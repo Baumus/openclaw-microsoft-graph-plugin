@@ -1,20 +1,26 @@
 import type {AllowedRoot} from "./policy.js";
 import type {Pin} from "./documents.js";
 import {parseDriveItemResponse,GRAPH,drivePath,graphRequest,graphDigestRequest,safeId} from "./graph.js";
-import {followsOneDriveShortcuts} from "./onedrive-shortcuts.js";
+import {followsOneDriveShortcuts,resolveOneDriveShortcutPath} from "./onedrive-shortcuts.js";
 
 export async function version(root:AllowedRoot, relativePath:string, token:string, signal:AbortSignal, ack?:string):Promise<Pin> {
-  if(followsOneDriveShortcuts(root)) throw new Error("unsupported_document_shortcut");
-  const item=await graphRequest(token,drivePath(root,relativePath)+"?$select=id,name,eTag,file,parentReference,remoteItem",{signal});
-  if(!item.file || item.remoteItem || !item.id || item.name!==relativePath.split("/").at(-1) ||
-    !item.eTag || typeof item.eTag!=="string" || item.parentReference?.driveId!==root.drive_id)
+  // Use the same authorized route as download. Its ordered identities include
+  // the configured root, each alias and target, and the final physical item.
+  const target = followsOneDriveShortcuts(root)
+    ? await resolveOneDriveShortcutPath(root,relativePath,token,signal,fetch,undefined,undefined,undefined,false,true)
+    : undefined;
+  const drive = target?.ref.drive ?? root.drive_id;
+  const item=target ? target.metadata : await graphRequest(token,drivePath(root,relativePath)+"?$select=id,name,eTag,file,parentReference,remoteItem",{signal});
+  if(!item?.file || item.folder || item.remoteItem || !item.id ||
+    (target ? target.canonicalName : item.name)!==relativePath.split("/").at(-1) ||
+    !item.eTag || typeof item.eTag!=="string" || item.parentReference?.driveId!==drive)
     throw new Error("invalid_document_version");
   safeId(item.id);
-  return {rootLabel:root.label,relativePath,drive:root.drive_id,root:root.item_id,id:item.id,etag:item.eTag,ack};
+  return {rootLabel:root.label,relativePath,drive,route:target?.route,root:root.item_id,id:item.id,etag:item.eTag,ack};
 }
 
 export function unchanged(a:Pin,b:Pin){
-  if(a.id!==b.id || a.drive!==b.drive || a.root!==b.root || a.etag!==b.etag ||
+  if(a.route!==b.route || a.id!==b.id || a.drive!==b.drive || a.root!==b.root || a.etag!==b.etag ||
     a.relativePath!==b.relativePath || a.rootLabel!==b.rootLabel) throw new Error("document_version_conflict");
 }
 
@@ -50,6 +56,7 @@ const singleVersion = /^(?:"[^"\x00-\x1f\x7f]+"|[A-Za-z0-9._-]+)$/;
 // The last awaited operation before PUT is the path lookup. Never refresh the condition.
 export async function replaceOriginal(root:AllowedRoot,pin:Pin,token:string,signal:AbortSignal,
   bytes:Buffer, current:()=>void, accepted:(id:string,etag:string)=>void) {
+  if (pin.route || followsOneDriveShortcuts(root)) return "failed" as const;
   try {
     unchanged(pin, await version(root,pin.relativePath,token,signal));
     if (!singleVersion.test(pin.etag)) return "failed" as const;
