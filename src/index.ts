@@ -448,6 +448,15 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   const ok = record.ok !== false;
   const incomplete = (toolName === "onedrive_search" && record.scan_complete === false) || record.truncated === true || record.completeness === "partial" || record.completeness === "unknown" || record.outcome === "partial" || record.outcome === "applied_with_warning" || (record.action === "aggregate_open_tasks" && (record.outputLimited === true || record.coverageOutputLimited === true));
   const code = typeof record.error === "string" ? record.error : ok ? incomplete ? "partial_results" : "ok" : "operation_failed";
+  if (toolName === "onedrive_download" && !ok && record.documentReady === false) {
+    const nextAction = new Map([
+      ["document_requester_missing", "Start a direct authenticated request. Never supply identity in tool arguments."],
+      ["document_runtime_unavailable", "Ask the operator to check document runtime setup."],
+      ["document_context_denied", "Check the agent grant and start a current interactive run."],
+      ["document_registration_failed", "Check file size (1 byte to 16 MiB) and document service capacity."],
+    ]).get(code) ?? "Check document admission before retrying.";
+    return { ...record, code, phase: "failed", nextAction, retrySafety: "safe_after_correction", mutationApplied: false };
+  }
   // A routine's dispatch report distinguishes acceptance from readback and
   // has more precise retry guidance than the generic mutation wrapper.
   if ((toolName === "onedrive_upload" || toolName === "onedrive_update") && record.validation === "verified_locally" && record.writeStatus) {
@@ -2238,7 +2247,7 @@ const plugin = defineToolPlugin({
     }, { additionalProperties: false });
     const listSchema = Type.Object({ rootLabel, relativePath: optionalRelative, agentsInstructionAck, limit, continuation }, { additionalProperties: false });
     const readSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, mode: Type.Union([Type.Literal("text"), Type.Literal("digest"), Type.Literal("metadata")]) }, { additionalProperties: false });
-    const downloadSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, bindVersion: Type.Optional(Type.Boolean({description:"Require a version-bound documentId for a fixed document routine."})), sandboxCopy }, { additionalProperties: false });
+    const downloadSchema = Type.Object({ rootLabel, relativePath: relative, agentsInstructionAck, bindVersion: Type.Optional(Type.Boolean({description:"Require a version-bound documentId. Missing admission fails even if the bytes downloaded."})), sandboxCopy }, { additionalProperties: false });
     const uploadSchema = Type.Object({
       rootLabel,
       relativePath: relative,
@@ -2560,8 +2569,12 @@ const plugin = defineToolPlugin({
         if(pin && (downloaded.item.id!==pin.id || !(await verifyBytes(root,pin,token,bounded,downloaded.sha256))))
           throw new Error("document_version_conflict");
         // Offline prepare uses the selected account policy, not derived shortcut pins.
-        return { ok: true, operation: "download", ...downloaded,
-          ...admitDownload(accountConfig, toolContext, accountContext.getStore(), downloaded.artifact, downloaded.sha256, pin),
+        const admission = admitDownload(accountConfig, toolContext, accountContext.getStore(), downloaded.artifact, downloaded.sha256, pin);
+        if (bindVersion && (!pin || !("documentId" in admission) || !admission.documentId)) {
+          return { ok: false, operation: "download", downloadSucceeded: true, documentReady: false,
+            error: "error" in admission ? admission.error : "document_registration_failed" };
+        }
+        return { ok: true, operation: "download", ...downloaded, ...admission,
           ...await stageDownloadedCopy(toolContext, sandboxCopy, downloaded.artifact, downloaded.sha256, bounded) };
       }, undefined, config.oneDriveTransferTimeoutMs ?? DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS);
       }) }),

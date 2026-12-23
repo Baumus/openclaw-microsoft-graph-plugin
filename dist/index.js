@@ -7680,11 +7680,20 @@ function register(binding, source2, hash, pin) {
   return { documentId };
 }
 function admitDownload(config, context, account, source2, hash, pin) {
-  if (!config.documentRuntime) return {};
+  const failure = (error) => pin ? { ok: false, error, documentReady: false, downloadSucceeded: true } : {};
+  if (!config.documentRuntime) return failure("document_runtime_unavailable");
+  if (!(context.requesterProfile?.id || context.requesterSenderId))
+    return failure("document_requester_missing");
+  let binding;
   try {
-    return register(owner(config, context, account), source2, hash, pin);
+    binding = owner(config, context, account);
   } catch {
-    return {};
+    return failure("document_context_denied");
+  }
+  try {
+    return register(binding, source2, hash, pin);
+  } catch {
+    return failure("document_registration_failed");
   }
 }
 function drop(id4) {
@@ -11138,6 +11147,15 @@ function lifecycleResult(toolName, value) {
   const ok = record4.ok !== false;
   const incomplete = toolName === "onedrive_search" && record4.scan_complete === false || record4.truncated === true || record4.completeness === "partial" || record4.completeness === "unknown" || record4.outcome === "partial" || record4.outcome === "applied_with_warning" || record4.action === "aggregate_open_tasks" && (record4.outputLimited === true || record4.coverageOutputLimited === true);
   const code = typeof record4.error === "string" ? record4.error : ok ? incomplete ? "partial_results" : "ok" : "operation_failed";
+  if (toolName === "onedrive_download" && !ok && record4.documentReady === false) {
+    const nextAction2 = (/* @__PURE__ */ new Map([
+      ["document_requester_missing", "Start a direct authenticated request. Never supply identity in tool arguments."],
+      ["document_runtime_unavailable", "Ask the operator to check document runtime setup."],
+      ["document_context_denied", "Check the agent grant and start a current interactive run."],
+      ["document_registration_failed", "Check file size (1 byte to 16 MiB) and document service capacity."]
+    ])).get(code) ?? "Check document admission before retrying.";
+    return { ...record4, code, phase: "failed", nextAction: nextAction2, retrySafety: "safe_after_correction", mutationApplied: false };
+  }
   if ((toolName === "onedrive_upload" || toolName === "onedrive_update") && record4.validation === "verified_locally" && record4.writeStatus) {
     const unverified = ok && record4.verification !== "verified";
     return {
@@ -12885,7 +12903,7 @@ var plugin = defineToolPlugin({
     }, { additionalProperties: false });
     const listSchema = Type5.Object({ rootLabel, relativePath: optionalRelative, agentsInstructionAck, limit, continuation }, { additionalProperties: false });
     const readSchema = Type5.Object({ rootLabel, relativePath: relative, agentsInstructionAck, mode: Type5.Union([Type5.Literal("text"), Type5.Literal("digest"), Type5.Literal("metadata")]) }, { additionalProperties: false });
-    const downloadSchema = Type5.Object({ rootLabel, relativePath: relative, agentsInstructionAck, bindVersion: Type5.Optional(Type5.Boolean({ description: "Require a version-bound documentId for a fixed document routine." })), sandboxCopy }, { additionalProperties: false });
+    const downloadSchema = Type5.Object({ rootLabel, relativePath: relative, agentsInstructionAck, bindVersion: Type5.Optional(Type5.Boolean({ description: "Require a version-bound documentId. Missing admission fails even if the bytes downloaded." })), sandboxCopy }, { additionalProperties: false });
     const uploadSchema = Type5.Object({
       rootLabel,
       relativePath: relative,
@@ -13298,11 +13316,21 @@ var plugin = defineToolPlugin({
           const downloaded = await downloadOneDriveFile({ root: root3, relativePath: path, token: token2, signal: bounded2, expectedRoute: pin });
           if (pin && (downloaded.item.id !== pin.id || !await verifyBytes(root3, pin, token2, bounded2, downloaded.sha256)))
             throw new Error("document_version_conflict");
+          const admission = admitDownload(accountConfig, toolContext, accountContext.getStore(), downloaded.artifact, downloaded.sha256, pin);
+          if (bindVersion && (!pin || !("documentId" in admission) || !admission.documentId)) {
+            return {
+              ok: false,
+              operation: "download",
+              downloadSucceeded: true,
+              documentReady: false,
+              error: "error" in admission ? admission.error : "document_registration_failed"
+            };
+          }
           return {
             ok: true,
             operation: "download",
             ...downloaded,
-            ...admitDownload(accountConfig, toolContext, accountContext.getStore(), downloaded.artifact, downloaded.sha256, pin),
+            ...admission,
             ...await stageDownloadedCopy(toolContext, sandboxCopy2, downloaded.artifact, downloaded.sha256, bounded2)
           };
         }, void 0, config.oneDriveTransferTimeoutMs ?? DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS);

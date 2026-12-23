@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { documentTool, admitDownload, endDocuments, processDocument } from "./documents.js";
 import {
   beforeMicrosoftGraphToolCall,
-  classifyApproval,
+  classifyApproval, lifecycleResult,
   concrete,
   openProtectedMediaUploadSource,
 } from "./index.js";
@@ -214,6 +214,20 @@ describe("private document grants", () => {
     ]) {
       expect(admitDownload(cfg, c, undefined, source, sha(bytes))).toEqual({});
     }
+  });
+  it("requires a real id for pinned downloads and keeps optional admission optional", () => {
+    const pin = {} as NonNullable<Parameters<typeof admitDownload>[5]>;
+    const missing = { ...ctx, requesterProfile: undefined, requesterSenderId: undefined };
+    expect(admitDownload(cfg, missing, undefined, source, sha(bytes))).toEqual({});
+    const failed = admitDownload(cfg, missing, undefined, source, sha(bytes), pin);
+    expect(lifecycleResult("onedrive_download", failed)).toMatchObject({
+      ok: false, downloadSucceeded: true, documentReady: false, code: "document_requester_missing",
+      phase: "failed", nextAction: expect.stringContaining("authenticated"), retrySafety: "safe_after_correction",
+    });
+    expect(admitDownload(cfg, ctx, undefined, source, sha(bytes), pin)).toMatchObject({documentId: expect.stringMatching(/^[a-f0-9]{64}$/)});
+    expect(admitDownload(cfg, {...ctx, backgroundRun:true}, undefined, source, sha(bytes), pin)).toMatchObject({error:"document_context_denied"});
+    expect(admitDownload(cfg, ctx, undefined, source, "bad", pin)).toMatchObject({error:"document_registration_failed"});
+    expect(admitDownload({...cfg,documentRuntime:undefined}, ctx, undefined, source, sha(bytes), pin)).toMatchObject({error:"document_runtime_unavailable"});
   });
   it("fails closed for missing trust, stale grants and invalid jobs", async () => {
     const p = input();
