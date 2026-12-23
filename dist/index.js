@@ -5885,15 +5885,16 @@ async function dispatch(directory, operationId, send, readback) {
 
 // src/routine-drive.ts
 async function version(root3, relativePath, token2, signal, ack) {
-  if (followsOneDriveShortcuts(root3)) throw new Error("unsupported_document_shortcut");
-  const item2 = await graphRequest(token2, drivePath(root3, relativePath) + "?$select=id,name,eTag,file,parentReference,remoteItem", { signal });
-  if (!item2.file || item2.remoteItem || !item2.id || item2.name !== relativePath.split("/").at(-1) || !item2.eTag || typeof item2.eTag !== "string" || item2.parentReference?.driveId !== root3.drive_id)
+  const target = followsOneDriveShortcuts(root3) ? await resolveOneDriveShortcutPath(root3, relativePath, token2, signal, fetch, void 0, void 0, void 0, false, true) : void 0;
+  const drive = target?.ref.drive ?? root3.drive_id;
+  const item2 = target ? target.metadata : await graphRequest(token2, drivePath(root3, relativePath) + "?$select=id,name,eTag,file,parentReference,remoteItem", { signal });
+  if (!item2?.file || item2.folder || item2.remoteItem || !item2.id || (target ? target.canonicalName : item2.name) !== relativePath.split("/").at(-1) || !item2.eTag || typeof item2.eTag !== "string" || item2.parentReference?.driveId !== drive)
     throw new Error("invalid_document_version");
   safeId(item2.id);
-  return { rootLabel: root3.label, relativePath, drive: root3.drive_id, root: root3.item_id, id: item2.id, etag: item2.eTag, ack };
+  return { rootLabel: root3.label, relativePath, drive, route: target?.route, root: root3.item_id, id: item2.id, etag: item2.eTag, ack };
 }
 function unchanged(a, b) {
-  if (a.id !== b.id || a.drive !== b.drive || a.root !== b.root || a.etag !== b.etag || a.relativePath !== b.relativePath || a.rootLabel !== b.rootLabel) throw new Error("document_version_conflict");
+  if (a.route !== b.route || a.id !== b.id || a.drive !== b.drive || a.root !== b.root || a.etag !== b.etag || a.relativePath !== b.relativePath || a.rootLabel !== b.rootLabel) throw new Error("document_version_conflict");
 }
 async function compareBytes(root3, pin, token2, signal, sha256) {
   const read = await graphDigestRequest(token2, `/drives/${safeId(pin.drive)}/items/${safeId(pin.id)}/content`, 16 * 1024 * 1024, signal);
@@ -5917,6 +5918,7 @@ async function verifyCopy(root3, path, token2, signal, accepted, sha256) {
 }
 var singleVersion = /^(?:"[^"\x00-\x1f\x7f]+"|[A-Za-z0-9._-]+)$/;
 async function replaceOriginal(root3, pin, token2, signal, bytes, current, accepted) {
+  if (pin.route || followsOneDriveShortcuts(root3)) return "failed";
   try {
     unchanged(pin, await version(root3, pin.relativePath, token2, signal));
     if (!singleVersion.test(pin.etag)) return "failed";
@@ -6064,7 +6066,19 @@ async function publishPrivateMediaBytes(bytes, nameValue, mimeValue, maxBytes2) 
 }
 async function downloadOneDriveFile(options) {
   const fetchFn = options.fetchFn ?? fetch;
-  const target = options.relativePath && followsOneDriveShortcuts(options.root) ? await resolveOneDriveShortcutPath(options.root, options.relativePath, options.token, options.signal, fetchFn) : void 0;
+  const target = options.relativePath && followsOneDriveShortcuts(options.root) ? await resolveOneDriveShortcutPath(
+    options.root,
+    options.relativePath,
+    options.token,
+    options.signal,
+    fetchFn,
+    void 0,
+    void 0,
+    void 0,
+    false,
+    !!options.expectedRoute
+  ) : void 0;
+  if (options.expectedRoute && (options.expectedRoute.route !== target?.route || target && target.metadata.eTag !== options.expectedRoute.etag)) throw new Error("document_version_conflict");
   const metadata = target?.metadata ?? await graphRequest(options.token, `${drivePath(options.root, options.relativePath)}?$select=id,name,size,file,createdDateTime,lastModifiedDateTime,webUrl`, { signal: options.signal }, fetchFn);
   if (metadata?.folder || !metadata?.file || !Number.isSafeInteger(metadata.size) || metadata.size < 0) fail("invalid_provider_response");
   if (metadata.size > ONEDRIVE_READ_MAX_BYTES) throw new Error("provider_file_too_large");
@@ -7721,7 +7735,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
     const pins2 = p.inputs.map(({ documentId, name: name3 }) => {
       const e = sources.get(documentId);
       requireValid2(e?.pin && e.scope === binding.scope && e.expires > Date.now() && name3.endsWith("." + extension));
-      if (p.routine.replaceOriginal) requireValid2(/\.xlsx$/i.test(e.pin.relativePath));
+      if (p.routine.replaceOriginal) requireValid2(!e.pin.route && /\.xlsx$/i.test(e.pin.relativePath));
       return e.pin;
     });
     requireValid2(recheck);
@@ -13281,7 +13295,7 @@ var plugin = defineToolPlugin({
         return withDrive(config, toolContext.agentId, rootLabel2, "read", signal, async (root3, token2, bounded2) => {
           const path = normalizeRelativePath(relativePath);
           const pin = bindVersion ? await version(root3, path, token2, bounded2, agentsInstructionAck2) : void 0;
-          const downloaded = await downloadOneDriveFile({ root: root3, relativePath: path, token: token2, signal: bounded2 });
+          const downloaded = await downloadOneDriveFile({ root: root3, relativePath: path, token: token2, signal: bounded2, expectedRoute: pin });
           if (pin && (downloaded.item.id !== pin.id || !await verifyBytes(root3, pin, token2, bounded2, downloaded.sha256)))
             throw new Error("document_version_conflict");
           return {
