@@ -2,7 +2,7 @@
   "id": "microsoft-graph",
   "name": "Microsoft 365 (M365): Outlook, OneDrive & Microsoft To Do",
   "description": "Use Outlook, OneDrive and Microsoft To Do across Microsoft 365 (M365) accounts. Choose what each OpenClaw agent can do with Microsoft Graph.",
-  "version": "3.54.0-rc.4.hotfix.1",
+  "version": "3.54.0-rc.5",
   "skills": [
     "./skills"
   ],
@@ -49,6 +49,16 @@
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
             "description": "Exact operator-built local image ID, not a tag."
+          },
+          "autonomousByAgent": {
+            "type": "object",
+            "patternProperties": {
+              "^[a-z0-9][a-z0-9_-]{0,62}$": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Autonomous document processing defaults to true for listed agents. Set false per agent to require a human."
           },
           "agents": {
             "type": "array",

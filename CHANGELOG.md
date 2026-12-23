@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.5
+
+- Enable autonomous document processing for already listed agents by default, including expert jobs. Set documentRuntime.autonomousByAgent per agent to opt out. Direct user handles stay separate. No write approval changes.
+
 ## 3.54.0-rc.4
 
 - Bind private document reads to verified OneDrive paths, including authorized linked folders. Reject route or version changes without expanding write access.

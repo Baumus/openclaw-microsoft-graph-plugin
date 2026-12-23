@@ -229,6 +229,27 @@ describe("private document grants", () => {
     expect(admitDownload(cfg, ctx, undefined, source, "bad", pin)).toMatchObject({error:"document_registration_failed"});
     expect(admitDownload({...cfg,documentRuntime:undefined}, ctx, undefined, source, sha(bytes), pin)).toMatchObject({error:"document_runtime_unavailable"});
   });
+  it("isolates autonomous principals and honors per-agent opt-out", async () => {
+    const auto = {...ctx, requesterProfile: undefined,
+      inputProvenance:{kind:"internal_system", sourceTool:"session_goal_continue"}};
+    const disabled = {...cfg, documentRuntime:{...cfg.documentRuntime, autonomousByAgent:{main:false}}};
+    const issue = (conf: typeof cfg, c: Parameters<typeof admitDownload>[1]) =>
+      admitDownload(conf, c, undefined, source, sha(bytes)) as {documentId?:string};
+    const id = issue(cfg, auto).documentId;
+    expect(id).toMatch(/^[a-f0-9]{64}$/);
+    expect(issue(disabled, auto)).toEqual({});
+    expect(issue(disabled, {...auto, requesterSenderId:"transport"})).toEqual({});
+    expect(issue(disabled, ctx).documentId).toBeTruthy();
+    expect(issue(cfg, {...auto,inputProvenance:{kind:"external_user"}})).toEqual({});
+    expect(issue(cfg, {...auto,agentId:"other"})).toEqual({});
+    expect(issue(cfg, {...auto,assertInvocationCurrent:undefined})).toEqual({});
+    const request = {...prepare,inputs:[{name:"a.txt",documentId:id}]};
+    for (const other of [ctx,{...auto, requesterProfile:{id:"main"},inputProvenance:undefined},
+      {...auto,runId:"other"},{...auto,sessionId:"other"}])
+      await expect(processDocument(cfg,other,undefined,request,read)).rejects.toThrow();
+    await expect(processDocument(cfg,auto,"other",request,read)).rejects.toThrow();
+    await expect(processDocument(cfg,auto,undefined,input(),read)).rejects.toThrow();
+  });
   it("fails closed for missing trust, stale grants and invalid jobs", async () => {
     const p = input();
     for (const c of [
