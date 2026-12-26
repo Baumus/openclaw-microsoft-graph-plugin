@@ -1,7 +1,8 @@
 import { expireDisabled, safeBase, searchMode, type SearchScope, type CatalogHealth } from "./onedrive-search-setup.js";
 import { catalogId, reconcileRevoked, manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 
-type Job = { scope: SearchScope; revision: string; due: number; failures: number; health: CatalogHealth; controller: AbortController };
+const grace = 5 * 60_000;
+type Job = { queuedAt: number; progress?: number; scope: SearchScope; revision: string; due: number; failures: number; health: CatalogHealth; controller: AbortController };
 const slot = (s: SearchScope) => JSON.stringify([s.stateDir,s.account,s.agent,s.root]);
 export function catalogWorker(list: () => SearchScope[], revision: (scope: SearchScope) => string,
   build: (scope: SearchScope, signal: AbortSignal, current: () => boolean) => Promise<CatalogHealth>,
@@ -41,7 +42,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
         const id = slot(scope), rev = revision(scope);
         if (jobs.get(id)?.revision !== rev) {
           cancel(scope);
-          jobs.set(id,{ scope, revision: rev, due: 0, failures: 0, health: {state:"queued"}, controller: new AbortController() });
+          jobs.set(id,{ queuedAt: Date.now(), scope, revision: rev, due: 0, failures: 0, health: {state:"queued"}, controller: new AbortController() });
         }
         keep.add(id);
       } catch { /* not authorized */ }
@@ -62,6 +63,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
         ["legacy","managed"].includes(searchMode(scope)); } catch { return false; }
     };
     if (!current()) return;
+    job.progress = Date.now();
     const { lastSync } = job.health;
     job.health = lastSync === undefined ? { state: "building" } : { state: "refreshing", lastSync };
     try {
@@ -72,6 +74,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
     // Reconciliation replaces the entire job on a revision change.
     if (lastSync !== undefined && job.health.state !== "ready") job.health.lastSync = lastSync;
     const {state} = job.health;
+    if (state === "ready" || state === "building") job.progress = Date.now();
     job.failures = state === "failed" || state === "policy-blocked" ? job.failures + 1 : 0;
     const backoff = Math.min(300000, 5000 * 2 ** Math.min(6,job.failures-1) + Math.floor(Math.random()*1000));
     const delay = job.health.state === "ready" && !job.health.continuing ? 60000 : job.failures ? backoff : 1000;
@@ -109,7 +112,14 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
       if (failed.has(catalogId(scope))) return {state:"failed"};
       const job = jobs.get(slot(scope));
       if (!job || job.revision !== revision(scope)) return {state:"queued"};
-      return job.health;
+      const observedAt = Date.now();
+      const last = job.progress ?? job.queuedAt;
+      const backoff = job.failures > 0 || (job.health.retryAt ?? 0) > observedAt;
+      const liveness = last > observedAt || !Number.isSafeInteger(job.due) ? "unknown"
+        : backoff && job.due > observedAt ? "backoff"
+        : observedAt > Math.max(job.due, last) + grace ? "overdue"
+        : job.progress === undefined ? "waiting" : "active";
+      return { ...job.health, observedAt, liveness };
     },
   };
 }

@@ -9,13 +9,18 @@ type Api = {
     respond(ok: boolean, value?: unknown, error?: unknown): void;
   }) => Promise<void>, options: { scope: "operator.admin" }): void;
 };
-export type CatalogHealth = { lastSync?: number; retryAt?: number } & (
+export type Liveness = "waiting" | "active" | "backoff" | "overdue" | "unknown";
+export type CatalogHealth = { observedAt?: number; liveness?: Liveness; lastSync?: number; retryAt?: number } & (
   | { state: "ready"; continuing?: boolean; freshness: "fresh"; files: number; lastSync: number; complete: boolean }
   | { state: "stale"; freshness: "stale" }
   | { state: "refreshing" }
   | { state: "queued" | "awaiting-session" | "missing" | "incomplete" | "building" | "policy-blocked" | "unsupported" }
   | { state: "failed"; stage?: import("./onedrive-sync.js").MaintenanceStage });
-type Status = { catalog?: CatalogHealth; status: "disabled" | "preparing" | "ready" | "degraded";
+function statusFields(health: CatalogHealth) {
+  const { observedAt, liveness, ...catalog } = health;
+  return { catalog, ...(observedAt !== undefined && liveness && { activity: { observedAt, liveness } }) };
+}
+type Status = { activity?: { observedAt: number; liveness: Liveness }; catalog?: CatalogHealth; status: "disabled" | "preparing" | "ready" | "degraded";
   protection?: "private-key" | "system-bound"; reason?: string };
 const unavailable = (reason: string): Status => ({ status: "degraded", reason });
 function marker({ stateDir, account, agent, root }: SearchScope) {
@@ -108,7 +113,11 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
       if (mode === "disabled" && !expireDisabled(scope,current)) return unavailable("purge_failed");
       if (mode !== "managed") setMode(scope, "disabled");
     }
-    if (automatic && action === "status" && (await probe(scope)).state === "queued") return {status:"preparing",catalog:{state:"queued"}};
+    if (automatic && action === "status") {
+      const queued = await probe(scope);
+      if (!current() || searchMode(scope) !== mode) return unavailable("access_denied");
+      if (queued.state === "queued") return {status:"preparing",...statusFields(queued)};
+    }
     const storage = manageOneDriveSearchStorage(scope, action === "enable" ? "enable" : "status");
     if (storage.status !== "enabled") return unavailable("storage_unavailable");
     const { protection } = storage;
@@ -122,8 +131,8 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
       const catalog = await probe(scope);
       if (!current() || searchMode(scope) !== mode) return unavailable("access_denied");
       // A fresh children snapshot supports ranking but cannot prove complete coverage.
-      return catalog.state === "ready" && (automatic || catalog.complete) ? { status: "ready", protection, catalog }
-        : { status: "degraded", protection, catalog, reason: "catalog_not_ready" };
+      return catalog.state === "ready" && (automatic || catalog.complete) ? { status: "ready", protection, ...statusFields(catalog) }
+        : { status: "degraded", protection, ...statusFields(catalog), reason: "catalog_not_ready" };
     } finally { checking.delete(id); }
   }
 

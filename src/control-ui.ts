@@ -35,6 +35,7 @@ function isPreCommitRejection(error: unknown): boolean {
 }
 const id = "microsoft-graph";
 type SearchSetup = {
+  activity?: { observedAt: number; liveness: import("./onedrive-search-setup.js").Liveness };
   catalog?: import("./onedrive-search-setup.js").CatalogHealth;
   reason?: string;
   status: "disabled" | "preparing" | "ready" | "degraded";
@@ -2139,10 +2140,10 @@ class ConfigurationPage {
         if (!active()) return;
         let result: SearchSetup | undefined;
         try {
-          const { status, protection, reason, catalog } = await this.read<SearchSetup>(
+          const { status, protection, reason, catalog, activity } = await this.read<SearchSetup>(
             "microsoft-graph.search.setup", { action: operation, accountId: accountId ?? "@legacy", agentId, rootLabel });
           if (status === "disabled" || status === "preparing" || status === "ready" || status === "degraded")
-            result = { status, protection, catalog, reason };
+            result = { status, protection, catalog, reason, activity };
           panel.catalogPending = !catalog && status === "degraded" && reason === "catalog_not_ready";
         } catch { /* Never replay an interrupted action. */ }
         if (!active()) return;
@@ -2228,6 +2229,21 @@ class ConfigurationPage {
       if (state && Object.hasOwn(messages, state))
         append(section, el("p", "mg-hint", messages[state][de ? 1 : 0]));
       const unknown = de ? "unbekannt" : "unknown";
+      const observed = result.activity?.observedAt;
+      const labels = {
+        waiting: ["Waiting for a worker", "Wartet auf Verarbeitung"],
+        active: ["Recent activity", "Kürzlich aktiv"],
+        backoff: ["Scheduled pause. Wait before checking again.", "Geplante Pause. Später erneut prüfen."],
+        overdue: ["Overdue. Check worker status and connection, then recheck.", "Überfällig. Dienststatus und Verbindung prüfen, dann erneut prüfen."],
+        unknown: ["Activity unknown", "Aktivität unbekannt"],
+      };
+      if (result.status !== "disabled" && health) {
+        const valid = typeof observed === "number" && Number.isSafeInteger(observed) && observed > 0 && observed <= 8640000000000000;
+        const key = valid && typeof result.activity?.liveness === "string" && Object.hasOwn(labels, result.activity.liveness)
+          ? result.activity.liveness : "unknown";
+        append(section, el("p", "mg-hint", labels[key][de ? 1 : 0] + " · " +
+          (de ? "Beobachtet: " : "Observed: ") + (valid ? new Date(observed).toISOString() : unknown)));
+      }
       const at = health?.lastSync;
       const time = typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at <= Date.now()
         ? new Date(at).toISOString() : unknown;
