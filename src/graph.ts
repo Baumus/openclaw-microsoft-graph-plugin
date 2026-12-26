@@ -479,12 +479,12 @@ export async function graphRequest(token: string, path: string, options: GraphOp
 }
 
 /** Open one Graph response as a stream without materializing its bytes. */
-export async function graphStreamRequest(token: string, path: string, options: Pick<GraphOptions, "signal"> = {}, fetchFn: typeof fetch = fetch): Promise<Response> {
+export async function graphStreamRequest(token: string, path: string, options: Pick<GraphOptions, "signal"> & { messageMime?: boolean } = {}, fetchFn: typeof fetch = fetch): Promise<Response> {
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") || /[\u0000-\u001f\u007f]/.test(path)) throw new Error("invalid_graph_path");
   const response = await fetchGraphResponse(`${GRAPH}${path}`, {
       method: "GET",
-      headers: { accept: "application/octet-stream", authorization: "Bearer " + token },
-      redirect: "follow",
+      headers: { accept: options.messageMime ? "message/rfc822" : "application/octet-stream", authorization: "Bearer " + token },
+      redirect: options.messageMime ? "error" : "follow",
     }, options.signal, fetchFn);
   if (!response.ok) {
     try { await response.body?.cancel(); } catch { /* discard provider error bytes */ }

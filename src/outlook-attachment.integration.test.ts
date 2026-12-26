@@ -37,16 +37,17 @@ import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 function registeredTool(name: string, config: Record<string, unknown> = {}, agentId = "main") {
   const factories: Array<(context: any) => any> = [];
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  const pluginConfig = { enabled: true, policy: graphPolicyFixture(), ...config };
   entry.register({
-    pluginConfig: { enabled: true, policy: graphPolicyFixture(), ...config },
+    pluginConfig,
     registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create),
     on: vi.fn(),
     logger,
   } as any);
-  const tools = factories.map((factory) => factory({ agentId, sessionId: "session-1", workspaceDir: mediaRoot })).filter(Boolean);
+  const tools = factories.map((factory) => factory({ agentId, sessionKey: "fixture-session", sessionId: "session-1", workspaceDir: mediaRoot })).filter(Boolean);
   const tool = tools.find((candidate) => candidate.name === name);
   if (!tool) throw new Error(`missing tool ${name}`);
-  return { tool, logger };
+  return { tool, logger, pluginConfig };
 }
 
 beforeEach(async () => {
@@ -313,4 +314,64 @@ it("lists attachment metadata without selecting derived-only contentId", async (
   expect(url.searchParams.get("$top")).toBe("5");
   expect(JSON.stringify(response.details)).toContain("provider-cid");
   expect(JSON.stringify(response.details)).not.toContain("PRIVATE");
+});
+
+describe("registered own-mailbox MIME export", () => {
+  const request = {action:"export_message",messageId:"m",expectedChangeKey:"v1"};
+  it.each([
+    ["ungranted",request],
+    ["main",{...request,accountId:"unavailable"}],
+    ["main",{...request,expectedChangeKey:undefined}],
+  ] as const)("rejects an invalid binding before network I/O (%s)", async (agent, params) => {
+    const network = vi.spyOn(globalThis,"fetch").mockRejectedValue(Error("unexpected"));
+    const {tool} = registeredTool("outlook_mail_read",{},agent);
+    expect((await tool.execute("export",params)).details.ok).toBe(false);
+    expect(network).not.toHaveBeenCalled();
+  });
+  it.each([1, 2])("preserves version conflict at metadata check %i", async stale => {
+    let count = 0;
+    vi.spyOn(globalThis,"fetch").mockImplementation(async input =>
+      String(input).endsWith("/$value") ? new Response("fixture") :
+        Response.json({id:"m",changeKey:++count === stale ? "v2" : "v1"}));
+    const {tool} = registeredTool("outlook_mail_read");
+    const result = await tool.execute("export",request);
+    expect(result.details).toMatchObject({ok:false,code:"message_version_changed"});
+    expect(count).toBe(stale);
+    await expect(stat(join(mediaRoot,"message.eml"))).rejects.toMatchObject({code:"ENOENT"});
+  });
+  it.each(["retire","remove","rebind","revoke"])("rejects midstream account change: %s", async change => {
+    const route = {agentId:"main",sessionKey:"fixture-session",accountId:"work"};
+    const {tool,pluginConfig} = registeredTool("outlook_mail_read", {
+      accounts:{work:graphPolicyFixture()},sessionAccounts:[route],
+    });
+    let sent = 0;
+    vi.spyOn(globalThis,"fetch").mockImplementation(async input =>
+      String(input).endsWith("/$value") ? new Response(new ReadableStream({
+        pull(controller) {
+          if (++sent === 2) {
+            Object.assign(pluginConfig, change === "retire" ? {retiredAccountIds:{work:true}} :
+              change === "remove" ? {sessionAccounts:undefined} :
+              change === "rebind" ? {sessionAccounts:[{...route,accountId:"different"}]} : {accounts:{}});
+          }
+          controller.enqueue(Buffer.from("fixture"));
+          if (sent === 2) controller.close();
+        },
+      },{highWaterMark:0})) : Response.json({id:"m",changeKey:"v1"}));
+    const result = await tool.execute("export",request);
+    expect(sent).toBe(2);
+    expect(result.details).toMatchObject({ok:false,code:"access_denied"});
+    await expect(stat(join(mediaRoot,"message.eml"))).rejects.toMatchObject({code:"ENOENT"});
+  });
+  it("writes exact bytes to private media and omits body and host path", async () => {
+    const raw = "Subject: private-fixture\r\n\r\nhello\r\n";
+    const network = vi.spyOn(globalThis,"fetch").mockImplementation(async input =>
+      String(input).endsWith("/$value") ? new Response(raw) : Response.json({id:"m",changeKey:"v1"}));
+    const {tool,logger} = registeredTool("outlook_mail_read");
+    const result = await tool.execute("export",request);
+    expect(result.details).toMatchObject({ok:true,sourceByteSize:Buffer.byteLength(raw),artifact:{name:"message.eml"}});
+    expect(await readFile(join(mediaRoot,"message.eml"),"utf8")).toBe(raw);
+    expect(JSON.stringify([result,...Object.values(logger).map(fn=>fn.mock.calls)])).not.toContain("private-fixture");
+    expect(JSON.stringify(result)).not.toContain(mediaRoot);
+    expect(network.mock.calls.map(([,init])=>init?.method)).toEqual(["GET","GET","GET"]);
+  });
 });

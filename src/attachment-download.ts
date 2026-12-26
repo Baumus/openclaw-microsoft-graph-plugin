@@ -270,3 +270,51 @@ export async function downloadOutlookFileAttachment(options: DownloadOutlookAtta
     };
   });
 }
+
+/** Preserve Graph MIME bytes. Complete version checks before publishing a handle. */
+export async function exportMessageMime(options: Omit<DownloadOutlookAttachmentOptions, "owner" | "attachmentId"> & {
+  messageId: string;
+  expectedChangeKey: string;
+  assertCurrent: () => void;
+}) {
+  const { token, messageId, expectedChangeKey, signal, maxBytes, readIdleTimeoutMs, fetchFn = fetch } = options;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > OUTLOOK_ATTACHMENT_MAX_BYTES) throw new Error("invalid_byte_limit");
+  if (!Number.isSafeInteger(readIdleTimeoutMs) || readIdleTimeoutMs < 1 || readIdleTimeoutMs > 30000) throw new Error("invalid_request_timeout");
+  if (typeof expectedChangeKey !== "string" || !expectedChangeKey.trim() || expectedChangeKey.length > 1024) throw new Error("invalid_change_key");
+  const base = "/me/messages/" + safeId(messageId);
+  const guard = () => { signal?.throwIfAborted(); options.assertCurrent(); };
+  async function verify() {
+    guard();
+    const item = await graphRequest(token, base + "?$select=id,changeKey", { signal, redirect: "error" }, fetchFn);
+    guard();
+    if (item?.id !== messageId || item.changeKey !== expectedChangeKey) throw new Error("message_version_changed");
+  }
+  await verify();
+  return withTransfer("download", async save => {
+    guard();
+    const response = await graphStreamRequest(token, base + "/$value", { signal, messageMime: true }, fetchFn);
+    const hash = createHash("sha256");
+    let bytes = 0, complete = false;
+    async function* source() {
+      for await (const chunk of boundedResponseBody(response, 1, maxBytes, readIdleTimeoutMs)) {
+        guard();
+        bytes += chunk.byteLength;
+        hash.update(chunk);
+        yield chunk;
+      }
+      await verify();
+      complete = true;
+    }
+    const name = "message.eml", mimeType = "message/rfc822";
+    try {
+      if (response.status !== 200 || response.redirected || response.headers.has("content-range")) fail("invalid_provider_response");
+      const saved = await save(source(), mimeType, "inbound", maxBytes, name, name);
+      guard();
+      if (!complete || !bytes || saved.size !== bytes) fail("invalid_provider_response");
+      return { sourceByteSize: bytes, sourceSha256: hash.digest("hex"),
+        artifact: { type: "file" as const, id: saved.id, uri: "media://inbound/" + saved.id, name, mimeType, sizeBytes: bytes } };
+    } finally {
+      if (!complete) await response.body?.cancel().catch(() => undefined);
+    }
+  });
+}
