@@ -792,7 +792,7 @@ Use the [OneDrive discovery skill](skills/graph-onedrive-search/SKILL.md) for ex
 
 For latest_candidates with includeRecentUnmatched, supply an exact nonempty relativePath, extension filter and limit ≥2. On each ranked source page, matching files get the rounded-up half and unrelated recent files the rest; unused slots flow to the other group. Groups contain zero-based indices into items. Within each group, newer modifications come first, ties use rank cost then logical path and identity; files without usable times cannot qualify as recent. Ordering is provisional, not document evidence. A snapshot can miss changes; live ordering is within a provider page only. Resume with identical criteria. Never infer a receipt date from metadata.
 
-For explicit auto mode, a unique rootLabel may replace the unique location. Example: `{"rootLabel":"Reports","mode":"auto","query":"invoice","variants":["bill"]}`. Substitute the exact selector from microsoft_graph_capabilities({}) and repeat accountId for a named connection. Do not guess across accounts.
+For explicit auto mode, a unique rootLabel may replace the unique location. Example: `{"rootLabel":"reports","mode":"auto","query":"invoice","variants":["bill"]}`. Substitute the exact selector from microsoft_graph_capabilities({}) and repeat accountId for a named connection. Do not guess across accounts.
 
 If trusted discovery cannot rank, check the selected account, agent and root in search setup. Check for explicit opt-out and confirm protected storage, then use an authorized session to satisfy each required directory acknowledgement. Do not remove protection files or grant wider access. A disabled or unsupported scope is not an empty folder.
 

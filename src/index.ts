@@ -855,7 +855,7 @@ async function preflightLogicalRead(config: RuntimeConfig, context: OneDriveAgen
   params: Record<string, unknown> & { rootLabel: string }, signal?: AbortSignal) {
   if (config.enabled !== true) throw new Error("connector_disabled");
   const root = authorizeRoot(validatePolicy(config.policy), context.agentId, params.rootLabel, "read");
-  if (followsOneDriveShortcuts(root) || (tool === "onedrive_search" && (params.location !== undefined || root.agents_instructions === "trusted")) || (tool === "onedrive_read" && params.mode === "metadata"))
+  if (followsOneDriveShortcuts(root) || (tool === "onedrive_search" && (params.location !== undefined || params.mode === "auto" || root.agents_instructions === "trusted")) || (tool === "onedrive_read" && params.mode === "metadata"))
     await enforceOneDriveInstructionExecution(config, context, tool, params, signal);
 }
 
@@ -1078,11 +1078,8 @@ function routeToolAccount(config: RuntimeConfig, context: { agentId?: string; se
     return (visible.locations ?? []).map(entry => ({ accountId, rootLabel: entry.rootLabel, location: entry.location }));
   });
   const selected = matches.filter(entry => autoRoot ? entry.rootLabel === params.rootLabel : entry.location === params.location);
-  if (selected.length !== 1) throw new Error("access_denied");
-  params.location = selected[0]!.location;
-  const unique = matches.filter(entry => entry.location === params.location);
-  const match = unique[0];
-  if (!match || unique.length !== 1 || (requested !== undefined && requested !== match.accountId) ||
+  const match = selected[0];
+  if (!match || selected.length !== 1 || (requested !== undefined && requested !== match.accountId) ||
       (params.rootLabel !== undefined && params.rootLabel !== match.rootLabel)) throw new Error("access_denied");
   params.rootLabel = match.rootLabel;
   return match.accountId;
@@ -2336,10 +2333,11 @@ const plugin = defineToolPlugin({
         const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
         if (typeof rootLabel !== "string" || (findAll !== undefined && (typeof findAll !== "boolean" ||
             (exhaustive !== undefined && findAll !== exhaustive)))) throw new Error("invalid_search");
-        const logical = location !== undefined || findAll !== undefined;
+        const scoped = location !== undefined || mode === "auto";
+        const logical = scoped || findAll !== undefined;
         const automatic = logical && (mode === undefined || mode === "auto");
         const enhanced = mode === "auto" || [fileExtensions, strategy, sortBy, includeRecentUnmatched].some(x => x !== undefined);
-        if (enhanced && (!automatic || location === undefined || findAll || exhaustive ||
+        if (enhanced && (!automatic || !scoped || findAll || exhaustive ||
             (strategy !== undefined && strategy !== "latest_candidates") ||
             (sortBy !== undefined && sortBy !== "modified_desc" && sortBy !== "relevance") ||
             (strategy && sortBy === "relevance") ||
@@ -2351,7 +2349,7 @@ const plugin = defineToolPlugin({
           throw Error("invalid_search");
         const ranked = mode === "filename_ranked";
         const searchMode = catalogMode(api, accountContext.getStore(), toolContext.agentId, rootLabel);
-        const discovery = automatic && location !== undefined && !(findAll ?? exhaustive);
+        const discovery = automatic && scoped && !(findAll ?? exhaustive);
         if (variants !== undefined) {
           if (!(discovery || ranked) || findAll || exhaustive || !Array.isArray(variants) ||
               variants.length < 1 || variants.length > 4) throw Error("invalid_search");
@@ -2374,7 +2372,7 @@ const plugin = defineToolPlugin({
         // A terminal question mark in automatic or ranked location prose is literal, not
         // a filename wildcard. Validate the rest, retaining the full query for
         // matching and continuation binding.
-        const question = (automatic || ranked) && location !== undefined && !(findAll ?? exhaustive) &&
+        const question = (automatic || ranked) && scoped && !(findAll ?? exhaustive) &&
           !pathQuery && selectedMode === "filename_contains" && typeof query === "string" &&
           query.trim().endsWith("?") && /[\p{L}\p{N}]\s+\S/u.test(query) && /[\p{L}\p{N}]\?$/u.test(query.trim());
         const search = pathQuery ? normalizeDriveSearch(query) : normalizeDriveSearch(
@@ -2408,7 +2406,7 @@ const plugin = defineToolPlugin({
         const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, searchMode, requestedMode: mode, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, location, findAll, relativePath, query, variants, mode, exhaustive, limit, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: ranked ? mode : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation) continuationStore.verify(continuation, binding);
-        await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel, location, relativePath: path, agentsInstructionAck }, signal);
+        await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel, location, mode, relativePath: path, agentsInstructionAck }, signal);
         // Ranked cursors are local and criteria-bound, not provider URLs.
         const cursorPath = (root: AllowedRoot) => discovery || ranked ? "catalog-search" : driveSearchPath(root, search.query);
         let searchState: (SearchProgress & { catalog?: CatalogCursor; epoch?: string }) | undefined;
@@ -2435,7 +2433,7 @@ const plugin = defineToolPlugin({
             const live = api.pluginConfig as RuntimeConfig;
             if (live.enabled !== true || catalogMode(api, account, agent, rootLabel) !== searchMode ||
                 routeToolAccount(live, toolContext, "onedrive_search", account,
-                { rootLabel, location }) !== account) return false;
+                { rootLabel, location, mode }) !== account) return false;
             const selected = selectAccount(live, account);
             authorizeRoot(validatePolicy(selected.policy), agent, rootLabel, "read");
             const effective = folderAccess(selected, agent, "onedrive_search", rootLabel);
