@@ -481,7 +481,7 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
       : record.preview === true ? "Preview only. Nothing was saved remotely."
       : record.noOp === true ? "No changes needed. No remote write was attempted."
       : record.completeness === "partial" && pageResult && Number.isInteger(pageResult.nextOffset) && Array.isArray(record.sources)
-        ? "Continue with the same documentId and selection, setting offset to result.nextOffset. Report any incomplete or omitted content across pages."
+        ? record.sources.length===2 ? "Continue with both original documentIds in order, result.pairVersion as pairVersion and result.nextOffset as offset. Report omissions." : "Continue with the same documentId and selection, setting offset to result.nextOffset. Report any incomplete or omitted content across pages."
       : record.completeness === "partial" ? "Review coverage and narrow the selection. Do not infer missing content."
       : record.nextAction === "onedrive_upload" || record.nextAction === "onedrive_update" ? record.nextAction : undefined
     : undefined;
@@ -2884,7 +2884,7 @@ const plugin = defineToolPlugin({
             filing: step("onedrive_upload", mail && destination, "Same connection export, sourceMediaUri, new relativePath, authorized destination, instructions and applicable native approval; verify with onedrive_read metadata if authorized"),
             documents: { ...step(documentTool, read, "onedrive_download with bindVersion=true; action=prepare with fresh inputs; check documentReadiness and native execution permissions; saving requires separate destination authorization and approval", readiness.runtimeHealth),
               eligible: read && readiness.eligible,
-              intents: ["read_body", "outline", "read_section", "discover_workbook", "find_rows", "read_range", "set_values", "append_rows", "replace_text", "extract_pdf", "merge_pdf"] },
+              intents: ["compare_docx", "compare_xlsx", "read_body", "outline", "read_section", "discover_workbook", "find_rows", "read_range", "set_values", "append_rows", "replace_text", "extract_pdf", "merge_pdf"] },
           } };
         };
         const local = config.policy || !config.accounts || selected !== undefined ? callerCapabilities(config, toolContext.agentId) : undefined;

@@ -1,9 +1,11 @@
+import { comparisonProgram } from "./office-compare.js";
 import { Type as T, type TProperties } from "typebox";
 import { gzipSync } from "node:zlib";
 import { readFile } from "node:fs/promises";
 import { compileToolParameterCheck } from "./tool-parameter-validation.js";
 
 const guidance: Record<string,string> = {
+  pairVersion:"For continuation only: return the original result.pairVersion with both original inputs in order.",
   position: "Heading position from outline on this same documentId, not the page index.",
   criteria:"All conditions must match the same row. The range starts with unique text headers.",
   equals:"Exact typed value, including ISO date; formulas use only cached results.",
@@ -61,6 +63,7 @@ const wordPage={
 export const wordReadActions=["read_body","outline","read_section"];
 export const routineSchema=object({
   intent:T.Union([
+    ...(["compare_docx","compare_xlsx"] as const).map(action=>object({action:T.Literal(action),...lookupPage,pairVersion:T.Optional(T.String({pattern:"^[a-f0-9]{64}$"}))})),
     object({action:T.Literal("read_body"),...wordPage}),
     object({action:T.Literal("outline"),...wordPage}),
     object({action:T.Literal("read_section"),position:T.Integer({minimum:1,maximum:120000}),...wordPage}),
@@ -89,6 +92,10 @@ function requireValid(value:unknown):asserts value {
 export function checkRoutine(request:any,count:number){
   requireValid(!invalid(request));
   const {intent:i,copy}=request;
+  if (i.action==="compare_docx" || i.action==="compare_xlsx") {
+    requireValid(count===2 && !copy && !request.replaceOriginal && (!i.offset || i.pairVersion));
+    return {extension:i.action.slice(8),write:false};
+  }
   const extension=i.action.endsWith("_pdf")?"pdf":(wordReadActions.includes(i.action)||i.action==="replace_text")?"docx":"xlsx";
   const write=!wordReadActions.includes(i.action) && !["read_range","discover_workbook","find_rows"].includes(i.action) && i.action!=="extract_pdf" && !(i.action==="replace_text" && i.expectedCount===undefined);
   requireValid(!request.replaceOriginal || (!copy && write && extension==="xlsx"));
@@ -203,6 +210,10 @@ except ValueError as exc:
 }
 
 export async function routineProgram(intent:any,verify:boolean){
+  if (intent.action==="compare_docx" || intent.action==="compare_xlsx") {
+    requireValid(!verify);
+    return "import json,base64\nintent=json.loads(base64.b64decode('"+Buffer.from(JSON.stringify(intent)).toString("base64")+"'))\n"+comparisonProgram;
+  }
   const filename=intent.action.endsWith("_pdf")?"pdf":(wordReadActions.includes(intent.action)||intent.action==="replace_text")?"word":"excel";
   const script=await readFile(new URL("../documents/"+filename+".py",import.meta.url),"utf8");
   // Keep the worker's module prologue intact (including possible future imports).
