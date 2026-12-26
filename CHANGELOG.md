@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.54.0-rc.7
+
+- Improve OneDrive selector handling, catalog diagnostics, bounded search recovery and trusted instruction retries.
+- Export Outlook messages as private EML and verify approved create-only filing. Report workflow support separately from live readiness.
+- Read Word sections, find typed Excel rows, compare two version-bound Office inputs and identify guarded edit previews. No new grants.
+
 ## 3.54.0-rc.6
 
 - Guide agents through native document execution, report missed collection separately and close idle authenticated runners before their transport timeout.
