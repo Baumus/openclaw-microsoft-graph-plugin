@@ -1160,7 +1160,7 @@ export function concrete(name: string, parameters: any, agentId: string | undefi
       let cleanupDeferred = false;
       try { await workspaceStagingStore.cleanup(_id, name, sessionId); }
       catch { cleanupDeferred = true; logger.warn(STAGING_CLEANUP_DEFERRED); }
-      const response = failure ? { ok: false, error: failure, ...(name === "onedrive_search" && failure === "invalid_search" ? { hint: selectorHint } : {}), ...reliability, ...(diagnosticStep ? { diagnosticStep } : {}), ...(writeAttempted === undefined ? {} : { writeAttempted }) } : value;
+      const response = failure ? { ok: false, error: failure, ...(name === "onedrive_search" && params.mode === "auto" && failure === "invalid_search" ? { hint: selectorHint } : {}), ...reliability, ...(diagnosticStep ? { diagnosticStep } : {}), ...(writeAttempted === undefined ? {} : { writeAttempted }) } : value;
       const record = response && typeof response === "object" && !Array.isArray(response) ? response as Record<string, unknown> : undefined;
       const outcome = cleanupDeferred && record
         ? { ...record, cleanupWarning: STAGING_CLEANUP_DEFERRED, ...(record.ok !== false && !record.outcome ? { outcome: "applied_with_warning" } : {}) }
@@ -2311,7 +2311,7 @@ const plugin = defineToolPlugin({
                 return Promise.resolve(result({ ok: false, error: "invalid_search" }));
               let accountId: unknown;
               try { accountId = routeToolAccount(context.config, context.toolContext, definition.name, requested, params); }
-              catch { return Promise.resolve(result({ ok: false, error: "access_denied", ...(definition.name === "onedrive_search" ? { hint: selectorHint } : {}) })); }
+              catch { return Promise.resolve(result({ ok: false, error: "access_denied", ...(definition.name === "onedrive_search" && params.mode === "auto" ? { hint: selectorHint } : {}) })); }
               return accountContext.run(accountId as string | undefined, async () => {
                 let config: typeof context.config;
                 try {
@@ -4675,7 +4675,7 @@ export async function beforeMicrosoftGraphToolCall(
     runtimeConfig = selectAccount(runtimeConfig, accountId);
     if(event.toolName.startsWith("onedrive_")) runtimeConfig=accountContext.run(accountId as string|undefined,
       ()=>folderAccess(runtimeConfig,ctx.agentId,event.toolName,accountParams.rootLabel));
-  } catch { return { block: true, blockReason: event.toolName === "onedrive_search" ? "access_denied: " + selectorHint : "access_denied" }; }
+  } catch { return { block: true, blockReason: event.toolName === "onedrive_search" && accountParams.mode === "auto" ? "access_denied: " + selectorHint : "access_denied" }; }
   return accountContext.run(accountId as string | undefined, () => beforeAccountToolCall(runtimeConfig, { ...event, params: accountParams }, ctx, instructionDependencies, warningApprovalTrustStore, approvalSnapshots, onCleanupDeferred, lookupSession, diagnosticLogger));
 }
 
