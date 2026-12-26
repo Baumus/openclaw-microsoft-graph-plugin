@@ -836,3 +836,11 @@ counts as activity. Work is overdue only after five minutes beyond the later of 
 A scheduled pause is intentional. Missing observations after startup are unknown; disabled
 indexing is not monitored. If overdue, check service availability and connectivity and
 request status again. This indicator never resets keys, forces sync or changes permissions.
+
+### Diagnosing Graph skill visibility
+
+Run `npm run package:check` from the development checkout. CI installs the packed archive offline, checks both graph-outlook-workflows and graph-onedrive-search, and validates synthetic requests against registered tool schemas. No Microsoft account is needed.
+
+- **Missing package content:** check both skills/<name>/SKILL.md files in the installed archive and the manifest skills path. Replace a damaged package with a verified build.
+- **Host filtering:** the CLI skill inventory can show eligible entries even for an excluded agent. The public skill command SDK checks the per-agent command catalog: the unrestricted fixture sees both, the fixture with an empty skills list sees neither. Check plugin enablement, skill settings, workspace overrides and the intended agent allowlist with the operator. Respect intentional exclusions; do not broaden access.
+- **Unknown session visibility:** a command listing does not prove a specific session loaded the guidance. Check discovery and read the selected skill in that session if available. If unavailable, report the gap; the plugin cannot change host policy. Optional local mail guidance affects wording only. Skill visibility never grants tool or account access.

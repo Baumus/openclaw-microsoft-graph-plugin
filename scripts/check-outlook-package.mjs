@@ -75,6 +75,12 @@ try {
   assert.equal(enabled[0].eligible, true);
   assert.equal(enabled[0].source, "openclaw-extra");
   assert.equal(realpathSync(join(home, "state/plugin-skills", name, "SKILL.md")), join(installed, skill));
+  const scoped = readJson(config);
+  const limited = join(home, "limited");
+  mkdirSync(limited);
+  scoped.agents.list = [{ id: "eligible", workspace }, { id: "limited", workspace: limited, skills: [] }];
+  writeFileSync(config, JSON.stringify(scoped));
+  run(process.execPath, [join(root, "scripts/check-agent-skills.mjs"), installed]);
   if (process.argv.includes("--browser")) {
     const { checkExamples } = await import("./check-outlook-browser.mjs");
     await checkExamples(installed, manifest, enabled[0].description);
