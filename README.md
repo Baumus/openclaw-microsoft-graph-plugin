@@ -827,3 +827,12 @@ Roots, mount boundaries, nested links, incomplete listings, changed snapshots,
 over 10,000 descendants or over 100 pages per directory fail closed.
 Graph has no atomic recursive version check: avoid concurrent edits and verify
 the parent listing after deletion. Never blindly retry an uncertain result.
+
+### Catalog worker activity
+The status panel reports a point-in-time UTC observation, not a guarantee of index coverage.
+A queued job is waiting, not necessarily stuck. A worker dispatch or completed build slice
+counts as activity. Work is overdue only after five minutes beyond the later of eligibility
+(including Retry-After and failure delays) and the most recent activity or enqueue time.
+A scheduled pause is intentional. Missing observations after startup are unknown; disabled
+indexing is not monitored. If overdue, check service availability and connectivity and
+request status again. This indicator never resets keys, forces sync or changes permissions.

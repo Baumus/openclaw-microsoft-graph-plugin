@@ -3991,6 +3991,10 @@ function reconcileRevoked(stateDir, allowed) {
 }
 
 // src/onedrive-search-setup.ts
+function statusFields(health) {
+  const { observedAt, liveness, ...catalog } = health;
+  return { catalog, ...observedAt !== void 0 && liveness && { activity: { observedAt, liveness } } };
+}
 var unavailable2 = (reason) => ({ status: "degraded", reason });
 function marker({ stateDir, account, agent, root: root3 }) {
   const id4 = createHash8("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
@@ -4070,7 +4074,11 @@ function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic =
       if (mode2 === "disabled" && !expireDisabled(scope, current)) return unavailable2("purge_failed");
       if (mode2 !== "managed") setMode(scope, "disabled");
     }
-    if (automatic && action === "status" && (await probe2(scope)).state === "queued") return { status: "preparing", catalog: { state: "queued" } };
+    if (automatic && action === "status") {
+      const queued = await probe2(scope);
+      if (!current() || searchMode(scope) !== mode2) return unavailable2("access_denied");
+      if (queued.state === "queued") return { status: "preparing", ...statusFields(queued) };
+    }
     const storage = manageOneDriveSearchStorage(scope, action === "enable" ? "enable" : "status");
     if (storage.status !== "enabled") return unavailable2("storage_unavailable");
     const { protection } = storage;
@@ -4083,7 +4091,7 @@ function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic =
       if (!current() || searchMode(scope) !== mode2) return unavailable2("access_denied");
       const catalog = await probe2(scope);
       if (!current() || searchMode(scope) !== mode2) return unavailable2("access_denied");
-      return catalog.state === "ready" && (automatic || catalog.complete) ? { status: "ready", protection, catalog } : { status: "degraded", protection, catalog, reason: "catalog_not_ready" };
+      return catalog.state === "ready" && (automatic || catalog.complete) ? { status: "ready", protection, ...statusFields(catalog) } : { status: "degraded", protection, ...statusFields(catalog), reason: "catalog_not_ready" };
     } finally {
       checking.delete(id4);
     }
@@ -4103,6 +4111,7 @@ function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic =
 }
 
 // src/catalog-worker.ts
+var grace = 5 * 6e4;
 var slot = (s) => JSON.stringify([s.stateDir, s.account, s.agent, s.root]);
 function catalogWorker(list, revision, build2, authority) {
   const jobs2 = /* @__PURE__ */ new Map();
@@ -4140,7 +4149,7 @@ function catalogWorker(list, revision, build2, authority) {
         const id4 = slot(scope), rev = revision(scope);
         if (jobs2.get(id4)?.revision !== rev) {
           cancel(scope);
-          jobs2.set(id4, { scope, revision: rev, due: 0, failures: 0, health: { state: "queued" }, controller: new AbortController() });
+          jobs2.set(id4, { queuedAt: Date.now(), scope, revision: rev, due: 0, failures: 0, health: { state: "queued" }, controller: new AbortController() });
         }
         keep.add(id4);
       } catch {
@@ -4172,6 +4181,7 @@ function catalogWorker(list, revision, build2, authority) {
       }
     };
     if (!current()) return;
+    job.progress = Date.now();
     const { lastSync } = job.health;
     job.health = lastSync === void 0 ? { state: "building" } : { state: "refreshing", lastSync };
     try {
@@ -4183,6 +4193,7 @@ function catalogWorker(list, revision, build2, authority) {
     }
     if (lastSync !== void 0 && job.health.state !== "ready") job.health.lastSync = lastSync;
     const { state } = job.health;
+    if (state === "ready" || state === "building") job.progress = Date.now();
     job.failures = state === "failed" || state === "policy-blocked" ? job.failures + 1 : 0;
     const backoff = Math.min(3e5, 5e3 * 2 ** Math.min(6, job.failures - 1) + Math.floor(Math.random() * 1e3));
     const delay = job.health.state === "ready" && !job.health.continuing ? 6e4 : job.failures ? backoff : 1e3;
@@ -4234,7 +4245,11 @@ function catalogWorker(list, revision, build2, authority) {
       if (failed.has(catalogId(scope))) return { state: "failed" };
       const job = jobs2.get(slot(scope));
       if (!job || job.revision !== revision(scope)) return { state: "queued" };
-      return job.health;
+      const observedAt = Date.now();
+      const last = job.progress ?? job.queuedAt;
+      const backoff = job.failures > 0 || (job.health.retryAt ?? 0) > observedAt;
+      const liveness = last > observedAt || !Number.isSafeInteger(job.due) ? "unknown" : backoff && job.due > observedAt ? "backoff" : observedAt > Math.max(job.due, last) + grace ? "overdue" : job.progress === void 0 ? "waiting" : "active";
+      return { ...job.health, observedAt, liveness };
     }
   };
 }

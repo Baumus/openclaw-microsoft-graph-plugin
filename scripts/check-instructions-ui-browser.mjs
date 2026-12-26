@@ -60,7 +60,7 @@ try {
           }
           if (method === "microsoft-graph.search.setup" && params.action === "status") return {
             status: "degraded", reason: "catalog_not_ready", protection: "private-key",
-            catalog: window.searchHealth ?? { state: "ready", complete: false, lastSync: 1700000000000, freshness: "fresh", files: 8 },
+            activity: window.activity, catalog: window.searchHealth ?? { state: "ready", complete: false, lastSync: 1700000000000, freshness: "fresh", files: 8 },
           };
           if (method === "microsoft-graph.updateStatus") return { updateAvailable: false };
           if (method === "microsoft-graph.documents.setup" && params.action === "status") return { state: "idle", supported: true, hardenedAvailable: false, version: "1" };
@@ -142,7 +142,14 @@ try {
       assert.match(await panel.innerText(), /2023-11-14T22:13:20.000Z/);
       assert.equal(await toggle.getAttribute("aria-checked"), "true");
     }
-    await page.evaluate(() => { delete window.searchHealth; });
+    for (const [liveness, label] of [["overdue","Überfällig"], ["backoff","Geplante Pause"], ["secret-fixture","Aktivität unbekannt"]]) {
+      await page.evaluate(liveness => { window.searchHealth = { state:"queued" }; window.activity = { liveness, observedAt:1700000000000 }; }, liveness);
+      await check.last().click();
+      await panel.getByText(label, { exact:false }).waitFor();
+      assert.match(await panel.innerText(), /Beobachtet: 2023-11-14T22:13:20.000Z/);
+      assert.doesNotMatch(await panel.innerText(), /secret-fixture/);
+    }
+    await page.evaluate(() => { delete window.searchHealth; delete window.activity; });
     await toggle.click();
     await page.waitForFunction(() => !!window.finishDisable);
     assert.equal(await toggle.isDisabled(), true);

@@ -39,3 +39,46 @@ it("honors provider deadlines across idle ticks then drains a burst and stops", 
     expect(times).toHaveLength(4);
   } finally { await worker.service.stop(); vi.useRealTimers(); }
 });
+
+it("measures overdue work from eligibility, not queue age or provider backoff", async () => {
+  vi.useFakeTimers();
+  const scope = {stateDir:"synthetic",account:"test",agent:"agent",root:"root"} as import("./onedrive-search-setup.js").SearchScope;
+  const second = {...scope,root:"other"};
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const worker = catalogWorker(() => [scope,second], () => "rev", async s => {
+    if (s.root === scope.root) await gate;
+    return {state:"building", retryAt: Date.now()+600000};
+  });
+  try {
+    expect(worker.health(scope).liveness).toBeUndefined();
+    worker.service.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(worker.health(second).liveness).toBe("waiting");
+    expect(worker.health(scope).liveness).toBe("active");
+    await vi.advanceTimersByTimeAsync(300001);
+    expect(worker.health(second).liveness).toBe("overdue");
+    expect(worker.health(scope).liveness).toBe("overdue");
+    resume();
+    await vi.advanceTimersByTimeAsync(350000);
+    expect(worker.health(scope).liveness).toBe("backoff");
+    await worker.service.stop();
+    worker.service.start();
+    expect(worker.health(scope).liveness).toBeUndefined();
+  } finally { resume(); await worker.service.stop(); vi.useRealTimers(); }
+});
+
+it("recognizes ongoing slices over a long build and eventual readiness", async () => {
+  vi.useFakeTimers();
+  const scope = {stateDir:"synthetic",account:"test",agent:"agent",root:"root"} as import("./onedrive-search-setup.js").SearchScope;
+  let slices = 0;
+  const worker = catalogWorker(() => [scope], () => "rev", async () => ++slices <= 400
+    ? {state:"building"} : {state:"ready",freshness:"fresh",files:1,lastSync:Date.now(),complete:true});
+  try {
+    worker.service.start();
+    await vi.advanceTimersByTimeAsync(390000);
+    expect(worker.health(scope)).toMatchObject({state:"building",liveness:"active",observedAt:Date.now()});
+    await vi.advanceTimersByTimeAsync(11000);
+    expect(worker.health(scope)).toMatchObject({state:"ready",liveness:"active"});
+  } finally { await worker.service.stop(); vi.useRealTimers(); }
+});
