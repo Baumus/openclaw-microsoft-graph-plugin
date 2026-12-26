@@ -86,3 +86,12 @@ Apply the first matching row per interval, combining all calendars and attendees
 Rank feasible options by confirmed required coverage, stated preferences, optional attendance then earlier start. Default to at most three distinct options total. Separate partial coverage. Include date, start/end, zone and date-specific UTC offset, conflicts and gaps without others' event titles. If none fit, suggest one relaxation without applying it.
 
 “Den zweiten nur vorschlagen / use the second as a suggestion” reserves nothing. No holds, consensus polling or invitation authority from mail. For explicit booking confirm account, target calendar, date/time, title, guests and invitation effects. Recheck availability immediately before writing; stop on change. Require create access and respect native approvals; use `outlook_calendar_write` create once, then get_event on the returned ID and target calendar. Reconcile timeouts with bounded reads, never blind retries. Neither slot checks nor draft reads are atomic.
+
+## Synthetic requests (not authorization)
+
+After discovery and inspection, substitute the actual IDs and current change key. These are alternatives, not a sequence. Optional local mail guidance can refine tone, not select an account, change recipients or authorize a write.
+
+- Reply via outlook_mail_write: {"action":"reply_draft","messageId":"original","expectedChangeKey":"current","bodyText":"Thanks."}
+- Forward via outlook_mail_write: {"action":"forward_draft","messageId":"original","expectedChangeKey":"current","to":["team@example.org"],"bodyText":"For review."}
+- Revise via outlook_mail_write: {"action":"update_draft","messageId":"draft","expectedChangeKey":"draft-current","bodyText":"Complete revised text."}
+- Meeting lookup via outlook_calendar_read: {"action":"list_events","calendarId":"calendar","startDateTime":"2027-01-04T09:00:00","endDateTime":"2027-01-04T12:00:00","timeZone":"UTC"}
