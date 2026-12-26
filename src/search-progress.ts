@@ -13,7 +13,9 @@ export type SearchProgress = {
 // Project only public evidence. A finished snapshot or index says nothing
 // about live inventory. Null means the source/count was not observed.
 export function searchEvidence(record: Record<string, unknown>) {
-  if (record.error === "onedrive_agents_instructions_required" || record.error === "instruction_acknowledgement_invalid")
+  if (record.error === "onedrive_agents_instructions_required" ||
+      (typeof record.error === "string" && record.error.startsWith("onedrive_agents_instructions_required:")) ||
+      record.error === "instruction_acknowledgement_invalid")
     return { next_action: "acknowledge" };
   if (record.ok === false || typeof record.scan_complete !== "boolean") return {};
   const coverage = (record.coverage ?? {}) as Record<string, unknown>;

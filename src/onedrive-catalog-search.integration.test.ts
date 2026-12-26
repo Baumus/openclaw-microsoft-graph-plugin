@@ -1921,3 +1921,97 @@ it("accepts a unique auto label across duplicate location basenames without acce
   expect(page.continuation).toBeTruthy();
   expect(await f.run({...scoped,continuation:page.continuation})).toMatchObject({ok:true});
 });
+
+it("rejects ambiguous auto fallback before provider access", async () => {
+  const f = trustedLegacyFixture(false);
+  await f.discover("");
+  expect(await f.run({ ...ranked, mode: "auto", query: "Müller" })).toMatchObject({ error: "access_denied" });
+  expect(f.calls).toEqual([]);
+});
+
+it.each(["auto", "filename_ranked"])("uses a single scoped literal pass for %s without a catalog", async mode => {
+  const f = trustedLegacyFixture(false, true);
+  await f.discover("");
+  const params = { ...ranked, mode, query: "Müller", fileExtension: "txt", directOnly: true };
+  const page = await f.run(params);
+  expect(page).toMatchObject({ result_source: "literal_fallback", ranking_available: false,
+    scan_complete: false, items: [{ id: "f0" }], continuation: expect.any(String) });
+  expect(f.calls.filter(path => path.endsWith("/children"))).toHaveLength(1);
+  const next = await f.run({ ...params, continuation: page.continuation });
+  expect(next.items).toHaveLength(1);
+  expect(next.items[0].id).not.toBe("f0");
+  expect(next.items[0].name).toMatch(/\.txt$/);
+  expect(f.calls.some(path => path.endsWith("/content"))).toBe(false);
+});
+
+it("does not claim absence after a literal fallback miss", async () => {
+  const f = trustedLegacyFixture(false);
+  await f.discover("");
+  expect(await f.run({ ...ranked, query: "absent" })).toMatchObject({
+    result_source: "literal_fallback", items: [], scan_complete: false,
+    coverage: { status: "partial", inventory_complete: false }, next_action: "narrow" });
+});
+
+it("requires acknowledgement before the literal pass and rechecks permission on resume", async () => {
+  const f = trustedLegacyFixture(false, true);
+  const params = { ...ranked, query: "Müller" };
+  await f.discover("", false);
+  const refusal = await f.run(params);
+  expect(refusal.ok).toBe(false);
+  const prefix = "onedrive_agents_instructions_required:";
+  expect(refusal.error.startsWith(prefix)).toBe(true);
+  expect(JSON.parse(refusal.error.slice(prefix.length))).toMatchObject({
+    rootLabel: "legacy_root", relativeDirectories: [""], acknowledgement: expect.any(String) });
+  expect(f.calls).toEqual([]);
+  await f.discover("");
+  const first = await f.run(params);
+  expect(first.continuation).toEqual(expect.any(String));
+  const before = f.calls.length;
+  f.root.agents["fixture-reader"].permissions.read = false;
+  expect(await f.run({ ...params, continuation: first.continuation })).toMatchObject({ ok: false });
+  expect(f.calls).toHaveLength(before);
+});
+
+it("uses no more provider trips than the manual literal pass with the same filters", async () => {
+  const f = trustedLegacyFixture(false, true);
+  await f.discover("");
+  const params = { ...ranked, query: "Müller", directOnly: true, fileExtension: "csv" };
+  const manual = await f.run({ ...params, mode: "filename_contains" });
+  const baseline = f.calls.length;
+  expect(baseline).toBeGreaterThan(0);
+  const page = await f.run({ ...params, variants: ["Muller", "Mueller"] });
+  expect(page.items.map((row: any) => row.id)).toEqual(["f6"]);
+  expect(page.items).toEqual(manual.items);
+  expect(f.calls.length - baseline).toBeLessThanOrEqual(baseline);
+});
+
+it("retains Retry-After across literal fallback cursors without restarting discovery", async () => {
+  const f = trustedLegacyFixture(false, true);
+  await f.discover("");
+  const original = fetch;
+  let trips = 0;
+  vi.stubGlobal("fetch", async (input: string) => {
+    trips++;
+    if (input.includes("/children"))
+      return Response.json({}, { status: 429, headers: { "Retry-After": "120" } });
+    return original(input);
+  });
+  const params = { ...ranked, query: "Müller" };
+  const page = await f.run(params);
+  expect(page).toMatchObject({ result_source: "literal_fallback", items: [],
+    continuation_reason: "provider_throttled", next_action: "retry", continuation: expect.any(String) });
+  const before = trips;
+  expect(await f.run({ ...params, continuation: page.continuation })).toMatchObject({
+    items: [], continuation_reason: "provider_throttled", next_action: "retry" });
+  expect(trips).toBe(before);
+});
+
+it("does not start a trusted automatic literal pass after explicit opt-out", async () => {
+  const f = trustedLegacyFixture(false, true);
+  await f.discover("");
+  expect((await f.rpc("disable"))[1].status).toBe("disabled");
+  f.calls.length = 0;
+  expect(await f.run({ ...ranked, query: "Müller" })).toMatchObject({
+    items: [], scan_complete: false, coverage: { catalog_reason: "disabled" } });
+  expect(f.calls).toEqual([]);
+});
