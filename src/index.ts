@@ -2828,17 +2828,36 @@ const plugin = defineToolPlugin({
       accountTool({ name: "onedrive_agents_instructions", label: "OneDrive AGENTS.md Instructions", optional: true, description: "Batch-discover the bounded root-to-directory AGENTS.md chain for a centrally trusted OneDrive root. Ordinary OneDrive tools invoke this preflight automatically and require a session-bound acknowledgement before proceeding.", parameters: agentsInstructionsSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_agents_instructions", agentsInstructionsSchema, toolContext.agentId, toolContext.sessionId, api.logger, ({ rootLabel, relativeDirectory = "", acknowledgement }, signal) => oneDriveAgentsInstructions(config, { agentId: toolContext.agentId, sessionId: toolContext.sessionId }, { rootLabel, relativeDirectory, acknowledgement }, signal)) }),
       accountTool({ name: "microsoft_graph_capabilities", label: "Microsoft Graph Capabilities", optional: true, description: TOOL_GUIDANCE.microsoft_graph_capabilities, parameters: Type.Object({}, { additionalProperties: false }), factory: ({ config, toolContext, api }) => concrete("microsoft_graph_capabilities", Type.Object({}, { additionalProperties: false }), toolContext.agentId, toolContext.sessionId, api.logger, async () => {
         const selected = accountContext.getStore();
+        const describe = (caps: ReturnType<typeof callerCapabilities>, cfg: RuntimeConfig, account?: string) => {
+          const readiness = documentReadiness(cfg, toolContext, account);
+          const read = !!caps.locations?.length;
+          const mail = !!caps.services?.mail?.actions.includes("read");
+          const destination = !!caps.roots?.some(root => root.actions.includes("write") && !root.instructionPrerequisite);
+          const step = (tool: string, allowed: boolean, requires: string, runtimeHealth = "unknown") => ({
+            tool, implemented: true, policy: allowed ? "allowed" : "denied", runtimeHealth,
+            liveVerification: "unknown", requires,
+          });
+          return { documentReadiness: readiness, workflows: {
+            search: step("onedrive_search", read, "mode=auto; unique visible location or rootLabel across connections; acknowledge instructions if requested"),
+            literal: step("onedrive_search", read, "mode=filename_contains; exact rootLabel and literal fragment, no cursor or variants"),
+            mime: step("outlook_mail_read", mail, "action=export_message; get_message first for messageId and expectedChangeKey"),
+            filing: step("onedrive_upload", mail && destination, "Same connection export, sourceMediaUri, new relativePath, authorized destination, instructions and applicable native approval; verify with onedrive_read metadata if authorized"),
+            documents: { ...step(documentTool, read, "onedrive_download with bindVersion=true; action=prepare with fresh inputs; check documentReadiness and native execution permissions; saving requires separate destination authorization and approval", readiness.runtimeHealth),
+              eligible: read && readiness.eligible,
+              intents: ["read_range", "set_values", "append_rows", "replace_text", "extract_pdf", "merge_pdf"] },
+          } };
+        };
         const local = config.policy || !config.accounts || selected !== undefined ? callerCapabilities(config, toolContext.agentId) : undefined;
         if (selected !== undefined) {
           const capabilities = local!;
-          return hasAccountGrants(capabilities) ? { ...capabilities, accountId: selected, documentReadiness: documentReadiness(config, toolContext, selected) } : { ok: false, error: "access_denied" };
+          return hasAccountGrants(capabilities) ? { ...capabilities, accountId: selected, ...describe(capabilities, config, selected) } : { ok: false, error: "access_denied" };
         }
         const accounts = Object.entries(config.accounts ?? {}).flatMap(([accountId, policy]) => {
           if (config.retiredAccountIds?.[accountId]) return [];
           const capabilities = callerCapabilities({ ...config, policy }, toolContext.agentId);
-          return hasAccountGrants(capabilities) ? [{ accountId, ...capabilities, documentReadiness: documentReadiness({ ...config, policy }, toolContext, accountId) }] : [];
+          return hasAccountGrants(capabilities) ? [{ accountId, ...capabilities, ...describe(capabilities, { ...config, policy }, accountId) }] : [];
         });
-        return { ...(local ? { ...local, ...(hasAccountGrants(local) ? { documentReadiness: documentReadiness(config, toolContext) } : {}) } : { ok: config.enabled === true }), ...(config.accounts ? { accounts } : {}) };
+        return { ...(local ? { ...local, ...(hasAccountGrants(local) ? { ...describe(local, config) } : {}) } : { ok: config.enabled === true }), ...(config.accounts ? { accounts } : {}) };
       }) }),
       accountTool({
         name: "microsoft_graph_stage_sandbox_upload", label: "Prepare Microsoft Graph sandbox upload", optional: true,
