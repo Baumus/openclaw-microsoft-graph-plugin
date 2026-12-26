@@ -17,7 +17,7 @@ ET.register_namespace("", NS)
 ET.register_namespace("r", REL)
 action = intent["action"]
 append = action == "append_rows"
-writing = action != "read_range"
+writing = action in ("set_values", "append_rows")
 
 
 def check(ok, reason="invalid request or unsupported XLSX"):
@@ -486,11 +486,17 @@ def report():
             info.pop("columns", None)
             info["columnOrder"] = "as requested"
         info.update(cells=[], requested=len(positions), complete=True)
-        for pos in positions:
-            item = describe(pos)
-            if size(info) + size(item) > 15500:
-                info.update(complete=False, nextAddress=addr(*pos),
-                            nextAction="narrow selection; oversized cell may require expert path")
+        start=intent.get("offset",0)
+        check(0<=start<len(positions))
+        for i,pos in enumerate(positions[start:],start):
+            item=describe(pos)
+            if size(info)+size(item)>15500 or len(info["cells"])>=intent.get("limit",4096):
+                info.update(complete=False,nextAddress=addr(*pos))
+                if not info["cells"]:
+                    info["incomplete"]=True
+                    i+=1
+                if i<len(positions):
+                    info["nextOffset"]=i
                 break
             info["cells"].append(item)
         info["returned"] = len(info["cells"])
@@ -515,16 +521,103 @@ def report():
     return info
 
 
-check(action in ("read_range", "set_values", "append_rows"))
+def lookup():
+    global tab, rows, cells, sheet, state
+    discover=action=="discover_workbook"
+    offset, limit = intent.get("offset",0), intent.get("limit",30)
+    check(type(offset) is int and offset >= 0 and type(limit) is int and 1 <= limit <= 100)
+    info = dict(items=[], incomplete=False, scanned=0)
+    if action == "discover_workbook":
+        inventory = [dict(sheet=n,state=v[2]) for n,v in sheets.items()]
+        for label,(n,_,obj,rect) in tables.items():
+            cols = headers([e.attrib["name"] for e in obj.find(S+"tableColumns")])
+            check(len(cols)==rect[3]-rect[1]+1,"header mismatch")
+            inventory.append(dict(sheet=n,table=label,range=obj.attrib["ref"],columns=cols))
+        total = len(inventory)
+    else:
+        if keyed:
+            check(intent["table"] in tables,"table not found")
+            tab,_,obj,(a,b,c,d)=tables[intent["table"]]
+            check(obj.get("headerRowCount","1")=="1" and not flag(obj,"totalsRowShown")
+                  and not int(obj.get("totalsRowCount",0)))
+        else:
+            tab=intent["sheet"]
+            a,b,c,d=box(intent["range"])
+        check(tab in sheets,"sheet not found")
+        _,sheet,state=sheets[tab]
+        rows,cells=index(sheet)
+        check(d-b<256,"narrow selection")
+        names=[]
+        for j in range(b,d+1):
+            cell=cells.get((a,j))
+            check(cell is not None and cell.find(S+"f") is None and raw(cell)[0]=="text","header mismatch")
+            names.append(raw(cell)[1])
+        headers(names)
+        if keyed:
+            check(names==[e.attrib["name"] for e in obj.find(S+"tableColumns")],"header mismatch")
+        tests=[]
+        for f in intent["criteria"]:
+            check(f["column"] in names,"unknown column")
+            wanted = typed(f["equals"]) if "equals" in f else None
+            tests.append((b+names.index(f["column"]),wanted,f.get("contains")))
+        check(1<=len(tests)<=16)
+        info.update(sheet=tab,sheetState=state,formulaPolicy="cached only; freshness unknown")
+        total=c-a
+    check(offset<=total)
+    cursor=offset
+    while cursor<total and len(info["items"])<limit and info["scanned"]<256:
+        if discover:
+            item=inventory[cursor]
+        else:
+            r=a+1+cursor
+            item=dict(row=r,cells=[])
+            match=True
+            for j,wanted,needle in tests:
+                cell=cells.get((r,j))
+                kind,val=semantic(cell)
+                if kind=="date":
+                    val=re.sub(r"T00:00:00(?:[.]0+)?(?:Z|[+]00:00)?$","",val)
+                    check(date.fromisoformat(val).isoformat()==val)
+                if kind=="number" and fmt(cell)>13 and wanted and wanted[0]=="date":
+                    kind="ambiguousDateSerial"
+                if (cell is not None and cell.find(S+"f") is not None and kind=="empty") or kind in ("error","ambiguousDateSerial","numericLiteral"):
+                    info["incomplete"]=True
+                    match=False
+                    break
+                if not ((kind,val)==wanted if wanted else
+                        kind=="text" and needle in val if needle is not None else kind=="empty"):
+                    match=False
+                    break
+                item["cells"].append(describe((r,j)))
+            if not match:
+                cursor+=1
+                info["scanned"]+=1
+                continue
+        if size(item)>11500:
+            item=dict(omitted=True,position=cursor)
+            info["incomplete"]=True
+        if size(info)+size(item)>15000:
+            break
+        info["items"].append(item)
+        cursor+=1
+        info["scanned"]+=1
+    info.update(nextOffset=cursor if cursor<total else None, complete=cursor==total and not info["incomplete"])
+    return info
+
+
+check(action in ("discover_workbook","find_rows","read_range", "set_values", "append_rows"))
 check(len(inputs) == 1 + int(verify) and len(outputs) == int(writing and not verify))
 check(not verify or writing)
 keyed = "table" in intent
 fields = {"action", "table", "key", "columns"} if keyed else {"action", "sheet", "range"}
+if action=="read_range":
+    fields |= {"offset","limit"} & intent.keys()
 if append:
     fields = {"action", "table", "columns", "rows"} | ({"uniqueKey"} & intent.keys())
 elif writing:
     fields |= {"values"} | ({"expected"} & intent.keys())
-check(fields == intent.keys())
+lookup_mode=action in ("discover_workbook","find_rows")
+check(lookup_mode or fields==intent.keys())
 parts = package(inputs[0])
 epoch, sheets, tables = locate(parts)
 strings = [string(i) for i in xml(parts["xl/sharedStrings.xml"])] if "xl/sharedStrings.xml" in parts else []
@@ -533,31 +626,37 @@ if "xl/styles.xml" in parts:
     styles = xml(parts["xl/styles.xml"])
     formats = [int(x.get("numFmtId", 0)) for x in styles.findall(S+"cellXfs/"+S+"xf")]
     for x in styles.findall(S+"numFmts/"+S+"numFmt"):
-        if re.fullmatch(r"[dmy /.-]+", x.get("formatCode"), re.I) and re.search("[dy]", x.get("formatCode"), re.I):
+        code=x.get("formatCode","")
+        if action in ("find_rows","read_range"):
+            code=code.removesuffix(";@")
+        if re.fullmatch(r"[dmy /.-]+",code,re.I) and re.search("[dy]",code,re.I):
             day_formats.add(int(x.get("numFmtId")))
-if keyed:
-    check(named(intent["table"]) in tables, "table not found")
-    tab, table_path, table, bounds = tables[intent["table"]]
+if lookup_mode:
+    result=lookup()
 else:
-    tab = named(intent["sheet"])
-check(tab in sheets, "sheet not found")
-sheet_path, sheet, state = sheets[tab]
-rows, cells = index(sheet)
-rr, cc = select()
-check(len(rr)*len(cc) <= (256 if writing else 4096), "narrow selection")
-positions = [(i,j) for i in rr for j in cc]
-area = min(rr), min(cc), max(rr), max(cc)
-if writing:
-    delta = plan()
-    changed = append or bool(delta)
-    dimension = extent()
-    if append:
-        expanded = addr(*bounds[:2])+":"+addr(*area[2:])
-if verify:
-    validate_candidate()
-    result = {"verified":True}
-else:
-    result = report()
-    check(size(result) <= 16384, "narrow selection")
+    if keyed:
+        check(named(intent["table"]) in tables, "table not found")
+        tab, table_path, table, bounds = tables[intent["table"]]
+    else:
+        tab = named(intent["sheet"])
+    check(tab in sheets, "sheet not found")
+    sheet_path, sheet, state = sheets[tab]
+    rows, cells = index(sheet)
+    rr, cc = select()
+    check(len(rr)*len(cc) <= (256 if writing else 4096), "narrow selection")
+    positions = [(i,j) for i in rr for j in cc]
+    area = min(rr), min(cc), max(rr), max(cc)
     if writing:
-        write_file()
+        delta = plan()
+        changed = append or bool(delta)
+        dimension = extent()
+        if append:
+            expanded = addr(*bounds[:2])+":"+addr(*area[2:])
+    if verify:
+        validate_candidate()
+        result = {"verified":True}
+    else:
+        result = report()
+        check(size(result) <= 16384, "narrow selection")
+        if writing:
+            write_file()

@@ -87,6 +87,12 @@ try {
     "--config", "./vitest.config.ts", "src/workflow-installed.test.ts"], root,
     { GRAPH_WORKFLOW_REPORT: results, GRAPH_WORKFLOW_ENTRY: join(installed,"dist/index.js") });
   const cases = (skills + "\n" + readFileSync(results, "utf8")).split("\n").filter(line => line.startsWith('{"id":')).map(line => JSON.parse(line));
+  if (process.platform === "linux") {
+    run(process.execPath, [join(root,"node_modules/vitest/vitest.mjs"),"run",
+      "--config","./vitest.config.ts","src/routine.integration.test.ts","-t",
+      "reads selected Office content|compares two pinned|withholds comparison|identifies the previewed|returns a pinned DOCX page"],
+      root,{GRAPH_OFFICE_ENTRY:join(installed,"dist/index.js")});
+  }
   const required = Object.keys(readJson(join(root,"scripts/workflow-m1.json")));
   assert.deepEqual(cases.map(row => row.id).sort(), required.sort(), "missing or duplicate workflow report");
   for (const row of cases) console.log(JSON.stringify(row));

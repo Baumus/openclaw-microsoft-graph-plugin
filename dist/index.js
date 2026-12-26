@@ -5982,6 +5982,433 @@ async function writeOutcome(response, success, accepted) {
   throw new Error("uncertain_document_write");
 }
 
+// src/office-compare.ts
+var comparisonProgram = String.raw`
+import difflib, json, re, zipfile, posixpath
+from xml.etree import ElementTree as ET
+from xml.parsers import expat
+
+def require(test):
+    if not test:
+        raise ValueError("unsupported comparison")
+
+def xml(z, name):
+    data = z.read(name)
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = lambda *args: require(False)
+    parser.Parse(data, True)
+    return ET.fromstring(data)
+
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+def word(z):
+    body = xml(z, "word/document.xml").find(W+"body")
+    require(body is not None)
+    section = 0
+    items = []
+    controls = {W+"noBreakHyphen":"\u2011", W+"softHyphen":"\u00ad",
+                W+"tab":"\t", W+"br":"\n", W+"cr":"\n"}
+    def paragraph(p):
+        return "".join((t.text or "") if t.tag==W+"t" else controls.get(t.tag,"")
+                       for r in p.findall(W+"r") for t in r)
+    for pos, node in enumerate(body, 1):
+        if node.tag == W+"p":
+            style = node.find(W+"pPr/"+W+"pStyle")
+            if style is not None and re.fullmatch("Heading[1-9]", style.get(W+"val",""), re.I):
+                section = pos
+            items.append(("paragraph", paragraph(node), dict(section=section, position=pos)))
+        elif node.tag == W+"tbl":
+            for row, tr in enumerate(node.findall(W+"tr"), 1):
+                for col, tc in enumerate(tr.findall(W+"tc"), 1):
+                    value = [paragraph(p) for p in tc.findall(W+"p")]
+                    items.append(("cell", tuple(value), dict(section=section, position=pos,row=row,column=col)))
+    require(len(items)<=2000)
+    return items
+
+def doc_changes(a,b):
+    keys = [[i[:2] for i in seq] for seq in (a,b)]
+    ambiguous = any(len(set(k)) != len(k) for k in keys)
+    changes = []
+    def view(x):
+        return dict(kind=x[0],text=x[1],**x[2])
+    for op,i,j,k,l in difflib.SequenceMatcher(None,*keys,autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        if op == "replace" and j-i == l-k and all(x[0]==y[0] for x,y in zip(a[i:j],b[k:l])):
+            ambiguous |= j-i>1
+            changes.extend(dict(change="modified",before=view(x),after=view(y)) for x,y in zip(a[i:j],b[k:l]))
+        else:
+            ambiguous |= op=="replace"
+            changes.extend(dict(change="deleted",before=view(x)) for x in a[i:j])
+            changes.extend(dict(change="added",after=view(y)) for y in b[k:l])
+    return changes, ambiguous
+
+def workbook(z):
+    book = xml(z,"xl/workbook.xml")
+    rels = {}
+    for link in xml(z,"xl/_rels/workbook.xml.rels"):
+        require(link.get("Id") not in rels)
+        rels[link.get("Id")] = link
+    def string(node):
+        return "".join(t.text or "" for t in node.findall(S+"t")+node.findall(S+"r/"+S+"t"))
+    strings = [string(i) for i in xml(z,"xl/sharedStrings.xml").findall(S+"si")] if "xl/sharedStrings.xml" in z.namelist() else []
+    cells = {}
+    for sheet in book.findall(S+"sheets/"+S+"sheet"):
+        name = sheet.attrib["name"]
+        require(name and len(name)<=31 and (name,"") not in cells)
+        cells[name,""] = {"type":"sheet"}
+        rel = rels[sheet.attrib[R]]
+        require(rel.get("TargetMode","Internal")=="Internal" and rel.attrib["Type"].endswith("/worksheet"))
+        path = posixpath.normpath(posixpath.join("xl",rel.attrib["Target"])).lstrip("/")
+        require(path.startswith("xl/worksheets/"))
+        data = xml(z,path).find(S+"sheetData")
+        require(data is not None)
+        for c in data.iter(S+"c"):
+            addr = c.attrib["r"]
+            require(re.fullmatch("[A-Z]{1,3}[1-9][0-9]{0,6}",addr) and (name,addr) not in cells)
+            v = c.findtext(S+"v")
+            t = c.get("t","n")
+            f = c.find(S+"f")
+            if f is not None:
+                require(f.get("t","normal")=="normal" and f.text)
+                item = dict(type="formula",formula=f.text,cache=dict(type=t,value=v))
+            else:
+                if t=="s":
+                    require(v and v.isdigit() and int(v)<len(strings))
+                    t,v = "text",strings[int(v)]
+                elif t=="inlineStr":
+                    t,v = "text",string(c.find(S+"is"))
+                item = dict(type=t,value=v)
+            cells[name,addr] = item
+            require(len(cells)<=50000)
+    require(cells)
+    return cells
+
+def excel_changes(a,b):
+    changes = []
+    for sheet,addr in sorted(a.keys() | b.keys()):
+        x,y = a.get((sheet,addr)),b.get((sheet,addr))
+        if x!=y:
+            fields = [k for k in ("type","value","formula","cache") if (x or {}).get(k)!=(y or {}).get(k)]
+            changes.append(dict(sheet=sheet,address=addr or None,fields=fields,before=x,after=y,
+                                change="added" if x is None else "deleted" if y is None else "modified"))
+    return changes,False
+
+doc = intent["action"]=="compare_docx"
+def read(path):
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        require(len(names)==len(set(names))<=2048 and sum(i.file_size for i in z.infolist())<=24*1024*1024)
+        require(not any("vbaproject" in n.lower() for n in names))
+        return (word if doc else workbook)(z)
+
+changes, ambiguous = (doc_changes if doc else excel_changes)(*map(read,inputs))
+start = intent.get("offset",0)
+require(start<=len(changes))
+page = []
+used = 0
+for index in range(start,min(len(changes),start+intent.get("limit",25))):
+    item = changes[index]
+    size = len(json.dumps(item))
+    if size>11000:
+        item = dict(index=index,omitted=True,reason="oversized change")
+        size = len(json.dumps(item))
+    if used+size>12000:
+        break
+    page.append(item)
+    used += size
+end = start+len(page)
+result = dict(changes=page, totalChanges=len(changes), ambiguousAlignment=ambiguous,
+              coverage="Direct body run text and direct table cells; section is nearest Heading1-9 position or 0. Alignment heuristic; no formatting, headers or nested content." if doc else "Stored worksheet cells, raw values/types, ordinary formulas and caches only; no formatting, date interpretation or recalculation.",
+              complete=end==len(changes), incomplete=any(i.get("omitted") for i in page))
+if end<len(changes):
+    result["nextOffset"]=end
+`;
+
+// src/routine-schema.ts
+import { Type as T } from "typebox";
+import { gzipSync } from "node:zlib";
+import { readFile } from "node:fs/promises";
+
+// src/tool-parameter-validation.ts
+import { Compile as Compile3 } from "typebox/compile";
+function compileToolParameterCheck(schema2) {
+  const checker = Compile3(schema2);
+  const fields3 = Object.keys(schema2.properties ?? {}).filter((field) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(field));
+  const pointers = fields3.map((field) => `#/properties/${field.replaceAll("~", "~0").replaceAll("/", "~1")}`);
+  return (value) => {
+    if (checker.Check(value)) return void 0;
+    const invalid2 = /* @__PURE__ */ new Set();
+    let unsupported = false;
+    for (const error of checker.Errors(value)) {
+      if (error.keyword === "additionalProperties") unsupported = true;
+      const index = pointers.findIndex((pointer) => error.schemaPath === pointer || error.schemaPath.startsWith(`${pointer}/`));
+      if (index >= 0 && invalid2.size < 4) invalid2.add(fields3[index]);
+    }
+    const details = [
+      ...unsupported ? ["Unsupported fields are not allowed."] : [],
+      ...invalid2.size ? [`Check schema requirements for: ${[...invalid2].join(", ")}.`] : []
+    ].join(" ");
+    return `invalid_tool_parameters: ${details ? `${details} ` : ""}Call tool_describe for this tool's full schema; correct the arguments before retrying. Do not retry unchanged.`;
+  };
+}
+
+// src/routine-schema.ts
+var guidance = {
+  pairVersion: "For continuation only: return the original result.pairVersion with both original inputs in order.",
+  position: "Heading position from outline on this same documentId, not the page index.",
+  criteria: "All conditions must match the same row. The range starts with unique text headers.",
+  equals: "Exact typed value, including ISO date; formulas use only cached results.",
+  contains: "Case-sensitive literal substring of a text cell.",
+  blank: "Match absent or empty cells only.",
+  offset: "Zero-based scan position. Resume at nextOffset on the same documentId and unchanged criteria.",
+  limit: "Maximum items per page; a scan can stop before this limit.",
+  intent: "Choose exactly one fixed document operation.",
+  replaceOriginal: "Only for explicitly requested in-place XLSX edits. Requires one-time update approval; never combine with copy.",
+  copy: "Explicit create-only destination. Omit for read or preview.",
+  rootLabel: "Exact authorized destination root from capabilities.",
+  relativePath: "New filename directly under that root.",
+  sheet: "Exact worksheet name.",
+  range: "Uppercase A1 cell or rectangle.",
+  table: "Exact structured table name.",
+  key: "Match exactly one record by typed value.",
+  column: "Exact key column header.",
+  columns: "Unique headers in requested order.",
+  type: "Explicit scalar type or clear.",
+  value: "Literal typed value; dates use YYYY-MM-DD.",
+  values: "Rectangular matrix matching the target exactly.",
+  expected: "Required prior values in target order.",
+  rows: "Complete ordered batch in columns order.",
+  uniqueKey: "Column to check for existing and incoming duplicates.",
+  scope: "Limit matching to body paragraphs or table cells.",
+  find: "Exact literal placeholder.",
+  replacement: "Literal replacement text.",
+  expectedCount: "Required match count; mismatch stops the change.",
+  ranges: "Inclusive PDF page intervals.",
+  start: "First page, counting from one.",
+  end: "Last page inclusive.",
+  parts: "Ordered PDF input selections.",
+  source: "One-based index in inputs."
+};
+var object = (fields3) => {
+  for (const [key3, schema2] of Object.entries(fields3)) {
+    const description = key3 === "action" ? "Fixed operation: " + Reflect.get(schema2, "const") : guidance[key3];
+    Object.assign(fields3, { [key3]: Object.assign(Object.create(Object.getPrototypeOf(schema2), Object.getOwnPropertyDescriptors(schema2)), { description }) });
+  }
+  return T.Object(fields3, { additionalProperties: false });
+};
+var name = T.String({ minLength: 1, maxLength: 255 });
+var scalar = T.Union([
+  object({ type: T.Literal("text"), value: T.String({ maxLength: 4096 }) }),
+  object({ type: T.Literal("number"), value: T.Number() }),
+  object({ type: T.Literal("boolean"), value: T.Boolean() }),
+  object({ type: T.Literal("date"), value: T.String({ pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }) })
+]);
+var bounded = { minItems: 1, maxItems: 256 };
+var columns = T.Array(name, bounded);
+var matrix = T.Array(T.Array(T.Union([scalar, object({ type: T.Literal("clear") })]), bounded), bounded);
+var targets = [
+  { sheet: name, range: T.String({ pattern: "^[A-Z]{1,3}[1-9][0-9]{0,6}(:[A-Z]{1,3}[1-9][0-9]{0,6})?$" }) },
+  { table: name, key: object({ column: name, value: scalar }), columns }
+];
+var page = T.Integer({ minimum: 1, maximum: 1e6 });
+var pages = { minItems: 1, maxItems: 32 };
+var source = T.Integer({ minimum: 1, maximum: 11 });
+var lookupPage = { offset: T.Optional(T.Integer({ minimum: 0, maximum: 1048576 })), limit: T.Optional(T.Integer({ minimum: 1, maximum: 100 })) };
+var criteria = T.Array(T.Union([
+  object({ column: name, equals: scalar }),
+  object({ column: name, contains: name }),
+  object({ column: name, blank: T.Literal(true) })
+]), { minItems: 1, maxItems: 16 });
+var wordPage = {
+  limit: T.Optional(T.Integer({ minimum: 1, maximum: 100 })),
+  offset: T.Optional(T.Integer({ minimum: 0, maximum: 12e4 }))
+};
+var wordReadActions = ["read_body", "outline", "read_section"];
+var routineSchema = object({
+  intent: T.Union([
+    ...["compare_docx", "compare_xlsx"].map((action) => object({ action: T.Literal(action), ...lookupPage, pairVersion: T.Optional(T.String({ pattern: "^[a-f0-9]{64}$" })) })),
+    object({ action: T.Literal("read_body"), ...wordPage }),
+    object({ action: T.Literal("outline"), ...wordPage }),
+    object({ action: T.Literal("read_section"), position: T.Integer({ minimum: 1, maximum: 12e4 }), ...wordPage }),
+    object({ action: T.Literal("discover_workbook"), ...lookupPage }),
+    object({ action: T.Literal("find_rows"), table: name, criteria, ...lookupPage }),
+    object({ action: T.Literal("find_rows"), ...targets[0], criteria, ...lookupPage }),
+    ...targets.flatMap((target) => [
+      object({ action: T.Literal("read_range"), ...target, ...lookupPage }),
+      object({ action: T.Literal("set_values"), ...target, values: matrix, expected: T.Optional(matrix) })
+    ]),
+    object({ action: T.Literal("append_rows"), table: name, columns, rows: matrix, uniqueKey: T.Optional(name) }),
+    object({
+      action: T.Literal("replace_text"),
+      scope: T.Union([T.Literal("body"), T.Literal("tables")]),
+      find: T.String({ minLength: 1, maxLength: 1024 }),
+      replacement: T.String({ maxLength: 1024 }),
+      expectedCount: T.Optional(T.Integer({ minimum: 0, maximum: 1e4 }))
+    }),
+    object({ action: T.Literal("extract_pdf"), ranges: T.Optional(T.Array(object({ start: page, end: page }), pages)) }),
+    object({ action: T.Literal("merge_pdf"), parts: T.Array(T.Union([object({ source }), object({ source, start: page, end: page })]), pages) })
+  ]),
+  replaceOriginal: T.Optional(T.Literal(true)),
+  copy: T.Optional(object({ rootLabel: name, relativePath: T.String({ minLength: 1, maxLength: 1024, pattern: "^[^/\\\\]+$" }) }))
+});
+Object.assign(routineSchema, { description: "One fixed offline operation on version-bound inputs, instead of code." });
+var invalid = compileToolParameterCheck(routineSchema);
+function requireValid(value) {
+  if (!value) throw new Error("invalid_document_request");
+}
+function checkRoutine(request, count) {
+  requireValid(!invalid(request));
+  const { intent: i, copy } = request;
+  if (i.action === "compare_docx" || i.action === "compare_xlsx") {
+    requireValid(count === 2 && !copy && !request.replaceOriginal && (!i.offset || i.pairVersion));
+    return { extension: i.action.slice(8), write: false };
+  }
+  const extension = i.action.endsWith("_pdf") ? "pdf" : wordReadActions.includes(i.action) || i.action === "replace_text" ? "docx" : "xlsx";
+  const write = !wordReadActions.includes(i.action) && !["read_range", "discover_workbook", "find_rows"].includes(i.action) && i.action !== "extract_pdf" && !(i.action === "replace_text" && i.expectedCount === void 0);
+  requireValid(!request.replaceOriginal || !copy && write && extension === "xlsx");
+  requireValid(!copy || write && copy.relativePath.endsWith("." + extension));
+  requireValid(i.action === "merge_pdf" ? count >= 1 && count <= 11 && new Set(i.parts.map((p) => p.source)).size === count && i.parts.every((p) => p.source <= count) : count === 1);
+  for (const p of i.parts ?? i.ranges ?? []) requireValid(!p.start || p.start <= p.end);
+  if (i.columns) requireValid(new Set(i.columns).size === i.columns.length);
+  if (i.values || i.rows) {
+    const values = i.values ?? i.rows;
+    const width = i.columns?.length ?? values[0].length;
+    requireValid(values.length * width <= 256 && values.every((row) => row.length === width));
+    if (i.expected) requireValid(i.expected.length === values.length && i.expected.every((row) => row.length === width));
+  }
+  return { extension, write };
+}
+var refusals = {
+  target_missing: {
+    reasons: ["sheet not found", "table not found", "unknown column", "unknown key column", "missing columns"],
+    guidance: "Confirm the exact sheet, table and column names. For append, supply every column."
+  },
+  target_ambiguous: {
+    reasons: ["ambiguous table", "need unique column names", "header mismatch"],
+    guidance: "Ask for one table with unique matching headers. Do not guess the target."
+  },
+  key_missing: {
+    reasons: ["no exact match"],
+    guidance: "Confirm the exact key column, value and scalar type. Do not append a replacement row."
+  },
+  key_ambiguous: {
+    reasons: ["ambiguous key", "formula key cannot establish uniqueness", "duplicate key; need unique discriminator"],
+    guidance: "Ask for a non-formula key unique across all rows, including hidden rows. Do not choose the first match."
+  },
+  key_conflict: {
+    reasons: ["existing duplicate key", "key conflict"],
+    guidance: "Reconcile duplicate keys in existing and incoming rows before requesting another append."
+  },
+  prior_mismatch: {
+    reasons: ["prior value mismatch"],
+    guidance: "Read the current target and confirm the intended change. Do not drop the expected values."
+  },
+  protected_target: {
+    reasons: ["protected workbook", "protected sheet"],
+    guidance: "Ask the workbook owner to handle the edit. Do not bypass protection."
+  },
+  unsupported_target: {
+    reasons: [
+      "merged target",
+      "array/shared formula range",
+      "formula overwrite",
+      "calculated column",
+      "overlapping table",
+      "occupied append range",
+      "table header or totals",
+      "requires simple header without totals",
+      "sheet filter or sorted table",
+      "nonstandard filter range",
+      "date-formatted number",
+      "cell metadata"
+    ],
+    guidance: "Confirm a simple editable range or table without formulas, merges or conflicting layout. Otherwise edit in Excel."
+  },
+  unsupported_fidelity: {
+    reasons: [
+      "active or unsupported workbook content",
+      "external relationship",
+      "drawing not qualified",
+      "unsupported part (drawing, pivot, signature, macro, connection or other)",
+      "unsupported XML extension",
+      "unsupported XML declarations",
+      "processing instruction",
+      "escaped Excel text ambiguous"
+    ],
+    guidance: "This routine cannot guarantee workbook fidelity. Use Excel or request a supported workbook; do not strip features automatically."
+  }
+};
+var reasonCodes = Object.fromEntries(Object.entries(refusals).flatMap(([code, entry]) => entry.reasons.map((reason) => [reason, code])));
+function excelRefusal(result2) {
+  if (!result2 || typeof result2 !== "object" || !Object.hasOwn(result2, "excelRefusal")) return;
+  const code = Reflect.get(result2, "excelRefusal");
+  requireValid(Object.keys(result2).length === 1 && typeof code === "string" && Object.hasOwn(refusals, code));
+  return {
+    ok: false,
+    error: "excel_" + code,
+    writeAttempted: false,
+    safeToRetry: false,
+    guidance: "No remote write. " + refusals[code].guidance
+  };
+}
+var wordGuidance = {
+  unsupported_fidelity: "Macros or signatures cannot be safely preserved by this routine. Edit in Word.",
+  count_mismatch: "Run a count-only read in the same scope and confirm the intended count before editing.",
+  fields_or_revisions: "Fields, revisions or range markup may span paragraphs. Review the document in Word.",
+  protected_or_tracked: "Protection or revision tracking is present. Ask the owner to edit in Word.",
+  unsupported_structure: "Use simple text runs in body paragraphs or top-level table cells. Edit complex markup in Word.",
+  ambiguous_whitespace: "Whitespace in the selected scope is ambiguous. Check the formatting in Word.",
+  limit_exceeded: "Document complexity, match count or replacement size exceeds routine limits. Narrow the edit."
+};
+function wordRefusal(result2) {
+  if (!result2 || typeof result2 !== "object" || !Object.hasOwn(result2, "wordRefusal")) return;
+  const code = Reflect.get(result2, "wordRefusal");
+  requireValid(Object.keys(result2).length === 1 && typeof code === "string" && Object.hasOwn(wordGuidance, code));
+  return {
+    ok: false,
+    error: "word_" + code,
+    writeAttempted: false,
+    safeToRetry: false,
+    guidance: "No remote write. " + wordGuidance[code]
+  };
+}
+function excelProgram(script3) {
+  const module = gzipSync(script3).toString("base64");
+  return `import gzip,shutil
+try:
+    exec(gzip.decompress(base64.b64decode('${module}')))
+except ValueError as exc:
+    frame=exc.__traceback__
+    while frame.tb_next:
+        frame=frame.tb_next
+    if "check" not in globals() or frame.tb_frame.f_code is not check.__code__:
+        raise
+    code=${JSON.stringify(reasonCodes)}.get(str(exc))
+    if not code:
+        raise
+    result={"excelRefusal":code}
+    if outputs:
+        shutil.copyfile(inputs[0],outputs[0])`;
+}
+async function routineProgram(intent, verify2) {
+  if (intent.action === "compare_docx" || intent.action === "compare_xlsx") {
+    requireValid(!verify2);
+    return "import json,base64\nintent=json.loads(base64.b64decode('" + Buffer.from(JSON.stringify(intent)).toString("base64") + "'))\n" + comparisonProgram;
+  }
+  const filename2 = intent.action.endsWith("_pdf") ? "pdf" : wordReadActions.includes(intent.action) || intent.action === "replace_text" ? "word" : "excel";
+  const script3 = await readFile(new URL("../documents/" + filename2 + ".py", import.meta.url), "utf8");
+  const payload = Buffer.from(JSON.stringify(intent)).toString("base64");
+  const code = `import json,base64
+intent=json.loads(base64.b64decode('${payload}'))
+verify=${verify2 ? "True" : "False"}
+${filename2 === "excel" ? excelProgram(script3) : "exec(" + JSON.stringify(script3) + ")"}`;
+  requireValid(Buffer.byteLength(code) <= 32768);
+  return code;
+}
+
 // src/documents.ts
 import { createHash as createHash14, randomBytes as randomBytes6, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 import { constants as constants4 } from "node:fs";
@@ -6002,7 +6429,7 @@ import { saveMediaStream as saveMediaStream2 } from "openclaw/plugin-sdk/media-s
 import { execFile as execFile2 } from "node:child_process";
 import { createHash as createHash13, randomUUID as randomUUID2 } from "node:crypto";
 import { constants as constants3 } from "node:fs";
-import { lstat, mkdir, open as open2, readFile, readdir, readlink, realpath, statfs } from "node:fs/promises";
+import { lstat, mkdir, open as open2, readFile as readFile2, readdir, readlink, realpath, statfs } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname as dirname2, join as join7, resolve } from "node:path";
 import { root as secureRoot } from "@openclaw/fs-safe";
@@ -6353,9 +6780,9 @@ var pidNamespace = process.platform === "darwin" ? Promise.resolve("platform:dar
 var bootId = process.platform === "darwin" ? systemText("/usr/sbin/sysctl", ["-n", "kern.boottime"]).then((value) => {
   const seconds = /\bsec\s*=\s*(\d+)/.exec(value ?? "")?.[1];
   return seconds ? `darwin:${seconds}` : void 0;
-}) : readFile("/proc/sys/kernel/random/boot_id", "utf8").then((value) => value.trim(), () => void 0);
+}) : readFile2("/proc/sys/kernel/random/boot_id", "utf8").then((value) => value.trim(), () => void 0);
 async function processStart(pid) {
-  const stat2 = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => void 0);
+  const stat2 = await readFile2(`/proc/${pid}/stat`, "utf8").catch(() => void 0);
   const fields3 = stat2?.slice(stat2.lastIndexOf(")") + 2).trim().split(/\s+/);
   if (fields3?.length && fields3.length > 19 && /^\d+$/.test(fields3[19])) return fields3[19];
   if (process.platform !== "darwin" || !Number.isSafeInteger(pid) || pid <= 0) return void 0;
@@ -6422,7 +6849,7 @@ async function quotaUsage(directory) {
       } else if (info.isFile() && depth > 0) {
         if (depth === 1 && RESERVATION_FILE.test(entry.name)) {
           if (info.size > 64) throw new Error("workspace_staging_quota_exceeded");
-          const content = await readFile(file, "utf8").catch((error) => {
+          const content = await readFile2(file, "utf8").catch((error) => {
             if (error.code === "ENOENT") return void 0;
             throw error;
           });
@@ -7256,254 +7683,8 @@ async function withTransfer(kind, work) {
   }
 }
 
-// src/tool-parameter-validation.ts
-import { Compile as Compile3 } from "typebox/compile";
-function compileToolParameterCheck(schema2) {
-  const checker = Compile3(schema2);
-  const fields3 = Object.keys(schema2.properties ?? {}).filter((field) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(field));
-  const pointers = fields3.map((field) => `#/properties/${field.replaceAll("~", "~0").replaceAll("/", "~1")}`);
-  return (value) => {
-    if (checker.Check(value)) return void 0;
-    const invalid2 = /* @__PURE__ */ new Set();
-    let unsupported = false;
-    for (const error of checker.Errors(value)) {
-      if (error.keyword === "additionalProperties") unsupported = true;
-      const index = pointers.findIndex((pointer) => error.schemaPath === pointer || error.schemaPath.startsWith(`${pointer}/`));
-      if (index >= 0 && invalid2.size < 4) invalid2.add(fields3[index]);
-    }
-    const details = [
-      ...unsupported ? ["Unsupported fields are not allowed."] : [],
-      ...invalid2.size ? [`Check schema requirements for: ${[...invalid2].join(", ")}.`] : []
-    ].join(" ");
-    return `invalid_tool_parameters: ${details ? `${details} ` : ""}Call tool_describe for this tool's full schema; correct the arguments before retrying. Do not retry unchanged.`;
-  };
-}
-
 // src/documents.ts
 import { randomUUID as randomUUID4 } from "node:crypto";
-
-// src/routine-schema.ts
-import { Type as T } from "typebox";
-import { gzipSync } from "node:zlib";
-import { readFile as readFile2 } from "node:fs/promises";
-var guidance = {
-  intent: "Choose exactly one fixed document operation.",
-  replaceOriginal: "Only for explicitly requested in-place XLSX edits. Requires one-time update approval; never combine with copy.",
-  copy: "Explicit create-only destination. Omit for read or preview.",
-  rootLabel: "Exact authorized destination root from capabilities.",
-  relativePath: "New filename directly under that root.",
-  sheet: "Exact worksheet name.",
-  range: "Uppercase A1 cell or rectangle.",
-  table: "Exact structured table name.",
-  key: "Match exactly one record by typed value.",
-  column: "Exact key column header.",
-  columns: "Unique headers in requested order.",
-  type: "Explicit scalar type or clear.",
-  value: "Literal typed value; dates use YYYY-MM-DD.",
-  values: "Rectangular matrix matching the target exactly.",
-  expected: "Required prior values in target order.",
-  rows: "Complete ordered batch in columns order.",
-  uniqueKey: "Column to check for existing and incoming duplicates.",
-  scope: "Limit matching to body paragraphs or table cells.",
-  find: "Exact literal placeholder.",
-  replacement: "Literal replacement text.",
-  expectedCount: "Required match count; mismatch stops the change.",
-  ranges: "Inclusive PDF page intervals.",
-  start: "First page, counting from one.",
-  end: "Last page inclusive.",
-  parts: "Ordered PDF input selections.",
-  source: "One-based index in inputs."
-};
-var object = (fields3) => {
-  for (const [key3, schema2] of Object.entries(fields3)) {
-    const description = key3 === "action" ? "Fixed operation: " + Reflect.get(schema2, "const") : guidance[key3];
-    Object.assign(fields3, { [key3]: Object.assign(Object.create(Object.getPrototypeOf(schema2), Object.getOwnPropertyDescriptors(schema2)), { description }) });
-  }
-  return T.Object(fields3, { additionalProperties: false });
-};
-var name = T.String({ minLength: 1, maxLength: 255 });
-var scalar = T.Union([
-  object({ type: T.Literal("text"), value: T.String({ maxLength: 4096 }) }),
-  object({ type: T.Literal("number"), value: T.Number() }),
-  object({ type: T.Literal("boolean"), value: T.Boolean() }),
-  object({ type: T.Literal("date"), value: T.String({ pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }) })
-]);
-var bounded = { minItems: 1, maxItems: 256 };
-var columns = T.Array(name, bounded);
-var matrix = T.Array(T.Array(T.Union([scalar, object({ type: T.Literal("clear") })]), bounded), bounded);
-var targets = [
-  { sheet: name, range: T.String({ pattern: "^[A-Z]{1,3}[1-9][0-9]{0,6}(:[A-Z]{1,3}[1-9][0-9]{0,6})?$" }) },
-  { table: name, key: object({ column: name, value: scalar }), columns }
-];
-var page = T.Integer({ minimum: 1, maximum: 1e6 });
-var pages = { minItems: 1, maxItems: 32 };
-var source = T.Integer({ minimum: 1, maximum: 11 });
-var routineSchema = object({
-  intent: T.Union([
-    ...targets.flatMap((target) => [
-      object({ action: T.Literal("read_range"), ...target }),
-      object({ action: T.Literal("set_values"), ...target, values: matrix, expected: T.Optional(matrix) })
-    ]),
-    object({ action: T.Literal("append_rows"), table: name, columns, rows: matrix, uniqueKey: T.Optional(name) }),
-    object({
-      action: T.Literal("replace_text"),
-      scope: T.Union([T.Literal("body"), T.Literal("tables")]),
-      find: T.String({ minLength: 1, maxLength: 1024 }),
-      replacement: T.String({ maxLength: 1024 }),
-      expectedCount: T.Optional(T.Integer({ minimum: 0, maximum: 1e4 }))
-    }),
-    object({ action: T.Literal("extract_pdf"), ranges: T.Optional(T.Array(object({ start: page, end: page }), pages)) }),
-    object({ action: T.Literal("merge_pdf"), parts: T.Array(T.Union([object({ source }), object({ source, start: page, end: page })]), pages) })
-  ]),
-  replaceOriginal: T.Optional(T.Literal(true)),
-  copy: T.Optional(object({ rootLabel: name, relativePath: T.String({ minLength: 1, maxLength: 1024, pattern: "^[^/\\\\]+$" }) }))
-});
-Object.assign(routineSchema, { description: "One fixed offline operation on version-bound inputs, instead of code." });
-var invalid = compileToolParameterCheck(routineSchema);
-function requireValid(value) {
-  if (!value) throw new Error("invalid_document_request");
-}
-function checkRoutine(request, count) {
-  requireValid(!invalid(request));
-  const { intent: i, copy } = request;
-  const extension = i.action.endsWith("_pdf") ? "pdf" : i.action === "replace_text" ? "docx" : "xlsx";
-  const write = i.action !== "read_range" && i.action !== "extract_pdf" && !(i.action === "replace_text" && i.expectedCount === void 0);
-  requireValid(!request.replaceOriginal || !copy && write && extension === "xlsx");
-  requireValid(!copy || write && copy.relativePath.endsWith("." + extension));
-  requireValid(i.action === "merge_pdf" ? count >= 1 && count <= 11 && new Set(i.parts.map((p) => p.source)).size === count && i.parts.every((p) => p.source <= count) : count === 1);
-  for (const p of i.parts ?? i.ranges ?? []) requireValid(!p.start || p.start <= p.end);
-  if (i.columns) requireValid(new Set(i.columns).size === i.columns.length);
-  if (i.values || i.rows) {
-    const values = i.values ?? i.rows;
-    const width = i.columns?.length ?? values[0].length;
-    requireValid(values.length * width <= 256 && values.every((row) => row.length === width));
-    if (i.expected) requireValid(i.expected.length === values.length && i.expected.every((row) => row.length === width));
-  }
-  return { extension, write };
-}
-var refusals = {
-  target_missing: {
-    reasons: ["sheet not found", "table not found", "unknown column", "unknown key column", "missing columns"],
-    guidance: "Confirm the exact sheet, table and column names. For append, supply every column."
-  },
-  target_ambiguous: {
-    reasons: ["ambiguous table", "need unique column names", "header mismatch"],
-    guidance: "Ask for one table with unique matching headers. Do not guess the target."
-  },
-  key_missing: {
-    reasons: ["no exact match"],
-    guidance: "Confirm the exact key column, value and scalar type. Do not append a replacement row."
-  },
-  key_ambiguous: {
-    reasons: ["ambiguous key", "formula key cannot establish uniqueness", "duplicate key; need unique discriminator"],
-    guidance: "Ask for a non-formula key unique across all rows, including hidden rows. Do not choose the first match."
-  },
-  key_conflict: {
-    reasons: ["existing duplicate key", "key conflict"],
-    guidance: "Reconcile duplicate keys in existing and incoming rows before requesting another append."
-  },
-  prior_mismatch: {
-    reasons: ["prior value mismatch"],
-    guidance: "Read the current target and confirm the intended change. Do not drop the expected values."
-  },
-  protected_target: {
-    reasons: ["protected workbook", "protected sheet"],
-    guidance: "Ask the workbook owner to handle the edit. Do not bypass protection."
-  },
-  unsupported_target: {
-    reasons: [
-      "merged target",
-      "array/shared formula range",
-      "formula overwrite",
-      "calculated column",
-      "overlapping table",
-      "occupied append range",
-      "table header or totals",
-      "requires simple header without totals",
-      "sheet filter or sorted table",
-      "nonstandard filter range",
-      "date-formatted number",
-      "cell metadata"
-    ],
-    guidance: "Confirm a simple editable range or table without formulas, merges or conflicting layout. Otherwise edit in Excel."
-  },
-  unsupported_fidelity: {
-    reasons: [
-      "active or unsupported workbook content",
-      "external relationship",
-      "drawing not qualified",
-      "unsupported part (drawing, pivot, signature, macro, connection or other)",
-      "unsupported XML extension",
-      "unsupported XML declarations",
-      "processing instruction",
-      "escaped Excel text ambiguous"
-    ],
-    guidance: "This routine cannot guarantee workbook fidelity. Use Excel or request a supported workbook; do not strip features automatically."
-  }
-};
-var reasonCodes = Object.fromEntries(Object.entries(refusals).flatMap(([code, entry]) => entry.reasons.map((reason) => [reason, code])));
-function excelRefusal(result2) {
-  if (!result2 || typeof result2 !== "object" || !Object.hasOwn(result2, "excelRefusal")) return;
-  const code = Reflect.get(result2, "excelRefusal");
-  requireValid(Object.keys(result2).length === 1 && typeof code === "string" && Object.hasOwn(refusals, code));
-  return {
-    ok: false,
-    error: "excel_" + code,
-    writeAttempted: false,
-    safeToRetry: false,
-    guidance: "No remote write. " + refusals[code].guidance
-  };
-}
-var wordGuidance = {
-  unsupported_fidelity: "Macros or signatures cannot be safely preserved by this routine. Edit in Word.",
-  count_mismatch: "Run a count-only read in the same scope and confirm the intended count before editing.",
-  fields_or_revisions: "Fields, revisions or range markup may span paragraphs. Review the document in Word.",
-  protected_or_tracked: "Protection or revision tracking is present. Ask the owner to edit in Word.",
-  unsupported_structure: "Use simple text runs in body paragraphs or top-level table cells. Edit complex markup in Word.",
-  ambiguous_whitespace: "Whitespace in the selected scope is ambiguous. Check the formatting in Word.",
-  limit_exceeded: "Document complexity, match count or replacement size exceeds routine limits. Narrow the edit."
-};
-function wordRefusal(result2) {
-  if (!result2 || typeof result2 !== "object" || !Object.hasOwn(result2, "wordRefusal")) return;
-  const code = Reflect.get(result2, "wordRefusal");
-  requireValid(Object.keys(result2).length === 1 && typeof code === "string" && Object.hasOwn(wordGuidance, code));
-  return {
-    ok: false,
-    error: "word_" + code,
-    writeAttempted: false,
-    safeToRetry: false,
-    guidance: "No remote write. " + wordGuidance[code]
-  };
-}
-function excelProgram(script3) {
-  const module = gzipSync(script3).toString("base64");
-  return `import gzip,shutil
-try:
-    exec(gzip.decompress(base64.b64decode('${module}')))
-except ValueError as exc:
-    frame=exc.__traceback__
-    while frame.tb_next:
-        frame=frame.tb_next
-    if "check" not in globals() or frame.tb_frame.f_code is not check.__code__:
-        raise
-    code=${JSON.stringify(reasonCodes)}.get(str(exc))
-    if not code:
-        raise
-    result={"excelRefusal":code}
-    if outputs:
-        shutil.copyfile(inputs[0],outputs[0])`;
-}
-async function routineProgram(intent, verify2) {
-  const filename2 = intent.action.endsWith("_pdf") ? "pdf" : intent.action === "replace_text" ? "word" : "excel";
-  const script3 = await readFile2(new URL("../documents/" + filename2 + ".py", import.meta.url), "utf8");
-  const payload = Buffer.from(JSON.stringify(intent)).toString("base64");
-  const code = `import json,base64
-intent=json.loads(base64.b64decode('${payload}'))
-verify=${verify2 ? "True" : "False"}
-${filename2 === "excel" ? excelProgram(script3) : "exec(" + JSON.stringify(script3) + ")"}`;
-  requireValid(Buffer.byteLength(code) <= 32768);
-  return code;
-}
 
 // src/accounts.ts
 import { join as join8 } from "node:path";
@@ -7631,6 +7812,9 @@ var documentSchema = Type4.Object(
 );
 var validate = compileToolParameterCheck(documentSchema);
 var validConfig = compileToolParameterCheck(documentConfig);
+function pairVersion(inputs, pins2) {
+  return digest3(JSON.stringify(pins2.map(({ drive, id: id4, etag }, i) => [inputs[i].documentId, drive, id4, etag])));
+}
 var MiB = 1024 ** 2;
 function contentType(name3) {
   const ext = name3.split(".").at(-1);
@@ -7839,6 +8023,11 @@ async function processDocument(config, context, account, p, read, signal, rechec
       return e.pin;
     });
     requireValid2(recheck);
+    if (p.routine.intent.action.startsWith("compare_")) {
+      requireValid2(p.inputs[0].documentId !== p.inputs[1].documentId);
+      const expected = p.routine.intent.pairVersion;
+      requireValid2(!expected || expected === pairVersion(p.inputs, pins2));
+    }
     for (const pin of pins2) await recheck(pin);
     routine = { request: structuredClone(p.routine), pins: pins2, inputs: structuredClone(p.inputs) };
     p = {
@@ -7917,8 +8106,8 @@ async function processDocument(config, context, account, p, read, signal, rechec
         return b;
       });
       const task = job.routine;
-      if (task && ["read_range", "set_values", "append_rows", "replace_text"].includes(task.request.intent.action)) {
-        const word = task.request.intent.action === "replace_text";
+      if (task && [...wordReadActions, "discover_workbook", "find_rows", "read_range", "set_values", "append_rows", "replace_text"].includes(task.request.intent.action)) {
+        const word = wordReadActions.includes(task.request.intent.action) || task.request.intent.action === "replace_text";
         const refusal = word ? wordRefusal(result2) : excelRefusal(result2);
         if (refusal) {
           requireValid2(!word || !task.verify);
@@ -8013,6 +8202,36 @@ async function processDocument(config, context, account, p, read, signal, rechec
           return { ...summary, destination, nextAction: replaceOriginal2 ? "onedrive_update" : "onedrive_upload", params: { routineId, ...destination, ...account ? { accountId: account } : {} } };
         }
         if (!artifacts.length) {
+          if (task.request.intent.action.startsWith("compare_")) {
+            requireValid2(recheck);
+            for (const pin of task.pins) await recheck(pin);
+            signal?.throwIfAborted();
+            context.assertInvocationCurrent();
+            const receipts2 = task.inputs.map(({ documentId }, i) => {
+              const entry = sources.get(documentId);
+              requireValid2(entry?.pin && entry.expires > Date.now() && entry.scope === binding.scope);
+              const { rootLabel: rootLabel2, relativePath } = task.pins[i];
+              return { rootLabel: rootLabel2, relativePath, documentId };
+            });
+            return {
+              ok: true,
+              sources: receipts2,
+              result: { ...collected, pairVersion: pairVersion(task.inputs, task.pins) },
+              ...!collected.complete || collected.incomplete ? { completeness: "partial" } : {}
+            };
+          }
+          if ([...wordReadActions, "discover_workbook", "find_rows", "read_range"].includes(task.request.intent.action)) {
+            const { rootLabel: rootLabel2, relativePath } = task.pins[0];
+            const { documentId } = task.inputs[0];
+            const entry = sources.get(documentId);
+            requireValid2(entry?.pin && entry.expires > Date.now() && entry.scope === binding.scope);
+            return {
+              ok: true,
+              result: collected,
+              sources: [{ rootLabel: rootLabel2, relativePath, documentId }],
+              ...collected?.complete === false || collected?.incomplete || collected?.truncated ? { completeness: "partial" } : {}
+            };
+          }
           const partial = collected?.complete === false || collected?.coverage?.partial === true;
           return { ok: true, result: collected, ...partial ? { completeness: "partial" } : {} };
         }
@@ -11368,7 +11587,8 @@ function lifecycleResult(toolName, value) {
       nextAction: recovery2 + " Collect immediately while running, before process.poll or exit. No fallback on denial. Never replay a write."
     };
   }
-  const documentAction = toolName === documentTool && ok ? record4.jobId ? "Start the exact returned command via native exec on gateway (yieldMs 1500), then collect immediately with this jobId in this run. Never poll or wait for exit before collect. Stop on denial." : record4.preview === true ? "Preview only. Nothing was saved remotely." : record4.noOp === true ? "No changes needed. No remote write was attempted." : record4.completeness === "partial" ? "Review coverage and narrow the selection. Do not infer missing content." : record4.nextAction === "onedrive_upload" || record4.nextAction === "onedrive_update" ? record4.nextAction : void 0 : void 0;
+  const pageResult = record4.result;
+  const documentAction = toolName === documentTool && ok ? record4.jobId ? "Start the exact returned command via native exec on gateway (yieldMs 1500), then collect immediately with this jobId in this run. Never poll or wait for exit before collect. Stop on denial." : record4.preview === true ? "Preview only. Nothing was saved remotely." : record4.noOp === true ? "No changes needed. No remote write was attempted." : record4.completeness === "partial" && pageResult && Number.isInteger(pageResult.nextOffset) && Array.isArray(record4.sources) ? record4.sources.length === 2 ? "Continue with both original documentIds in order, result.pairVersion as pairVersion and result.nextOffset as offset. Report omissions." : "Continue with the same documentId and selection, setting offset to result.nextOffset. Report any incomplete or omitted content across pages." : record4.completeness === "partial" ? "Review coverage and narrow the selection. Do not infer missing content." : record4.nextAction === "onedrive_upload" || record4.nextAction === "onedrive_update" ? record4.nextAction : void 0 : void 0;
   const credentialFailure = code.startsWith("credential_") || code === "authentication_failed";
   const providerAuthorizationFailure = code === "provider_error_401" || code === "provider_error_403" || code === "provider_access_denied";
   const conflict = code === "item_conflict" || record4.httpStatus === 409 || record4.httpStatus === 412;
@@ -12314,11 +12534,11 @@ function requireAgentId(agentId) {
   return agentId;
 }
 function criteriaFor(params, effective = {}) {
-  const { continuation: _continuation, ...criteria } = params;
-  return normalizedCriteria({ ...criteria, ...effective });
+  const { continuation: _continuation, ...criteria2 } = params;
+  return normalizedCriteria({ ...criteria2, ...effective });
 }
-function continuationBinding(agentId, service, action, resource, criteria) {
-  return { agentId: requireAgentId(agentId), service, action, resource, criteria: accountContext.getStore() === void 0 ? criteria : normalizedCriteria(accountScopedParams({ criteria })) };
+function continuationBinding(agentId, service, action, resource, criteria2) {
+  return { agentId: requireAgentId(agentId), service, action, resource, criteria: accountContext.getStore() === void 0 ? criteria2 : normalizedCriteria(accountScopedParams({ criteria: criteria2 })) };
 }
 function publicPage(page3, binding, expectedPath, state) {
   const { providerNextLink, ...value } = page3;
@@ -13891,7 +14111,7 @@ var plugin = defineToolPlugin({
             documents: {
               ...step(documentTool, read, "onedrive_download with bindVersion=true; action=prepare with fresh inputs; check documentReadiness and native execution permissions; saving requires separate destination authorization and approval", readiness.runtimeHealth),
               eligible: read && readiness.eligible,
-              intents: ["read_range", "set_values", "append_rows", "replace_text", "extract_pdf", "merge_pdf"]
+              intents: ["compare_docx", "compare_xlsx", "read_body", "outline", "read_section", "discover_workbook", "find_rows", "read_range", "set_values", "append_rows", "replace_text", "extract_pdf", "merge_pdf"]
             }
           } };
         };

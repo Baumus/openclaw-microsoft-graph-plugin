@@ -45,3 +45,24 @@ it.each([read,{action:"extract_pdf"},{action:"replace_text",scope:"body",find:"m
   expect(checkRoutine({intent},1).write).toBe(false);
   expect(Buffer.byteLength(await routineProgram(intent,false))).toBeLessThanOrEqual(32768);
 });
+
+it("restricts bounded Word reads to one input and no destination",async()=>{
+  for(const intent of [{action:"outline"},{action:"read_body",limit:1},{action:"read_section",position:2}]){
+    expect(checkRoutine({intent},1)).toEqual({extension:"docx",write:false});
+    expect(()=>checkRoutine({intent},2)).toThrow();
+    expect(()=>checkRoutine({intent,copy:{rootLabel:"A",relativePath:"copy.docx"}},1)).toThrow();
+    expect(()=>checkRoutine({intent,replaceOriginal:true},1)).toThrow();
+    expect(Buffer.byteLength(await routineProgram(intent,false))).toBeLessThanOrEqual(32768);
+  }
+  for(const intent of [{action:"read_section"},{action:"outline",limit:101},{action:"read_body",offset:-1}])
+    expect(()=>checkRoutine({intent},1)).toThrow();
+});
+
+it("restricts Excel lookup to one read-only input and one operator per criterion",()=>{
+  const intent={action:"find_rows",table:"Orders",criteria:[{column:"Status",blank:true}]};
+  expect(checkRoutine({intent},1).write).toBe(false);
+  expect(()=>checkRoutine({intent},2)).toThrow();
+  expect(()=>checkRoutine({intent,replaceOriginal:true},1)).toThrow();
+  expect(()=>checkRoutine({intent,copy:{rootLabel:"A",relativePath:"copy.xlsx"}},1)).toThrow();
+  expect(()=>checkRoutine({intent:{...intent,criteria:[{column:"Status",blank:true,contains:"X"}]}},1)).toThrow();
+});

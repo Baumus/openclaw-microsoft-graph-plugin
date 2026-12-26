@@ -1,3 +1,4 @@
+import { wordReadActions } from "./routine-schema.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
@@ -126,6 +127,9 @@ type Options = {
 };
 type Source = { uri: string; name: string; sizeBytes: number };
 type Owner = { session: string; scope: string };
+function pairVersion(inputs:{documentId:string}[],pins:Pin[]){
+  return digest(JSON.stringify(pins.map(({drive,id,etag},i)=>[inputs[i].documentId,drive,id,etag])));
+}
 export type Pin = {rootLabel:string; relativePath:string; drive:string; root:string; id:string; etag:string; route?:string; ack?:string};
 type Entry = Owner & { pin?: Pin; source: Source; hash: string; expires: number };
 type Job = Owner & {
@@ -420,6 +424,11 @@ export async function processDocument(
       return e.pin;
     });
     requireValid(recheck);
+    if (p.routine.intent.action.startsWith("compare_")) {
+      requireValid(p.inputs[0].documentId!==p.inputs[1].documentId);
+      const expected=p.routine.intent.pairVersion;
+      requireValid(!expected || expected===pairVersion(p.inputs,pins));
+    }
     for(const pin of pins) await recheck(pin);
     routine={request:structuredClone(p.routine),pins,inputs:structuredClone(p.inputs)};
     p={action:"prepare",inputs:routine.inputs,code:await routineProgram(routine.request.intent,false),
@@ -498,8 +507,8 @@ export async function processDocument(
         return b;
       });
       const task = job.routine;
-      if (task && ["read_range", "set_values", "append_rows", "replace_text"].includes(task.request.intent.action)) {
-        const word = task.request.intent.action === "replace_text";
+      if (task && [...wordReadActions, "discover_workbook", "find_rows", "read_range", "set_values", "append_rows", "replace_text"].includes(task.request.intent.action)) {
+        const word = wordReadActions.includes(task.request.intent.action) || task.request.intent.action === "replace_text";
         const refusal = word ? wordRefusal(result) : excelRefusal(result);
         if (refusal) {
           requireValid(!word || !task.verify);
@@ -588,6 +597,28 @@ export async function processDocument(
           return {...summary,destination,nextAction:replaceOriginal?"onedrive_update":"onedrive_upload",params:{routineId,...destination,...(account ? {accountId:account} : {})}};
         }
         if (!artifacts.length) {
+          if (task.request.intent.action.startsWith("compare_")) {
+            requireValid(recheck);
+            for (const pin of task.pins) await recheck(pin);
+            signal?.throwIfAborted();
+            context.assertInvocationCurrent!();
+            const receipts=task.inputs.map(({documentId},i)=>{
+              const entry=sources.get(documentId);
+              requireValid(entry?.pin && entry.expires>Date.now() && entry.scope===binding.scope);
+              const {rootLabel,relativePath}=task.pins[i];
+              return {rootLabel,relativePath,documentId};
+            });
+            return {ok:true,sources:receipts,result:{...collected,pairVersion:pairVersion(task.inputs,task.pins)},
+              ...(!collected.complete || collected.incomplete ? {completeness:"partial"} : {})};
+          }
+          if ([...wordReadActions, "discover_workbook", "find_rows", "read_range"].includes(task.request.intent.action)) {
+            const {rootLabel, relativePath} = task.pins[0];
+            const {documentId} = task.inputs[0];
+            const entry = sources.get(documentId);
+            requireValid(entry?.pin && entry.expires > Date.now() && entry.scope === binding.scope);
+            return {ok:true, result:collected, sources:[{rootLabel,relativePath,documentId}],
+              ...(collected?.complete === false || collected?.incomplete || collected?.truncated ? {completeness:"partial"} : {})};
+          }
           const partial = collected?.complete === false || collected?.coverage?.partial === true;
           return {ok:true, result:collected, ...(partial ? {completeness:"partial"} : {})};
         }
