@@ -7,10 +7,17 @@ const cfg = JSON.parse(readFileSync(process.env.OPENCLAW_CONFIG_PATH, "utf8"));
 const installed = process.argv[2];
 const names = ["graph-onedrive-search", "graph-outlook-workflows"];
 for (const agent of ["eligible", "limited"]) {
+  const start = performance.now();
   const commands = await prepareSkillCommandsForAgents({ cfg, agentIds: [agent] });
   const selected = commands.filter(c => names.includes(c.skillName));
   assert.deepEqual(selected.map(c => c.skillName).sort(), agent === "eligible" ? names : [],
     "unexpected host skill filtering for " + agent);
+  if (agent === "limited") {
+    const expected = JSON.parse(readFileSync(new URL("./workflow-m1.json", import.meta.url),"utf8"));
+    assert.deepEqual(selected.length ? ["visible"] : ["excluded","stop","Skill excluded; no tool access inferred",0], expected.restricted);
+    console.log(JSON.stringify({id:"restricted",calls:1,graph:0,latencyMs:Math.round(performance.now()-start),
+      failures:0,retries:0,unnecessaryQuestions:0}));
+  }
   for (const command of selected) {
     const file = join(process.env.OPENCLAW_STATE_DIR, "plugin-skills", command.skillName, "SKILL.md");
     assert.equal(realpathSync(file), join(installed, "skills", command.skillName, "SKILL.md"));

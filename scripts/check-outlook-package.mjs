@@ -16,13 +16,14 @@ const home = realpathSync(mkdtempSync(join(tmpdir(), "graph-outlook-")));
 const workspace = join(home, "workspace");
 const config = join(home, "openclaw.json");
 
-function run(command, args, cwd = home) {
+function run(command, args, cwd = home, extra = {}) {
   return execFileSync(command, args, {
     cwd,
     encoding: "utf8",
     timeout: 90_000,
     maxBuffer: 8 * 1024 * 1024,
     env: {
+      ...extra,
       PATH: process.env.PATH,
       HOME: home,
       TMPDIR: home,
@@ -80,7 +81,15 @@ try {
   mkdirSync(limited);
   scoped.agents.list = [{ id: "eligible", workspace }, { id: "limited", workspace: limited, skills: [] }];
   writeFileSync(config, JSON.stringify(scoped));
-  run(process.execPath, [join(root, "scripts/check-agent-skills.mjs"), installed]);
+  const skills = run(process.execPath, [join(root, "scripts/check-agent-skills.mjs"), installed]);
+  const results = join(home, "workflow.jsonl");
+  run(process.execPath, [join(root,"node_modules/vitest/vitest.mjs"), "run",
+    "--config", "./vitest.config.ts", "src/workflow-installed.test.ts"], root,
+    { GRAPH_WORKFLOW_REPORT: results, GRAPH_WORKFLOW_ENTRY: join(installed,"dist/index.js") });
+  const cases = (skills + "\n" + readFileSync(results, "utf8")).split("\n").filter(line => line.startsWith('{"id":')).map(line => JSON.parse(line));
+  const required = Object.keys(readJson(join(root,"scripts/workflow-m1.json")));
+  assert.deepEqual(cases.map(row => row.id).sort(), required.sort(), "missing or duplicate workflow report");
+  for (const row of cases) console.log(JSON.stringify(row));
   if (process.argv.includes("--browser")) {
     const { checkExamples } = await import("./check-outlook-browser.mjs");
     await checkExamples(installed, manifest, enabled[0].description);

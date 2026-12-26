@@ -1,0 +1,12 @@
+{
+  "rootLabel": ["candidate","verify_metadata","Candidate only",0],
+  "location": ["candidate","verify_metadata","Candidate only",0],
+  "known_path": ["verified","stop","Metadata verified",0],
+  "queued_fallback": ["verified","stop","Verified literal hit; ranking pending",0],
+  "partial_miss": ["incomplete","resume","No match yet; coverage incomplete",0],
+  "trusted_chain": ["challenge","review_chain","Read rules before accepting",0],
+  "trusted_resume": ["listed","stop","Protected folder listed after explicit acceptance",0],
+  "restricted": ["excluded","stop","Skill excluded; no tool access inferred",0],
+  "ambiguous": ["unresolved","ask_selector","Which location?",1],
+  "denied": ["denied","stop","Access denied",0]
+}
