@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createVaultCredential } from "./credential-vault.js";
+import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { connect, Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -57,8 +58,9 @@ afterEach(async () => {
 });
 
 async function host({
-  compare = false, pageExcel = false, wordRead = false, linkedRead = false, original = false, append = false, value = 2, writable = true, preview = false, oversizedRead = false, mixedPdf = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
+  lookup = false, compare = false, pageExcel = false, wordRead = false, linkedRead = false, original = false, append = false, value = 2, writable = true, preview = false, oversizedRead = false, mixedPdf = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
 }: {
+  lookup?: boolean;
   compare?: boolean;
   wordRead?: boolean;
   pageExcel?: boolean;
@@ -77,6 +79,9 @@ async function host({
 } = {}) {
   dir = await fs.mkdtemp(join(tmpdir(), "routine-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+  const installed = process.env.GRAPH_OFFICE_ENTRY;
+  const key = randomBytes(32).toString("base64url");
+  if (installed) await createVaultCredential(dir,{tenant:"common",clientId:"test",refreshToken:"fixture-only-token",scopes:["Files.ReadWrite","Files.Read","Mail.Read","offline_access"]},key);
   const policy = graphPolicyFixture();
   if (original && append) Object.assign(policy.rules,{warningApprovalsByService:{onedrive:false}});
   const root = policy.services.onedrive.allowed_roots[0];
@@ -89,7 +94,7 @@ async function host({
   const copyName = "copy." + format;
   function fixture(label: string) {
     if (format === "xlsx") {
-      if (append) return execFileSync("python3", ["-IB", "-c", `
+      if (append || lookup) return execFileSync("python3", ["-IB", "-c", `
 import pathlib, runpy, sys
 helpers = runpy.run_path("scripts/test_excel.py")
 path = pathlib.Path(sys.argv[1]) / "orders.xlsx"
@@ -104,17 +109,21 @@ sys.stdout.buffer.write(path.read_bytes())
     }
     return execFileSync("python3", ["-IB", "-c", `
 import pathlib, runpy, sys
-kind, folder, label, mixed = sys.argv[1:]
+kind, folder, label, mixed = sys.argv[1:5]
 path = pathlib.Path(folder) / (label + "." + kind)
 if kind == "docx":
-    runpy.run_path("scripts/test_word.py")["fixture"](path)
+    helpers=runpy.run_path("scripts/test_word.py")
+    body=helpers["BODY"]
+    if sys.argv[5]=="true":
+        body=body.replace("<w:p>",'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>')
+    helpers["fixture"](path,body)
 elif mixed == "true":
     runpy.run_path("scripts/test_pdf.py")["mixed_fixture"](path)
 else:
     text = b"BT /F 12 Tf 10 260 Td (" + label.encode() + b") Tj ET"
     runpy.run_path("scripts/test_pdf.py")["fixture"](path, [(text, 0)])
 sys.stdout.buffer.write(path.read_bytes())
-`, format, dir, label, String(mixedPdf)]);
+`, format, dir, label, String(mixedPdf), String(lookup)]);
   }
   const source = fixture("Alpha");
   const second = compare ? fixture("Bravo") : format === "pdf" && !mixedPdf ? fixture("Bravo") : undefined;
@@ -128,6 +137,7 @@ sys.stdout.buffer.write(path.read_bytes())
   let contentRead = false;
   const graph = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const path = String(url);
+      if(installed && new URL(path).hostname==="login.microsoftonline.com") return Response.json({access_token:"fixture-only-access",expires_in:3600,scope:"Files.ReadWrite Files.Read Mail.Read",client_info:Buffer.from(JSON.stringify({uid:"11111111-1111-4111-8111-111111111111",utid:"22222222-2222-4222-8222-222222222222"})).toString("base64url")});
     if (checking && stall === "recheck") {
       entered();
       await held;
@@ -225,8 +235,9 @@ sys.stdout.buffer.write(out.getvalue())
   } as typeof listen);
   const factories: Record<string, any> = {};
   const hooks: Record<string, any> = {};
-  entry.register({
-    pluginConfig: { enabled: true, policy, documentRuntime: {
+  const plugin=installed ? (await import(installed)).default : entry;
+  plugin.register({
+    pluginConfig: { enabled: true, policy, ...(installed?{credentialVaultKey:key}:{}), documentRuntime: {
       agents: ["main"], image: "a".repeat(64), trustedDedicatedHost: true,
     }},
     runtime: { state: {resolveStateDir: () => dir}, agent: { session: {
@@ -257,7 +268,8 @@ sys.stdout.buffer.write(out.getvalue())
     expect(result).toMatchObject({ok:true});
     return result;
   }
-  const intent = compare ? {action:"compare_"+format,limit:1} : wordRead ? {action:"read_body",limit:1} : append ? {
+  const intent = lookup ? (format==="docx" ? {action:"read_section",position:1} :
+    {action:"find_rows",table:"Orders",criteria:[{column:"ID",equals:{type:"text",value:"0017"}}]}) : compare ? {action:"compare_"+format,limit:1} : wordRead ? {action:"read_body",limit:1} : append ? {
     action:"append_rows", table:"Orders", columns:["ID","Status"], uniqueKey:"ID",
     rows:[
       [{type:"text",value:"0019"}, {type:"text",value:"New"}],
@@ -284,7 +296,7 @@ sys.stdout.buffer.write(out.getvalue())
   // Keep the registered hooks and Unix socket real; advance only the job deadline.
   if (stall) vi.useFakeTimers({toFake:["Date", "setTimeout", "clearTimeout"]});
   const prepared = await offline(documentTool, {
-    action:"prepare", inputs, routine:compare || wordRead || linkedRead || preview || oversizedRead || mixedPdf ? {intent} : original ? {intent,replaceOriginal:true} : {intent,copy},
+    action:"prepare", inputs, routine:lookup || compare || wordRead || linkedRead || preview || oversizedRead || mixedPdf ? {intent} : original ? {intent,replaceOriginal:true} : {intent,copy},
   });
   async function collect({jobId,command,expires}: any, verify: boolean, selection:object=intent, revoked=false) {
     expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
@@ -372,7 +384,7 @@ sys.stdout.buffer.write(out.getvalue())
     return result;
   }
   const first = await collect(prepared, false);
-  const result = stall === "edit" || compare || wordRead || first.noOp || linkedRead || oversizedRead || mixedPdf ? first : await collect(first, true);
+  const result = stall === "edit" || lookup || compare || wordRead || first.noOp || linkedRead || oversizedRead || mixedPdf ? first : await collect(first, true);
   return {result, graph, writes, state, resumeComparison:async(reverse=false)=>{
     const selection={...intent,offset:1,pairVersion:result.result.pairVersion};
     const request=await call(documentTool,{action:"prepare",inputs:reverse?[...inputs].reverse():inputs,routine:{intent:selection}});
@@ -888,5 +900,13 @@ linuxTest.each(["revoked","drift","reversed"])("withholds comparison on %s secon
   expect(response.ok).toBe(false);
   expect(response).not.toHaveProperty("result");
   expect(response).not.toHaveProperty("jobId");
+  expect(writes).toEqual([]);
+});
+linuxTest.each(["xlsx","docx"] as const)("reads selected Office content from %s",async format=>{
+  const {result,writes}=await host({format,lookup:true,writable:false});
+  expect(result.ok).toBe(true);
+  expect(result.sources).toHaveLength(1);
+  if(format==="xlsx") expect(result.result.items).toMatchObject([{row:2,cells:expect.arrayContaining([expect.objectContaining({address:"A2"})])}]);
+  else expect(result.result.blocks[0]).toMatchObject({position:1});
   expect(writes).toEqual([]);
 });
