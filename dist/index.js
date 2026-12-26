@@ -11503,6 +11503,22 @@ function oneDriveInstructionDirectories(toolName, params) {
   }
   return [...unique];
 }
+var instructionPrefix = "onedrive_agents_instructions_required:";
+function retryFields(tool, reason) {
+  if (tool !== "onedrive_list" && tool !== "onedrive_search" || !reason.startsWith(instructionPrefix)) return {};
+  try {
+    const { acknowledgement, instructions } = JSON.parse(reason.slice(instructionPrefix.length));
+    if (typeof acknowledgement === "string" && /^[A-Za-z0-9_-]{32}$/.test(acknowledgement) && Array.isArray(instructions) && instructions.length)
+      return { retry: {
+        tool,
+        after: "read_chain_and_explicitly_accept",
+        preserveOriginalArguments: true,
+        patch: { agentsInstructionAck: acknowledgement }
+      } };
+  } catch {
+  }
+  return {};
+}
 async function enforceOneDriveInstructionPreflight(config, context, toolName, params, signal, dependencies = {}) {
   if (config.enabled !== true) return void 0;
   const inspection = toolName === "onedrive_read" && params.mode === "metadata" ? metadataPath(params) : void 0;
@@ -11546,7 +11562,7 @@ async function enforceOneDriveInstructionPreflight(config, context, toolName, pa
 async function preflightLogicalRead(config, context, tool, params, signal) {
   if (config.enabled !== true) throw new Error("connector_disabled");
   const root3 = authorizeRoot(validatePolicy(config.policy), context.agentId, params.rootLabel, "read");
-  if (followsOneDriveShortcuts(root3) || tool === "onedrive_search" && (params.location !== void 0 || params.mode === "auto" || root3.agents_instructions === "trusted") || tool === "onedrive_read" && params.mode === "metadata")
+  if (tool === "onedrive_list" && (context.sessionId || params.agentsInstructionAck !== void 0) && root3.agents_instructions === "trusted" || followsOneDriveShortcuts(root3) || tool === "onedrive_search" && (params.location !== void 0 || params.mode === "auto" || root3.agents_instructions === "trusted") || tool === "onedrive_read" && params.mode === "metadata")
     await enforceOneDriveInstructionExecution(config, context, tool, params, signal);
 }
 async function enforceOneDriveInstructionExecution(config, context, toolName, params, signal, dependencies = {}) {
@@ -11833,7 +11849,7 @@ function concrete(name3, parameters, agentId, sessionId, logger, execute, approv
         cleanupDeferred = true;
         logger.warn(STAGING_CLEANUP_DEFERRED);
       }
-      const response = failure ? { ok: false, error: failure, ...name3 === "onedrive_search" && typeof params === "object" && params !== null && "mode" in params && params.mode === "auto" && failure === "invalid_search" ? { hint: selectorHint } : {}, ...reliability, ...diagnosticStep ? { diagnosticStep } : {}, ...writeAttempted === void 0 ? {} : { writeAttempted } } : value;
+      const response = failure ? { ok: false, error: failure, ...retryFields(name3, failure), ...name3 === "onedrive_search" && typeof params === "object" && params !== null && "mode" in params && params.mode === "auto" && failure === "invalid_search" ? { hint: selectorHint } : {}, ...reliability, ...diagnosticStep ? { diagnosticStep } : {}, ...writeAttempted === void 0 ? {} : { writeAttempted } } : value;
       const record4 = response && typeof response === "object" && !Array.isArray(response) ? response : void 0;
       const outcome = cleanupDeferred && record4 ? { ...record4, cleanupWarning: STAGING_CLEANUP_DEFERRED, ...record4.ok !== false && !record4.outcome ? { outcome: "applied_with_warning" } : {} } : response;
       logger.info(JSON.stringify({
@@ -11841,7 +11857,7 @@ function concrete(name3, parameters, agentId, sessionId, logger, execute, approv
         tool: name3,
         agent_id: agentId ?? null,
         ok: !failure && record4?.ok !== false,
-        ...failure ? { error: failure } : {},
+        ...failure ? { error: failure.startsWith(instructionPrefix) ? "onedrive_agents_instructions_required" : failure } : {},
         ...diagnosticStep ? { diagnostic_step: diagnosticStep } : {},
         ...writeAttempted === void 0 ? {} : { write_attempted: writeAttempted },
         ...cleanupDeferred ? { cleanup: "deferred" } : {},
@@ -15821,6 +15837,11 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
       );
       if (instructionGate) {
         approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "instruction_gate", { category: approvalDiagnosticCategory(instructionGate.blockReason) });
+        const fields3 = retryFields(event.toolName, instructionGate.blockReason);
+        if (fields3.retry) {
+          const challenge = JSON.parse(instructionGate.blockReason.slice(instructionPrefix.length));
+          return { block: true, blockReason: instructionPrefix + JSON.stringify({ ...challenge, ...fields3 }) };
+        }
         return instructionGate;
       }
     } catch (error) {

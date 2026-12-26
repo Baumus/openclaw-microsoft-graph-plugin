@@ -25,3 +25,19 @@ For explicit auto mode, a unique rootLabel may replace the unique location. Exam
 Use one account and root throughout. Confirm read and write authority; follow trusted instructions for every source and destination. Never derive a selection from partial search. For one to four explicitly selected files call onedrive_metadata_update (normal approval policy, preview only) with relativePath set to the first source, destinationRelativePath set to the destination directory and moveSources set to the exact source paths. Show every source → target. Stop on any error, blocked preview, duplicate or collision. Preview grants no authority.
 
 For each unblocked row in order call onedrive_metadata_update with relativePath, destinationRelativePath and expectedMove from that row, one native approval decision per operation under existing policy. Do not send target or rename. Stop immediately on drift, denial, failure, missing verification or uncertain outcome. Report verified, failed, uncertain and unattempted paths separately. Compare the exact source and destination identities and digests against pre-move evidence before resuming; absence alone proves nothing. Re-preview only confirmed remaining files. Never replay a completed move, automatically roll back, or copy/delete.
+
+### Trusted directory retry (synthetic example)
+1. Call onedrive_list with {"rootLabel":"demo","relativePath":"Local","limit":1}.
+2. On onedrive_agents_instructions_required, read all supplied instructions in order
+   (AGENTS.md and Local/AGENTS.md). If missing, request onedrive_agents_instructions
+   with {"rootLabel":"demo","relativeDirectory":"Local"}. Stop if you cannot accept them.
+3. Only after explicit acceptance, repeat the same list with retry.patch merged in:
+   {"rootLabel":"demo","relativePath":"Local","limit":1,"agentsInstructionAck":"<receipt>"}.
+   Replace the placeholder with the exact returned acknowledgement. For onedrive_search
+   likewise preserve every original argument including location, account, filters and continuation.
+4. Alternatively, after reading and accepting the chain, call onedrive_agents_instructions
+   with {"rootLabel":"demo","relativeDirectory":"Local","acknowledgement":"<receipt>"}.
+   Once acknowledgementRequired is false, repeat the original request unchanged.
+
+Never automatically accept, log or transfer receipts between sessions. A changed or
+expired challenge requires a fresh review. Never replay mutations or replace native approval.

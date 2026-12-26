@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -68,6 +68,8 @@ try {
     return report.skills.filter((item) => item.name === name);
   }
 
+  symlinkSync(host, join(home, "node_modules/openclaw"), "dir");
+  run(process.execPath, [join(root, "scripts/check-installed-ack.mjs"), installed]);
   const enabled = discover(true);
   assert.equal(enabled.length, 1, "expected one installed Outlook skill");
   assert.equal(enabled[0].eligible, true);

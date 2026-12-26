@@ -83,6 +83,7 @@ function fixture(enabled = true, aliases = false, installed = false,
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     if (path === "/drives/B/items/f0/content") return new Response("hello");
     if (path === "/drives/A/items/f0/children") return Response.json({ value: [] });
+    if (path === "/drives/A/items/a:/Local:/children") return Response.json({ value: [] });
     if (revoke && path.includes(":/")) root.agents["fixture-reader"].permissions.read = false;
     for (const drive of ["A", "B"]) {
       const base = "/drives/" + drive + "/items/" + drive.toLowerCase();
@@ -96,7 +97,7 @@ function fixture(enabled = true, aliases = false, installed = false,
     }
     throw Error("unexpected request");
   });
-  let tool: any, downloadTool: any;
+  let tool: any, downloadTool: any, listTool: any, instructionTool: any;
   const context = { agentId: binding.agent, sessionId: binding.sessionId, sessionKey: "fixture-key" };
   let setup: any;
   const rpc = async (action: string, extra = {}) => {
@@ -116,6 +117,8 @@ function fixture(enabled = true, aliases = false, installed = false,
     registerTool(factory: any) {
       const t = (typeof factory === "function" ? factory : factory.create)(context);
       if (t.name === "onedrive_search") tool = t;
+      if (t.name === "onedrive_list") listTool = t;
+      if (t.name === "onedrive_agents_instructions") instructionTool = t;
       if (t.name === "onedrive_download") downloadTool = t;
     },
     on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -129,7 +132,9 @@ function fixture(enabled = true, aliases = false, installed = false,
   const download = async (hit: any) => (await downloadTool.execute("download", {
     accountId: hit.accountId, rootLabel: hit.root_label, relativePath: hit.relative_path,
   })).details;
-  return { service: () => service, config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
+  const list = async (params: object) => (await listTool.execute("list", { rootLabel: root.label, ...params })).details;
+  const acknowledge = async (params: object) => (await instructionTool.execute("instructions", { rootLabel: root.label, ...params })).details;
+  return { list, acknowledge, logger: api.logger, service: () => service, config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
 
 function upgradedFolder(aliases: boolean) {
@@ -1950,6 +1955,54 @@ it("does not claim absence after a literal fallback miss", async () => {
   expect(await f.run({ ...ranked, query: "absent" })).toMatchObject({
     result_source: "literal_fallback", items: [], scan_complete: false,
     coverage: { status: "partial", inventory_complete: false }, next_action: "narrow" });
+});
+
+it("requires the nested list chain and accepts explicit dedicated acknowledgement", async () => {
+  const f = trustedLegacyFixture(false, true);
+  await f.discover("Local", false);
+  const params = { relativePath: "Local", limit: 1 };
+  const denial = await f.list(params);
+  const challenge = JSON.parse(denial.error.slice("onedrive_agents_instructions_required:".length));
+  expect(challenge.instructions).toHaveLength(2);
+  expect(denial.retry.tool).toBe("onedrive_list");
+  expect(denial.retry.patch).toEqual({ agentsInstructionAck: challenge.acknowledgement });
+  expect(await f.list({ ...params, agentsInstructionAck: "x".repeat(32) })).toMatchObject({ ok: false, error: "instruction_acknowledgement_invalid" });
+  expect(f.calls).toEqual([]);
+  expect(await f.acknowledge({ relativeDirectory: "Local", acknowledgement: challenge.acknowledgement }))
+    .toMatchObject({ acknowledgementRequired: false });
+  expect(await f.list(params)).toMatchObject({ ok: true });
+  expect(f.calls).toEqual(["/drives/A/items/a:/Local:/children"]);
+});
+
+it.each(["revoked", "stale", "foreign"])("rejects a %s search patch before ordinary access", async fault => {
+  const f = trustedLegacyFixture(false, true);
+  await f.discover("", false);
+  const params = { ...ranked, query: "Müller" };
+  const denial = await f.run(params);
+  const { retry } = denial;
+  if (fault === "revoked") f.root.agents["fixture-reader"].permissions.read = false;
+  else {
+    if (fault === "foreign") { f.context.sessionId = "other-session"; f.restart(); }
+    else instructions.clearSession(f.context.sessionId);
+    await f.discover("", false);
+  }
+  expect(await f.run({ ...params, ...retry.patch })).toMatchObject({ ok: false,
+    error: fault === "revoked" ? "access_denied" : "instruction_acknowledgement_invalid" });
+  expect(f.calls).toEqual([]);
+});
+
+it("offers only a receipt patch for an explicitly accepted search retry", async () => {
+  const f = trustedLegacyFixture(false, true);
+  await f.discover("", false);
+  const params = { ...ranked, query: "Müller" };
+  const denial = await f.run(params);
+  const challenge = JSON.parse(denial.error.slice("onedrive_agents_instructions_required:".length));
+  expect(challenge.instructions).toBeTruthy();
+  expect(JSON.stringify(f.logger.info.mock.calls)).not.toContain(challenge.acknowledgement);
+  expect(denial.retry).toEqual({ tool: "onedrive_search", after: "read_chain_and_explicitly_accept",
+    preserveOriginalArguments: true, patch: { agentsInstructionAck: challenge.acknowledgement } });
+  expect(f.calls).toEqual([]);
+  expect((await f.run({ ...params, ...denial.retry.patch })).continuation).toEqual(expect.any(String));
 });
 
 it("requires acknowledgement before the literal pass and rechecks permission on resume", async () => {
