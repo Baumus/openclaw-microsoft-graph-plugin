@@ -11562,7 +11562,7 @@ async function enforceOneDriveInstructionPreflight(config, context, toolName, pa
 async function preflightLogicalRead(config, context, tool, params, signal) {
   if (config.enabled !== true) throw new Error("connector_disabled");
   const root3 = authorizeRoot(validatePolicy(config.policy), context.agentId, params.rootLabel, "read");
-  if (tool === "onedrive_list" && (context.sessionId || params.agentsInstructionAck !== void 0) && root3.agents_instructions === "trusted" || followsOneDriveShortcuts(root3) || tool === "onedrive_search" && (params.location !== void 0 || params.mode === "auto" || root3.agents_instructions === "trusted") || tool === "onedrive_read" && params.mode === "metadata")
+  if (tool === "onedrive_list" && root3.agents_instructions === "trusted" || followsOneDriveShortcuts(root3) || tool === "onedrive_search" && (params.location !== void 0 || params.mode === "auto" || root3.agents_instructions === "trusted") || tool === "onedrive_read" && params.mode === "metadata")
     await enforceOneDriveInstructionExecution(config, context, tool, params, signal);
 }
 async function enforceOneDriveInstructionExecution(config, context, toolName, params, signal, dependencies = {}) {
