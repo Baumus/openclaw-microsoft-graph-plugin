@@ -41,3 +41,8 @@ For each unblocked row in order call onedrive_metadata_update with relativePath,
 
 Never automatically accept, log or transfer receipts between sessions. A changed or
 expired challenge requires a fresh review. Never replay mutations or replace native approval.
+
+## Preview before saving
+Use a version-bound input. Omit copy and replaceOriginal. For example, preview set_values on Orders A1 from expected [[{"type":"number","value":1}]] to values [[{"type":"number","value":2}]]. For Word, count replace_text matches in body first without expectedCount, then preview with the confirmed count (e.g. 1), find "{{x}}" and replacement "A & B". Run and collect each required isolated step, including verification. Check sourceVersion (opaque version fingerprint), targets, count, differences or requestedText, warnings and preservation limits. A count alone is not a verified preview. Stop on mismatch, truncation requiring further inspection, refusal or noOp.
+
+A preview is not permission to save. For an explicit save, repeat the verified intent on the same bound input with an authorized destination. Word copies only; never replace shortcut originals. Use only the returned one-time continuation and normal approval. Stop on denial or conflict. Reconcile uncertain outcomes by readback, never replay or silently change destinations. A local reopen does not prove a remote save, visual fidelity or atomicity.
