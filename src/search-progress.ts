@@ -25,7 +25,8 @@ export function searchEvidence(record: Record<string, unknown>) {
   const live = !snapshot && !indexed && reason !== "catalog_unavailable" && reason !== "catalog_changed";
   const done = record.scan_complete && !record.continuation;
   const inventory = live && done && coverage.exhausted === "enumeration";
-  const next_action = record.search_recovery === "try_literal_filename" ? "literal_fallback"
+  const next_action = record.search_recovery === "verify_metadata" ? "verify_metadata"
+    : record.search_recovery === "try_literal_filename" ? "literal_fallback"
     : record.continuation ? record.continuation_reason === "provider_throttled" ? "retry" : "resume"
     : done && !indexed ? "complete" : "narrow";
   return { next_action, coverage: { ...coverage,

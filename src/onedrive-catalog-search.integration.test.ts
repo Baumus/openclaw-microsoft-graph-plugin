@@ -2015,3 +2015,34 @@ it("does not start a trusted automatic literal pass after explicit opt-out", asy
     items: [], scan_complete: false, coverage: { catalog_reason: "disabled" } });
   expect(f.calls).toEqual([]);
 });
+
+it.each(["auto", "filename_ranked"])("routes exact paths to a separate metadata check without guessing in %s", async mode => {
+  const f = trustedLegacyFixture(false, true);
+  await f.discover("");
+  const params = { ...ranked, mode, query: "Local/Müller-007.txt" };
+  expect(await f.run(params)).toMatchObject({ next_action: "verify_metadata",
+    nextAction: expect.stringContaining("onedrive_read"), items: [], scan_complete: false });
+  expect(await f.run({ ...params, directOnly: true })).not.toHaveProperty("search_recovery");
+  expect(f.calls).toEqual([]);
+});
+
+it("never lists a nested instruction boundary during trusted literal fallback", async () => {
+  const f = trustedLegacyFixture(false, true);
+  Object.assign(f.files[0], { file: undefined, folder: {}, name: "Local" });
+  await f.discover("");
+  await f.discover("Local", false);
+  const page = await f.run({ ...ranked, query: "absent", directOnly: false });
+  expect(page).toMatchObject({ result_source: "literal_fallback", items: [],
+    coverage: { includes_descendants: false, inventory_complete: false } });
+  expect(f.calls.filter(path => path.endsWith("/children"))).toEqual(["/drives/A/items/a/children"]);
+});
+
+it("applies plural extensions before paginating a trusted auto fallback", async () => {
+  const f = trustedLegacyFixture(false, true);
+  await f.discover("");
+  f.files[3].name = "Müller-first.pdf";
+  const params = { ...ranked, mode: "auto", query: "Müller", fileExtensions: ["PDF", "csv"] };
+  const page = await f.run(params);
+  expect(page).toMatchObject({ items: [{ id: "f3" }], continuation: expect.any(String) });
+  expect(await f.run({ ...params, continuation: page.continuation })).toMatchObject({ items: [{ id: "f6" }] });
+});

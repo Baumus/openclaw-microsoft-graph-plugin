@@ -528,7 +528,9 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   const scopedSearchAction = evidence.next_action === "acknowledge"
     ? "Read the required onedrive_agents_instructions and acknowledge them before proceeding."
     : ok && toolName === "onedrive_search"
-    ? record.search_recovery === "try_literal_filename"
+    ? record.search_recovery === "verify_metadata"
+      ? "For a known exact root-relative path, use onedrive_read with mode metadata in the same authorized account, root and folder. Do not retry a denied request."
+      : record.search_recovery === "try_literal_filename"
       ? "Incomplete coverage, not a confirmed miss. Start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, no variants or cursor. Respect folder instructions."
       : record.continuation_reason === "provider_throttled" && record.continuation
       ? "Microsoft throttled this search. If further results are needed, wait before continuing with the same criteria and cursor; do not restart."
@@ -2500,6 +2502,10 @@ const plugin = defineToolPlugin({
           if (!literal && (blockLiveFallback || (!liveRank && (variants || pathQuery)) || (root.agents_instructions === "trusted" && (discovery || ranked) && !search.exhaustive)))
             return { ok: true, operation: "search", root_label: rootLabel,
             items: [], truncated: false, scan_complete: false, match_satisfied: false, ranking_available: false,
+            ...(!blockLiveFallback && pathQuery && !requestReason && searchMode === "legacy" &&
+              (!path || search.query.replace(/^\//, "").startsWith(path + "/")) &&
+              (!directOnly || search.query.replace(/^\//, "").split("/").slice(0, -1).join("/") === path)
+              ? { search_recovery: "verify_metadata" } : {}),
             ...(!blockLiveFallback && root.agents_instructions === "trusted" && enumerate && !pathQuery &&
               !search.exhaustive && (discovery || ranked) && searchMode === "legacy"
               ? { search_recovery: "try_literal_filename" } : {}),
@@ -2509,7 +2515,8 @@ const plugin = defineToolPlugin({
             return fetch(input, init);
           };
           const readBatch = (state: unknown) => enumerate || path || root.shortcut_bindings !== undefined
-            ? searchOneDriveFolder(root, path, literal ?? search, liveRank ? { ...filters, liveRank: { variants } } : filters,
+            ? searchOneDriveFolder(root, path, literal ?? search,
+              literal ? { ...filters, directOnly: true } : liveRank ? { ...filters, liveRank: { variants } } : filters,
               token, max, state as Record<string, unknown> | undefined, bounded, liveFetch)
             : followsOneDriveShortcuts(root)
             ? searchOneDriveShortcuts(root, search, token, max, state as Record<string, unknown> | undefined, bounded)
