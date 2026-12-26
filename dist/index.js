@@ -13758,7 +13758,7 @@ var plugin = defineToolPlugin({
       accountTool({ name: "onedrive_agents_instructions", label: "OneDrive AGENTS.md Instructions", optional: true, description: "Batch-discover the bounded root-to-directory AGENTS.md chain for a centrally trusted OneDrive root. Ordinary OneDrive tools invoke this preflight automatically and require a session-bound acknowledgement before proceeding.", parameters: agentsInstructionsSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_agents_instructions", agentsInstructionsSchema, toolContext.agentId, toolContext.sessionId, api.logger, ({ rootLabel: rootLabel2, relativeDirectory = "", acknowledgement }, signal) => oneDriveAgentsInstructions(config, { agentId: toolContext.agentId, sessionId: toolContext.sessionId }, { rootLabel: rootLabel2, relativeDirectory, acknowledgement }, signal)) }),
       accountTool({ name: "microsoft_graph_capabilities", label: "Microsoft Graph Capabilities", optional: true, description: TOOL_GUIDANCE.microsoft_graph_capabilities, parameters: Type5.Object({}, { additionalProperties: false }), factory: ({ config, toolContext, api }) => concrete("microsoft_graph_capabilities", Type5.Object({}, { additionalProperties: false }), toolContext.agentId, toolContext.sessionId, api.logger, async () => {
         const selected = accountContext.getStore();
-        const local = callerCapabilities(config, toolContext.agentId);
+        const local = config.policy || !config.accounts || selected !== void 0 ? callerCapabilities(config, toolContext.agentId) : void 0;
         if (selected !== void 0) {
           const capabilities = local;
           return hasAccountGrants(capabilities) ? { ...capabilities, accountId: selected, documentReadiness: documentReadiness(config, toolContext, selected) } : { ok: false, error: "access_denied" };
@@ -13768,7 +13768,7 @@ var plugin = defineToolPlugin({
           const capabilities = callerCapabilities({ ...config, policy }, toolContext.agentId);
           return hasAccountGrants(capabilities) ? [{ accountId, ...capabilities, documentReadiness: documentReadiness({ ...config, policy }, toolContext, accountId) }] : [];
         });
-        return { ...config.policy || !config.accounts ? { ...local, ...hasAccountGrants(local) ? { documentReadiness: documentReadiness(config, toolContext) } : {} } : { ok: config.enabled === true }, ...config.accounts ? { accounts } : {} };
+        return { ...local ? { ...local, ...hasAccountGrants(local) ? { documentReadiness: documentReadiness(config, toolContext) } : {} } : { ok: config.enabled === true }, ...config.accounts ? { accounts } : {} };
       }) }),
       accountTool({
         name: "microsoft_graph_stage_sandbox_upload",
