@@ -314,3 +314,29 @@ it("lists attachment metadata without selecting derived-only contentId", async (
   expect(JSON.stringify(response.details)).toContain("provider-cid");
   expect(JSON.stringify(response.details)).not.toContain("PRIVATE");
 });
+
+describe("registered own-mailbox MIME export", () => {
+  const request = {action:"export_message",messageId:"m",expectedChangeKey:"v1"};
+  it.each([
+    ["ungranted",request],
+    ["main",{...request,accountId:"unavailable"}],
+    ["main",{...request,expectedChangeKey:undefined}],
+  ] as const)("rejects an invalid binding before network I/O (%s)", async (agent, params) => {
+    const network = vi.spyOn(globalThis,"fetch").mockRejectedValue(Error("unexpected"));
+    const {tool} = registeredTool("outlook_mail_read",{},agent);
+    expect((await tool.execute("export",params)).details.ok).toBe(false);
+    expect(network).not.toHaveBeenCalled();
+  });
+  it("writes exact bytes to private media and omits body and host path", async () => {
+    const raw = "Subject: private-fixture\r\n\r\nhello\r\n";
+    const network = vi.spyOn(globalThis,"fetch").mockImplementation(async input =>
+      String(input).endsWith("/$value") ? new Response(raw) : Response.json({id:"m",changeKey:"v1"}));
+    const {tool,logger} = registeredTool("outlook_mail_read");
+    const result = await tool.execute("export",request);
+    expect(result.details).toMatchObject({ok:true,sourceByteSize:Buffer.byteLength(raw),artifact:{name:"message.eml"}});
+    expect(await readFile(join(mediaRoot,"message.eml"),"utf8")).toBe(raw);
+    expect(JSON.stringify([result,...Object.values(logger).map(fn=>fn.mock.calls)])).not.toContain("private-fixture");
+    expect(JSON.stringify(result)).not.toContain(mediaRoot);
+    expect(network.mock.calls.map(([,init])=>init?.method)).toEqual(["GET","GET","GET"]);
+  });
+});

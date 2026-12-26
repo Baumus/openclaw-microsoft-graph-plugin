@@ -8,5 +8,6 @@
   "trusted_resume": ["listed","stop","Protected folder listed after explicit acceptance",0],
   "restricted": ["excluded","stop","Skill excluded; no tool access inferred",0],
   "ambiguous": ["unresolved","ask_selector","Which location?",1],
+  "export_message": ["verified","stop","Private Graph MIME verified",0],
   "denied": ["denied","stop","Access denied",0]
 }

@@ -1442,8 +1442,8 @@ async function graphStreamRequest(token2, path, options = {}, fetchFn = fetch) {
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") || /[\u0000-\u001f\u007f]/.test(path)) throw new Error("invalid_graph_path");
   const response = await fetchGraphResponse(`${GRAPH}${path}`, {
     method: "GET",
-    headers: { accept: "application/octet-stream", authorization: "Bearer " + token2 },
-    redirect: "follow"
+    headers: { accept: options.messageMime ? "message/rfc822" : "application/octet-stream", authorization: "Bearer " + token2 },
+    redirect: options.messageMime ? "error" : "follow"
   }, options.signal, fetchFn);
   if (!response.ok) {
     try {
@@ -6251,6 +6251,54 @@ async function downloadOutlookFileAttachment(options) {
         attachments: [artifact]
       }
     };
+  });
+}
+async function exportMessageMime(options) {
+  const { token: token2, messageId, expectedChangeKey, signal, maxBytes: maxBytes2, readIdleTimeoutMs, fetchFn = fetch } = options;
+  if (!Number.isSafeInteger(maxBytes2) || maxBytes2 < 1 || maxBytes2 > OUTLOOK_ATTACHMENT_MAX_BYTES) throw new Error("invalid_byte_limit");
+  if (!Number.isSafeInteger(readIdleTimeoutMs) || readIdleTimeoutMs < 1 || readIdleTimeoutMs > 3e4) throw new Error("invalid_request_timeout");
+  if (typeof expectedChangeKey !== "string" || !expectedChangeKey.trim() || expectedChangeKey.length > 1024) throw new Error("invalid_change_key");
+  const base = "/me/messages/" + safeId(messageId);
+  const guard = () => {
+    signal?.throwIfAborted();
+    options.assertCurrent();
+  };
+  async function verify2() {
+    guard();
+    const item2 = await graphRequest(token2, base + "?$select=id,changeKey", { signal, redirect: "error" }, fetchFn);
+    guard();
+    if (item2?.id !== messageId || item2.changeKey !== expectedChangeKey) throw new Error("message_version_changed");
+  }
+  await verify2();
+  return withTransfer("download", async (save) => {
+    guard();
+    const response = await graphStreamRequest(token2, base + "/$value", { signal, messageMime: true }, fetchFn);
+    const hash = createHash12("sha256");
+    let bytes = 0, complete = false;
+    async function* source2() {
+      for await (const chunk of boundedResponseBody(response, 1, maxBytes2, readIdleTimeoutMs)) {
+        guard();
+        bytes += chunk.byteLength;
+        hash.update(chunk);
+        yield chunk;
+      }
+      await verify2();
+      complete = true;
+    }
+    const name3 = "message.eml", mimeType = "message/rfc822";
+    try {
+      if (response.status !== 200 || response.redirected || response.headers.has("content-range")) fail("invalid_provider_response");
+      const saved = await save(source2(), mimeType, "inbound", maxBytes2, name3, name3);
+      guard();
+      if (!complete || !bytes || saved.size !== bytes) fail("invalid_provider_response");
+      return {
+        sourceByteSize: bytes,
+        sourceSha256: hash.digest("hex"),
+        artifact: { type: "file", id: saved.id, uri: "media://inbound/" + saved.id, name: name3, mimeType, sizeBytes: bytes }
+      };
+    } finally {
+      if (!complete) await response.body?.cancel().catch(() => void 0);
+    }
   });
 }
 
@@ -11676,7 +11724,7 @@ var TOOL_GUIDANCE = {
   onedrive_delete: "Delete a file or, with folder=true, a folder including all descendants at one exact rootLabel/relativePath only when both root and caller-agent policy permit delete. Discover and inspect target first. Native critical allow-once approval is the default; timeoutMs should cover the 120-second prompt. Read back on uncertain outcome.",
   outlook_calendar_read: "For availability use find_slots; report gaps and tentative separately, not as free. A suggestion reserves nothing. Read own or policy-authorized calendar. Start with list_calendars for exact calendarId, then list_events or search_events, get_event, get_schedule, or attachments. Follow continuation; narrow date range if capped. Downloads return private media.",
   outlook_calendar_write: "For an explicitly authorized booking use create with expectedOptionalConflicts from find_slots and identical calendars, guests, buffers and onsite requirements. Never bypass a changed result. Create/update/multiwrite/respond/attach/delete an event. Discover calendarId/eventId with calendar_read. Native approval is the default for critical respond/delete and normally warning mutations. Multiwrite is non-atomic; inspect per-operation outcomes and read back before retry. Include timeoutMs up to 600000 for approval and work.",
-  outlook_mail_read: "Read own mailbox. Start with list_folders to obtain folderId, list/search messages to obtain messageId, then get_message or attachments. delta_messages manually reads change metadata for one exact folder ID within the existing Outlook read scope; explicit Delta folder restrictions still apply. Follow continuation and narrow capped searches; attachment downloads return private media.",
+  outlook_mail_read: "Read own mailbox. Start with list_folders to obtain folderId, list/search messages to obtain messageId, then get_message or attachments. export_message requires messageId and its current expectedChangeKey for private Graph MIME. delta_messages manually reads change metadata for one exact folder ID within the existing Outlook read scope; explicit Delta folder restrictions still apply. Follow continuation and narrow capped searches; attachment downloads return private media.",
   outlook_mail_write: "Wording only means no write. Use expectedChangeKey from get_message for reply/forward/revise/send. Respect Reply-To and inspect recipients, attachments and quoted history before forwarding via forward_draft with a confirmed destination. Edit existing Outlook drafts in place: use update_draft with the draft\u2019s own messageId and bodyHtml or bodyText to replace its body. Do not delete, recreate, or send a draft to revise it. Also creates, replies, forwards, copies, moves, marks, attaches, sends or deletes own mail. To draft an answer to a specific email, resolve its messageId with mail_read and use reply_draft; use reply_all_draft only when all recipients are intended. Use create_draft only for a new, independent message. If the original email is ambiguous or cannot be found, ask the user instead of creating a standalone draft. Native critical allow-once approval is the default for send/delete; other writes normally need warning approval. Send acceptance is not delivery; inspect Sent Items before retry. Include timeoutMs up to 600000.",
   outlook_contacts_read: "Read only your own default Outlook contacts. list_contacts pages through the collection; search_contacts scans at most 500 records and reports incomplete results; get_contact requires an exact contactId. Includes all v1.0 contact properties: birthday, homePhones, all names, email slots, work/family details, notes, categories, addresses, and read-only metadata; also fixed native fax numbers. Photo and arbitrary extensions are separate relationships, not supported contact fields. Search or list before writing, and ask if a person is ambiguous.",
   outlook_contacts_write: "Create, update, or delete one contact in your own default Outlook contacts. Resolve an exact contactId with contacts_read before update/delete; never guess among matching people. Create requires an independent new contact. Supports all writable v1.0 contact fields, including birthday (date or timestamp; null clears), homePhones, email slots, family/work details and notes. Collections replace in full; [] clears. Omit fields to preserve. parentFolderId changes folder membership; resolve the exact destination first. Postal addresses are full replacements with all five fields (street/city/state/postalCode/countryOrRegion); use empty strings for unused parts, null to clear, or omit to preserve. Fax fields businessFaxNumber/homeFaxNumber/primaryFaxNumber use empty string to clear and omission to preserve. Delete defaults to native critical allow-once approval; other writes normally need warning approval. Include timeoutMs up to 600000.",
@@ -11693,7 +11741,7 @@ function toolGuidance(name3) {
 var ACTION_SCHEMA_GUIDANCE = {
   outlook_calendar_read: "find_slots: explicit offset startDateTime/endDateTime up to seven days, durationMinutes, target calendarId plus additionalCalendarIds, schedules for required and optionalSchedules for optional guests (work/school only, 20 total); 15-minute grid. list_calendars: no ID; list_events/search_events: optional exact calendarId from list_calendars and bounded dates; get_event/list_attachments: eventId plus calendarId when non-default; download_attachment: also attachmentId; get_schedule: startDateTime, endDateTime, schedules. Continue list pages; narrow client-filtered searches.",
   outlook_calendar_write: "create: subject/startDateTime/endDateTime; for booking copy expectedOptionalConflicts from an available option; update: eventId plus changed fields; multiwrite: operations with unique operationId and create/update payloads; respond: eventId and response; attach: eventId and private media; delete: eventId. calendarId must be an exact authorized ID. Native approval is separate from deprecated chat fields.",
-  outlook_mail_read: "list_folders: no ID or parentFolderId; list_messages/search_messages: folder/folderId or mailbox-wide; get_message/list_attachments: messageId; download_attachment: messageId and attachmentId; delta_messages: exact policy-granted folderId; pass either the preceding continuation or the last completed checkpoint, never both. Folder and message IDs come from preceding read actions; follow continuation.",
+  outlook_mail_read: "list_folders: no ID or parentFolderId; list_messages/search_messages: folder/folderId or mailbox-wide; get_message/list_attachments: messageId; export_message: messageId and expectedChangeKey from get_message; download_attachment: messageId and attachmentId; delta_messages: exact policy-granted folderId; pass either the preceding continuation or the last completed checkpoint, never both. Folder and message IDs come from preceding read actions; follow continuation.",
   outlook_mail_write: 'reply_draft: native answer to one exact original; bodyHtml/bodyText is ONLY the new answer, never include quoted history. Omitting content creates the native draft unchanged; reply_all_draft: only when all recipients are intended; create_draft: only for a new, independent message with subject and body. If the original message is ambiguous or missing, ask the user; do not fall back to create_draft. prepend_reply_draft: prepend only new bodyHtml/bodyText to an existing draft while retaining its opaque HTML and images (not idempotent; read before retry). update_draft: revise the exact existing draft in place, using its own messageId from the draft receipt or outlook_mail_read (not the original email ID). Read the exact current draft with get_message, includeBody: true and bodyContentType: html before editing. Decide which content to change, then supply the complete revised HTML in bodyHtml, keeping any signature, quoted history and images that should remain. Use bodyText only when intentionally replacing the whole body with plain text. Omit body fields for metadata-only changes. Omitted fields stay unchanged. Re-read the same draft to verify; do not delete or recreate it on failure. update_properties: messageId and changed metadata fields, not draft text; forward_draft: original messageId, confirmed to address and new covering content; check all attachment pages and history; copy/move: messageId and exactly one destination or destinationFolderId; mark_read: messageId and isRead; add_attachment: messageId, attachmentName and exactly one of sourceWorkspacePath relative to this agent workspace or an existing attachmentMediaUri. The plugin privately stages and fingerprints the file before native approval. add_message_attachment: existing draft messageId, original sourceMessageId, optional .eml attachmentName; attaches original MIME up to 150 MB using direct or upload-session transport, requires read and update access, never sends. For an inline image, place <img src="cid:IMAGE_ID"> at the desired position in bodyHtml, then add_attachment with the same inlineContentId=IMAGE_ID and an image MIME type; send_draft/delete: messageId. Send only on explicit intent after checking actual draft body, subject, To/Cc/Bcc, attachments and expectedChangeKey; never resend on timeout. Native approval remains sole authority.',
   outlook_contacts_read: "list_contacts: optional limit/continuation; search_contacts: search plus optional limit, capped client-side scan; get_contact: exact contactId. Search may be incomplete; never treat a truncated search as proof of absence.",
   outlook_contacts_write: "create: at least one name or email field; update: exact contactId and at least one changed field; delete: exact contactId. Search and disambiguate before changing an existing contact. Addresses require all five components or null to clear; omitted addresses/faxes are unchanged, empty fax clears. Fax writes return provider readback, never a caller-input echo. Native approval remains sole authority.",
@@ -12285,7 +12333,8 @@ var calendarWriteSchema = Type5.Object({
 }, { additionalProperties: false });
 var mailReadSchema = Type5.Object({
   sandboxCopy,
-  action: Type5.Union([Type5.Literal("list_folders"), Type5.Literal("delta_messages"), Type5.Literal("list_messages"), Type5.Literal("search_messages"), Type5.Literal("get_message"), Type5.Literal("list_attachments"), Type5.Literal("download_attachment")]),
+  action: Type5.Union([Type5.Literal("list_folders"), Type5.Literal("delta_messages"), Type5.Literal("list_messages"), Type5.Literal("search_messages"), Type5.Literal("get_message"), Type5.Literal("export_message"), Type5.Literal("list_attachments"), Type5.Literal("download_attachment")]),
+  expectedChangeKey: Type5.Optional(Type5.String({ minLength: 1, maxLength: 1024, description: "For export_message: exact changeKey from get_message on this account." })),
   folder: Type5.Optional(Type5.Union([Type5.Literal("all"), Type5.Literal("inbox"), Type5.Literal("drafts"), Type5.Literal("sentitems"), Type5.Literal("deleteditems"), Type5.Literal("archive"), Type5.Literal("junkemail"), Type5.Literal("outbox")])),
   folderId: Type5.Optional(mailFolderId),
   parentFolderId: Type5.Optional(mailFolderId),
@@ -12449,6 +12498,7 @@ var READ_ACTION_FIELDS = {
     list_folders: ["action", "parentFolderId", "recursive", "includeHidden", "limit", "continuation"],
     list_messages: ["action", "folder", "folderId", "receivedAfter", "receivedBefore", "sentAfter", "sentBefore", "createdAfter", "modifiedAfter", "isRead", "hasAttachments", "isDraft", "importance", "inferenceClassification", "categories", "orderBy", "orderDirection", "includeBody", "includeUniqueBody", "includeHeaders", "bodyContentType", "limit", "continuation"],
     search_messages: ["action", "folder", "folderId", "search", "searchKql", "includeBody", "includeUniqueBody", "includeHeaders", "bodyContentType", "limit", "continuation"],
+    export_message: ["action", "messageId", "expectedChangeKey"],
     get_message: ["action", "messageId", "includeBody", "includeUniqueBody", "includeHeaders", "bodyContentType"],
     list_attachments: ["action", "messageId", "limit", "continuation"],
     download_attachment: ["action", "messageId", "attachmentId", "sandboxCopy"]
@@ -12887,7 +12937,7 @@ function classifyApproval(toolName, rawParams) {
   if ((/* @__PURE__ */ new Set(["onedrive_search", "onedrive_list", "onedrive_read", "onedrive_download", "onedrive_agents_instructions"])).has(toolName)) return "none";
   const readOnlyActions = {
     outlook_calendar_read: /* @__PURE__ */ new Set(["list_calendars", "list_events", "search_events", "get_event", "get_schedule", "find_slots", "list_attachments", "download_attachment"]),
-    outlook_mail_read: /* @__PURE__ */ new Set(["delta_messages", "list_folders", "list_messages", "search_messages", "get_message", "list_attachments", "download_attachment"]),
+    outlook_mail_read: /* @__PURE__ */ new Set(["delta_messages", "list_folders", "list_messages", "search_messages", "get_message", "export_message", "list_attachments", "download_attachment"]),
     outlook_contacts_read: /* @__PURE__ */ new Set(["list_contacts", "search_contacts", "get_contact"]),
     microsoft_todo_read: /* @__PURE__ */ new Set(["list_lists", "search_lists", "aggregate_open_tasks", "list_tasks", "search_tasks", "get_task", "list_checklist", "list_linked_resources", "list_attachments", "get_attachment"])
   };
@@ -14824,10 +14874,35 @@ async function calendarWrite(config, agentId, workspaceDir, p, signal) {
   } : void 0);
 }
 function readOperationTimeout(config, p) {
-  return p.action === "download_attachment" ? config.attachmentDownloadTimeoutMs ?? DEFAULT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS : config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS;
+  return p.action === "download_attachment" || p.action === "export_message" ? config.attachmentDownloadTimeoutMs ?? DEFAULT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS : config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS;
 }
 async function mailRead(config, agentId, p, signal, toolContext = {}) {
+  if (p.action !== "export_message" && Object.hasOwn(p, "expectedChangeKey")) throw Error("invalid_read_parameter");
   assertReadActionFields(p, READ_ACTION_FIELDS.mail);
+  if (p.action === "export_message") {
+    if (!p.messageId || typeof p.messageId !== "string") throw Error("invalid_resource_id");
+    safeId(p.messageId);
+    if (typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024)
+      throw Error("invalid_change_key");
+    const account = accountContext.getStore();
+    const assertCurrent = () => {
+      if (!agentId || config.enabled !== true || accountContext.getStore() !== account) throw Error("access_denied");
+      authorizeOperation(validatePolicy(config.policy), agentId, "mail", "read", "me");
+    };
+    return withService(config, agentId, "mail", "read", "mail_read", signal, async (token2, bounded2) => ({
+      ok: true,
+      action: p.action,
+      ...await exportMessageMime({
+        token: token2,
+        messageId: p.messageId,
+        expectedChangeKey: p.expectedChangeKey,
+        signal: bounded2,
+        assertCurrent,
+        maxBytes: config.maxAttachmentDownloadBytes ?? OUTLOOK_ATTACHMENT_MAX_BYTES,
+        readIdleTimeoutMs: config.requestTimeoutMs ?? 5e3
+      })
+    }), "me", readOperationTimeout(config, p), assertCurrent);
+  }
   if (p.action === "delta_messages") {
     const resource = mailDeltaResource(p.folderId);
     let run;

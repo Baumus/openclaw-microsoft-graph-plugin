@@ -844,3 +844,17 @@ Run `npm run package:check` from the development checkout. CI installs the packe
 - **Missing package content:** check both skills/<name>/SKILL.md files in the installed archive and the manifest skills path. Replace a damaged package with a verified build.
 - **Host filtering:** the CLI skill inventory can show eligible entries even for an excluded agent. The public skill command SDK checks the per-agent command catalog: the unrestricted fixture sees both, the fixture with an empty skills list sees neither. Check plugin enablement, skill settings, workspace overrides and the intended agent allowlist with the operator. Respect intentional exclusions; do not broaden access.
 - **Unknown session visibility:** a command listing does not prove a specific session loaded the guidance. Check discovery and read the selected skill in that session if available. If unavailable, report the gap; the plugin cannot change host policy. Optional local mail guidance affects wording only. Skill visibility never grants tool or account access.
+
+### Export a message as a private .eml file
+
+Use Outlook mail read on the same account: obtain the exact messageId and
+changeKey with get_message, then call export_message with messageId and
+expectedChangeKey. Requires existing own-mailbox read permission and Mail.Read.
+The plugin checks the version before and after the stream. If it changed,
+review the message again. No message is sent or marked read.
+
+The private message.eml artifact contains Graph-supplied MIME, including embedded
+attachments, not necessarily the original SMTP wire representation. The tool
+returns a media handle, byte count and SHA-256, not raw content. The attachment
+download cap applies (at most 150 MiB). Temporary inbound downloads are eligible
+for cleanup after 24 hours; do not treat a handle as permanent storage.

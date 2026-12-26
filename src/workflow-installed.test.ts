@@ -1,6 +1,6 @@
 import {safeBase} from "./onedrive-search-setup.js";
 import { it, vi, expect } from "vitest";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -27,6 +27,9 @@ function decide(history: Exchange[], locations: string[]) {
       reply.retry?.patch?.agentsInstructionAck)
     return emit("challenge", "review_chain", "Read rules before accepting");
   if (reply.ok !== true || reply.mutationApplied !== false) throw Error("unverified result");
+  if (reply.action === "export_message" && reply.artifact?.name === "message.eml" &&
+      reply.artifact?.sizeBytes === reply.sourceByteSize && reply.sourceByteSize > 0 && reply.sourceSha256)
+    return emit("verified", "stop", "Private Graph MIME verified");
   if (reply.operation === "list" && args.agentsInstructionAck && reply.phase === "complete")
     return emit("listed", "stop", "Protected folder listed after explicit acceptance");
   if (reply.operation === "search" && reply.phase === "partial" && reply.scan_complete === false &&
@@ -62,8 +65,10 @@ it.skipIf(!process.env.GRAPH_WORKFLOW_ENTRY)("checks installed M1 outcomes", asy
     vi.stubEnv("OPENCLAW_STATE_DIR",state);
     expect(safeBase(state)).toBe(true);
     const key = randomBytes(32).toString("base64url");
-    await createVaultCredential(state,{tenant:"common",clientId:"test",refreshToken:"fixture-only-token",scopes:["Files.Read","offline_access"]},key);
+    await createVaultCredential(state,{tenant:"common",clientId:"test",refreshToken:"fixture-only-token",scopes:["Files.Read","Mail.Read","offline_access"]},key);
     const policy = graphPolicyFixture();
+    policy.services.mail.agents["fixture-reader"] = {operations:["read"],resources:["me"]};
+    const mime = Buffer.from("Subject: Grüße\r\nContent-Type: multipart/mixed; boundary=X\r\n\r\n--X\r\nContent-Disposition: attachment; filename=test.bin\r\nContent-Transfer-Encoding: base64\r\n\r\nAAEC\r\n--X--\r\n");
     const root = policy.services.onedrive.allowed_roots[0];
 
     root.label = "library";
@@ -74,7 +79,7 @@ it.skipIf(!process.env.GRAPH_WORKFLOW_ENTRY)("checks installed M1 outcomes", asy
     const calls:string[] = [];
     vi.stubGlobal("fetch",async(input:string, init:RequestInit={})=>{
       const url = new URL(input);
-      if(url.hostname==="login.microsoftonline.com") return Response.json({access_token:"fixture-only-access",expires_in:3600,scope:"Files.Read",client_info:Buffer.from(JSON.stringify({uid:"11111111-1111-4111-8111-111111111111",utid:"22222222-2222-4222-8222-222222222222"})).toString("base64url")});
+      if(url.hostname==="login.microsoftonline.com") return Response.json({access_token:"fixture-only-access",expires_in:3600,scope:"Files.Read Mail.Read",client_info:Buffer.from(JSON.stringify({uid:"11111111-1111-4111-8111-111111111111",utid:"22222222-2222-4222-8222-222222222222"})).toString("base64url")});
       const path = decodeURIComponent(url.pathname);
       if (url.origin !== "https://graph.microsoft.com") {
         calls.push("unexpected origin");
@@ -82,6 +87,8 @@ it.skipIf(!process.env.GRAPH_WORKFLOW_ENTRY)("checks installed M1 outcomes", asy
       }
       if (init.body != null || url.hash) calls.push("unexpected payload");
       calls.push((init.method ?? "GET")+" "+path);
+      if (path === "/v1.0/me/messages/m") return Response.json({id:"m",changeKey:"v1"});
+      if (path === "/v1.0/me/messages/m/$value") return new Response(mime);
       const base = "/v1.0/drives/A/items/a";
       if(path===base) return Response.json({id:"a",name:"Library",folder:{},parentReference:{driveId:"A",id:"parent"}});
       if(path===base+"/children") return Response.json({value:[file]});
@@ -103,7 +110,7 @@ it.skipIf(!process.env.GRAPH_WORKFLOW_ENTRY)("checks installed M1 outcomes", asy
     const call = async (name:string,args:object)=>{
       count++;
       if ("agentsInstructionAck" in args) retries++;
-      const result = await tools.get("onedrive_"+name).execute("case",args);
+      const result = await tools.get(name === "outlook_mail_read" ? name : "onedrive_"+name).execute("case",args);
       expect(JSON.stringify(result)).not.toMatch(/fixture-only-(access|token)/);
       expect(result.content).toEqual([{type:"text",text:JSON.stringify(result.details)}]);
       if (result.details.error === "access_denied" && result.details.ok === false)
@@ -176,6 +183,16 @@ it.skipIf(!process.env.GRAPH_WORKFLOW_ENTRY)("checks installed M1 outcomes", asy
         await verify(page.items[0].relative_path);
       });
     }
+    const message = "GET /v1.0/me/messages/m";
+    await check("export_message",[message,message+"/$value",message],async()=>{
+      const result = await call("outlook_mail_read",{action:"export_message",messageId:"m",expectedChangeKey:"v1"});
+      expect(result).toMatchObject({ok:true, sourceByteSize:mime.length,
+        sourceSha256:createHash("sha256").update(mime).digest("hex")});
+      expect(JSON.stringify(result)).not.toMatch(/Grüße|AAEC|test.bin/);
+      expect(result.artifact.id).toMatch(/^[a-zA-Z0-9._-]+$/);
+      expect(result.artifact.uri).toBe("media://inbound/"+result.artifact.id);
+      expect(readFileSync(join(state,"media/inbound",result.artifact.id))).toEqual(mime);
+    });
     await check("denied",[],async()=>{
       expect(await call("search",{...search,rootLabel:"ungranted"})).toMatchObject({ok:false,error:"access_denied"});
     });
