@@ -27,7 +27,7 @@ describe("opaque continuation tool integration", () => {
     const factories: Array<(context: any) => any> = [];
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     entry.register({
-      pluginConfig: { enabled: true, policy: graphPolicyFixture() },
+      pluginConfig: { enabled: true, policy: unmanagedSearchPolicy() },
       registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create), on: vi.fn(), logger,
     } as any);
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -505,4 +505,24 @@ describe("opaque continuation tool integration", () => {
     for (const [tool, params, error] of cases) expect((await tool.execute("dependency", params)).details).toMatchObject({ ok: false, error });
     expect(mocks.readCredential).toHaveBeenCalledTimes(credentialCalls);
   });
+});
+
+it("refuses direct sessionless trusted list execution before any credential or provider access", async () => {
+  let list: any;
+  entry.register({
+    pluginConfig: { enabled: true, policy: graphPolicyFixture() },
+    registerTool(factory: any) {
+      const t = (typeof factory === "function" ? factory : factory.create)({ agentId: "fixture-reader" });
+      if (t.name === "onedrive_list") list = t;
+    },
+    on: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  } as any);
+  const credentials = mocks.readCredential.mock.calls.length;
+  const provider = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected request"));
+  try {
+    expect((await list.execute("sessionless", { rootLabel: "synthetic_documents", relativePath: "SYNTHETIC_FOLDER", limit: 1 })).details)
+      .toMatchObject({ ok: false, error: "trusted_session_identity_required" });
+    expect(mocks.readCredential).toHaveBeenCalledTimes(credentials);
+    expect(provider).not.toHaveBeenCalled();
+  } finally { provider.mockRestore(); }
 });

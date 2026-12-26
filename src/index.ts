@@ -802,6 +802,18 @@ export function oneDriveInstructionDirectories(toolName: string, params: Record<
   return [...unique];
 }
 
+const instructionPrefix = "onedrive_agents_instructions_required:";
+function retryFields(tool: string, reason: string) {
+  if ((tool !== "onedrive_list" && tool !== "onedrive_search") || !reason.startsWith(instructionPrefix)) return {};
+  try {
+    const { acknowledgement, instructions } = JSON.parse(reason.slice(instructionPrefix.length));
+    if (typeof acknowledgement === "string" && /^[A-Za-z0-9_-]{32}$/.test(acknowledgement) && Array.isArray(instructions) && instructions.length)
+      return { retry: { tool, after: "read_chain_and_explicitly_accept", preserveOriginalArguments: true,
+        patch: { agentsInstructionAck: acknowledgement } } };
+  } catch { /* No retry for an incomplete challenge. */ }
+  return {};
+}
+
 export async function enforceOneDriveInstructionPreflight(
   config: RuntimeConfig,
   context: OneDriveAgentsRuntimeContext,
@@ -857,7 +869,7 @@ async function preflightLogicalRead(config: RuntimeConfig, context: OneDriveAgen
   params: Record<string, unknown> & { rootLabel: string }, signal?: AbortSignal) {
   if (config.enabled !== true) throw new Error("connector_disabled");
   const root = authorizeRoot(validatePolicy(config.policy), context.agentId, params.rootLabel, "read");
-  if (followsOneDriveShortcuts(root) || (tool === "onedrive_search" && (params.location !== undefined || params.mode === "auto" || root.agents_instructions === "trusted")) || (tool === "onedrive_read" && params.mode === "metadata"))
+  if ((tool === "onedrive_list" && root.agents_instructions === "trusted") || followsOneDriveShortcuts(root) || (tool === "onedrive_search" && (params.location !== undefined || params.mode === "auto" || root.agents_instructions === "trusted")) || (tool === "onedrive_read" && params.mode === "metadata"))
     await enforceOneDriveInstructionExecution(config, context, tool, params, signal);
 }
 
@@ -1159,13 +1171,13 @@ export function concrete(name: string, parameters: any, agentId: string | undefi
       let cleanupDeferred = false;
       try { await workspaceStagingStore.cleanup(_id, name, sessionId); }
       catch { cleanupDeferred = true; logger.warn(STAGING_CLEANUP_DEFERRED); }
-      const response = failure ? { ok: false, error: failure, ...(name === "onedrive_search" && typeof params === "object" && params !== null && "mode" in params && params.mode === "auto" && failure === "invalid_search" ? { hint: selectorHint } : {}), ...reliability, ...(diagnosticStep ? { diagnosticStep } : {}), ...(writeAttempted === undefined ? {} : { writeAttempted }) } : value;
+      const response = failure ? { ok: false, error: failure, ...retryFields(name, failure), ...(name === "onedrive_search" && typeof params === "object" && params !== null && "mode" in params && params.mode === "auto" && failure === "invalid_search" ? { hint: selectorHint } : {}), ...reliability, ...(diagnosticStep ? { diagnosticStep } : {}), ...(writeAttempted === undefined ? {} : { writeAttempted }) } : value;
       const record = response && typeof response === "object" && !Array.isArray(response) ? response as Record<string, unknown> : undefined;
       const outcome = cleanupDeferred && record
         ? { ...record, cleanupWarning: STAGING_CLEANUP_DEFERRED, ...(record.ok !== false && !record.outcome ? { outcome: "applied_with_warning" } : {}) }
         : response;
       logger.info(JSON.stringify({ event: "microsoft_graph", tool: name, agent_id: agentId ?? null, ok: !failure && record?.ok !== false,
-        ...(failure ? { error: failure } : {}), ...(diagnosticStep ? { diagnostic_step: diagnosticStep } : {}), ...(writeAttempted === undefined ? {} : { write_attempted: writeAttempted }), ...(cleanupDeferred ? { cleanup: "deferred" } : {}), duration_ms: Date.now() - started }));
+        ...(failure ? { error: failure.startsWith(instructionPrefix) ? "onedrive_agents_instructions_required" : failure } : {}), ...(diagnosticStep ? { diagnostic_step: diagnosticStep } : {}), ...(writeAttempted === undefined ? {} : { write_attempted: writeAttempted }), ...(cleanupDeferred ? { cleanup: "deferred" } : {}), duration_ms: Date.now() - started }));
       return result(outcome, name);
     } };
 }
@@ -4985,6 +4997,11 @@ async function beforeAccountToolCall(
     );
     if (instructionGate) {
       approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "instruction_gate", { category: approvalDiagnosticCategory(instructionGate.blockReason) });
+      const fields = retryFields(event.toolName, instructionGate.blockReason);
+      if (fields.retry) {
+        const challenge = JSON.parse(instructionGate.blockReason.slice(instructionPrefix.length));
+        return { block: true, blockReason: instructionPrefix + JSON.stringify({ ...challenge, ...fields }) };
+      }
       return instructionGate;
     }
   } catch (error) {
