@@ -861,6 +861,18 @@ for cleanup after 24 hours; do not treat a handle as permanent storage.
 
 ### Document processing readiness
 
+For each authorized connection, `microsoft_graph_capabilities({})` returns
+`workflows`. Implementation and policy are not proof of tool availability,
+approval, runtime health or live access. Check `requires` and repeat the named
+account on each call. If selectors collide across visible connections, ask
+for clarification; an account ID cannot make an ambiguous auto selector unique.
+For example, after a queued search, retry `onedrive_search` with
+`mode: "filename_contains"`, the exact root label and one literal fragment.
+For filing, use `outlook_mail_read` with `get_message` before `export_message`;
+pass the returned private media URI to `onedrive_upload` only for an authorized
+new destination. Recheck permissions at execution. Keep this map and its tests
+in sync whenever adding a workflow or fixed routine.
+
 For an authorized account, inspect `documentReadiness` in
 `microsoft_graph_capabilities` (on the account entry for named connections).
 `configured` reflects runtime configuration; `eligible` checks local admission
