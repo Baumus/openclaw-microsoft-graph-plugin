@@ -58,8 +58,9 @@ afterEach(async () => {
 });
 
 async function host({
-  lookup = false, compare = false, pageExcel = false, wordRead = false, linkedRead = false, original = false, append = false, value = 2, writable = true, preview = false, oversizedRead = false, mixedPdf = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
+  compareMode = "", lookup = false, compare = false, pageExcel = false, wordRead = false, linkedRead = false, original = false, append = false, value = 2, writable = true, preview = false, oversizedRead = false, mixedPdf = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
 }: {
+  compareMode?: string;
   lookup?: boolean;
   compare?: boolean;
   wordRead?: boolean;
@@ -116,6 +117,8 @@ if kind == "docx":
     body=helpers["BODY"]
     if sys.argv[5]=="true":
         body=body.replace("<w:p>",'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>')
+    if sys.argv[6] and label=="Bravo":
+        body=body.replace("prefix","changed") + "<w:p><w:r><w:t>added</w:t></w:r></w:p>"
     helpers["fixture"](path,body)
 elif mixed == "true":
     runpy.run_path("scripts/test_pdf.py")["mixed_fixture"](path)
@@ -123,7 +126,7 @@ else:
     text = b"BT /F 12 Tf 10 260 Td (" + label.encode() + b") Tj ET"
     runpy.run_path("scripts/test_pdf.py")["fixture"](path, [(text, 0)])
 sys.stdout.buffer.write(path.read_bytes())
-`, format, dir, label, String(mixedPdf), String(lookup)]);
+`, format, dir, label, String(mixedPdf), String(lookup), compareMode]);
   }
   const source = fixture("Alpha");
   const second = compare ? fixture("Bravo") : format === "pdf" && !mixedPdf ? fixture("Bravo") : undefined;
@@ -366,7 +369,9 @@ sys.stdout.buffer.write(out.getvalue())
           await closed;
           return;
         }
-        socket.end(execFileSync("python3", ["-I", "-c", worker], {cwd:dir, input:JSON.stringify(job)}));
+        const response=execFileSync("python3", ["-I", "-c", worker], {cwd:dir, input:JSON.stringify(job)});
+        if(compareMode==="late") state.denySecond=true;
+        socket.end(response);
         return;
       }
     };
@@ -380,15 +385,20 @@ sys.stdout.buffer.write(out.getvalue())
       expect(graph.mock.calls.length).toBe(requestsAtDelivery);
       return failure;
     }
+    if(compareMode==="late"){
+      const {execute}=await call(documentTool,{action:"collect",jobId});
+      return (await Promise.all([execute(),reply()]))[0];
+    }
     const [result] = await Promise.all([offline(documentTool, {action:"collect",jobId}), reply()]);
     return result;
   }
   const first = await collect(prepared, false);
   const result = stall === "edit" || lookup || compare || wordRead || first.noOp || linkedRead || oversizedRead || mixedPdf ? first : await collect(first, true);
-  return {result, graph, writes, state, resumeComparison:async(reverse=false)=>{
-    const selection={...intent,offset:1,pairVersion:result.result.pairVersion};
+  return {result, graph, writes, state, resumeComparison:async(reverse=false,offset=1)=>{
+    const selection={...intent,offset,pairVersion:result.result.pairVersion};
     const request=await call(documentTool,{action:"prepare",inputs:reverse?[...inputs].reverse():inputs,routine:{intent:selection}});
-    return request.execute();
+    const page=await request.execute();
+    return compareMode==="pages" ? collect(page,false,selection) : page;
   }, continueWord: async (mode?:"collect"|"revoke") => {
     const selection={action:"read_body",limit:1,offset:result.result.nextOffset};
     const next = await call(documentTool,{action:"prepare",inputs,
@@ -908,5 +918,20 @@ linuxTest.each(["xlsx","docx"] as const)("reads selected Office content from %s"
   expect(result.sources).toHaveLength(1);
   if(format==="xlsx") expect(result.result.items).toMatchObject([{row:2,cells:expect.arrayContaining([expect.objectContaining({address:"A2"})])}]);
   else expect(result.result.blocks[0]).toMatchObject({position:1});
+  expect(writes).toEqual([]);
+});
+linuxTest("compares two pinned pages in order", async()=>{
+  const {result,resumeComparison,writes}=await host({format:"docx",compare:true,compareMode:"pages",writable:false});
+  expect(result.result).toMatchObject({nextOffset:1,complete:false,changes:[{change:"deleted"}]});
+  const page=await resumeComparison();
+  expect(page).toMatchObject({ok:true,sources:result.sources,result:{pairVersion:result.result.pairVersion,changes:[{change:"added"}]}});
+  const last=await resumeComparison(false,page.result.nextOffset);
+  expect(last).toMatchObject({ok:true,sources:result.sources,result:{complete:true,totalChanges:3,changes:[{change:"added",after:{text:"added"}}]}});
+  expect(writes).toEqual([]);
+});
+linuxTest("withholds comparison after late second-source revocation",async()=>{
+  const {result,writes}=await host({format:"docx",compare:true,compareMode:"late",writable:false});
+  expect(result.ok).toBe(false);
+  expect(result).not.toHaveProperty("result");
   expect(writes).toEqual([]);
 });

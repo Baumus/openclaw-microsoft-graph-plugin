@@ -50,3 +50,9 @@ test("no save, wrong count or unbound continuation",()=>{
   expect(()=>checkRoutine({intent,copy:{rootLabel:"x",relativePath:"a.xlsx"}},2)).toThrow();
   expect(()=>checkRoutine({intent:{...intent,offset:1}},2)).toThrow();
 });
+test.each([["noBreakHyphen","‑"],["softHyphen","\u00ad"],["tab","\t"],["br","\n"],["cr","\n"]])("preserves %s in paragraphs and cells",async(tag,value)=>{
+  const raw="non</w:t><w:"+tag+"/><w:t>profit";
+  const page=await compare("docx",p(raw)+cell(raw),p("nonprofit")+cell("nonprofit"));
+  const text="non"+value+"profit";
+  expect(page.changes).toMatchObject([{before:{text}},{before:{text:[text]}}]);
+});

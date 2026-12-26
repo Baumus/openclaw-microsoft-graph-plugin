@@ -6008,8 +6008,11 @@ def word(z):
     require(body is not None)
     section = 0
     items = []
+    controls = {W+"noBreakHyphen":"\u2011", W+"softHyphen":"\u00ad",
+                W+"tab":"\t", W+"br":"\n", W+"cr":"\n"}
     def paragraph(p):
-        return "".join(t.text or "" for r in p.findall(W+"r") for t in r.findall(W+"t"))
+        return "".join((t.text or "") if t.tag==W+"t" else controls.get(t.tag,"")
+                       for r in p.findall(W+"r") for t in r)
     for pos, node in enumerate(body, 1):
         if node.tag == W+"p":
             style = node.find(W+"pPr/"+W+"pStyle")
