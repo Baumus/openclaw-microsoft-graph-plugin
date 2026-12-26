@@ -1062,9 +1062,11 @@ export function callerCapabilities(config: RuntimeConfig, agentId: string | unde
 
 // Resolve independently before instruction discovery and execution. Explicit
 // selectors can confirm a unique grant, not disambiguate it or bypass a session.
+const selectorHint = 'Use one unique selector from microsoft_graph_capabilities({}), e.g. {"location":"Reports","mode":"auto","query":"invoice"}. Repeat the matching accountId if named.';
 function routeToolAccount(config: RuntimeConfig, context: { agentId?: string; sessionKey?: string },
   toolName: string, requested: unknown, params: Record<string, unknown>) {
-  if (toolName !== "onedrive_search" || params.location === undefined)
+  const autoRoot = params.location === undefined && params.mode === "auto" && params.rootLabel !== undefined;
+  if (toolName !== "onedrive_search" || (params.location === undefined && !autoRoot))
     return routedAccountId(config, context, requested);
   const bound = routedAccountId(config, context, undefined);
   const candidates = bound !== undefined ? [bound] : [
@@ -1073,11 +1075,14 @@ function routeToolAccount(config: RuntimeConfig, context: { agentId?: string; se
   ];
   const matches = candidates.flatMap(accountId => {
     const visible = callerCapabilities(selectAccount(config, accountId), context.agentId);
-    return (visible.locations ?? []).filter(entry => entry.location === params.location)
-      .map(entry => ({ accountId, rootLabel: entry.rootLabel }));
+    return (visible.locations ?? []).map(entry => ({ accountId, rootLabel: entry.rootLabel, location: entry.location }));
   });
-  const match = matches[0];
-  if (!match || matches.length !== 1 || (requested !== undefined && requested !== match.accountId) ||
+  const selected = matches.filter(entry => autoRoot ? entry.rootLabel === params.rootLabel : entry.location === params.location);
+  if (selected.length !== 1) throw new Error("access_denied");
+  params.location = selected[0]!.location;
+  const unique = matches.filter(entry => entry.location === params.location);
+  const match = unique[0];
+  if (!match || unique.length !== 1 || (requested !== undefined && requested !== match.accountId) ||
       (params.rootLabel !== undefined && params.rootLabel !== match.rootLabel)) throw new Error("access_denied");
   params.rootLabel = match.rootLabel;
   return match.accountId;
@@ -1155,7 +1160,7 @@ export function concrete(name: string, parameters: any, agentId: string | undefi
       let cleanupDeferred = false;
       try { await workspaceStagingStore.cleanup(_id, name, sessionId); }
       catch { cleanupDeferred = true; logger.warn(STAGING_CLEANUP_DEFERRED); }
-      const response = failure ? { ok: false, error: failure, ...reliability, ...(diagnosticStep ? { diagnosticStep } : {}), ...(writeAttempted === undefined ? {} : { writeAttempted }) } : value;
+      const response = failure ? { ok: false, error: failure, ...(name === "onedrive_search" && failure === "invalid_search" ? { hint: selectorHint } : {}), ...reliability, ...(diagnosticStep ? { diagnosticStep } : {}), ...(writeAttempted === undefined ? {} : { writeAttempted }) } : value;
       const record = response && typeof response === "object" && !Array.isArray(response) ? response as Record<string, unknown> : undefined;
       const outcome = cleanupDeferred && record
         ? { ...record, cleanupWarning: STAGING_CLEANUP_DEFERRED, ...(record.ok !== false && !record.outcome ? { outcome: "applied_with_warning" } : {}) }
@@ -2225,7 +2230,7 @@ const plugin = defineToolPlugin({
   tools: (tool) => {
     const searchSchema = Type.Object({
       rootLabel: Type.Optional(rootLabel),
-      location: Type.Optional(Type.String({ minLength: 1, description: "Exact unique location from microsoft_graph_capabilities({}) locations (including accounts). Supply location or rootLabel; never guess or use another account to resolve ambiguity." })),
+      location: Type.Optional(Type.String({ minLength: 1, description: "Exact unique location from microsoft_graph_capabilities({}) locations (including accounts). For mode auto supply a unique location or unique rootLabel; never guess or use another account to resolve ambiguity." })),
       findAll: Type.Optional(Type.Boolean({ description: "Request all deterministic filename matches. Follow result continuation with identical criteria until scan_complete or a terminal partial outcome. Not for indexed modes." })),
       agentsInstructionAck,
       relativePath: Type.Optional(Type.String({ maxLength: 1024, description: "Exact descendant folder path from listing, relative to location or rootLabel. Includes subfolders and eligible nested shortcuts. Omit for root-wide search." })),
@@ -2306,7 +2311,7 @@ const plugin = defineToolPlugin({
                 return Promise.resolve(result({ ok: false, error: "invalid_search" }));
               let accountId: unknown;
               try { accountId = routeToolAccount(context.config, context.toolContext, definition.name, requested, params); }
-              catch { return Promise.resolve(result({ ok: false, error: "access_denied" })); }
+              catch { return Promise.resolve(result({ ok: false, error: "access_denied", ...(definition.name === "onedrive_search" ? { hint: selectorHint } : {}) })); }
               return accountContext.run(accountId as string | undefined, async () => {
                 let config: typeof context.config;
                 try {
@@ -4670,7 +4675,7 @@ export async function beforeMicrosoftGraphToolCall(
     runtimeConfig = selectAccount(runtimeConfig, accountId);
     if(event.toolName.startsWith("onedrive_")) runtimeConfig=accountContext.run(accountId as string|undefined,
       ()=>folderAccess(runtimeConfig,ctx.agentId,event.toolName,accountParams.rootLabel));
-  } catch { return { block: true, blockReason: "access_denied" }; }
+  } catch { return { block: true, blockReason: event.toolName === "onedrive_search" ? "access_denied: " + selectorHint : "access_denied" }; }
   return accountContext.run(accountId as string | undefined, () => beforeAccountToolCall(runtimeConfig, { ...event, params: accountParams }, ctx, instructionDependencies, warningApprovalTrustStore, approvalSnapshots, onCleanupDeferred, lookupSession, diagnosticLogger));
 }
 

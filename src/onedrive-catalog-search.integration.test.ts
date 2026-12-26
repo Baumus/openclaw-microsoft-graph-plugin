@@ -1874,3 +1874,34 @@ it("does not expire a replaced opt-out generation", async () => {
     expect(storage(scope,"status").status).toBe("enabled");
   } finally { vi.useRealTimers(); }
 });
+
+it("routes explicit auto rootLabel examples like location and rejects conflicts before I/O", async () => {
+  const f = fixture(true, true, true);
+  const example = {"rootLabel":"Reports","mode":"auto","query":"invoice","variants":["bill"]};
+  for (const rootLabel of ["ungranted", undefined]) {
+    expect(await f.run({ ...example, location: undefined, rootLabel })).toMatchObject({ok:false, hint:expect.stringContaining("microsoft_graph_capabilities")});
+  }
+  expect(await f.run({...example,location:"Documents",rootLabel:"other"})).toMatchObject({ok:false,error:"access_denied"});
+  expect(f.calls).toEqual([]);
+  for (const extra of [{}, {strategy:"latest_candidates", relativePath:"Shared", fileExtensions:["pdf"]}]) {
+    const params = {...example,...extra,accountId:"work",findAll:undefined};
+    const byRoot = await f.run({...params,location:undefined,rootLabel:f.root.label});
+    const byLocation = await f.run({...params,location:"Documents",rootLabel:undefined});
+    expect(byRoot).toMatchObject({ok:true});
+    expect(byLocation).toMatchObject({ok:true,items:byRoot.items});
+  }
+});
+
+it("refuses ambiguous auto roots even with an account hint or a previously valid cursor", async () => {
+  const f = fixture(true, false, true);
+  const params = { mode:"auto", location:undefined, rootLabel:f.root.label, accountId:"work",
+    findAll:undefined, query:"Müller", limit:2 };
+  const page = await f.run(params);
+  expect(page.continuation).toBeTruthy();
+  const before = f.calls.length;
+  Object.assign(f.config.accounts!, { another: structuredClone(Reflect.get(f.config.accounts!, "work")) });
+  for (const continuation of [undefined, page.continuation]) {
+    expect(await f.run({...params, continuation})).toMatchObject({ok:false, error:"access_denied"});
+  }
+  expect(f.calls).toHaveLength(before);
+});
