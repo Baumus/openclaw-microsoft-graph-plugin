@@ -1,3 +1,4 @@
+import { wordReadActions } from "./routine-schema.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
@@ -498,8 +499,8 @@ export async function processDocument(
         return b;
       });
       const task = job.routine;
-      if (task && ["read_range", "set_values", "append_rows", "replace_text"].includes(task.request.intent.action)) {
-        const word = task.request.intent.action === "replace_text";
+      if (task && [...wordReadActions, "discover_workbook", "find_rows", "read_range", "set_values", "append_rows", "replace_text"].includes(task.request.intent.action)) {
+        const word = wordReadActions.includes(task.request.intent.action) || task.request.intent.action === "replace_text";
         const refusal = word ? wordRefusal(result) : excelRefusal(result);
         if (refusal) {
           requireValid(!word || !task.verify);
@@ -588,6 +589,14 @@ export async function processDocument(
           return {...summary,destination,nextAction:replaceOriginal?"onedrive_update":"onedrive_upload",params:{routineId,...destination,...(account ? {accountId:account} : {})}};
         }
         if (!artifacts.length) {
+          if ([...wordReadActions, "discover_workbook", "find_rows", "read_range"].includes(task.request.intent.action)) {
+            const {rootLabel, relativePath} = task.pins[0];
+            const {documentId} = task.inputs[0];
+            const entry = sources.get(documentId);
+            requireValid(entry?.pin && entry.expires > Date.now() && entry.scope === binding.scope);
+            return {ok:true, result:collected, sources:[{rootLabel,relativePath,documentId}],
+              ...(collected?.complete === false || collected?.incomplete || collected?.truncated ? {completeness:"partial"} : {})};
+          }
           const partial = collected?.complete === false || collected?.coverage?.partial === true;
           return {ok:true, result:collected, ...(partial ? {completeness:"partial"} : {})};
         }

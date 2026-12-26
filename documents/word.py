@@ -268,7 +268,102 @@ def check(parts, locations, edits):
     return {"verified": True}
 
 
+def read_body(root, selection):
+    import json
+    def direct(node, name):
+        return [n for n in node if n.tag == W + name]
+
+    def property_node(node, name):
+        return next((n for props in direct(node, "pPr") for n in direct(props, name)), None)
+
+    bodies = direct(root, "body")
+    require(root.tag == W + "document" and len(bodies) == 1)
+    blocks, hierarchy = [], []
+    unsupported_content = False
+
+    def text(node):
+        return "".join((n.text or "") if n.tag == W + "t" else
+                       "\u2011" if n.tag == W + "noBreakHyphen" else "\u00ad" if n.tag == W + "softHyphen" else
+                       "\t" if n.tag == W + "tab" else "\n" if n.tag in (W+"br", W+"cr") else ""
+                       for n in node.iter())
+
+    revisions = tuple(W+x for x in ("moveFrom", "moveTo", "customXmlMoveFrom", "customXmlMoveTo"))
+    for pos, node in enumerate(bodies[0], 1):
+        if any(n.tag.startswith(revisions) for n in node.iter()):
+            unsupported_content = True
+            blocks.append({"position": pos, "kind": "unsupported"})
+            continue
+        block = {"position": pos}
+        if node.tag == W + "sectPr":
+            continue
+        if any(n.tag in {W+x for x in ("drawing", "object", "ins", "del", "sdt", "fldChar",
+                                       "fldSimple", "pict", "altChunk", "sym", "footnoteReference")}
+               or not n.tag.startswith(W) for n in node.iter()):
+            unsupported_content = True
+        if node.tag == W + "p":
+            block.update(kind="paragraph", text=text(node))
+            style = property_node(node, "pStyle")
+            outline = property_node(node, "outlineLvl")
+            match = re.fullmatch(r"Heading ?([1-9])", style.get(W+"val", ""), re.I) if style is not None else None
+            if outline is not None:
+                value = outline.get(W+"val", "")
+                require(re.fullmatch("[0-9]", value))
+                level = int(value)+1
+            else:
+                level = int(match[1]) if match else 10
+            if level < 10:
+                while hierarchy and hierarchy[-1][0] >= level:
+                    hierarchy.pop()
+                block.update(kind="heading", level=level, ancestors=[x[1] for x in hierarchy])
+                hierarchy.append((level, pos))
+        elif node.tag == W+"tbl":
+            rows = [["\n".join(text(p) for p in direct(c, "p")) for c in direct(r, "tc")]
+                    for r in direct(node, "tr")]
+            if len(list(node.iter(W+"tbl"))) != 1 or any(n.tag in (W+"vMerge", W+"gridSpan") for n in node.iter()):
+                unsupported_content = True
+            block.update(kind="table", rows=rows)
+        else:
+            unsupported_content = True
+            block.update(kind="unsupported")
+        blocks.append(block)
+
+    action = selection["action"]
+    if action == "outline":
+        blocks = [b for b in blocks if b["kind"] == "heading"]
+    elif action == "read_section":
+        start = next((i for i,b in enumerate(blocks) if b["kind"] == "heading"
+                      and b["position"] == selection["position"]), None)
+        require(start is not None)
+        end = next((j for j in range(start+1, len(blocks))
+                    if blocks[j].get("level", 10) <= blocks[start]["level"]), len(blocks))
+        blocks = blocks[start:end]
+    else:
+        require(action == "read_body")
+    offset, limit = selection.get("offset", 0), selection.get("limit", 30)
+    require(type(offset) is int and 0 <= offset <= len(blocks) and type(limit) is int and 1 <= limit <= 100)
+    page, size = [], 0
+    for b in blocks[offset:offset+limit]:
+        length = len(json.dumps(b)) + 2
+        if length > 12000:
+            b = {k:v for k,v in b.items() if k not in ("text","rows")}
+            b["omitted"] = "block_size_limit"
+            length = len(json.dumps(b))+2
+        if size + length > 12000:
+            break
+        size += length
+        page.append(b)
+    following = offset + len(page)
+    return {"blocks": page, "truncated": following < len(blocks),
+            "nextOffset": following if following < len(blocks) else None,
+            "incomplete": unsupported_content or any("omitted" in b for b in page),
+            "coverage": "Direct body only; explicit outline levels and Heading1-9 styles; no layout or linked content."}
+
+
 def main():
+    if intent.get("action") in ("read_body", "read_section", "outline"):
+        require(not outputs and not verify and len(inputs) == 1)
+        _, parts = package(inputs[0])
+        return read_body(parse(parts[MAIN])[0], intent)
     validate()
     raw, parts = package(inputs[0])
     root, locations = parse(parts[MAIN], True)

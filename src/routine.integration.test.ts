@@ -57,8 +57,10 @@ afterEach(async () => {
 });
 
 async function host({
-  linkedRead = false, original = false, append = false, value = 2, writable = true, preview = false, oversizedRead = false, mixedPdf = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
+  pageExcel = false, wordRead = false, linkedRead = false, original = false, append = false, value = 2, writable = true, preview = false, oversizedRead = false, mixedPdf = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
 }: {
+  wordRead?: boolean;
+  pageExcel?: boolean;
   linkedRead?: boolean;
   original?: boolean;
   append?: boolean;
@@ -139,7 +141,7 @@ sys.stdout.buffer.write(path.read_bytes())
     }
     const copy = path.includes(copyName) || path.endsWith("/items/copy/content");
     const other = path.includes("second.pdf") || path.endsWith("/items/second/content");
-    if (original && state.readback==="revoked") return new Response(null,{status:403});
+    if ((original || wordRead) && state.readback==="revoked") return new Response(null,{status:403});
     if (other && state.denySecond) return new Response(null, {status:403});
     if (init?.method === "PUT") {
       writes.push(Buffer.from(init.body as Uint8Array));
@@ -254,13 +256,13 @@ sys.stdout.buffer.write(out.getvalue())
     expect(result).toMatchObject({ok:true});
     return result;
   }
-  const intent = append ? {
+  const intent = wordRead ? {action:"read_body",limit:1} : append ? {
     action:"append_rows", table:"Orders", columns:["ID","Status"], uniqueKey:"ID",
     rows:[
       [{type:"text",value:"0019"}, {type:"text",value:"New"}],
       [{type:"text",value:"0020"}, {type:"text",value:"Done"}],
     ],
-  } : oversizedRead || linkedRead ? {action:"read_range", sheet:"Orders", range:"A1"}
+  } : oversizedRead || linkedRead ? {action:"read_range", sheet:"Orders", range:pageExcel?"A1:B1":"A1"}
     : mixedPdf ? {action:"extract_pdf"}
     : format === "docx"
     ? {action:"replace_text", scope:"body", find:"{{x}}", replacement:"A & B", expectedCount:1}
@@ -281,9 +283,9 @@ sys.stdout.buffer.write(out.getvalue())
   // Keep the registered hooks and Unix socket real; advance only the job deadline.
   if (stall) vi.useFakeTimers({toFake:["Date", "setTimeout", "clearTimeout"]});
   const prepared = await offline(documentTool, {
-    action:"prepare", inputs, routine:linkedRead || preview || oversizedRead || mixedPdf ? {intent} : original ? {intent,replaceOriginal:true} : {intent,copy},
+    action:"prepare", inputs, routine:wordRead || linkedRead || preview || oversizedRead || mixedPdf ? {intent} : original ? {intent,replaceOriginal:true} : {intent,copy},
   });
-  async function collect({jobId,command,expires}: any, verify: boolean) {
+  async function collect({jobId,command,expires}: any, verify: boolean, selection:object=intent, revoked=false) {
     expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
     // The server stops listening as soon as the launch ticket is authenticated.
     const close = Server.prototype.close;
@@ -297,6 +299,17 @@ sys.stdout.buffer.write(out.getvalue())
     socket.write(Buffer.from(jobId, "hex"));
     await authenticated;
     spy.mockRestore();
+    if (revoked) {
+      state.readback="revoked";
+      let received=0;
+      const closed=new Promise<void>(resolve=>socket.once("close",()=>resolve()));
+      socket.on("data",chunk=>{received+=Buffer.byteLength(chunk)});
+      const {execute}=await call(documentTool,{action:"collect",jobId});
+      const failure=await execute();
+      await closed;
+      expect(received).toBe(0);
+      return failure;
+    }
     if (abortDuringCheck || stall === "recheck") {
       checking = true;
       let received = 0;
@@ -330,7 +343,7 @@ sys.stdout.buffer.write(out.getvalue())
         raw += chunk;
         if (!raw.endsWith("\n")) continue;
         const { job } = JSON.parse(raw);
-        expect(job.code).toBe(await routineProgram(intent, verify));
+        expect(job.code).toBe(await routineProgram(selection, verify));
         if (stalled) {
           // The authenticated worker has received the entire job but never replies.
           const closed = new Promise<void>(resolve => socket.once("close", () => resolve()));
@@ -358,8 +371,20 @@ sys.stdout.buffer.write(out.getvalue())
     return result;
   }
   const first = await collect(prepared, false);
-  const result = stall === "edit" || first.noOp || linkedRead || oversizedRead || mixedPdf ? first : await collect(first, true);
-  return {result, graph, writes, state, approve: (params = result.params, tool = upload) => call(tool, params)};
+  const result = stall === "edit" || wordRead || first.noOp || linkedRead || oversizedRead || mixedPdf ? first : await collect(first, true);
+  return {result, graph, writes, state, continueWord: async (mode?:"collect"|"revoke") => {
+    const selection={action:"read_body",limit:1,offset:result.result.nextOffset};
+    const next = await call(documentTool,{action:"prepare",inputs,
+      routine:{intent:selection}});
+    const page=await next.execute();
+    if (!mode) return page;
+    expect(page.ok).toBe(true);
+    return collect(page,false,selection,mode==="revoke");
+  }, nextExcel:async()=>{
+    const selection={...intent,offset:result.result.nextOffset};
+    const next=await offline(documentTool,{action:"prepare",inputs,routine:{intent:selection}});
+    return collect(next,false,selection);
+  }, approve: (params = result.params, tool = upload) => call(tool, params)};
 }
 
 const linuxTest = it.runIf(process.platform === "linux" && !!process.getuid?.());
@@ -800,5 +825,46 @@ linuxTest.each(["xlsx","docx"] as const)("identifies the previewed %s version wi
   if(format==="docx") expect(result.requestedText).toEqual({before:"{{x}}",after:"A & B"});
   else expect(result.result.differences[0]).toMatchObject({before:{address:"A1",value:1},after:{value:2}});
   expect(result.params).toBeUndefined();
+  expect(writes).toEqual([]);
+});
+
+linuxTest.each([false,true])("returns a pinned DOCX page with continuation guidance (linked %s)",async linkedRead=>{
+  const {result,writes}=await host({format:"docx",wordRead:true,linkedRead,writable:false});
+  expect(result).toMatchObject({ok:true,phase:"partial",completeness:"partial",
+    sources:[{rootLabel:expect.any(String),relativePath:expect.stringMatching(/docx$/),documentId:expect.any(String)}],
+    result:{nextOffset:1,truncated:true},nextAction:expect.stringContaining("result.nextOffset")});
+  expect(writes).toEqual([]);
+});
+
+linuxTest.each(["changed","revoked"])("refuses DOCX continuation after %s",async mode=>{
+  const {state,continueWord,writes}=await host({format:"docx",wordRead:true,linkedRead:true,writable:false});
+  if(mode==="changed") state.revision="new-version";
+  else state.readback="revoked";
+  const refused=await continueWord();
+  expect(refused).toMatchObject({ok:false});
+  expect(refused).not.toHaveProperty("jobId");
+  expect(refused).not.toHaveProperty("result");
+  expect(writes).toEqual([]);
+});
+
+linuxTest("collects the next DOCX block with the original receipt",async()=>{
+  const {result,continueWord,writes}=await host({format:"docx",wordRead:true,writable:false});
+  const page=await continueWord("collect");
+  expect(page).toMatchObject({ok:true,sources:result.sources,result:{blocks:[{position:2}]}});
+  expect(writes).toEqual([]);
+});
+linuxTest("withholds the DOCX job after revocation between prepare and collect",async()=>{
+  const {continueWord,writes}=await host({format:"docx",wordRead:true,linkedRead:true,writable:false});
+  const page=await continueWord("revoke");
+  expect(page).toMatchObject({ok:false});
+  expect(page).not.toHaveProperty("result");
+  expect(writes).toEqual([]);
+});
+
+linuxTest("resumes after an oversized Excel cell on the same bound input",async()=>{
+  const {result,nextExcel,writes}=await host({pageExcel:true,oversizedRead:true,writable:false});
+  expect(result).toMatchObject({phase:"partial",nextAction:expect.stringContaining("nextOffset"),
+    result:{incomplete:true,nextAddress:"A1",nextOffset:1,cells:[]}});
+  expect(await nextExcel()).toMatchObject({ok:true,result:{complete:true,cells:[{address:"B1",type:"empty"}]}});
   expect(writes).toEqual([]);
 });
