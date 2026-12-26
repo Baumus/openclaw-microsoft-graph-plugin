@@ -204,3 +204,84 @@ it.skipIf(!process.env.GRAPH_WORKFLOW_ENTRY)("checks installed M1 outcomes", asy
     vi.unstubAllGlobals(); vi.unstubAllEnvs(); rmSync(outer,{recursive:true,force:true});
   }
 },30000);
+
+it.skipIf(!process.env.GRAPH_WORKFLOW_ENTRY)("files exported MIME once through an approved installed upload",async()=>{
+  const state=mkdtempSync(join(process.platform==="linux"?"/tmp":tmpdir(),"filing-"));
+  try {
+    vi.stubEnv("OPENCLAW_STATE_DIR",state);
+    const key=randomBytes(32).toString("base64url");
+    await createVaultCredential(state,{tenant:"common",clientId:"test",refreshToken:"fixture-only-token",scopes:["Files.ReadWrite","Files.Read","Mail.Read","offline_access"]},key);
+    const policy=graphPolicyFixture();
+    const root=policy.services.onedrive.allowed_roots[0];
+    delete root.agents_instructions;
+    root.agents.main.permissions.read=true;
+    const mime=Buffer.from("Subject: Grüße\r\nContent-Type: multipart/mixed; boundary=X\r\n\r\n--X\r\nContent-Disposition: attachment; filename=test.bin\r\nContent-Transfer-Encoding: base64\r\n\r\nAAEC\r\n--X--\r\n");
+    let ordinary=false;
+    const base="/v1.0/drives/synthetic-drive/items/synthetic-root:/file.eml:";
+    const file={id:"f",name:"file.eml",size:mime.length,eTag:"v1",file:{},parentReference:{driveId:"synthetic-drive",id:"synthetic-root"}};
+    let writes=0, lost=false, collision=false, revokeRead=false, body=Buffer.alloc(0);
+    const effects:string[]=[];
+    vi.stubGlobal("fetch",async(input:string,init:RequestInit={})=>{
+      const url=new URL(input);
+      if(url.hostname==="login.microsoftonline.com") return Response.json({access_token:"fixture-only-access",expires_in:3600,scope:"Files.ReadWrite Files.Read Mail.Read",client_info:Buffer.from(JSON.stringify({uid:"11111111-1111-4111-8111-111111111111",utid:"22222222-2222-4222-8222-222222222222"})).toString("base64url")});
+      const path=decodeURIComponent(url.pathname);
+      effects.push((init.method??"GET")+" "+path);
+      if(path==="/v1.0/me/messages/m") return Response.json({id:"m",changeKey:"v1"});
+      if(path==="/v1.0/me/messages/m/$value") return new Response(mime);
+      if(path===base+"/content" && init.method==="PUT"){
+        writes++;
+        const chunks:Buffer[]=[];
+        for await(const chunk of init.body as any) chunks.push(Buffer.from(chunk));
+        if(collision) return new Response(null,{status:409});
+        body=Buffer.concat(chunks);
+        if(new Headers(init.headers).get("if-none-match")!=="*" || (!ordinary && url.searchParams.get("@microsoft.graph.conflictBehavior")!=="fail")) throw Error("unsafe create");
+        if(revokeRead) root.agents.main.permissions.read=false;
+        if(lost) throw Error("lost response");
+        return Response.json(file,{status:201});
+      }
+      if(path===base) return Response.json(file);
+      if(path==="/v1.0/drives/synthetic-drive/items/f/content") return new Response(body);
+      throw Error("unexpected request");
+    });
+    const {default:entry}=await import(process.env.GRAPH_WORKFLOW_ENTRY!);
+    const tools=new Map(), hooks=new Map();
+    const context={agentId:"main",sessionId:"filing-fixture",sessionKey:"filing-key"};
+    entry.register({pluginConfig:{enabled:true,policy,credentialVaultKey:key},runtime:{agent:{session:{getSessionEntryAsync:async()=>({sessionId:context.sessionId})}},state:{resolveStateDir:()=>state}},
+      registerTool(f:any){const t=(typeof f==="function"?f:f.create)(context);tools.set(t.name,t)},
+      on:(name:string,fn:any)=>hooks.set(name,fn),registerGatewayMethod:vi.fn(),registerService:vi.fn(),logger:{info:vi.fn(),warn:vi.fn(),error:vi.fn()}});
+    for(const mode of ["success","lost","collision","denied","writeOnly","revoked","readRevokedAfterPut","ordinary"]){
+      ordinary=mode==="ordinary";
+      lost=mode==="lost";
+      collision=mode==="collision";
+      revokeRead=mode==="readRevokedAfterPut";
+      root.agents.main.permissions.write=true;
+      root.agents.main.permissions.read=mode!=="writeOnly";
+      const result=ordinary ? {ok:true,artifact:{uri:"media://inbound/"+(await (await import("openclaw/plugin-sdk/media-store")).saveMediaStream((async function*(){yield mime})(),"message/rfc822","inbound",4096,"ordinary.eml","ordinary.eml")).id},sourceSha256:createHash("sha256").update(mime).digest("hex")} : (await tools.get("outlook_mail_read").execute(mode+"-export",{action:"export_message",messageId:"m",expectedChangeKey:"v1"})).details;
+      expect(result.ok).toBe(true);
+      const params={rootLabel:root.label,relativePath:"file.eml",sourceMediaUri:result.artifact.uri,sourceSha256:result.sourceSha256,sourceByteSize:mime.length};
+      const upload=async(id:string)=>{
+        const gate=await hooks.get("before_tool_call")({toolName:"onedrive_upload",toolCallId:id,params},context);
+        if(mode==="writeOnly"){
+          expect(gate).toMatchObject({block:true,blockReason:"access_denied"});
+          return {ok:false};
+        }
+        expect(gate?.requireApproval,id+":"+gate?.blockReason).toBeDefined();
+        await gate.requireApproval.onResolution(mode==="denied"?"deny":"allow-once");
+        if(mode==="revoked")root.agents.main.permissions.write=false;
+        return (await tools.get("onedrive_upload").execute(id,gate.params??params)).details;
+      };
+      const before=writes;
+      const reply=await upload(mode);
+      expect(JSON.stringify(reply)).not.toMatch(/Grüße|AAEC|test.bin/);
+      if(ordinary){expect(reply.ok).toBe(true);expect(body).toEqual(mime);expect(writes).toBe(before+1);continue}
+      if(mode==="collision"){expect(reply).toMatchObject({ok:false,writeStatus:"conflict"});expect(writes).toBe(before+1);continue}
+      if(mode==="readRevokedAfterPut"){expect(effects.at(-1)).toBe("PUT "+base+"/content");expect(reply).toMatchObject({ok:true,integrity:"unverified"});expect(writes).toBe(before+1);continue}
+      if(mode==="revoked"||mode==="denied"||mode==="writeOnly"){expect(reply.ok).toBe(false);expect(writes).toBe(before);continue}
+      expect(reply).toMatchObject({ok:!lost,integrity:"verified",mutationApplied:lost?"unknown":true});
+      expect(body).toEqual(mime);
+      expect((await upload(mode+"-duplicate")).ok).toBe(false);
+      expect(writes).toBe(before+1);
+    }
+    expect(effects.filter(x=>x.includes("/me/messages")&&!x.startsWith("GET"))).toEqual([]);
+  } finally { vi.unstubAllGlobals();vi.unstubAllEnvs();rmSync(state,{recursive:true,force:true}); }
+},30000);

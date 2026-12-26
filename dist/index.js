@@ -6142,11 +6142,11 @@ async function downloadOneDriveFile(options) {
     };
   });
 }
-function attachmentBasePath(owner2, attachmentId) {
+function attachmentBasePath(owner3, attachmentId) {
   const attachment = safeId(attachmentId);
-  if (owner2.kind === "message") return `/me/messages/${safeId(owner2.messageId)}/attachments/${attachment}`;
-  const event = safeId(owner2.eventId);
-  return owner2.calendarId === void 0 ? `/me/events/${event}/attachments/${attachment}` : `/me/calendars/${safeId(owner2.calendarId)}/events/${event}/attachments/${attachment}`;
+  if (owner3.kind === "message") return `/me/messages/${safeId(owner3.messageId)}/attachments/${attachment}`;
+  const event = safeId(owner3.eventId);
+  return owner3.calendarId === void 0 ? `/me/events/${event}/attachments/${attachment}` : `/me/calendars/${safeId(owner3.calendarId)}/events/${event}/attachments/${attachment}`;
 }
 async function readWithIdleTimeout(reader, timeoutMs) {
   let timer;
@@ -6288,7 +6288,8 @@ async function exportMessageMime(options) {
     const name3 = "message.eml", mimeType = "message/rfc822";
     try {
       if (response.status !== 200 || response.redirected || response.headers.has("content-range")) fail("invalid_provider_response");
-      const saved = await save(source2(), mimeType, "inbound", maxBytes2, name3, name3);
+      const storageName = "graphmimeexport.eml";
+      const saved = await save(source2(), mimeType, "inbound", maxBytes2, storageName, storageName);
       guard();
       if (!complete || !bytes || saved.size !== bytes) fail("invalid_provider_response");
       return {
@@ -6456,12 +6457,12 @@ async function checkedLock(stateDir, identity2) {
 async function removeLock(stateDir, identity2, token2) {
   const lock = await checkedLock(stateDir, identity2);
   if (token2) {
-    const owner2 = await lock.open(LOCK_OWNER, { symlinks: "reject", hardlinks: "reject" });
+    const owner3 = await lock.open(LOCK_OWNER, { symlinks: "reject", hardlinks: "reject" });
     try {
-      const marker2 = JSON.parse(await owner2.handle.readFile({ encoding: "utf8" }));
-      if (marker2?.token !== token2 || owner2.stat.nlink !== 1) throw new Error("workspace_staging_namespace_invalid");
+      const marker2 = JSON.parse(await owner3.handle.readFile({ encoding: "utf8" }));
+      if (marker2?.token !== token2 || owner3.stat.nlink !== 1) throw new Error("workspace_staging_namespace_invalid");
     } finally {
-      await owner2.handle.close();
+      await owner3.handle.close();
     }
     await checkedLock(stateDir, identity2);
     await lock.remove(LOCK_OWNER, { mutationSymlinks: "reject" });
@@ -6499,18 +6500,18 @@ async function recoverQuotaLock(stateDir) {
     await removeLock(stateDir, identity2);
     return;
   }
-  const owner2 = await lock.open(LOCK_OWNER, { symlinks: "reject", hardlinks: "reject" }).catch(() => void 0);
-  if (!owner2) return;
+  const owner3 = await lock.open(LOCK_OWNER, { symlinks: "reject", hardlinks: "reject" }).catch(() => void 0);
+  if (!owner3) return;
   let marker2;
   let original;
   try {
-    if (!owner2.stat.isFile() || owner2.stat.nlink !== 1 || owner2.stat.size > 512) return;
-    original = await owner2.handle.readFile({ encoding: "utf8" });
+    if (!owner3.stat.isFile() || owner3.stat.nlink !== 1 || owner3.stat.size > 512) return;
+    original = await owner3.handle.readFile({ encoding: "utf8" });
     marker2 = JSON.parse(original);
   } catch {
     return;
   } finally {
-    await owner2.handle.close();
+    await owner3.handle.close();
   }
   if (!marker2 || typeof marker2.token !== "string" || !RUN_ID.test(marker2.token) || !Number.isSafeInteger(marker2.pid) || marker2.pid <= 0 || typeof marker2.host !== "string") return;
   if (marker2.host !== hostname() || !marker2.pidNamespace || marker2.pidNamespace !== await pidNamespace) return;
@@ -6525,7 +6526,7 @@ async function recoverQuotaLock(stateDir) {
   if (current.dev !== identity2.dev || current.ino !== identity2.ino || !current.isDirectory()) return;
   const stillOwner = await lock.open(LOCK_OWNER, { symlinks: "reject", hardlinks: "reject" });
   try {
-    if (stillOwner.stat.dev !== owner2.stat.dev || stillOwner.stat.ino !== owner2.stat.ino || await stillOwner.handle.readFile({ encoding: "utf8" }) !== original) return;
+    if (stillOwner.stat.dev !== owner3.stat.dev || stillOwner.stat.ino !== owner3.stat.ino || await stillOwner.handle.readFile({ encoding: "utf8" }) !== original) return;
   } finally {
     await stillOwner.handle.close();
   }
@@ -6615,9 +6616,9 @@ var WorkspaceStagingStore = class {
   }
   async ownRun(stateDir) {
     const key3 = resolve(stateDir);
-    let owner2 = this.owners.get(key3);
-    if (!owner2) {
-      owner2 = (async () => {
+    let owner3 = this.owners.get(key3);
+    if (!owner3) {
+      owner3 = (async () => {
         const directory = join7(key3, "media", STAGING_SUBDIR, this.runId);
         await stagingAncestors(key3);
         const state = await secureRoot(key3, { symlinks: "reject", hardlinks: "reject" });
@@ -6635,12 +6636,12 @@ var WorkspaceStagingStore = class {
         const current = await lstat(directory);
         if (current.dev !== identity2.dev || current.ino !== identity2.ino) throw new Error("workspace_staging_namespace_invalid");
       })();
-      this.owners.set(key3, owner2);
-      void owner2.catch(() => {
-        if (this.owners.get(key3) === owner2) this.owners.delete(key3);
+      this.owners.set(key3, owner3);
+      void owner3.catch(() => {
+        if (this.owners.get(key3) === owner3) this.owners.delete(key3);
       });
     }
-    await owner2;
+    await owner3;
   }
   startReconciliation(stateDir, onFailure = () => void 0, recover) {
     const key3 = resolve(stateDir);
@@ -6783,8 +6784,8 @@ async function reconcileWorkspaceStaging(stateDir, activeRunId, now = Date.now()
     const identity2 = await lstat(path).catch(() => void 0);
     if (!identity2?.isDirectory()) continue;
     try {
-      const owner2 = await lstat(join7(path, OWNER_FILE)).catch(() => void 0);
-      if (!owner2?.isFile() || owner2.nlink !== 1 || owner2.size > 512) continue;
+      const owner3 = await lstat(join7(path, OWNER_FILE)).catch(() => void 0);
+      if (!owner3?.isFile() || owner3.nlink !== 1 || owner3.size > 512) continue;
       const run = await secureRoot(path, { symlinks: "reject", hardlinks: "reject" });
       const marker2 = await run.open(OWNER_FILE, { symlinks: "reject", hardlinks: "reject" });
       let lease;
@@ -7199,8 +7200,8 @@ async function reconcileTransfers(dir, now = Date.now()) {
       const record4 = await readBatch(state, entry.name);
       if (!record4) continue;
       if (record4.status === "writing") {
-        const owner2 = await stagingOwnerStatus(record4);
-        if (!owner2.ownerGone || owner2.ownerActive) continue;
+        const owner3 = await stagingOwnerStatus(record4);
+        if (!owner3.ownerGone || owner3.ownerActive) continue;
       } else if (record4.status === "download") {
         if (now - record4.created < DAY) continue;
       } else if (record4.status !== "failed") continue;
@@ -10227,13 +10228,13 @@ function missing3(e) {
   return false;
 }
 var ActivationJournal = class {
-  constructor(stateDir, snapshot2 = async () => (await readConfigFileSnapshotForWrite()).snapshot, owner2 = "", projectHash = (hash) => hash, accountId) {
+  constructor(stateDir, snapshot2 = async () => (await readConfigFileSnapshotForWrite()).snapshot, owner3 = "", projectHash = (hash) => hash, accountId) {
     this.stateDir = stateDir;
     this.snapshot = snapshot2;
     this.projectHash = projectHash;
     this.accountId = accountId;
-    if (!owner2) throw Error("activation_identity_required");
-    this.ownerHash = digest4({ authority: "operator.admin", owner: owner2 });
+    if (!owner3) throw Error("activation_identity_required");
+    this.ownerHash = digest4({ authority: "operator.admin", owner: owner3 });
     this.directory = join10(stateDir, "plugin-data", "microsoft-graph", "activation", ...accountId === void 0 ? [] : ["accounts", accountId]);
     this.file = join10(this.directory, "pending.json");
   }
@@ -10398,9 +10399,9 @@ function registerConfigurationHandlers(api, config, stateDir) {
     try {
       if (!stateDir || !params || typeof params !== "object" || Array.isArray(params) || JSON.stringify(params).length > 512e3) throw Error("invalid_activation_parameters");
       const p = params;
-      const owner2 = activationOwner(client);
+      const owner3 = activationOwner(client);
       const projector = context?.configRevisionProjector;
-      const journal = new ActivationJournal(stateDir(), void 0, owner2, projector ? (hash) => projector.projectRawHash(hash) : void 0, accountId);
+      const journal = new ActivationJournal(stateDir(), void 0, owner3, projector ? (hash) => projector.projectRawHash(hash) : void 0, accountId);
       let result2;
       if (p.action === "status" && Object.keys(p).length === 1) result2 = await journal.status();
       else if (p.action === "reconcile" && Object.keys(p).length === 2 && typeof p.baseHash === "string") result2 = await journal.reconcile(p.baseHash, activePolicyHash);
@@ -10906,6 +10907,58 @@ function rankSlots(window, sources2, onsite = false, preferences = []) {
   const order = ["available", "tentative", "unchecked"];
   options.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || Number(b.preferred) - Number(a.preferred) || a.optionalConflicts - b.optionalConflicts || a.startDateTime.localeCompare(b.startDateTime));
   return { options: options.slice(0, 3), excluded, reserved: false };
+}
+
+// src/eml-filing.ts
+var receipts = /* @__PURE__ */ new Map();
+function owner2(ctx, account) {
+  return ctx.agentId && ctx.sessionId && ctx.sessionKey ? JSON.stringify([ctx.agentId, ctx.sessionId, ctx.sessionKey, account]) : void 0;
+}
+function rememberExport(ctx, account, result2) {
+  const identity2 = owner2(ctx, account);
+  const now = Date.now();
+  for (const [uri, receipt2] of receipts) if (receipt2.expires <= now) receipts.delete(uri);
+  if (identity2 && receipts.size < 1024) receipts.set(result2.artifact.uri, {
+    owner: identity2,
+    expires: now + 6e5,
+    sourceSha256: result2.sourceSha256,
+    sourceByteSize: result2.sourceByteSize
+  });
+  return result2;
+}
+function claimExport(ctx, account, uri, proof) {
+  const entry = receipts.get(uri);
+  if (!entry || entry.expires <= Date.now() || entry.owner !== owner2(ctx, account) || entry.sourceSha256 !== proof.sourceSha256 || entry.sourceByteSize !== proof.sourceByteSize)
+    throw Error("access_denied");
+  receipts.delete(uri);
+  return entry.expires;
+}
+function isFiling(uri) {
+  return receipts.has(uri) || uri.toLowerCase().startsWith("media://inbound/graphmimeexport---");
+}
+async function inspectFiling(root3, path, token2, signal, proof, acceptedId, current) {
+  const metadata = async () => {
+    current();
+    const item2 = await graphRequest(token2, drivePath(root3, path) + "?$select=id,name,size,eTag,file,folder,remoteItem,parentReference", { signal });
+    current();
+    if (!item2?.file || item2.folder || item2.remoteItem || !item2.id || !item2.eTag || item2.parentReference?.driveId !== root3.drive_id || item2.name !== path.split("/").at(-1) || item2.size !== proof.sourceByteSize || acceptedId && item2.id !== acceptedId) throw Error("filing_mismatch");
+    return item2;
+  };
+  try {
+    const before = await metadata();
+    current();
+    const bytes = await graphDigestRequest(
+      token2,
+      "/drives/" + safeId(root3.drive_id) + "/items/" + safeId(before.id) + "/content",
+      OUTLOOK_ATTACHMENT_MAX_BYTES,
+      signal
+    );
+    const after = await metadata();
+    if (after.id !== before.id || after.eTag !== before.eTag) return "unverified";
+    return bytes.bytes === proof.sourceByteSize && bytes.sha256 === proof.sourceSha256 ? "verified" : "discrepancy";
+  } catch (error) {
+    return error instanceof Error && error.message === "filing_mismatch" ? "discrepancy" : "unverified";
+  }
 }
 
 // src/index.ts
@@ -13551,6 +13604,8 @@ var plugin = defineToolPlugin({
         const trace = oneDriveRequestTrace((event) => api.logger.info(event), "create", accountContext.getStore(), rootLabel2, path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
         validateProtectedMediaUri(sourceMediaUri);
         if (!validTransferContentType(contentType2)) throw new Error("invalid_write_input");
+        const filing = isFiling(sourceMediaUri);
+        if (filing && (approvedShortcut || !/\.eml$/i.test(path))) throw Error("access_denied");
         const fingerprint2 = sourceFingerprint({ sourceSha256: sourceSha2562, sourceByteSize: sourceByteSize2 });
         let source2;
         try {
@@ -13574,6 +13629,53 @@ var plugin = defineToolPlugin({
                 const parent = path.slice(0, path.lastIndexOf("/"));
                 const file = shortcutCacheFile(stateDir, [root3.label, root3.drive_id, root3.item_id, parent]);
                 if (await shortcutTargetKnown(file, "")) throw Error("shortcut_target_changed");
+              }
+              if (filing && fingerprint2) {
+                if (target) throw Error("access_denied");
+                const account = accountContext.getStore();
+                const original = JSON.stringify(root3);
+                const current = (read = false) => {
+                  toolContext.assertInvocationCurrent?.();
+                  const live = api.pluginConfig;
+                  if (!live.enabled || live.sessionAccounts !== void 0 !== (config.sessionAccounts !== void 0) || routedAccountId(live, toolContext, account) !== account) throw Error("access_denied");
+                  const policy = validatePolicy(selectAccount(live, account).policy);
+                  authorizeOperation(policy, toolContext.agentId, "mail", "read", "me");
+                  if (JSON.stringify(authorizeRoot(policy, toolContext.agentId, rootLabel2, read ? "read" : "write")) !== original)
+                    throw Error("access_denied");
+                };
+                current();
+                await enforceOneDriveInstructionExecution(config, toolContext, "onedrive_upload", { rootLabel: rootLabel2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 }, bounded2);
+                current();
+                claimExport(toolContext, account, sourceMediaUri, fingerprint2);
+                let accepted;
+                try {
+                  accepted = await driveWriteSource(
+                    root3,
+                    path,
+                    token2,
+                    source2,
+                    "message/rfc822",
+                    false,
+                    bounded2,
+                    (url, init) => {
+                      current();
+                      return trace(String(url) + "?@microsoft.graph.conflictBehavior=fail", { ...init, redirect: "error" });
+                    },
+                    config.requestTimeoutMs ?? 5e3
+                  );
+                } catch (error) {
+                  if (error instanceof Error && error.message === "item_conflict") throw error;
+                  const integrity2 = await inspectFiling(root3, path, token2, bounded2, fingerprint2, void 0, () => current(true));
+                  return { ok: false, error: "upload_outcome_unknown", integrity: integrity2, relativePath: path, rootLabel: rootLabel2, safeToRetry: false };
+                }
+                const integrity = accepted.item.name === path.split("/").at(-1) && accepted.size_match ? await inspectFiling(root3, path, token2, bounded2, fingerprint2, accepted.item.id, () => current(true)) : "discrepancy";
+                return {
+                  ...accepted,
+                  integrity,
+                  relativePath: path,
+                  rootLabel: rootLabel2,
+                  ...integrity === "verified" ? {} : { outcome: "applied_with_warning", appliedButUnverified: true }
+                };
               }
               return driveWriteSource(root3, path, token2, source2, contentType2, false, bounded2, trace, config.requestTimeoutMs ?? 5e3, void 0, void 0, target?.pathname);
             },
@@ -14946,7 +15048,7 @@ async function mailRead(config, agentId, p, signal, toolContext, currentConfig) 
     return withService(config, agentId, "mail", "read", "mail_read", signal, async (token2, bounded2) => ({
       ok: true,
       action: p.action,
-      ...await exportMessageMime({
+      ...rememberExport(toolContext, account, await exportMessageMime({
         token: token2,
         messageId: p.messageId,
         expectedChangeKey: p.expectedChangeKey,
@@ -14954,7 +15056,7 @@ async function mailRead(config, agentId, p, signal, toolContext, currentConfig) 
         assertCurrent,
         maxBytes: config.maxAttachmentDownloadBytes ?? OUTLOOK_ATTACHMENT_MAX_BYTES,
         readIdleTimeoutMs: config.requestTimeoutMs ?? 5e3
-      })
+      }))
     }), "me", readOperationTimeout(config, p), assertCurrent);
   }
   if (p.action === "delta_messages") {
