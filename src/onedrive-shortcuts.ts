@@ -810,6 +810,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
     const accept = (item: any, relativePath: string, key: string, score?: number) => {
       if (!item.file || seen.has(key)) return;
       if (filters.fileName !== undefined && item.name.normalize("NFC").toLowerCase() !== filters.fileName) return;
+      if (filters.fileExtensions && !filters.fileExtensions.some(ext => item.name.toLowerCase().endsWith("." + ext))) return;
       if (filters.fileExtension && !item.name.toLowerCase().endsWith("." + filters.fileExtension)) return;
       if (filters.modifiedAfter || filters.modifiedBefore) {
         const ms = Date.parse(item.lastModifiedDateTime);
