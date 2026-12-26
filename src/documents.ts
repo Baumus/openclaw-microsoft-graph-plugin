@@ -339,6 +339,19 @@ type Routine = {
   inputs: {documentId:string; name:string}[];
   verify?: {result: unknown; artifact: {uri:string; sizeBytes:number; sha256:string; documentId:string}};
 };
+// Caller-only preview evidence, never sent to approval or dispatch storage.
+function previewEvidence(task: Routine) {
+  const {intent}=task.request;
+  if (!["replace_text","set_values","append_rows"].includes(intent.action)) return {};
+  const {drive,id,etag}=task.pins[0];
+  return {
+    sourceVersion:digest(JSON.stringify([drive,id,etag])),
+    preservation: intent.action==="replace_text"
+      ? "Selected text and package checks only; no visual or pagination guarantee."
+      : "Selected cell and package checks only; no recalculation or display guarantee.",
+    ...(intent.action==="replace_text" ? {requestedText:{before:intent.find,after:intent.replacement}} : {}),
+  };
+}
 // Retain the requested delta for the final caller receipt, never in the
 // approval payload or the durable dispatch ledger. Exclude document values.
 function plannedChange(action: string, result: any) {
@@ -504,7 +517,7 @@ export async function processDocument(
           requireValid(jobs.has(p.jobId) && job.expires > Date.now());
           context.assertInvocationCurrent!();
           requireValid(digest(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
-          return { ok: true, result, noOp: true };
+          return { ok: true, result, noOp: true, ...previewEvidence(task) };
         }
       }
       const { result: collected, artifacts, warnings, media } = await withTransfer("document", async (saveMediaStream) => {
@@ -565,7 +578,7 @@ export async function processDocument(
           const destination=replaceOriginal ? {rootLabel,relativePath} : task.request.copy;
           const summary={ok:true,result,validation:"verified_locally",sources:task.pins.map(({rootLabel,relativePath})=>({rootLabel,relativePath}))};
           sources.delete(artifact.documentId);
-          if(!destination) return {...summary,preview:true};
+          if(!destination) return {...summary,preview:true,...previewEvidence(task)};
           for(const [key,c] of copies) if(c.expires<=Date.now()) copies.delete(key);
           requireValid(copies.size<128);
           const routineId=randomBytes(32).toString("hex");

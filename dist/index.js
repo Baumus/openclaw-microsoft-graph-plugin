@@ -7786,6 +7786,16 @@ function drop(id4) {
   job.socket?.destroy();
   job.bytes.fill(0);
 }
+function previewEvidence(task) {
+  const { intent } = task.request;
+  if (!["replace_text", "set_values", "append_rows"].includes(intent.action)) return {};
+  const { drive, id: id4, etag } = task.pins[0];
+  return {
+    sourceVersion: digest3(JSON.stringify([drive, id4, etag])),
+    preservation: intent.action === "replace_text" ? "Selected text and package checks only; no visual or pagination guarantee." : "Selected cell and package checks only; no recalculation or display guarantee.",
+    ...intent.action === "replace_text" ? { requestedText: { before: intent.find, after: intent.replacement } } : {}
+  };
+}
 function plannedChange(action, result2) {
   if (action === "replace_text") return { action, scope: result2.scope, matchCount: result2.matchCount };
   if (action === "merge_pdf") return { action, pageCount: result2.pageCount };
@@ -7924,7 +7934,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
           requireValid2(jobs.has(p.jobId) && job.expires > Date.now());
           context.assertInvocationCurrent();
           requireValid2(digest3(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
-          return { ok: true, result: result2, noOp: true };
+          return { ok: true, result: result2, noOp: true, ...previewEvidence(task) };
         }
       }
       const { result: collected, artifacts, warnings, media } = await withTransfer("document", async (saveMediaStream3) => {
@@ -7982,7 +7992,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
           const destination = replaceOriginal2 ? { rootLabel: rootLabel2, relativePath } : task.request.copy;
           const summary = { ok: true, result: result3, validation: "verified_locally", sources: task.pins.map(({ rootLabel: rootLabel3, relativePath: relativePath2 }) => ({ rootLabel: rootLabel3, relativePath: relativePath2 })) };
           sources.delete(artifact2.documentId);
-          if (!destination) return { ...summary, preview: true };
+          if (!destination) return { ...summary, preview: true, ...previewEvidence(task) };
           for (const [key3, c] of copies) if (c.expires <= Date.now()) copies.delete(key3);
           requireValid2(copies.size < 128);
           const routineId = randomBytes6(32).toString("hex");

@@ -792,3 +792,13 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
     expect(JSON.parse(row.toString())).toEqual([["A5","0019"],["B5","New"],["A6","0020"],["B6","Done"]]);
   }
 });
+
+linuxTest.each(["xlsx","docx"] as const)("identifies the previewed %s version without a save ticket",async format=>{
+  const {result,writes}=await host({format,preview:true,writable:false});
+  expect(result).toMatchObject({preview:true,sourceVersion:expect.stringMatching(/^[a-f0-9]{64}$/),
+    preservation:expect.stringContaining("guarantee"),mutationApplied:false,validation:"verified_locally"});
+  if(format==="docx") expect(result.requestedText).toEqual({before:"{{x}}",after:"A & B"});
+  else expect(result.result.differences[0]).toMatchObject({before:{address:"A1",value:1},after:{value:2}});
+  expect(result.params).toBeUndefined();
+  expect(writes).toEqual([]);
+});
