@@ -337,7 +337,7 @@ describe("registered own-mailbox MIME export", () => {
     const result = await tool.execute("export",request);
     expect(result.details).toMatchObject({ok:false,code:"message_version_changed"});
     expect(count).toBe(stale);
-    await expect(stat(join(mediaRoot,"message.eml"))).rejects.toMatchObject({code:"ENOENT"});
+    await expect(stat(join(mediaRoot,"graphmimeexport.eml"))).rejects.toMatchObject({code:"ENOENT"});
   });
   it.each(["retire","remove","rebind","revoke"])("rejects midstream account change: %s", async change => {
     const route = {agentId:"main",sessionKey:"fixture-session",accountId:"work"};
@@ -360,7 +360,7 @@ describe("registered own-mailbox MIME export", () => {
     const result = await tool.execute("export",request);
     expect(sent).toBe(2);
     expect(result.details).toMatchObject({ok:false,code:"access_denied"});
-    await expect(stat(join(mediaRoot,"message.eml"))).rejects.toMatchObject({code:"ENOENT"});
+    await expect(stat(join(mediaRoot,"graphmimeexport.eml"))).rejects.toMatchObject({code:"ENOENT"});
   });
   it("writes exact bytes to private media and omits body and host path", async () => {
     const raw = "Subject: private-fixture\r\n\r\nhello\r\n";
@@ -369,7 +369,7 @@ describe("registered own-mailbox MIME export", () => {
     const {tool,logger} = registeredTool("outlook_mail_read");
     const result = await tool.execute("export",request);
     expect(result.details).toMatchObject({ok:true,sourceByteSize:Buffer.byteLength(raw),artifact:{name:"message.eml"}});
-    expect(await readFile(join(mediaRoot,"message.eml"),"utf8")).toBe(raw);
+    expect(await readFile(join(mediaRoot,"graphmimeexport.eml"),"utf8")).toBe(raw);
     expect(JSON.stringify([result,...Object.values(logger).map(fn=>fn.mock.calls)])).not.toContain("private-fixture");
     expect(JSON.stringify(result)).not.toContain(mediaRoot);
     expect(network.mock.calls.map(([,init])=>init?.method)).toEqual(["GET","GET","GET"]);

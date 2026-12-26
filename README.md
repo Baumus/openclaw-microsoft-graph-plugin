@@ -859,6 +859,24 @@ returns a media handle, byte count and SHA-256, not raw content. The attachment
 download cap applies (at most 150 MiB). Temporary inbound downloads are eligible
 for cleanup after 24 hours; do not treat a handle as permanent storage.
 
+### File a message in OneDrive
+
+After the version-checked export, use the same agent, session and account
+within ten minutes. For example, with an authorized direct destination,
+call `onedrive_upload` with `rootLabel: "Archive"`, `relativePath: "case-42.eml"`,
+`sourceMediaUri: exportResult.artifact.uri`, `sourceSha256: exportResult.sourceSha256`
+and `sourceByteSize: exportResult.sourceByteSize`. Follow folder instructions
+and the native approval prompt. Use a new exact path, not a shortcut.
+The filing receipt is in memory only, single-use and lost on restart.
+A conflict does not authorize another name or an overwrite.
+
+Check both `writeStatus` and `integrity`. Only an accepted write with verified
+integrity confirms the round trip. Without read authorization, integrity stays
+unverified. A lost response remains uncertain even when the expected bytes
+are found. Reconcile by authorized readback; never blindly repeat a write.
+The temporary media cleanup policy above still applies. No mailbox cleanup
+or deletion of the destination is performed.
+
 ### Document processing readiness
 
 For each authorized connection, `microsoft_graph_capabilities({})` returns

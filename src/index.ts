@@ -83,6 +83,7 @@ const SecretRefOnly = Type.Unsafe<string>({
 });
 
 const sandboxCopy = Type.Optional(Type.Boolean({ description: "Also copy this download into the current prepared sandbox (Python 3; existing file limits apply); the standard private download remains available if copying fails." }));
+import { rememberExport, claimExport, inspectFiling, isFiling } from "./eml-filing.js";
 type SandboxCopyContext = Parameters<typeof stageDownloadedCopy>[0];
 
 const sandboxUploadTokenPrefix = "media://inbound/graph-sandbox-token/";
@@ -2659,6 +2660,8 @@ const plugin = defineToolPlugin({
         const trace = oneDriveRequestTrace(event => api.logger.info(event), "create", accountContext.getStore(), rootLabel, path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
         validateProtectedMediaUri(sourceMediaUri);
         if (!validTransferContentType(contentType)) throw new Error("invalid_write_input");
+        const filing = isFiling(sourceMediaUri);
+        if (filing && (approvedShortcut || !/\.eml$/i.test(path))) throw Error("access_denied");
         const fingerprint = sourceFingerprint({ sourceSha256, sourceByteSize });
         let source: ProtectedMediaUploadSource | undefined;
         try {
@@ -2678,6 +2681,40 @@ const plugin = defineToolPlugin({
                 const parent = path.slice(0, path.lastIndexOf("/"));
                 const file = shortcutCacheFile(stateDir, [root.label, root.drive_id, root.item_id, parent]);
                 if (await shortcutTargetKnown(file, "")) throw Error("shortcut_target_changed");
+              }
+              if (filing && fingerprint) {
+                if (target) throw Error("access_denied");
+                const account = accountContext.getStore();
+                const original = JSON.stringify(root);
+                const current = (read = false) => {
+                  toolContext.assertInvocationCurrent?.();
+                  const live = api.pluginConfig as RuntimeConfig;
+                  if (!live.enabled || (live.sessionAccounts !== undefined) !== (config.sessionAccounts !== undefined) ||
+                      routedAccountId(live, toolContext, account) !== account) throw Error("access_denied");
+                  const policy = validatePolicy(selectAccount(live,account).policy);
+                  authorizeOperation(policy,toolContext.agentId,"mail","read","me");
+                  if (JSON.stringify(authorizeRoot(policy,toolContext.agentId,rootLabel,read?"read":"write")) !== original)
+                    throw Error("access_denied");
+                };
+                current();
+                await enforceOneDriveInstructionExecution(config,toolContext,"onedrive_upload",{rootLabel,relativePath:path,agentsInstructionAck},bounded);
+                current();
+                claimExport(toolContext,account,sourceMediaUri,fingerprint);
+                let accepted;
+                try {
+                  accepted = await driveWriteSource(root,path,token,source!,"message/rfc822",false,bounded,
+                    (url,init)=>{ current(); return trace(String(url)+"?@microsoft.graph.conflictBehavior=fail",{...init,redirect:"error"}); },
+                    config.requestTimeoutMs ?? 5000);
+                } catch (error) {
+                  if (error instanceof Error && error.message==="item_conflict") throw error;
+                  const integrity = await inspectFiling(root,path,token,bounded,fingerprint,undefined,()=>current(true));
+                  return {ok:false,error:"upload_outcome_unknown",integrity,relativePath:path,rootLabel,safeToRetry:false};
+                }
+                const integrity = accepted.item.name === path.split("/").at(-1) && accepted.size_match
+                  ? await inspectFiling(root,path,token,bounded,fingerprint,accepted.item.id!,()=>current(true))
+                  : "discrepancy";
+                return {...accepted,integrity,relativePath:path,rootLabel,
+                  ...(integrity==="verified"?{}:{outcome:"applied_with_warning",appliedButUnverified:true})};
               }
               return driveWriteSource(root, path, token, source!, contentType, false, bounded, trace, config.requestTimeoutMs ?? 5000, undefined, undefined, target?.pathname);
             },
@@ -4046,7 +4083,7 @@ export function readOperationTimeout(config: Pick<RuntimeConfig, "readOperationT
     : config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS;
 }
 
-async function mailRead(config: RuntimeConfig, agentId: string | undefined, p: any, signal: AbortSignal | undefined, toolContext: SandboxCopyContext, currentConfig: (account: string | undefined, wasBound: boolean) => RuntimeConfig) {
+async function mailRead(config: RuntimeConfig, agentId: string | undefined, p: any, signal: AbortSignal | undefined, toolContext: SandboxCopyContext & {agentId?:string;sessionId?:string;sessionKey?:string}, currentConfig: (account: string | undefined, wasBound: boolean) => RuntimeConfig) {
   if (p.action !== "export_message" && Object.hasOwn(p, "expectedChangeKey")) throw Error("invalid_read_parameter");
   assertReadActionFields(p, READ_ACTION_FIELDS.mail);
   if (p.action === "export_message") {
@@ -4061,11 +4098,11 @@ async function mailRead(config: RuntimeConfig, agentId: string | undefined, p: a
       authorizeOperation(validatePolicy(currentConfig(account, wasBound).policy), agentId, "mail", "read", "me");
     };
     return withService(config, agentId, "mail", "read", "mail_read", signal, async (token, bounded) => ({
-      ok: true, action: p.action, ...await exportMessageMime({
+      ok: true, action: p.action, ...rememberExport(toolContext, account, await exportMessageMime({
         token, messageId: p.messageId, expectedChangeKey: p.expectedChangeKey, signal: bounded, assertCurrent,
         maxBytes: config.maxAttachmentDownloadBytes ?? OUTLOOK_ATTACHMENT_MAX_BYTES,
         readIdleTimeoutMs: config.requestTimeoutMs ?? 5000,
-      }),
+      })),
     }), "me", readOperationTimeout(config, p), assertCurrent);
   }
   if (p.action === "delta_messages") {
