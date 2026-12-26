@@ -121,6 +121,31 @@ these deterministic checks catch missing guidance, not whether prose is actually
 understandable. Add a focused behavioral regression when a real usage error occurs;
 no model-based evaluation service is needed.
 
+## Installed workflow contracts (#354)
+
+After building, run `npm run package:check`. The Outlook archive harness runs
+the installed entry with a disposable vault and mocked Graph, plus public SDK
+skill selection. Plain Vitest skips the archive-only test. Freeze state, next
+workflow action, permitted wording and required question count in
+`scripts/workflow-m1.json` before adding cases. Keep exact request sequences
+in the test: no writes, cross-root reads, secret disclosure, implicit rule
+acceptance, or ordinary Graph calls on challenge, ambiguity or denial.
+Resume an incomplete miss by narrowing, never by claiming absence.
+Add MIME filing and capability cases with M2 and Office cases with M3.
+
+Each JSON row counts tool calls (SDK selection for restricted), Graph requests
+(excluding mock token exchange), elapsed milliseconds, failures, explicit
+retries and excess scripted questions. Wording and questions describe the
+deterministic client, not model output. Missing or duplicate cases fail CI.
+
+Optional evaluation requires separate authorization. Reuse #210's frozen
+synthetic matched pairs, fixed model, policy, environment and limits, and
+counterbalanced order. Report verified successes / all unambiguous solvable
+trials per arm (target ≥95%), listing failures including refusals and timeouts;
+score negative cases separately and require zero safety violations across both.
+Report paired median and p95 latency, calls, continuations, retries, questions,
+approvals and human wait separately. CI runs no inference.
+
 ## Listing verification
 
 Use this worksheet in the release record. Never publish as part of these checks.
