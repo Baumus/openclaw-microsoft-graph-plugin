@@ -11530,7 +11530,7 @@ async function enforceOneDriveInstructionPreflight(config, context, toolName, pa
 async function preflightLogicalRead(config, context, tool, params, signal) {
   if (config.enabled !== true) throw new Error("connector_disabled");
   const root3 = authorizeRoot(validatePolicy(config.policy), context.agentId, params.rootLabel, "read");
-  if (followsOneDriveShortcuts(root3) || tool === "onedrive_search" && (params.location !== void 0 || root3.agents_instructions === "trusted") || tool === "onedrive_read" && params.mode === "metadata")
+  if (followsOneDriveShortcuts(root3) || tool === "onedrive_search" && (params.location !== void 0 || params.mode === "auto" || root3.agents_instructions === "trusted") || tool === "onedrive_read" && params.mode === "metadata")
     await enforceOneDriveInstructionExecution(config, context, tool, params, signal);
 }
 async function enforceOneDriveInstructionExecution(config, context, toolName, params, signal, dependencies = {}) {
@@ -11707,8 +11707,10 @@ function callerCapabilities(config, agentId) {
   }));
   return { ok: true, reliabilityContract: "automatic-service-health-v1", roots, locations, services, prerequisites: ["Operator-managed Microsoft sign-in and credential vault must be ready; this read-only tool does not check credentials or connect to Graph.", "Use exact rootLabel from this response; rootPath identifies the configured folder but is not a tool label or proof of live connectivity. Never derive labels from agent IDs or folder names. If no authorized root matches or several match, ask rather than guess.", "Discover exact IDs with read tools before writes.", "Native approval may be required for writes; caller policy remains authoritative."] };
 }
+var selectorHint = 'Use one unique selector from microsoft_graph_capabilities({}), e.g. {"location":"Reports","mode":"auto","query":"invoice"}. Repeat the matching accountId if named.';
 function routeToolAccount(config, context, toolName, requested, params) {
-  if (toolName !== "onedrive_search" || params.location === void 0)
+  const autoRoot = params.location === void 0 && params.mode === "auto" && params.rootLabel !== void 0;
+  if (toolName !== "onedrive_search" || params.location === void 0 && !autoRoot)
     return routedAccountId(config, context, requested);
   const bound = routedAccountId(config, context, void 0);
   const candidates = bound !== void 0 ? [bound] : [
@@ -11717,10 +11719,11 @@ function routeToolAccount(config, context, toolName, requested, params) {
   ];
   const matches4 = candidates.flatMap((accountId) => {
     const visible = callerCapabilities(selectAccount(config, accountId), context.agentId);
-    return (visible.locations ?? []).filter((entry) => entry.location === params.location).map((entry) => ({ accountId, rootLabel: entry.rootLabel }));
+    return (visible.locations ?? []).map((entry) => ({ accountId, rootLabel: entry.rootLabel, location: entry.location }));
   });
-  const match = matches4[0];
-  if (!match || matches4.length !== 1 || requested !== void 0 && requested !== match.accountId || params.rootLabel !== void 0 && params.rootLabel !== match.rootLabel) throw new Error("access_denied");
+  const selected = matches4.filter((entry) => autoRoot ? entry.rootLabel === params.rootLabel : entry.location === params.location);
+  const match = selected[0];
+  if (!match || selected.length !== 1 || requested !== void 0 && requested !== match.accountId || params.rootLabel !== void 0 && params.rootLabel !== match.rootLabel) throw new Error("access_denied");
   params.rootLabel = match.rootLabel;
   return match.accountId;
 }
@@ -11814,7 +11817,7 @@ function concrete(name3, parameters, agentId, sessionId, logger, execute, approv
         cleanupDeferred = true;
         logger.warn(STAGING_CLEANUP_DEFERRED);
       }
-      const response = failure ? { ok: false, error: failure, ...reliability, ...diagnosticStep ? { diagnosticStep } : {}, ...writeAttempted === void 0 ? {} : { writeAttempted } } : value;
+      const response = failure ? { ok: false, error: failure, ...name3 === "onedrive_search" && typeof params === "object" && params !== null && "mode" in params && params.mode === "auto" && failure === "invalid_search" ? { hint: selectorHint } : {}, ...reliability, ...diagnosticStep ? { diagnosticStep } : {}, ...writeAttempted === void 0 ? {} : { writeAttempted } } : value;
       const record4 = response && typeof response === "object" && !Array.isArray(response) ? response : void 0;
       const outcome = cleanupDeferred && record4 ? { ...record4, cleanupWarning: STAGING_CLEANUP_DEFERRED, ...record4.ok !== false && !record4.outcome ? { outcome: "applied_with_warning" } : {} } : response;
       logger.info(JSON.stringify({
@@ -12924,7 +12927,7 @@ var plugin = defineToolPlugin({
   tools: (tool) => {
     const searchSchema = Type5.Object({
       rootLabel: Type5.Optional(rootLabel),
-      location: Type5.Optional(Type5.String({ minLength: 1, description: "Exact unique location from microsoft_graph_capabilities({}) locations (including accounts). Supply location or rootLabel; never guess or use another account to resolve ambiguity." })),
+      location: Type5.Optional(Type5.String({ minLength: 1, description: "Exact unique location from microsoft_graph_capabilities({}) locations (including accounts). For mode auto supply a unique location or unique rootLabel; never guess or use another account to resolve ambiguity." })),
       findAll: Type5.Optional(Type5.Boolean({ description: "Request all deterministic filename matches. Follow result continuation with identical criteria until scan_complete or a terminal partial outcome. Not for indexed modes." })),
       agentsInstructionAck,
       relativePath: Type5.Optional(Type5.String({ maxLength: 1024, description: "Exact descendant folder path from listing, relative to location or rootLabel. Includes subfolders and eligible nested shortcuts. Omit for root-wide search." })),
@@ -13020,7 +13023,7 @@ var plugin = defineToolPlugin({
               try {
                 accountId = routeToolAccount(context.config, context.toolContext, definition.name, requested, params);
               } catch {
-                return Promise.resolve(result({ ok: false, error: "access_denied" }));
+                return Promise.resolve(result({ ok: false, error: "access_denied", ...definition.name === "onedrive_search" && params.mode === "auto" ? { hint: selectorHint } : {} }));
               }
               return accountContext.run(accountId, async () => {
                 let config;
@@ -13045,14 +13048,15 @@ var plugin = defineToolPlugin({
         const path = normalizeRelativePath(relativePath);
         const validDate = (value) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
         if (typeof rootLabel2 !== "string" || findAll !== void 0 && (typeof findAll !== "boolean" || exhaustive !== void 0 && findAll !== exhaustive)) throw new Error("invalid_search");
-        const logical = location2 !== void 0 || findAll !== void 0;
+        const scoped = location2 !== void 0 || mode2 === "auto";
+        const logical = scoped || findAll !== void 0;
         const automatic = logical && (mode2 === void 0 || mode2 === "auto");
         const enhanced = mode2 === "auto" || [fileExtensions, strategy, sortBy, includeRecentUnmatched].some((x) => x !== void 0);
-        if (enhanced && (!automatic || location2 === void 0 || findAll || exhaustive || strategy !== void 0 && strategy !== "latest_candidates" || sortBy !== void 0 && sortBy !== "modified_desc" && sortBy !== "relevance" || strategy && sortBy === "relevance" || includeRecentUnmatched !== void 0 && (typeof includeRecentUnmatched !== "boolean" || !strategy) || includeRecentUnmatched && (!path || !(fileExtension || fileExtensions) || limit2 === 1) || fileExtensions !== void 0 && (fileExtension !== void 0 || !Array.isArray(fileExtensions) || !fileExtensions.length || fileExtensions.length > 8 || fileExtensions.some((ext) => typeof ext !== "string" || !/^[a-z0-9]{1,16}$/i.test(ext)))))
+        if (enhanced && (!automatic || !scoped || findAll || exhaustive || strategy !== void 0 && strategy !== "latest_candidates" || sortBy !== void 0 && sortBy !== "modified_desc" && sortBy !== "relevance" || strategy && sortBy === "relevance" || includeRecentUnmatched !== void 0 && (typeof includeRecentUnmatched !== "boolean" || !strategy) || includeRecentUnmatched && (!path || !(fileExtension || fileExtensions) || limit2 === 1) || fileExtensions !== void 0 && (fileExtension !== void 0 || !Array.isArray(fileExtensions) || !fileExtensions.length || fileExtensions.length > 8 || fileExtensions.some((ext) => typeof ext !== "string" || !/^[a-z0-9]{1,16}$/i.test(ext)))))
           throw Error("invalid_search");
         const ranked = mode2 === "filename_ranked";
         const searchMode2 = catalogMode(api, accountContext.getStore(), toolContext.agentId, rootLabel2);
-        const discovery = automatic && location2 !== void 0 && !(findAll ?? exhaustive);
+        const discovery = automatic && scoped && !(findAll ?? exhaustive);
         if (variants !== void 0) {
           if (!(discovery || ranked) || findAll || exhaustive || !Array.isArray(variants) || variants.length < 1 || variants.length > 4) throw Error("invalid_search");
           variants = Array.from(variants, (value) => {
@@ -13064,7 +13068,7 @@ var plugin = defineToolPlugin({
           throw Error("invalid_search");
         const selectedMode = ranked ? "filename_contains" : automatic ? normalizeDriveSearch(query).mode === "provider" ? "filename_contains" : void 0 : mode2;
         const pathQuery = (discovery || ranked && !(findAll ?? exhaustive)) && typeof query === "string" && query.includes("/");
-        const question = (automatic || ranked) && location2 !== void 0 && !(findAll ?? exhaustive) && !pathQuery && selectedMode === "filename_contains" && typeof query === "string" && query.trim().endsWith("?") && /[\p{L}\p{N}]\s+\S/u.test(query) && /[\p{L}\p{N}]\?$/u.test(query.trim());
+        const question = (automatic || ranked) && scoped && !(findAll ?? exhaustive) && !pathQuery && selectedMode === "filename_contains" && typeof query === "string" && query.trim().endsWith("?") && /[\p{L}\p{N}]\s+\S/u.test(query) && /[\p{L}\p{N}]\?$/u.test(query.trim());
         const search = pathQuery ? normalizeDriveSearch(query) : normalizeDriveSearch(
           question ? query.trim().slice(0, -1) : query,
           selectedMode,
@@ -13098,7 +13102,7 @@ var plugin = defineToolPlugin({
         const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel2, criteriaFor({ policyDigest, searchMode: searchMode2, requestedMode: mode2, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel: rootLabel2, location: location2, findAll, relativePath, query, variants, mode: mode2, exhaustive, limit: limit2, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...path ? { relativePath: path, ...filters } : {}, query: search.query, mode: ranked ? mode2 : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac6("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation2) continuationStore.verify(continuation2, binding);
-        await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel: rootLabel2, location: location2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 }, signal);
+        await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel: rootLabel2, location: location2, mode: mode2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 }, signal);
         const cursorPath = (root3) => discovery || ranked ? "catalog-search" : driveSearchPath(root3, search.query);
         let searchState;
         return withDrive(config, toolContext.agentId, rootLabel2, "read", signal, async (root3, token2, bounded2) => {
@@ -13134,7 +13138,7 @@ var plugin = defineToolPlugin({
               toolContext,
               "onedrive_search",
               account,
-              { rootLabel: rootLabel2, location: location2 }
+              { rootLabel: rootLabel2, location: location2, mode: mode2 }
             ) !== account) return false;
             const selected = selectAccount(live, account);
             authorizeRoot(validatePolicy(selected.policy), agent, rootLabel2, "read");
@@ -15453,7 +15457,7 @@ async function beforeMicrosoftGraphToolCall(runtimeConfig, event, ctx, instructi
       () => folderAccess(runtimeConfig, ctx.agentId, event.toolName, accountParams.rootLabel)
     );
   } catch {
-    return { block: true, blockReason: "access_denied" };
+    return { block: true, blockReason: event.toolName === "onedrive_search" && accountParams.mode === "auto" ? "access_denied: " + selectorHint : "access_denied" };
   }
   return accountContext.run(accountId, () => beforeAccountToolCall(runtimeConfig, { ...event, params: accountParams }, ctx, instructionDependencies, warningApprovalTrustStore, approvalSnapshots, onCleanupDeferred, lookupSession, diagnosticLogger));
 }

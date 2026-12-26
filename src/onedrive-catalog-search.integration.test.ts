@@ -1874,3 +1874,50 @@ it("does not expire a replaced opt-out generation", async () => {
     expect(storage(scope,"status").status).toBe("enabled");
   } finally { vi.useRealTimers(); }
 });
+
+it("routes explicit auto rootLabel examples like location and rejects conflicts before I/O", async () => {
+  const f = fixture(true, true, true);
+  const example = {"rootLabel":"reports","mode":"auto","query":"invoice","variants":["bill"]};
+  for (const rootLabel of ["ungranted", undefined]) {
+    expect(await f.run({ ...example, location: undefined, rootLabel })).toMatchObject({ok:false, hint:expect.stringContaining("microsoft_graph_capabilities")});
+  }
+  expect(await f.run({...example,location:"Documents",rootLabel:"other"})).toMatchObject({ok:false,error:"access_denied"});
+  expect(f.calls).toEqual([]);
+  for (const extra of [{}, {strategy:"latest_candidates", relativePath:"Shared", fileExtensions:["pdf"]}]) {
+    const params = {...example,...extra,accountId:"work",findAll:undefined};
+    const byRoot = await f.run({...params,location:undefined,rootLabel:f.root.label});
+    const byLocation = await f.run({...params,location:"Documents",rootLabel:undefined});
+    expect(byRoot).toMatchObject({ok:true});
+    expect(byLocation).toMatchObject({ok:true,items:byRoot.items});
+  }
+});
+
+it("refuses ambiguous auto roots even with an account hint or a previously valid cursor", async () => {
+  const f = fixture(true, false, true);
+  const params = { mode:"auto", location:undefined, rootLabel:f.root.label, accountId:"work",
+    findAll:undefined, query:"Müller", limit:2 };
+  const page = await f.run(params);
+  expect(page.continuation).toBeTruthy();
+  const before = f.calls.length;
+  Object.assign(f.config.accounts!, { another: structuredClone(Reflect.get(f.config.accounts!, "work")) });
+  for (const continuation of [undefined, page.continuation]) {
+    expect(await f.run({...params, continuation})).toMatchObject({ok:false, error:"access_denied"});
+  }
+  expect(f.calls).toHaveLength(before);
+});
+
+it("accepts a unique auto label across duplicate location basenames without accepting the ambiguous location", async () => {
+  const f = fixture(true, false, true);
+  const another = structuredClone(Reflect.get(f.config.accounts!, "work"));
+  if (!another) throw new Error("Missing synthetic work policy");
+  another.services.onedrive.allowed_roots[0].label = "archive";
+  Object.assign(f.config.accounts!, { another });
+  const params = { mode:"auto", findAll:undefined, query:"Müller", limit:2 };
+  expect(await f.run(params)).toMatchObject({ok:false,error:"access_denied"});
+  expect(f.calls).toEqual([]);
+  const scoped = {...params, location:undefined, rootLabel:f.root.label};
+  const page = await f.run(scoped);
+  expect(page).toMatchObject({ok:true,root_label:f.root.label});
+  expect(page.continuation).toBeTruthy();
+  expect(await f.run({...scoped,continuation:page.continuation})).toMatchObject({ok:true});
+});
