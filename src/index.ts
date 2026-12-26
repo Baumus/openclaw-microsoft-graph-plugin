@@ -7,7 +7,7 @@ import { invalidateMutationIndex, attachCatalogHost, catalogMode, catalogSession
 export { bindOneDriveCatalogSearch } from "./onedrive-catalog-search.js";
 import { dispatch } from "./routine-dispatch.js";
 import { version, unchanged, verifyBytes, verifyCopy, createCopy, replaceOriginal } from "./routine-drive.js";
-import { type Pin, discardCopy, claimCopy, copyForApproval, documentTool, documentSchema, documentHelp, documentConfig, admitDownload, processDocument, endDocuments } from "./documents.js";
+import { documentReadiness, type Pin, discardCopy, claimCopy, copyForApproval, documentTool, documentSchema, documentHelp, documentConfig, admitDownload, processDocument, endDocuments } from "./documents.js";
 import { searchResults } from "./onedrive-search-results.js";
 import { oneDriveRequestTrace } from "./onedrive-request-trace.js";
 import { shortcutCacheFile, shortcutTargetKnown, rememberShortcutTarget } from "./onedrive-shortcut-target-cache.js";
@@ -2828,16 +2828,17 @@ const plugin = defineToolPlugin({
       accountTool({ name: "onedrive_agents_instructions", label: "OneDrive AGENTS.md Instructions", optional: true, description: "Batch-discover the bounded root-to-directory AGENTS.md chain for a centrally trusted OneDrive root. Ordinary OneDrive tools invoke this preflight automatically and require a session-bound acknowledgement before proceeding.", parameters: agentsInstructionsSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_agents_instructions", agentsInstructionsSchema, toolContext.agentId, toolContext.sessionId, api.logger, ({ rootLabel, relativeDirectory = "", acknowledgement }, signal) => oneDriveAgentsInstructions(config, { agentId: toolContext.agentId, sessionId: toolContext.sessionId }, { rootLabel, relativeDirectory, acknowledgement }, signal)) }),
       accountTool({ name: "microsoft_graph_capabilities", label: "Microsoft Graph Capabilities", optional: true, description: TOOL_GUIDANCE.microsoft_graph_capabilities, parameters: Type.Object({}, { additionalProperties: false }), factory: ({ config, toolContext, api }) => concrete("microsoft_graph_capabilities", Type.Object({}, { additionalProperties: false }), toolContext.agentId, toolContext.sessionId, api.logger, async () => {
         const selected = accountContext.getStore();
+        const local = config.policy || !config.accounts || selected !== undefined ? callerCapabilities(config, toolContext.agentId) : undefined;
         if (selected !== undefined) {
-          const capabilities = callerCapabilities(config, toolContext.agentId);
-          return hasAccountGrants(capabilities) ? { ...capabilities, accountId: selected } : { ok: false, error: "access_denied" };
+          const capabilities = local!;
+          return hasAccountGrants(capabilities) ? { ...capabilities, accountId: selected, documentReadiness: documentReadiness(config, toolContext, selected) } : { ok: false, error: "access_denied" };
         }
         const accounts = Object.entries(config.accounts ?? {}).flatMap(([accountId, policy]) => {
           if (config.retiredAccountIds?.[accountId]) return [];
           const capabilities = callerCapabilities({ ...config, policy }, toolContext.agentId);
-          return hasAccountGrants(capabilities) ? [{ accountId, ...capabilities }] : [];
+          return hasAccountGrants(capabilities) ? [{ accountId, ...capabilities, documentReadiness: documentReadiness({ ...config, policy }, toolContext, accountId) }] : [];
         });
-        return { ...(config.policy || !config.accounts ? callerCapabilities(config, toolContext.agentId) : { ok: config.enabled === true }), ...(config.accounts ? { accounts } : {}) };
+        return { ...(local ? { ...local, ...(hasAccountGrants(local) ? { documentReadiness: documentReadiness(config, toolContext) } : {}) } : { ok: config.enabled === true }), ...(config.accounts ? { accounts } : {}) };
       }) }),
       accountTool({
         name: "microsoft_graph_stage_sandbox_upload", label: "Prepare Microsoft Graph sandbox upload", optional: true,

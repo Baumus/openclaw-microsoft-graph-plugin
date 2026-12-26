@@ -858,3 +858,12 @@ attachments, not necessarily the original SMTP wire representation. The tool
 returns a media handle, byte count and SHA-256, not raw content. The attachment
 download cap applies (at most 150 MiB). Temporary inbound downloads are eligible
 for cleanup after 24 hours; do not treat a handle as permanent storage.
+
+### Document processing readiness
+
+For an authorized account, inspect `documentReadiness` in
+`microsoft_graph_capabilities` (on the account entry for named connections).
+`configured` reflects runtime configuration; `eligible` checks local admission
+for this invocation. Follow `reason` and `nextAction` if denied. Runtime health
+remains `unknown`: discovery never contacts Graph, registers a file or starts a
+worker. Execution checks permissions and the current invocation again.

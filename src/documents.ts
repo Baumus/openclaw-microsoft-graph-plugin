@@ -710,3 +710,22 @@ export async function processDocument(
     throw e;
   }
 }
+/** Offline admission only. Do not start a worker or register an input. */
+export function documentReadiness(config: Options, context: Context, account?: string) {
+  const configured = !!config.documentRuntime;
+  const report = (eligible: boolean, reason: string, nextAction: string) => ({
+    configured, eligible, runtimeHealth: "unknown" as const, reason, nextAction,
+  });
+  if (!configured || !config.enabled)
+    return report(false, "document_runtime_unavailable", "Ask the operator to check document runtime configuration.");
+  if (!context.agentId || !config.documentRuntime?.agents.includes(context.agentId))
+    return report(false, "document_context_denied", "Ask the operator to check document access.");
+  if (!principal(config, context))
+    return report(false, "document_requester_missing", "Use a request with a verified requester.");
+  try {
+    owner(config, context, account);
+    return report(true, "eligible", "Bind an authorized input in this run. Execution rechecks admission.");
+  } catch {
+    return report(false, "document_context_denied", "Start a fresh authorized foreground request.");
+  }
+}
