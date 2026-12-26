@@ -11321,7 +11321,7 @@ function errorCode(error) {
   if (error instanceof DOMException && error.name === "AbortError") return "request_aborted";
   if (error instanceof DOMException && error.name === "TimeoutError") return "request_timeout";
   const code = error instanceof Error ? error.message : "internal_error";
-  return /^(document_version_conflict$|access_denied|approval_context_|connector_disabled|trusted_(?:agent_identity|workspace|session_identity)_required|instruction_|onedrive_agents_instructions_required|invalid_|unsupported_|credential_|authentication_|provider_|item_|file_|binary_|request_|workspace_|shortcut_target_(?:changed|cache_unavailable)$|exactly_one_)/.test(code) ? code : "internal_error";
+  return /^(message_version_changed$|document_version_conflict$|access_denied|approval_context_|connector_disabled|trusted_(?:agent_identity|workspace|session_identity)_required|instruction_|onedrive_agents_instructions_required|invalid_|unsupported_|credential_|authentication_|provider_|item_|file_|binary_|request_|workspace_|shortcut_target_(?:changed|cache_unavailable)$|exactly_one_)/.test(code) ? code : "internal_error";
 }
 async function withConcurrency(limit2, action) {
   if (activeRequests >= limit2) throw new Error("request_concurrency_exceeded");
@@ -13722,7 +13722,12 @@ var plugin = defineToolPlugin({
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "outlook_calendar_read", label: "Outlook Calendar Read", optional: true, description: "Bounded default or explicitly authorized calendar reads, selected stable event fields, event search, free/busy, attachment metadata, and direct file downloads.", parameters: calendarReadSchema, factory: ({ config, toolContext, api }) => concrete("outlook_calendar_read", calendarReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => calendarRead(config, toolContext.agentId, params, signal, toolContext)) }),
       accountTool({ name: "outlook_calendar_write", label: "Outlook Calendar Write", optional: true, description: "Create, update, or non-atomically multiwrite stable Microsoft Graph v1.0 event settings, respond, attach private media up to 150 MB, or delete. Multiwrite is capped at 100 operations, ordered, and chunked into Graph batches of 20. Warning-level actions use configurable native approval; critical actions default to native allow-once approval.", parameters: calendarWriteSchema, factory: ({ config, toolContext, api }) => concrete("outlook_calendar_write", calendarWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => calendarWrite(config, toolContext.agentId, toolContext.workspaceDir, params, signal), void 0, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
-      accountTool({ name: "outlook_mail_read", label: "Outlook Mail Read", optional: true, description: "Bounded own-mailbox message reads, KQL/filter search, selected stable message fields, attachment metadata, and direct file downloads.", parameters: mailReadSchema, factory: ({ config, toolContext, api }) => concrete("outlook_mail_read", mailReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => mailRead(config, toolContext.agentId, params, signal, toolContext)) }),
+      accountTool({ name: "outlook_mail_read", label: "Outlook Mail Read", optional: true, description: "Bounded own-mailbox message reads, KQL/filter search, selected stable message fields, attachment metadata, and direct file downloads.", parameters: mailReadSchema, factory: ({ config, toolContext, api }) => concrete("outlook_mail_read", mailReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => mailRead(config, toolContext.agentId, params, signal, toolContext, (account, wasBound) => {
+        toolContext.assertInvocationCurrent?.();
+        const live = api.pluginConfig;
+        if (live.enabled !== true || live.sessionAccounts !== void 0 !== wasBound || routedAccountId(live, toolContext, account) !== account) throw Error("access_denied");
+        return selectAccount(live, account);
+      })) }),
       accountTool({ name: "outlook_mail_write", label: "Outlook Mail Write", optional: true, description: "Own-mailbox draft fields, reply/reply-all/forward drafts, copy/move, workspace-relative sourceWorkspacePath (64 MiB staging limit) or private attachmentMediaUri (150 MB), exactly one source, hash-bound before native approval and reverified before credentials; original-message .eml attachments up to 150 MB to existing drafts, send, and delete. Warning-level actions use configurable native approval; critical actions default to native allow-once approval.", parameters: mailWriteSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("outlook_mail_write", mailWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => mailWrite(config, toolContext.agentId, toolContext.workspaceDir, params, signal), void 0, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId))) }),
       accountTool({ name: "outlook_contacts_read", label: "Outlook Contacts Read", optional: true, description: TOOL_GUIDANCE.outlook_contacts_read, parameters: contactsReadSchema, factory: ({ config, toolContext, api }) => concrete("outlook_contacts_read", contactsReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => contactsRead(config, toolContext.agentId, params, signal)) }),
       accountTool({ name: "outlook_contacts_write", label: "Outlook Contacts Write", optional: true, description: TOOL_GUIDANCE.outlook_contacts_write, parameters: contactsWriteSchema, factory: ({ config, toolContext, api }) => concrete("outlook_contacts_write", contactsWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => contactsWrite(config, toolContext.agentId, params, signal), void 0, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
@@ -14876,7 +14881,7 @@ async function calendarWrite(config, agentId, workspaceDir, p, signal) {
 function readOperationTimeout(config, p) {
   return p.action === "download_attachment" || p.action === "export_message" ? config.attachmentDownloadTimeoutMs ?? DEFAULT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS : config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS;
 }
-async function mailRead(config, agentId, p, signal, toolContext = {}) {
+async function mailRead(config, agentId, p, signal, toolContext, currentConfig) {
   if (p.action !== "export_message" && Object.hasOwn(p, "expectedChangeKey")) throw Error("invalid_read_parameter");
   assertReadActionFields(p, READ_ACTION_FIELDS.mail);
   if (p.action === "export_message") {
@@ -14885,9 +14890,10 @@ async function mailRead(config, agentId, p, signal, toolContext = {}) {
     if (typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024)
       throw Error("invalid_change_key");
     const account = accountContext.getStore();
+    const wasBound = config.sessionAccounts !== void 0;
     const assertCurrent = () => {
       if (!agentId || config.enabled !== true || accountContext.getStore() !== account) throw Error("access_denied");
-      authorizeOperation(validatePolicy(config.policy), agentId, "mail", "read", "me");
+      authorizeOperation(validatePolicy(currentConfig(account, wasBound).policy), agentId, "mail", "read", "me");
     };
     return withService(config, agentId, "mail", "read", "mail_read", signal, async (token2, bounded2) => ({
       ok: true,

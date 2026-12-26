@@ -37,16 +37,17 @@ import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 function registeredTool(name: string, config: Record<string, unknown> = {}, agentId = "main") {
   const factories: Array<(context: any) => any> = [];
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  const pluginConfig = { enabled: true, policy: graphPolicyFixture(), ...config };
   entry.register({
-    pluginConfig: { enabled: true, policy: graphPolicyFixture(), ...config },
+    pluginConfig,
     registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : (factory as { create: any }).create),
     on: vi.fn(),
     logger,
   } as any);
-  const tools = factories.map((factory) => factory({ agentId, sessionId: "session-1", workspaceDir: mediaRoot })).filter(Boolean);
+  const tools = factories.map((factory) => factory({ agentId, sessionKey: "fixture-session", sessionId: "session-1", workspaceDir: mediaRoot })).filter(Boolean);
   const tool = tools.find((candidate) => candidate.name === name);
   if (!tool) throw new Error(`missing tool ${name}`);
-  return { tool, logger };
+  return { tool, logger, pluginConfig };
 }
 
 beforeEach(async () => {
@@ -326,6 +327,40 @@ describe("registered own-mailbox MIME export", () => {
     const {tool} = registeredTool("outlook_mail_read",{},agent);
     expect((await tool.execute("export",params)).details.ok).toBe(false);
     expect(network).not.toHaveBeenCalled();
+  });
+  it.each([1, 2])("preserves version conflict at metadata check %i", async stale => {
+    let count = 0;
+    vi.spyOn(globalThis,"fetch").mockImplementation(async input =>
+      String(input).endsWith("/$value") ? new Response("fixture") :
+        Response.json({id:"m",changeKey:++count === stale ? "v2" : "v1"}));
+    const {tool} = registeredTool("outlook_mail_read");
+    const result = await tool.execute("export",request);
+    expect(result.details).toMatchObject({ok:false,code:"message_version_changed"});
+    expect(count).toBe(stale);
+    await expect(stat(join(mediaRoot,"message.eml"))).rejects.toMatchObject({code:"ENOENT"});
+  });
+  it.each(["retire","remove","rebind","revoke"])("rejects midstream account change: %s", async change => {
+    const route = {agentId:"main",sessionKey:"fixture-session",accountId:"work"};
+    const {tool,pluginConfig} = registeredTool("outlook_mail_read", {
+      accounts:{work:graphPolicyFixture()},sessionAccounts:[route],
+    });
+    let sent = 0;
+    vi.spyOn(globalThis,"fetch").mockImplementation(async input =>
+      String(input).endsWith("/$value") ? new Response(new ReadableStream({
+        pull(controller) {
+          if (++sent === 2) {
+            Object.assign(pluginConfig, change === "retire" ? {retiredAccountIds:{work:true}} :
+              change === "remove" ? {sessionAccounts:undefined} :
+              change === "rebind" ? {sessionAccounts:[{...route,accountId:"different"}]} : {accounts:{}});
+          }
+          controller.enqueue(Buffer.from("fixture"));
+          if (sent === 2) controller.close();
+        },
+      },{highWaterMark:0})) : Response.json({id:"m",changeKey:"v1"}));
+    const result = await tool.execute("export",request);
+    expect(sent).toBe(2);
+    expect(result.details).toMatchObject({ok:false,code:"access_denied"});
+    await expect(stat(join(mediaRoot,"message.eml"))).rejects.toMatchObject({code:"ENOENT"});
   });
   it("writes exact bytes to private media and omits body and host path", async () => {
     const raw = "Subject: private-fixture\r\n\r\nhello\r\n";
