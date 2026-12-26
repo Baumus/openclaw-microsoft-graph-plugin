@@ -1160,7 +1160,7 @@ export function concrete(name: string, parameters: any, agentId: string | undefi
       let cleanupDeferred = false;
       try { await workspaceStagingStore.cleanup(_id, name, sessionId); }
       catch { cleanupDeferred = true; logger.warn(STAGING_CLEANUP_DEFERRED); }
-      const response = failure ? { ok: false, error: failure, ...(name === "onedrive_search" && params.mode === "auto" && failure === "invalid_search" ? { hint: selectorHint } : {}), ...reliability, ...(diagnosticStep ? { diagnosticStep } : {}), ...(writeAttempted === undefined ? {} : { writeAttempted }) } : value;
+      const response = failure ? { ok: false, error: failure, ...(name === "onedrive_search" && typeof params === "object" && params !== null && "mode" in params && params.mode === "auto" && failure === "invalid_search" ? { hint: selectorHint } : {}), ...reliability, ...(diagnosticStep ? { diagnosticStep } : {}), ...(writeAttempted === undefined ? {} : { writeAttempted }) } : value;
       const record = response && typeof response === "object" && !Array.isArray(response) ? response as Record<string, unknown> : undefined;
       const outcome = cleanupDeferred && record
         ? { ...record, cleanupWarning: STAGING_CLEANUP_DEFERRED, ...(record.ok !== false && !record.outcome ? { outcome: "applied_with_warning" } : {}) }
