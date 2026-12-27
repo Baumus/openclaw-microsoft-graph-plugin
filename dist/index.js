@@ -3259,7 +3259,7 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
         ...score === void 0 ? {} : discoveryEvidence(score, "live", filters)
       });
     };
-    const indexPage = async (scope, scopePath, phase, next) => {
+    const indexPage = async (scope, scopePath, phase, next, onHint) => {
       const prefix = driveSearchPath({ ...narrowed, drive_id: scope.ref.drive, item_id: scope.ref.id }, search.query);
       const top = Math.min(limit2, 20);
       const payload = await shortcutRequest("target_index", token2, next ? canonicalProviderContinuation(next, prefix) : `${prefix}?$top=${top}&$select=${SELECT}`, signal, measured(phase));
@@ -3269,6 +3269,7 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
       for (const hit of payload.value) {
         signal?.throwIfAborted();
         if (filters.directOnly && hit?.parentReference?.id !== scope.ref.id) continue;
+        if (onHint && !filters.liveRank && (!segment(hit?.name) || !matches2(hit.name, { ...search, mode: "filename_exact" }))) continue;
         let verified;
         try {
           verified = await verifyTargetHit(scope, hit, scopePath, token2, signal, measured("hit_verify"));
@@ -3292,7 +3293,10 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
             continue;
           }
         }
-        hits.push(verified);
+        if (onHint) {
+          onHint(verified);
+          if (items.length) return { hits, incomplete, next: void 0 };
+        } else hits.push(verified);
       }
       return { hits, incomplete, next: payload["@odata.nextLink"] === void 0 ? void 0 : canonicalProviderContinuation(payload["@odata.nextLink"], prefix, "invalid_provider_response") };
     };
@@ -3411,7 +3415,35 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
         current.childTurns = (current.childTurns ?? 0) + 1;
       }
     } else {
-      for (let pages2 = 0; pages2 < 8 && current.queue.length && items.length < limit2; pages2++) {
+      const probe2 = filters.probeIndex && !saved;
+      if (probe2) {
+        try {
+          await indexPage(target, path, "parent_index", void 0, (hit) => {
+            if (!filters.liveRank && !matches2(hit.metadata.name, { ...search, mode: "filename_exact" })) return;
+            let score;
+            if (filters.liveRank) {
+              const item2 = hit.metadata;
+              const [ranked] = filenameIndex([{
+                identity: { drive: target.ref.drive, item: item2.id },
+                parent: { drive: target.ref.drive, item: item2.parentReference.id },
+                kind: "file",
+                aliases: [hit.relativePath],
+                name: item2.name,
+                modifiedAt: Date.parse(item2.lastModifiedDateTime),
+                version: ""
+              }])("filename_ranked", search.query, path, filters, filters.liveRank.variants);
+              if (!ranked) return;
+              score = ranked.score;
+            }
+            accept(hit.metadata, hit.relativePath, hit.key, score);
+          });
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          if (graphHttpErrorStatus(error) === 429) throttle(error);
+          else if (!unavailableBranch(error) && !(error instanceof Error && error.message === "provider_unavailable")) throw error;
+        }
+      }
+      for (let pages2 = probe2 ? 1 : 0; !retryAfterMs && !(probe2 && items.length) && pages2 < 8 && current.queue.length && items.length < limit2; pages2++) {
         if (filters.liveRank && items.length) break;
         signal?.throwIfAborted();
         const cursor2 = current.queue.shift();
@@ -3535,7 +3567,7 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
         ...terminalReason ? { terminal_reason: terminalReason } : {}
       },
       ...retryAfterMs !== void 0 ? { retry_after_ms: retryAfterMs } : {},
-      ...resumable ? { continuationState: current, ...indexed ? { continuation_reason: stopReason } : {} } : {}
+      ...resumable ? { continuationState: current, ...indexed || retryAfterMs !== void 0 ? { continuation_reason: stopReason } : {} } : {}
     };
   }
 }
@@ -6094,7 +6126,10 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       request.variants
     );
     timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
-    if (!hits.length && (deterministic || !managed && (discovery || request.mode === "filename_ranked") || installed && discovery && !request.variants && request.mode === "filename_exact")) return;
+    if (!hits.length && (deterministic || !managed && (discovery || request.mode === "filename_ranked") || installed && discovery && !request.variants && request.mode === "filename_exact")) {
+      if (!cursor2 && !managed) request.snapshotMiss?.();
+      return;
+    }
     const order = digest2(hits.map((hit) => [hit.key, hit.path, hit.score]));
     if (cursor2 && cursor2.order !== order) return;
     const offset = cursor2?.offset ?? 0;
@@ -14009,6 +14044,7 @@ var plugin = defineToolPlugin({
             return createHash25("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
           };
           if (!current()) throw Error("access_denied");
+          let snapshotMiss = false;
           let blockLiveFallback = false;
           let requestReason;
           const catalogReason = () => {
@@ -14045,6 +14081,9 @@ var plugin = defineToolPlugin({
               discovery,
               automatic: catalogWorkers.has(api),
               exhaustive: search.exhaustive,
+              snapshotMiss: () => {
+                snapshotMiss = true;
+              },
               blockLiveFallback: () => {
                 blockLiveFallback = true;
               },
@@ -14122,11 +14161,12 @@ var plugin = defineToolPlugin({
             if (!current()) throw Error("access_denied");
             return fetch(input, init);
           };
+          const probeIndex = snapshotMiss && !blockLiveFallback && !search.exhaustive && !pathQuery && !directOnly && root3.agents_instructions !== "trusted" && (path !== "" || root3.path !== "/") && (search.mode === "filename_exact" || liveRank);
           const readBatch2 = (state) => enumerate || path || root3.shortcut_bindings !== void 0 ? searchOneDriveFolder(
             root3,
             path,
             literal ?? search,
-            literal ? { ...filters, directOnly: true } : liveRank ? { ...filters, liveRank: { variants } } : filters,
+            literal ? { ...filters, directOnly: true } : liveRank ? { ...filters, probeIndex, liveRank: { variants } } : { ...filters, probeIndex },
             token2,
             max,
             state,

@@ -2523,6 +2523,7 @@ const plugin = defineToolPlugin({
             return createHash("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
           };
           if (!current()) throw Error("access_denied");
+          let snapshotMiss = false;
           let blockLiveFallback = false;
           let requestReason: string | undefined;
           const catalogReason = () => {
@@ -2542,6 +2543,7 @@ const plugin = defineToolPlugin({
               root, token, signal: bounded, path, query: search.query, variants, mode: ranked ? mode : search.mode,
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
               current, discovery, automatic: catalogWorkers.has(api), exhaustive: search.exhaustive,
+              snapshotMiss: () => { snapshotMiss = true; },
               blockLiveFallback: () => { blockLiveFallback = true; },
               unavailable: reason => { requestReason = reason; },
               prepareDirectories: async relativeDirectories => {
@@ -2595,9 +2597,12 @@ const plugin = defineToolPlugin({
             if (!current()) throw Error("access_denied");
             return fetch(input, init);
           };
+          const probeIndex = snapshotMiss && !blockLiveFallback && !search.exhaustive && !pathQuery &&
+            !directOnly && root.agents_instructions !== "trusted" && (path !== "" || root.path !== "/") &&
+            (search.mode === "filename_exact" || liveRank);
           const readBatch = (state: unknown) => enumerate || path || root.shortcut_bindings !== undefined
             ? searchOneDriveFolder(root, path, literal ?? search,
-              literal ? { ...filters, directOnly: true } : liveRank ? { ...filters, liveRank: { variants } } : filters,
+              literal ? { ...filters, directOnly: true } : liveRank ? { ...filters, probeIndex, liveRank: { variants } } : { ...filters, probeIndex },
               token, max, state as Record<string, unknown> | undefined, bounded, liveFetch)
             : followsOneDriveShortcuts(root)
             ? searchOneDriveShortcuts(root, search, token, max, state as Record<string, unknown> | undefined, bounded)

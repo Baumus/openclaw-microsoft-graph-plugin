@@ -2731,3 +2731,89 @@ it("406: serves local and completed sibling hits during another pin's Retry-Afte
     expect(attempts).toBe(1);
   } finally { f.service().stop(); vi.useRealTimers(); }
 });
+
+it.each(["filename_exact","filename_ranked"])("408: recovers an unindexed addition after a snapshot miss (%s)", async mode => {
+  const f = fixture(true, false, true);
+  expect(await f.run({mode, findAll:false})).toMatchObject({items:expect.arrayContaining([expect.objectContaining({id:"f0"})])});
+  f.calls.length = 0;
+  const query = "Zephyr99173.pdf";
+  f.files.push({...f.files[0], id:"late", name:query});
+  const original = fetch;
+  const probe = vi.fn(() => Response.json({value:[]}));
+  vi.stubGlobal("fetch", async (input:string, init?:RequestInit) =>
+    decodeURIComponent(input).includes("/search(") ? probe() : original(input,init));
+  expect(await f.run({mode, query, findAll:false})).toMatchObject({items:[{id:"late"}]});
+  expect(f.calls.some(p=>p.endsWith("/children"))).toBe(true);
+  expect(probe).toHaveBeenCalledTimes(1);
+});
+
+it("408: pauses on index throttling and resumes only the scoped walk", async () => {
+  const f = fixture(true, false, true);
+  const params = {mode:"filename_exact", findAll:false};
+  expect(await f.run(params)).toMatchObject({items:[{id:"f0"}]});
+  f.calls.length = 0;
+  const query = "Zephyr99173.pdf";
+  f.files.push({...f.files[0], id:"late", name:query});
+  const original = fetch;
+  const probe = vi.fn(() => Response.json({}, {status:429,headers:{"Retry-After":"30"}}));
+  vi.stubGlobal("fetch", async (input:string, init?:RequestInit) =>
+    decodeURIComponent(input).includes("/search(") ? probe() : original(input,init));
+  vi.useFakeTimers({toFake:["Date"]});
+  try {
+  const first = await f.run({...params,query});
+  expect(first).toMatchObject({items:[], scan_complete:false, continuation_reason:"provider_throttled",
+    continuation:expect.any(String),retry_after_ms:30000});
+  expect(f.calls.some(p=>p.endsWith("/children"))).toBe(false);
+  vi.setSystemTime(Date.now()+29999);
+  const early = await f.run({...params,query,continuation:first.continuation});
+  expect(early).toMatchObject({items:[],continuation_reason:"provider_throttled",retry_after_ms:1,continuation:expect.any(String)});
+  expect(f.calls.some(p=>p.endsWith("/children"))).toBe(false);
+  vi.setSystemTime(Date.now()+1);
+  expect(await f.run({...params,query,continuation:early.continuation})).toMatchObject({items:[{id:"late"}]});
+  expect(probe).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(["forbidden", "foreign", "verified"])("408: scoped index hint %s", async outcome => {
+  const f = fixture(true, false, true);
+  const params = {mode:"filename_exact", findAll:false};
+  expect(await f.run(params)).toMatchObject({items:[{id:"f0"}]});
+  f.calls.length = 0;
+  const query = "Zephyr99173.pdf";
+  const late = {...f.files[0], id:"late", name:query};
+  f.files.push(late);
+  const original = fetch;
+  const probe = vi.fn(() => outcome === "forbidden" ? Response.json({}, {status:403}) :
+    Response.json({value:[outcome === "foreign" ? {...late,id:"foreign",parentReference:{driveId:"Z",id:"z"}} : late]}));
+  vi.stubGlobal("fetch", async (input:string, init?:RequestInit) =>
+    decodeURIComponent(input).includes("/search(") ? probe() : original(input,init));
+  expect(await f.run({...params,query})).toMatchObject({items:[{id:"late"}]});
+  expect(probe).toHaveBeenCalledTimes(1);
+  expect(f.calls.some(p=>p.includes("/drives/Z/"))).toBe(false);
+  expect(f.calls.some(p=>p.endsWith("/children"))).toBe(outcome !== "verified");
+});
+
+it.each(["filename_exact", "filename_ranked"])("408: stops verification at sufficient %s hint", async mode => {
+  const f = fixture(true, false, true);
+  const params = { mode, findAll: false };
+  expect(await f.run(params)).toMatchObject({ items: expect.any(Array) });
+  f.calls.length = 0;
+  const late = { ...f.files[0], id: "late", name: "Zephyr99173.pdf" };
+  f.files.push(late);
+  const original = fetch;
+  const second = vi.fn(() => Response.json({}, { status: 429, headers: { "Retry-After": "30" } }));
+  let reads = 0;
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const url = decodeURIComponent(String(input));
+    if (url.includes("/search(")) return Response.json({ value: mode === "filename_exact"
+      ? [late, { ...late, id: "other", parentReference: { driveId: "A", id: "other-parent" } }] : [late] });
+    if (url.includes("/items/other-parent")) return second();
+    if (url.includes(":/Zephyr99173.pdf:")) reads++;
+    return original(input, init);
+  });
+  const query = mode === "filename_exact" ? late.name : "Zephyr99173";
+  expect(await f.run({ ...params, query })).toMatchObject({ items: [{ id: "late" }] });
+  expect(reads).toBe(2); // Physical identity and pinned alias binding.
+  expect(second).not.toHaveBeenCalled();
+  expect(f.calls.some(p => p.endsWith("/children"))).toBe(false);
+});
