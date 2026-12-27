@@ -542,7 +542,7 @@ var OPERATIONS = {
   contacts: /* @__PURE__ */ new Set(["read", "create", "update", "delete"]),
   todo: /* @__PURE__ */ new Set(["read", "create", "update", "delete"])
 };
-var AgentId = Type.String({ minLength: 1 });
+var AgentId = Type.String({ minLength: 1, pattern: "^.*$" });
 var Resource = Type.String({ minLength: 1 });
 var agentGrant = (operations) => Type.Object({
   operations: Type.Array(Type.String({ enum: [...operations] }), { minItems: 1 }),

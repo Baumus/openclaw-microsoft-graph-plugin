@@ -36,7 +36,8 @@ type GraphPolicyBase = {
 };
 export type GraphPolicy = GraphPolicyBase & { version: 2 };
 
-const AgentId = Type.String({ minLength: 1 });
+// Preserve the published record-key schema across TypeBox default pattern changes.
+const AgentId = Type.String({ minLength: 1, pattern: "^.*$" });
 const Resource = Type.String({ minLength: 1 });
 const agentGrant = (operations: readonly string[]) => Type.Object({
   operations: Type.Array(Type.String({ enum: [...operations] }), { minItems: 1 }),
