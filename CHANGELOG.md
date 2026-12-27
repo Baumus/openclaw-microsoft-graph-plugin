@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.10
+
+- Keep Outlook draft attachment approval descriptions within the native 512-character limit (#400).
+
 ## 3.54.0-rc.7.9
 
 - Fix HTTP 400 during Outlook draft attachment removal and replacement preflight by qualifying derived attachment metadata (#398).
