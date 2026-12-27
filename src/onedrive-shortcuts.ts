@@ -743,7 +743,7 @@ export async function searchOneDriveShortcuts(root: AllowedRoot, search: Normali
   };
 }
 
-type FolderSearchFilters = import("./onedrive-filename-index.js").DiscoveryOptions & { liveRank?: { variants?: string[] }; directOnly?: boolean; fileName?: string; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
+type FolderSearchFilters = import("./onedrive-filename-index.js").DiscoveryOptions & { probeIndex?: boolean; liveRank?: { variants?: string[] }; directOnly?: boolean; fileName?: string; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
 type FolderState = PageTrail & { terminal?: string; target: string; route?: string; bindings?: string; next?: string; seen: string[]; incomplete: boolean; queue: Cursor[]; fallbackPages?: number; indexDone?: boolean; childTurns?: number };
 const MAX_FOLDER_INDEX_FALLBACK_PAGES = 192;
 const MAX_FOLDER_INDEX_STEPS_PER_CALL = 64;
@@ -853,7 +853,8 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
       items.push({ ...describe(root, item, relativePath),
         ...(score === undefined ? {} : discoveryEvidence(score, "live", filters)) });
     };
-    const indexPage = async (scope: typeof target, scopePath: string, phase: "parent_index" | "child_index", next?: string) => {
+    const indexPage = async (scope: typeof target, scopePath: string, phase: "parent_index" | "child_index", next?: string,
+      onHint?: (hit: NonNullable<Awaited<ReturnType<typeof verifyTargetHit>>>) => void) => {
       const prefix = driveSearchPath({ ...narrowed, drive_id: scope.ref.drive, item_id: scope.ref.id }, search.query);
       const top = Math.min(limit, 20);
       const payload = await shortcutRequest("target_index", token, next
@@ -865,6 +866,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
       for (const hit of payload.value) {
         signal?.throwIfAborted();
         if (filters.directOnly && hit?.parentReference?.id !== scope.ref.id) continue;
+        if (onHint && !filters.liveRank && (!segment(hit?.name) || !matches(hit.name, { ...search, mode: "filename_exact" }))) continue;
         let verified;
         try { verified = await verifyTargetHit(scope, hit, scopePath, token, signal, measured("hit_verify")); }
         catch (error) { if (signal?.aborted || !unavailableBranch(error)) throw error; }
@@ -875,7 +877,10 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
             if (fresh.pathname !== verified.key) { incomplete = true; continue; }
           } catch (error) { if (signal?.aborted || !unavailableBranch(error)) throw error; incomplete = true; continue; }
         }
-        hits.push(verified);
+        if (onHint) {
+          onHint(verified);
+          if (items.length) return { hits, incomplete, next: undefined };
+        } else hits.push(verified);
       }
       return { hits, incomplete, next: payload["@odata.nextLink"] === undefined ? undefined
         : canonicalProviderContinuation(payload["@odata.nextLink"], prefix, "invalid_provider_response") };
@@ -1004,7 +1009,33 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
         current.childTurns = (current.childTurns ?? 0) + 1;
       }
     } else {
-      for (let pages = 0; pages < 8 && current.queue.length && items.length < limit; pages++) {
+      // A single scoped index page is a hint, never a coverage proof. Resume
+      // via the ordinary children queue, which tracks verified identities.
+      const probe = filters.probeIndex && !saved;
+      if (probe) {
+        try {
+          await indexPage(target, path, "parent_index", undefined, hit => {
+            if (!filters.liveRank && !matches(hit.metadata.name, { ...search, mode: "filename_exact" })) return;
+            let score: number | undefined;
+            if (filters.liveRank) {
+              const item = hit.metadata;
+              const [ranked] = filenameIndex([{ identity: {drive:target.ref.drive,item:item.id},
+                parent:{drive:target.ref.drive,item:item.parentReference.id}, kind:"file", aliases:[hit.relativePath],
+                name:item.name, modifiedAt:Date.parse(item.lastModifiedDateTime), version:"" }])
+                ("filename_ranked", search.query, path, filters, filters.liveRank.variants);
+              if (!ranked) return;
+              score = ranked.score;
+            }
+            accept(hit.metadata, hit.relativePath, hit.key, score);
+          });
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          if (graphHttpErrorStatus(error) === 429) throttle(error);
+          else if (!unavailableBranch(error) && !(error instanceof Error && error.message === "provider_unavailable")) throw error;
+        }
+      }
+      for (let pages = probe ? 1 : 0; !retryAfterMs && !(probe && items.length) &&
+          pages < 8 && current.queue.length && items.length < limit; pages++) {
         if (filters.liveRank && items.length) break;
         signal?.throwIfAborted();
         const cursor = current.queue.shift()!;
@@ -1114,7 +1145,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
       coverage: { relative_path: path, includes_descendants: !filters.directOnly, status: complete ? "complete" : "partial",
         ...(terminalReason ? { terminal_reason: terminalReason } : {}) },
       ...(retryAfterMs !== undefined ? { retry_after_ms: retryAfterMs } : {}),
-      ...(resumable ? { continuationState: current, ...(indexed ? { continuation_reason: stopReason } : {}) } : {}) };
+      ...(resumable ? { continuationState: current, ...(indexed || retryAfterMs !== undefined ? { continuation_reason: stopReason } : {}) } : {}) };
   }
 }
 

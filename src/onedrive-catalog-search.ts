@@ -121,6 +121,7 @@ type CatalogRequest = {
   maintenance?: (health: CatalogHealth) => void;
   automatic?: boolean;
   probe?: (health: CatalogHealth) => void;
+  snapshotMiss?: () => void;
   blockLiveFallback?: () => void;
   unavailable?: (reason: "busy" | "session_required" | "policy-blocked" | "preflight_failed" |
     "snapshot_missing" | "rebuilding" | "stale" | "verification_failed" | "snapshot_changed") => void;
@@ -577,7 +578,10 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     // A snapshot miss is not proof of absence. Only a new request can
     // switch to live traversal; never mix a cursor with another ordering.
     if (!hits.length && (deterministic || (!managed && (discovery || request.mode === "filename_ranked")) ||
-        (installed && discovery && !request.variants && request.mode === "filename_exact"))) return;
+        (installed && discovery && !request.variants && request.mode === "filename_exact"))) {
+      if (!cursor && !managed) request.snapshotMiss?.();
+      return;
+    }
     const order = digest(hits.map(hit => [hit.key, hit.path, hit.score]));
     if (cursor && cursor.order !== order) return;
     const offset = cursor?.offset ?? 0;
