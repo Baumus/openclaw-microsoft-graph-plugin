@@ -128,6 +128,7 @@ function plan(access: SyncAccess, state: State) {
   const live = new Set<CatalogUnit>();
   const incomplete = new Set<CatalogUnit>();
   let work: { unit: CatalogUnit; route: Route } | undefined;
+  const plannedAt = Date.now();
   let visits = 0;
   function visit(route: Route, ancestors: Set<string>, parentUnit?: CatalogUnit) {
     const id = key(route.target);
@@ -148,7 +149,11 @@ function plan(access: SyncAccess, state: State) {
     unit.routes.push({ path: route.path, source: route.source });
     live.add(unit);
     if (unit.phase !== "done") {
-      work ??= { unit, route };
+      // Prefer runnable sources, then the earliest deadline or oldest attempt.
+      const due = (u: CatalogUnit) => Math.max(plannedAt, u.retryAt ?? 0);
+      if (!work || due(unit) < due(work.unit) ||
+          (due(unit) === due(work.unit) && (unit.attemptOrder ?? 0) < (work.unit.attemptOrder ?? 0)))
+        work = { unit, route };
       return;
     }
     const children = new Map<string, Row[]>();
@@ -289,6 +294,25 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       stage = "preview";
       const preview = options.preview;
       const unit = state.units[0];
+      // Never publish unfinished rows or continuation tokens. Keep the
+      // original round timestamp, even when resuming after throttling.
+      if (preview && unit?.phase === "done" && state.units.some(u => u.retryAt) &&
+          state.started <= Date.now() && Date.now() - state.started < catalogFreshMs) {
+        const sync = structuredClone(state);
+        const { items } = plan(preview, sync);
+        sync.running = false;
+        for (const source of sync.units) {
+          if (source.phase !== "done") source.rows = [];
+          delete source.next;
+          delete source.delta;
+          delete source.trail;
+        }
+        if (items.some(item => item.kind === "file") && saveCatalogProgress(preview, {
+          sync, items, targets: sync.units.map(source => ({
+            identity: source.identity, observedAt: sync.started, coverage: "partial",
+          })),
+        })) return;
+      }
       if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now()-now < catalogFreshMs) {
         // Children units clear their rows on entry. Only reuse visited units
         // inside this traversal's original freshness window.
@@ -347,6 +371,14 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       const { work } = plan(scope, state);
       check(work);
       const { unit, route } = work;
+      if (unit.retryAt && unit.retryAt > Date.now()) {
+        publish();
+        return { status: "throttled", retryAt: unit.retryAt };
+      }
+      delete unit.retryAt;
+      delete unit.error;
+      unit.lastAttempt = Date.now();
+      unit.attemptOrder = 1 + Math.max(0, ...state.units.map(u => u.attemptOrder ?? 0));
       if (unit.phase === "pending") {
         unit.phase = "running";
         unit.observedAt = Date.now();
@@ -374,9 +406,15 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
         const retryAfter = (error as { retryAfterMs?: number } | null)?.retryAfterMs;
         if (code === 429 || (code !== undefined && code !== null && code >= 500 && code < 600 && retryAfter !== undefined)) {
           stage = "checkpoint";
-          state.retryAt = Date.now() + Math.max(1000, retryAfter ?? 1000 + Math.floor(Math.random() * 1000));
+          unit.error = "throttled";
+          unit.retryAt = Date.now() + Math.max(1000, retryAfter ?? 1000 + Math.floor(Math.random() * 1000));
           persist();
-          return { status: "throttled", retryAt: state.retryAt };
+          const next = plan(scope, state).work?.unit;
+          if (next?.retryAt && next.retryAt > Date.now()) {
+            publish();
+            return { status: "throttled", retryAt: next.retryAt };
+          }
+          continue;
         }
         if (code === 410) {
           stage = "checkpoint";
@@ -412,6 +450,7 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
         for (const row of payload.value) ids.add(row.id);
         linkedRecent.set(unit, ids);
       } else if (options.preview) for (const row of payload.value) recent.add(row.id);
+      if (unit.phase === "done") unit.lastSuccess = Date.now();
       const result = plan(scope, state);
       state.running = !!result.work;
       stage = "checkpoint";

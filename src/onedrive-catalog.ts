@@ -15,6 +15,8 @@ const style = Type.Union([Type.Literal("skip"), Type.Literal("query"), Type.Lite
 const unit = Type.Object({
   identity: physical,
   mode: Type.Union([Type.Literal("root"), Type.Literal("subtree"), Type.Literal("children")]),
+  attemptOrder: Type.Optional(time), lastAttempt: Type.Optional(time), lastSuccess: Type.Optional(time),
+  retryAt: Type.Optional(time), error: Type.Optional(Type.Literal("throttled")),
   phase: Type.Union([Type.Literal("pending"), Type.Literal("running"), Type.Literal("done")]),
   routes: Type.Array(Type.Object({
     path: Type.String({ maxLength: 4096 }), source: Type.Optional(physical),

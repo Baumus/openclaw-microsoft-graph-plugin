@@ -334,6 +334,17 @@ available local and linked projections together before pagination and bind
 continuations to both generations. A local-only fallback excludes links.
 Discover new linked directories across equivalent mounts in bounded batches
 before listing children. Never acknowledge instructions during search.
+Source checkpoints (#406) use optional fields inside the existing encrypted
+scope. Each physical target keeps its own attempt order, timestamps and
+throttling deadline alongside its page cursor. Older compatible rounds
+honor any outstanding global deadline before adopting per-target scheduling.
+During throttling, automatic searches can read a separate partial projection
+of finished sources, never the running checkpoint. The original freshness
+window and live verification still apply. Incompatible snapshots fail closed.
+For rollback, stop consumers, restore the prior package and its matching
+pre-upgrade catalog backup or rebuild under the original grants. Never
+copy checkpoints between scopes or manually edit the encrypted payload.
+
 Installed trusted catalogs support named roots with explicit bindings and
 separately provisioned policy-only recursive subfolders without bindings.
 The latter keep their original drive/item instruction pin and authorize no
