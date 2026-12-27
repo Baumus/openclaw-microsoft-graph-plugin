@@ -195,6 +195,11 @@ it.each(["timeout","expired","stale","missing","foreign","item","reference","fil
     if (aborted && path.endsWith("/attachments")) readback = true;
     if (mode === "unreadable" && deletes) return new Response(null, {status: 403});
     if (path.endsWith("/attachments/first")) {
+      // Graph exposes these fields on fileAttachment, not the attachment base type.
+      const fields = new URL(String(url)).searchParams.get("$select")?.split(",") ?? [];
+      if (fields.includes("contentId") || fields.includes("contentLocation"))
+        return new Response(null, { status: 400 });
+      expect(fields).toEqual(expect.arrayContaining(["microsoft.graph.fileAttachment/contentId", "microsoft.graph.fileAttachment/contentLocation"]));
       if (++details === 2 && mode === "late-edit") key = "v3";
       return Response.json({...file, ...(mode === "inline" ? {isInline:true} : mode === "cid" ? {contentId:"logo"} : mode === "location" ? {contentLocation:"image"} : {})});
     }
