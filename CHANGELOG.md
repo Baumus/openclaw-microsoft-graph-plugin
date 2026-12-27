@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.5
+
+- Wait briefly for active catalog maintenance before attempting an interactive search. Retain the existing lock, request cancellation and live verification.
+
 ## 3.54.0-rc.7.4
 
 - Retain earlier linked file matches across partial search refreshes within the same fresh traversal. Preserve live verification and partial coverage.

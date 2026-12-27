@@ -2411,3 +2411,33 @@ it("finds a nested linked file by parent and by mount", async () => {
     }
   } finally { await f.service().stop(); vi.useRealTimers(); }
 });
+
+it("waits for active maintenance before ranking a live verified file", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const original = globalThis.fetch;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let pages = 0;
+  try {
+    globalThis.fetch = async (...args) => {
+      if (String(args[0]).includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+      if (!new URL(String(args[0])).pathname.endsWith("/children")) return original(...args);
+      pages++;
+      await gate;
+      return Response.json({value:[f.files[0]]});
+    };
+    expect(pages).toBe(0);
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(pages).toBe(1);
+    const search = f.run({mode:"filename_ranked",findAll:false,limit:1});
+    await vi.advanceTimersByTimeAsync(50);
+    expect(pages).toBe(1);
+    release();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await search).toMatchObject({freshness:"catalog_snapshot",items:[{id:"f0"}]});
+  } finally { release(); globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
+});

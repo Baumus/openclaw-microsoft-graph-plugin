@@ -5497,6 +5497,22 @@ async function searchPartition(api, request, linked, capture, localSnapshot) {
     return binding.current?.() === true && digest2(confirmedFeeds(binding.directory, binding.key, account, root3, agent)) === digest2(binding.subtreeFeeds);
   };
   const lock = JSON.stringify([account, root3.label]);
+  const readers = host.maintenanceWaiters?.get(lock);
+  if (readers && !collect && !request.probe && !signal.aborted && readers.size < 16) {
+    await new Promise((resolve4) => {
+      const wake = () => {
+        readers.delete(wake);
+        clearTimeout(timer);
+        signal.removeEventListener("abort", wake);
+        resolve4();
+      };
+      const timer = setTimeout(wake, 16e3);
+      readers.add(wake);
+      signal.addEventListener("abort", wake, { once: true });
+    });
+    signal.throwIfAborted();
+    if (!request.current() || !currentBinding()) throw Error("access_denied");
+  }
   if (host.busy.has(lock)) {
     timing("stage=lock outcome=busy");
     request.unavailable?.("busy");
@@ -5505,6 +5521,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot) {
     return;
   }
   host.busy.add(lock);
+  if (collect) (host.maintenanceWaiters ??= /* @__PURE__ */ new Map()).set(lock, /* @__PURE__ */ new Set());
   try {
     const rootRef = { drive: root3.drive_id, item: root3.item_id };
     const pins2 = root3.shortcut_bindings ?? [];
@@ -5948,6 +5965,11 @@ async function searchPartition(api, request, linked, capture, localSnapshot) {
     return;
   } finally {
     host.busy.delete(lock);
+    if (collect) {
+      const waiting = host.maintenanceWaiters?.get(lock);
+      host.maintenanceWaiters?.delete(lock);
+      waiting?.forEach((wake) => wake());
+    }
     if (!request.current()) throw Error("access_denied");
   }
 }
