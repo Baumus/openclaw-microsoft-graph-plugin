@@ -2493,7 +2493,9 @@ it("pages local and linked matches together without losing or duplicating either
   } finally { await f.service().stop(); vi.useRealTimers(); }
 });
 
-it.each([false, true])("403: compares cold root, mount and parent across linked pages (denied: %s)", async denied => {
+it.each([undefined, "Mirror", "Mirror/Deep"].flatMap(relativePath =>
+  [false, true].map(denied => ({relativePath, denied})))
+)("403: compares cold ranked pages at $relativePath (denied: $denied)", async ({relativePath, denied}) => {
   const f = fixture(false, true, true, undefined, true);
   f.edges[0].remoteItem = {...f.edges[0].remoteItem,id:"c",parentReference:{driveId:"C",id:"parent"}};
   f.edges.push({ ...f.files[0], parentReference: {driveId: "A", id: "a"} } as any);
@@ -2531,32 +2533,32 @@ it.each([false, true])("403: compares cold root, mount and parent across linked 
     });
     f.service().start();
     await vi.advanceTimersByTimeAsync(3000);
-    for (const relativePath of [undefined,"Mirror","Mirror/Deep"]) {
-      const query = {...ranked,accountId:"work",rootLabel:f.root.label,location:undefined,relativePath};
-      const items = [];
-      let page = await f.run(query);
-      for (let i=0;i<12;i++) {
-        items.push(...(page.items ?? []));
-        if (!page.continuation) break;
-        page = await f.run({...query,continuation:page.continuation});
-      }
-      expect(page.continuation).toBeUndefined();
-      expect(page.coverage).toMatchObject({status:"partial",inventory_complete:false});
-      expect(trace).toContain("B/items/d/children?$skiptoken=second");
-      if (denied) {
-        expect(items.map(x=>x.id)).toEqual(["f0"]);
-        expect(trace.filter(path => path.startsWith("B/items/d/children"))).toHaveLength(2);
-        break;
-      }
-      const paths = items.map(x=>[x.relative_path,x.id,x.verification]);
-      const target = ["Mirror/Deep/"+file.name,"target","live_metadata"];
-      if (relativePath) expect(paths).toEqual([target]);
-      else {
-        expect(paths[0]).toEqual([f.files[0].name,"f0","live_metadata"]);
-        expect(paths.slice(1)).toHaveLength(2);
-        expect(paths.slice(1)).toEqual(expect.arrayContaining([target,
-          ["Shared/"+file.name,"target","live_metadata"]]));
-      }
+    const query = {...ranked,accountId:"work",rootLabel:f.root.label,location:undefined,relativePath};
+    const items = [];
+    let page = await f.run(query);
+    for (let i=0;i<12;i++) {
+      expect(page.items?.length ?? 0).toBeLessThanOrEqual(query.limit);
+      if (!relativePath && !denied && i < 2) expect(page.continuation).toEqual(expect.any(String));
+      items.push(...(page.items ?? []));
+      if (!page.continuation) break;
+      page = await f.run({...query,continuation:page.continuation});
+    }
+    expect(page.continuation).toBeUndefined();
+    expect(page.coverage).toMatchObject({status:"partial",inventory_complete:false});
+    expect(trace).toContain("B/items/d/children?$skiptoken=second");
+    if (denied) {
+      expect(items.map(x=>x.id)).toEqual(relativePath ? [] : ["f0"]);
+      expect(trace.filter(path => path.startsWith("B/items/d/children"))).toHaveLength(2);
+      return;
+    }
+    const paths = items.map(x=>[x.relative_path,x.id,x.verification]);
+    const target = ["Mirror/Deep/"+file.name,"target","live_metadata"];
+    if (relativePath) expect(paths).toEqual([target]);
+    else {
+      expect(paths[0]).toEqual([f.files[0].name,"f0","live_metadata"]);
+      expect(paths.slice(1)).toHaveLength(2);
+      expect(paths.slice(1)).toEqual(expect.arrayContaining([target,
+        ["Shared/"+file.name,"target","live_metadata"]]));
     }
   } finally { await f.service().stop(); vi.useRealTimers(); }
 });
