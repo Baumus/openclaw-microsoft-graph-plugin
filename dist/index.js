@@ -2447,7 +2447,7 @@ async function children(root3, cursor2, token2, limit2, signal, fetchFn = fetch,
   const receivedRemoteItemFacets = !cursor2.path && debug.enabled ? parsed.filter((item2) => item2?.remoteItem != null).length : 0;
   return { values, parsed, target, receivedRemoteItemFacets, prefix, next: next === void 0 ? void 0 : canonicalProviderContinuation(next, prefix, "invalid_provider_response") };
 }
-async function catalogMounts(root3, token2, signal, fetchFn, path) {
+async function catalogMounts(root3, token2, signal, fetchFn, path, ready) {
   const edges = /* @__PURE__ */ new Map();
   const candidate = { ...root3, shortcut_bindings: [] };
   let cursor2 = { path: "" };
@@ -2463,10 +2463,14 @@ async function catalogMounts(root3, token2, signal, fetchFn, path) {
     if (!page3.next) break;
     cursor2 = { path: "", next: page3.next, parent: page3.prefix };
   }
+  const excluded = /* @__PURE__ */ new Set();
+  if (!path && ready) {
+    for (const [name3, edge] of edges) if (!ready(name3)) excluded.add(edge.remote);
+  }
   const selected = edges.get(path.split("/")[0]);
   const pins2 = [];
   for (const [name3, edge] of edges) {
-    if (path && edge.remote !== selected?.remote) continue;
+    if (excluded.has(edge.remote) || path && edge.remote !== selected?.remote) continue;
     await resolveOneDriveShortcutPath(candidate, name3, token2, signal, fetchFn, edge, void 0, (pin) => pins2.push(pin));
   }
   return pins2.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
@@ -5448,11 +5452,17 @@ async function catalogSearch(api, request) {
   if (!request.automatic || request.probe || request.maintenance || !localCatalogRoot(request.root, request.account))
     return searchPartition(api, request, false);
   if (request.path) return searchPartition(api, request, true);
-  const local = await searchPartition(api, request, false);
-  if (local?.items.length || request.filters.directOnly || !request.current()) return local;
-  return await searchPartition(api, request, true) ?? local;
+  if (request.filters.directOnly) return searchPartition(api, request, false);
+  let local;
+  const page3 = await searchPartition(api, request, false, (snapshot2) => {
+    local = snapshot2;
+  });
+  if (page3 || !request.current()) return page3;
+  const combined = await searchPartition(api, request, true, void 0, local);
+  if (combined || request.cursor || !local || !request.current()) return combined;
+  return searchPartition(api, request, false);
 }
-async function searchPartition(api, request, linked) {
+async function searchPartition(api, request, linked, capture, localSnapshot) {
   const { agent, account: routedAccount, sessionId, root: root3, path, token: token2, signal, cursor: cursor2 } = request;
   const started = performance.now();
   const host = hosts.get(api);
@@ -5524,8 +5534,8 @@ async function searchPartition(api, request, linked) {
       const observed = await catalogMounts(root3, token2, signal, (url, init) => {
         if (!authorized()) throw Error("access_denied");
         return fetch(url, init);
-      }, path);
-      if (!authorized()) return;
+      }, path, (name3) => request.instructionReady?.(name3) === true);
+      if (!authorized() || !path && !observed.every((pin) => ready(pin.path))) return;
       if (!observed.length && !path) return;
       pins2.push(...observed);
     }
@@ -5632,8 +5642,27 @@ async function searchPartition(api, request, linked) {
         if (validTree && Object.isFrozen(snapshot2)) checkedTrees.add(snapshot2);
         return validTree;
       },
-      async contains(_route, folder, relative2) {
-        if (!installed || !authorized() || managed && !collect && !ready(relative2)) return false;
+      async contains(route, folder, relative2) {
+        if (!installed || !authorized()) return false;
+        if (managed && dynamic && !direct && route.source) {
+          const suffix2 = relative2.slice(route.path.length);
+          const aliases = pins2.filter((pin) => pin.drive_id === route.target.drive && pin.item_id === route.target.item).map((pin) => pin.path + suffix2);
+          if (!aliases.includes(relative2)) return false;
+          const unseen = aliases.filter((alias) => !directories.has(alias));
+          for (let i = 0; i < unseen.length; i += ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES) {
+            if (!authorized()) return false;
+            const batch = unseen.slice(i, i + ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES);
+            try {
+              await request.prepareDirectories?.(batch);
+            } catch {
+              request.unavailable?.("policy-blocked");
+              return false;
+            }
+            if (!batch.every(ready) || !authorized()) return false;
+          }
+          if (!aliases.every(ready) || !authorized()) return false;
+        }
+        if (managed && !collect && !ready(relative2)) return false;
         const { ref, metadata } = await resolve4(relative2);
         return authorized() && !!metadata.folder && ref.drive === folder.drive && ref.id === folder.item;
       },
@@ -5752,17 +5781,23 @@ async function searchPartition(api, request, linked) {
     const generation2 = host.cached?.context === context && host.cached.items === data.items && host.cached.targets === data.targets ? host.cached.generation : generationOf(data);
     const matches4 = (snapshot2) => !!snapshot2 && !!fresh() && authorized() && (snapshot2.items === data.items && snapshot2.targets === data.targets || generationOf(snapshot2) === generation2);
     const current = () => authorized() && matches4(readOneDriveCatalog(reader));
-    if (cursor2 && cursor2.generation !== generation2) return;
+    if (capture && (!cursor2 || cursor2.generation !== generation2)) {
+      capture({ items: data.items, generation: generation2, current });
+      return;
+    }
+    const pageGeneration = localSnapshot ? digest2(["joint-v1", localSnapshot.generation, generation2]) : generation2;
+    if (cursor2 && cursor2.generation !== pageGeneration) return;
+    if (localSnapshot && !localSnapshot.current()) return;
     if (managed && !authorized()) return;
     if (host.cached?.generation !== generation2) {
-      const find = filenameIndex(data.items);
+      const find2 = filenameIndex(data.items);
       const remaining = Math.min(...data.targets.map((t) => t.observedAt)) + catalogFreshMs - Date.now();
       if (remaining <= 0) return;
       if (host.cached) clearTimeout(host.cached.timer);
       const timer = setTimeout(() => {
         host.cached = void 0;
       }, remaining).unref();
-      host.cached = { generation: generation2, context, items: data.items, targets: data.targets, find, timer };
+      host.cached = { generation: generation2, context, items: data.items, targets: data.targets, find: find2, timer };
       rememberCatalogRead(reader, host.cached);
     }
     const verifyOne = async (hit, pending, valid2, budget) => {
@@ -5813,7 +5848,8 @@ async function searchPartition(api, request, linked) {
     }
     const lookup = performance.now();
     timing("stage=prepare ms=%d", Math.round(lookup - started));
-    const hits = host.cached.find(
+    const find = localSnapshot ? filenameIndex([...localSnapshot.items, ...data.items]) : host.cached.find;
+    const hits = find(
       discovery ? "filename_ranked" : request.mode,
       request.query,
       path,
@@ -5872,7 +5908,7 @@ async function searchPartition(api, request, linked) {
       }
       if (timedOut) break;
     }
-    if (!current()) {
+    if (!current() || localSnapshot && !localSnapshot.current()) {
       if (!blocked) request.unavailable?.("snapshot_changed");
       return;
     }
@@ -5900,7 +5936,7 @@ async function searchPartition(api, request, linked) {
         scope: "catalog_snapshot",
         ...partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}
       },
-      ...more ? { continuationState: { catalog: { generation: generation2, offset: next, order } } } : {}
+      ...more ? { continuationState: { catalog: { generation: pageGeneration, offset: next, order } } } : {}
     };
   } catch {
     signal.throwIfAborted();
