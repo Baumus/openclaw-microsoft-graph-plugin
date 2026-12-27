@@ -17,7 +17,7 @@ const LABEL = /^[a-z0-9][a-z0-9_-]{0,159}$/;
 const OPERATIONS: Record<Service, Set<string>> = {
   onedrive: new Set(["read", "write", "delete"]),
   calendar: new Set(["read", "create", "update", "respond", "attach", "delete"]),
-  mail: new Set(["read", "delta_messages", "draft", "update", "move", "mark", "send", "delete"]),
+  mail: new Set(["read", "delta_messages", "remove_attachment", "draft", "update", "move", "mark", "send", "delete"]),
   contacts: new Set(["read", "create", "update", "delete"]),
   todo: new Set(["read", "create", "update", "delete"]),
 };
@@ -71,7 +71,7 @@ const GraphPolicyServicesSchema = Type.Object({
     }, { additionalProperties: false })),
   }, { additionalProperties: false }),
   calendar: Type.Object({ agents: agents(["read", "create", "update", "respond", "attach", "delete"]) }, { additionalProperties: false }),
-  mail: Type.Object({ agents: agents(["read", "delta_messages", "draft", "update", "move", "mark", "send", "delete"]) }, { additionalProperties: false }),
+  mail: Type.Object({ agents: agents(["read", "delta_messages", "remove_attachment", "draft", "update", "move", "mark", "send", "delete"]) }, { additionalProperties: false }),
   contacts: Type.Optional(Type.Object({ agents: agents(["read", "create", "update", "delete"]) }, { additionalProperties: false })),
   todo: Type.Object({ agents: agents(["read", "create", "update", "delete"]) }, { additionalProperties: false }),
 }, { additionalProperties: false });

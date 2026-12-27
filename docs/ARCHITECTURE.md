@@ -33,6 +33,10 @@ Contacts grants are optional in version-2 policies and deny access when absent. 
 
 The policy is an operator-controlled object at `plugins.entries["microsoft-graph"].config.policy`. OpenClaw may compose that host config with `$include`; the plugin receives only the resolved object, validates it for every tool call, and requires `rules.default: deny`. OneDrive roots bind a display label to immutable `drive_id` and `item_id` values; service grants bind agent IDs to closed operation sets and optional resource IDs.
 
+### Selective draft attachment removal
+
+Mail requires both explicit agent operations `read` and `remove_attachment` on the selected account. Neither draft editing nor message deletion grants removal. The critical native decision is single-use, independent of service-level approval switches. A bounded snapshot binds the reviewed version, draft fields and attachment inventory. Revalidation narrows but cannot eliminate the race between reading the draft and [deleting the attachment](https://learn.microsoft.com/graph/api/attachment-delete?view=graph-rest-1.0); Graph does not promise a transaction here. A successful response alone is insufficient. Verify the refreshed version, preserved fields and remaining files; reconcile an uncertain outcome rather than replaying the DELETE.
+
 ### Credentials
 
 Policy version 2 is credential-free. One static SecretRef supplies the AES-256-GCM key for the OAuth credential records (one per connection) below `<state>/plugin-data/microsoft-graph/credentials`. The vault is reached only after policy authorization. Access tokens stay process-local; refresh tokens are never returned or intentionally logged. There is no provider-side read/write isolation: the shared credential carries the union of consented scopes, while policy and approval gates govern ordinary plugin operations.
