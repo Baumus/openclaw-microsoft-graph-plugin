@@ -7,7 +7,7 @@ import { searchMode, type CatalogHealth, type SearchScope } from "./onedrive-sea
 import { catalogVerificationSignal, safeDriveItem } from "./graph.js";
 import { catalogMounts, resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { catalogReadScope, rememberCatalogRead, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
-import { checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, inspectDiscoveryWindow } from "./onedrive-sync.js";
+import { repairCatalogFile, checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, inspectDiscoveryWindow } from "./onedrive-sync.js";
 import { filenameIndex, discoveryEvidence } from "./onedrive-filename-index.js";
 import type { AllowedRoot } from "./policy.js";
 
@@ -118,6 +118,8 @@ type CatalogRequest = {
   agent?: string; account?: string; sessionId?: string; sessionKey?: string;
   policyDigest: string; current: () => boolean;
   yieldAt?: number;
+  omission?: (generation: string, oldest: number) => void;
+  repair?: { hint: import("./catalog-worker.js").RepairHint; repaired: boolean; retryAt?: number };
   maintenance?: (health: CatalogHealth) => void;
   automatic?: boolean;
   probe?: (health: CatalogHealth) => void;
@@ -417,6 +419,22 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     const preview = request.automatic && !direct && (pins.length || dynamic || !capable(anchor.drive, anchor.item))
       ? { ...scope, sessionGrant: digest([scope.sessionGrant, pins.length && !dynamic ? "partial-pins-v1" : "partial-children-v1"]) } : undefined;
     // Metadata only: never enter the result/index/cache or session acknowledgement paths.
+    const generationOf = (snapshot: CatalogSnapshot) => digest([account, agent, scope.sessionGrant, scope.bindingRevision,
+      scope.policyRevision, scope.principal, snapshot]);
+    if (request.repair && collect) {
+      const repair = request.repair;
+      const snapshot = readOneDriveCatalog(scope);
+      if (!snapshot || generationOf(snapshot) !== repair.hint.generation || !authorized()) return;
+      try {
+        const {metadata, ref} = await resolve(repair.hint.path);
+        if (authorized() && ref.drive === repair.hint.drive && ref.id === repair.hint.item)
+          repair.repaired = repairCatalogFile(scope, repair.hint, generationOf, metadata);
+      } catch (error) {
+        const delay = (error as {retryAfterMs?:number})?.retryAfterMs;
+        if (delay && delay > 0) repair.retryAt = Date.now() + delay;
+      }
+      return;
+    }
     if (request.maintenance) {
       const result = await syncOneDriveCatalog(scope, { token, signal, pages: 16, preview, yieldAt: request.yieldAt,
         recoverCheckpoint: true, maintenance: true, allowMaintenance: true });
@@ -494,8 +512,6 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     if (!direct && path && !pins.some(pin => pin.path === path) && !data.items.some(item =>
       item.kind === "folder" && item.aliases.includes(path) &&
       item.identity.drive === folderRef?.drive && item.identity.item === folderRef.id)) return;
-    const generationOf = (snapshot: CatalogSnapshot) => digest([account, agent, scope.sessionGrant, scope.bindingRevision,
-      scope.policyRevision, scope.principal, snapshot]);
     // Only the authenticated, deep-frozen projection can be identical across
     // calls. A policy, principal or session change must still invalidate it.
     const context = digest([account, agent, scope.sessionGrant, scope.bindingRevision,
@@ -581,6 +597,9 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     // switch to live traversal; never mix a cursor with another ordering.
     if (!hits.length && (deterministic || (!managed && (discovery || request.mode === "filename_ranked")) ||
         (installed && discovery && !request.variants && request.mode === "filename_exact"))) {
+      if (!cursor && !direct && !path && deterministic && request.mode === "filename_exact" &&
+          !request.filters.directOnly && request.automatic && !localSnapshot && current())
+        request.omission?.(generation, Math.min(...data.targets.map(t => t.observedAt)));
       if (!cursor && !managed) request.snapshotMiss?.();
       return;
     }
@@ -644,7 +663,13 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
         ...(partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}) },
       ...(more ? { continuationState: { catalog: { generation: pageGeneration, offset: next, order } } } : {}),
     };
-  } catch {
+  } catch (error) {
+    const delay = (error as {retryAfterMs?:number})?.retryAfterMs;
+    if (delay && delay > 0) {
+      const retryAt = Date.now() + delay;
+      if (request.repair) request.repair.retryAt = retryAt;
+      else request.maintenance?.({state:"building", retryAt});
+    }
     signal.throwIfAborted();
     return;
   } finally {

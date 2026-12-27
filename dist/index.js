@@ -3254,6 +3254,7 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
         if (filters.modifiedAfter && ms < Date.parse(filters.modifiedAfter) || filters.modifiedBefore && ms >= Date.parse(filters.modifiedBefore)) return;
       }
       seen.add(key3);
+      filters.onFile?.(item2, relativePath);
       items.push({
         ...describe(root3, item2, relativePath),
         ...score === void 0 ? {} : discoveryEvidence(score, "live", filters)
@@ -3916,7 +3917,7 @@ function authenticatedSnapshot(scope, revision, secret, written, payload) {
   return data;
 }
 var sweepPositions = /* @__PURE__ */ new Map();
-function access(scope, update, published = false) {
+function access(scope, update, published = false, expected) {
   try {
     const { file, present, digest: digest5 } = location(scope);
     if (!present) return;
@@ -3955,6 +3956,14 @@ function access(scope, update, published = false) {
       };
       if (scope.authorized() !== true) return forget();
       if (update !== void 0) {
+        if (expected) {
+          if (db.prepare("SELECT 1 FROM snapshots WHERE slot=?").get(stage)) return;
+          const rev = revisionFor(slot2);
+          const row = db.prepare("SELECT written,payload FROM snapshots WHERE slot=? AND revision=? AND length(payload)<=?").get(slot2, rev, maxBytes + 28);
+          if (!(row?.payload instanceof Uint8Array)) return;
+          const original = authenticatedSnapshot(scope, rev, mac(key3, ["snapshot", rev]), String(row.written), Buffer.from(row.payload));
+          if (JSON.stringify(original) !== JSON.stringify(expected) || !scope.authorized(update)) return;
+        }
         const bytes = Buffer.from(JSON.stringify(update));
         if (scope.authorized(decode(bytes, true)) !== true) return forget();
         const destination = update.sync?.running ? stage : slot2;
@@ -3999,8 +4008,8 @@ function readOneDriveCatalog(scope) {
 function forgetCatalogProgress(scope) {
   access({ ...scope, authorized: () => false });
 }
-function saveCatalogProgress(scope, data) {
-  return access(scope, data) === true;
+function saveCatalogProgress(scope, data, expected) {
+  return access(scope, data, false, expected) === true;
 }
 function replaceOneDriveCatalog(scope, data) {
   return data !== void 0 && data?.sync === void 0 && access(scope, data) === true;
@@ -4305,7 +4314,7 @@ function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic =
 // src/catalog-worker.ts
 var grace = 5 * 6e4;
 var slot = (s) => JSON.stringify([s.stateDir, s.account, s.agent, s.root]);
-function catalogWorker(list, revision, build2, authority) {
+function catalogWorker(list, revision, build2, authority, repair) {
   const jobs2 = /* @__PURE__ */ new Map();
   let timer;
   let active;
@@ -4341,7 +4350,7 @@ function catalogWorker(list, revision, build2, authority) {
         const id4 = slot(scope), rev = revision(scope);
         if (jobs2.get(id4)?.revision !== rev) {
           cancel(scope);
-          jobs2.set(id4, { queuedAt: Date.now(), scope, revision: rev, due: 0, failures: 0, health: { state: "queued" }, controller: new AbortController() });
+          jobs2.set(id4, { repairs: /* @__PURE__ */ new Map(), queuedAt: Date.now(), scope, revision: rev, due: 0, failures: 0, health: { state: "queued" }, controller: new AbortController() });
         }
         keep.add(id4);
       } catch {
@@ -4360,9 +4369,15 @@ function catalogWorker(list, revision, build2, authority) {
       return false;
     }
   }
+  function eligible2(j) {
+    if (j.health.state !== "ready" || j.health.continuing) return j.due;
+    let due = j.due;
+    for (const entry of j.repairs.values()) if (entry.hint) due = Math.min(due, entry.due);
+    return Math.max(due, j.health.retryAt ?? 0);
+  }
   async function tick() {
     if (!safeReconcile()) return;
-    const job = [...jobs2.values()].filter((j) => j.due <= Date.now()).sort((a, b) => a.due - b.due)[0];
+    const job = [...jobs2.values()].filter((j) => eligible2(j) <= Date.now()).sort((a, b) => eligible2(a) - eligible2(b))[0];
     if (!job) return;
     const { scope, controller } = job;
     const current = () => {
@@ -4373,6 +4388,30 @@ function catalogWorker(list, revision, build2, authority) {
       }
     };
     if (!current()) return;
+    if (repair && job.due > Date.now()) {
+      const entry = [...job.repairs.values()].find((e) => e.hint && e.due <= Date.now());
+      if (!entry?.hint) return;
+      let result2 = { repaired: false };
+      if (Date.now() - entry.hint.observedAt < grace && entry.hint.observedAt <= Date.now()) {
+        try {
+          result2 = await repair(scope, controller.signal, current, entry.hint);
+        } catch (error) {
+          const delay2 = error?.retryAfterMs;
+          if (delay2 && delay2 > 0) result2.retryAt = Date.now() + delay2;
+        }
+      } else entry.attempts = 2;
+      if (!current()) return;
+      if (result2.retryAt && result2.retryAt > Date.now()) {
+        job.health.retryAt = result2.retryAt;
+        job.due = Math.max(job.due, result2.retryAt);
+      }
+      entry.attempts++;
+      if (result2.repaired || entry.attempts >= 2) {
+        delete entry.hint;
+        entry.due = Date.now() + grace;
+      } else entry.due = Math.max(Date.now() + 5e3, result2.retryAt ?? 0);
+      return;
+    }
     job.progress = Date.now();
     job.lastAttempt = job.progress;
     const { lastSync } = job.health;
@@ -4406,7 +4445,7 @@ function catalogWorker(list, revision, build2, authority) {
         clearTimeout(timer);
         timer = void 0;
         let next = uncertain ? 1e3 : 15e3;
-        for (const job of jobs2.values()) next = Math.min(next, job.due - Date.now());
+        for (const job of jobs2.values()) next = Math.min(next, eligible2(job) - Date.now());
         schedule(Math.max(1e3, next));
       });
       schedule();
@@ -4433,6 +4472,24 @@ function catalogWorker(list, revision, build2, authority) {
       clearTimeout(timer);
       timer = void 0;
       schedule();
+    },
+    signalRepair(scope, expected, hint) {
+      const job = jobs2.get(slot(scope));
+      if (!running || !repair || !job || job.revision !== expected || job.health.state !== "ready" || job.health.continuing || job.controller.signal.aborted) return false;
+      try {
+        if (revision(scope) !== expected || !["legacy", "managed"].includes(searchMode(scope))) return false;
+      } catch {
+        return false;
+      }
+      const now = Date.now();
+      for (const [key4, e] of job.repairs) if (!e.hint && e.due <= now) job.repairs.delete(key4);
+      const key3 = JSON.stringify([hint.drive, hint.parent]);
+      if (job.repairs.size >= 32 || job.repairs.has(key3)) return false;
+      job.repairs.set(key3, { hint: { ...hint }, attempts: 0, due: now });
+      clearTimeout(timer);
+      timer = void 0;
+      schedule();
+      return true;
     },
     health(scope) {
       if (failed.has(catalogId(scope))) return { state: "failed" };
@@ -5565,6 +5622,23 @@ async function syncOneDriveCatalog(scope, options) {
     return options.maintenance ? { status: "unavailable", stage } : { status: "unavailable" };
   }
 }
+function repairCatalogFile(scope, hint, generationOf, metadata) {
+  const snapshot2 = loadCatalogProgress(scope);
+  if (!snapshot2?.sync || snapshot2.sync.running || !scope.authorized(snapshot2) || generationOf({ items: snapshot2.items, targets: snapshot2.targets }) !== hint.generation) return false;
+  const { drive, parent, item: item2, path, version: version3 } = hint;
+  const name3 = path.slice(path.lastIndexOf("/") + 1);
+  const modifiedAt = Date.parse(metadata?.lastModifiedDateTime);
+  if (!metadata?.file || metadata.remoteItem || metadata.folder || metadata.deleted || metadata.name !== name3 || metadata.id !== item2 || metadata.eTag !== version3 || metadata.parentReference?.driveId !== drive || metadata.parentReference.id !== parent || !Number.isSafeInteger(modifiedAt) || modifiedAt < 0 || snapshot2.items.some((i) => i.identity.drive === drive && i.identity.item === item2 || i.aliases.includes(path))) return false;
+  const state = structuredClone(snapshot2.sync);
+  const owners = state.units.filter((u) => u.identity.drive === drive && (u.identity.item === parent || u.rows.some((r) => r.item === parent && r.folder && !r.remote)));
+  const unit2 = owners[0];
+  if (owners.length !== 1 || unit2.phase !== "done" || unit2.retryAt || modifiedAt > unit2.observedAt || unit2.observedAt > hint.observedAt || Date.now() - unit2.observedAt >= catalogFreshMs || unit2.rows.some((r) => r.item === item2 || r.parent === parent && r.name.toLowerCase() === name3.toLowerCase())) return false;
+  unit2.rows.push({ item: item2, parent, name: name3, folder: false, version: version3, modifiedAt });
+  const result2 = plan(scope, state);
+  const added = result2.items.find((i) => i.identity.drive === drive && i.identity.item === item2);
+  if (result2.work || !added?.aliases.includes(path) || result2.items.length !== snapshot2.items.length + 1 || state.units.length !== snapshot2.sync.units.length || !scope.authorized()) return false;
+  return saveCatalogProgress(scope, { sync: state, items: [...snapshot2.items, added], targets: snapshot2.targets }, snapshot2);
+}
 
 // src/onedrive-catalog-search.ts
 function localCatalogRoot(root3, account) {
@@ -5941,6 +6015,29 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       }
     };
     const preview = request.automatic && !direct && (pins2.length || dynamic || !capable(anchor.drive, anchor.item)) ? { ...scope, sessionGrant: digest2([scope.sessionGrant, pins2.length && !dynamic ? "partial-pins-v1" : "partial-children-v1"]) } : void 0;
+    const generationOf = (snapshot2) => digest2([
+      account,
+      agent,
+      scope.sessionGrant,
+      scope.bindingRevision,
+      scope.policyRevision,
+      scope.principal,
+      snapshot2
+    ]);
+    if (request.repair && collect) {
+      const repair = request.repair;
+      const snapshot2 = readOneDriveCatalog(scope);
+      if (!snapshot2 || generationOf(snapshot2) !== repair.hint.generation || !authorized()) return;
+      try {
+        const { metadata, ref } = await resolve4(repair.hint.path);
+        if (authorized() && ref.drive === repair.hint.drive && ref.id === repair.hint.item)
+          repair.repaired = repairCatalogFile(scope, repair.hint, generationOf, metadata);
+      } catch (error) {
+        const delay = error?.retryAfterMs;
+        if (delay && delay > 0) repair.retryAt = Date.now() + delay;
+      }
+      return;
+    }
     if (request.maintenance) {
       const result2 = await syncOneDriveCatalog(scope, {
         token: token2,
@@ -6031,15 +6128,6 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       return;
     }
     if (!direct && path && !pins2.some((pin) => pin.path === path) && !data.items.some((item2) => item2.kind === "folder" && item2.aliases.includes(path) && item2.identity.drive === folderRef?.drive && item2.identity.item === folderRef.id)) return;
-    const generationOf = (snapshot2) => digest2([
-      account,
-      agent,
-      scope.sessionGrant,
-      scope.bindingRevision,
-      scope.policyRevision,
-      scope.principal,
-      snapshot2
-    ]);
     const context = digest2([
       account,
       agent,
@@ -6129,6 +6217,8 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     );
     timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
     if (!hits.length && (deterministic || !managed && (discovery || request.mode === "filename_ranked") || installed && discovery && !request.variants && request.mode === "filename_exact")) {
+      if (!cursor2 && !direct && !path && deterministic && request.mode === "filename_exact" && !request.filters.directOnly && request.automatic && !localSnapshot && current())
+        request.omission?.(generation2, Math.min(...data.targets.map((t) => t.observedAt)));
       if (!cursor2 && !managed) request.snapshotMiss?.();
       return;
     }
@@ -6212,7 +6302,13 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       },
       ...more ? { continuationState: { catalog: { generation: pageGeneration, offset: next, order } } } : {}
     };
-  } catch {
+  } catch (error) {
+    const delay = error?.retryAfterMs;
+    if (delay && delay > 0) {
+      const retryAt = Date.now() + delay;
+      if (request.repair) request.repair.retryAt = retryAt;
+      else request.maintenance?.({ state: "building", retryAt });
+    }
     signal.throwIfAborted();
     return;
   } finally {
@@ -14063,6 +14159,7 @@ var plugin = defineToolPlugin({
           if (!current()) throw Error("access_denied");
           let snapshotMiss = false;
           let blockLiveFallback = false;
+          let omission;
           let requestReason;
           const catalogReason = () => {
             if (searchMode2 === "disabled") return "disabled";
@@ -14099,6 +14196,9 @@ var plugin = defineToolPlugin({
               automatic: catalogWorkers.has(api),
               exhaustive: search.exhaustive,
               catalogOnly: search_strategy === "fast",
+              omission: (generation2, oldest) => {
+                omission = { generation: generation2, oldest };
+              },
               snapshotMiss: () => {
                 snapshotMiss = true;
               },
@@ -14232,11 +14332,26 @@ var plugin = defineToolPlugin({
               }));
             }
           } : void 0;
+          let candidate;
+          const onFile = (file, relative2) => {
+            if (!omission || candidate || searchState || !file?.file || file.remoteItem || !(Date.parse(file.lastModifiedDateTime) <= omission.oldest)) return;
+            const drive = file.parentReference?.driveId, parent = file.parentReference?.id;
+            if (![drive, parent, file.id, file.eTag].every((v) => typeof v === "string" && v.length && v.length <= 1024)) return;
+            candidate = {
+              drive,
+              parent,
+              item: file.id,
+              version: file.eTag,
+              path: relative2,
+              generation: omission.generation,
+              observedAt: Date.now()
+            };
+          };
           const readBatch2 = (state) => enumerate || path || root3.shortcut_bindings !== void 0 ? searchOneDriveFolder(
             root3,
             path,
             literal ?? search,
-            literal ? { ...filters, directOnly: true } : liveRank ? { ...filters, probeIndex, liveRank: { variants } } : { ...filters, probeIndex, beforeListing },
+            literal ? { ...filters, directOnly: true } : liveRank ? { ...filters, probeIndex, liveRank: { variants } } : { ...filters, probeIndex, beforeListing, onFile },
             token2,
             max,
             state,
@@ -14253,6 +14368,14 @@ var plugin = defineToolPlugin({
             page3 = await advance(page3.continuationState);
           }
           if (!current()) throw Error("access_denied");
+          if (candidate && agent && !bounded2.aborted && !page3.truncated && page3.scan_complete && !ranked && !liveRank && !literal && !indexed) {
+            catalogWorkers.get(api)?.signalRepair({
+              stateDir: getResolvePluginStateDir()(),
+              account: account ?? "@legacy",
+              agent,
+              root: rootLabel2
+            }, policyDigest, candidate);
+          }
           if (ranked || liveRank || literal) {
             page3.scan_complete = false;
             if (page3.coverage) delete page3.coverage.exhausted;
@@ -17504,7 +17627,36 @@ plugin.register = (api) => {
       }, () => {
         if (!current()) throw Error("access_denied");
       }));
-    }, authority) : void 0;
+    }, authority, async (scope, abort, current, hint) => {
+      const { accountId, config, policyDigest } = setupGrant(scope);
+      const repair = { hint, repaired: false };
+      await accountContext.run(accountId, () => withDrive(config, scope.agent, scope.root, "read", abort, async (root3, token2, signal) => {
+        if (!current()) return;
+        await catalogSearch(registrationApi, {
+          account: accountId,
+          agent: scope.agent,
+          root: root3,
+          token: token2,
+          signal,
+          path: "",
+          query: "",
+          mode: "filename_contains",
+          filters: {},
+          limit: 1,
+          policyDigest,
+          current,
+          discovery: true,
+          exhaustive: false,
+          automatic: true,
+          repair,
+          maintenance: () => {
+          }
+        });
+      }, () => {
+        if (!current()) throw Error("access_denied");
+      }));
+      return repair;
+    }) : void 0;
     if (worker) {
       serviceApi.registerService(worker.service);
       catalogWorkers.set(registrationApi, worker);
