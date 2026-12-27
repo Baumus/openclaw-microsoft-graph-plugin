@@ -1615,6 +1615,70 @@ it("reports an explicit maintenance denial without exposing provider text", asyn
   } finally { globalThis.fetch = original; await f.service()?.stop(); vi.useRealTimers(); }
 });
 
+it("keeps earlier local files across fresh maintenance slices", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const original = globalThis.fetch;
+  let pages = 0;
+  try {
+    globalThis.fetch = async (...args) => {
+      const url = new URL(String(args[0]));
+      if (!url.pathname.endsWith("/children")) return original(...args);
+      pages++;
+      if (pages > 1 && url.searchParams.get("$skiptoken") !== "page"+pages) throw Error("wrong cursor");
+      return Response.json({value: pages === 1 ? [f.files[0]] : pages === 17 ? [f.files[1]] : [],
+        ...(pages < 33 ? {"@odata.nextLink":url.origin+url.pathname+"?$skiptoken=page"+(pages+1)} : {})});
+    };
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(pages).toBe(16);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{complete:false,continuing:true}});
+    await instructions.discover({...f.context,rootLabel:f.root.label,rootPin:JSON.stringify(["A","a"]),load:async()=>null,relativeDirectory:""});
+    const hit=await f.run({query:f.files[0].name,mode:"filename_ranked",findAll:false,limit:1});
+    expect(hit).toMatchObject({freshness:"catalog_snapshot",scan_complete:false,items:[{id:f.files[0].id}]});
+    expect(pages).toBe(16);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pages).toBe(32);
+    expect((await f.rpc("status"))[1].catalog).toMatchObject({complete:false,continuing:true,files:2});
+    const again=await f.run({query:f.files[0].name,mode:"filename_ranked",findAll:false,limit:1});
+    expect(again).toMatchObject({freshness:"catalog_snapshot",scan_complete:false,items:[{id:f.files[0].id}]});
+  } finally { globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
+});
+it("excludes expired local files when a new maintenance slice observes only B", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const original = globalThis.fetch;
+  let pages = 0;
+  try {
+    globalThis.fetch = async (...args) => {
+      const url = new URL(String(args[0]));
+      if (!url.pathname.endsWith("/children")) return original(...args);
+      pages++;
+      if (pages > 1 && url.searchParams.get("$skiptoken") !== "page"+pages) throw Error("wrong cursor");
+      return Response.json({value: pages === 1 ? [f.files[0]] : pages === 17 ? [f.files[1]] : [],
+        ...(pages < 33 ? {"@odata.nextLink":url.origin+url.pathname+"?$skiptoken=page"+(pages+1)} : {})});
+    };
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(pages).toBe(16);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{complete:false,continuing:true}});
+    await instructions.discover({...f.context,rootLabel:f.root.label,rootPin:JSON.stringify(["A","a"]),load:async()=>null,relativeDirectory:""});
+    const hit=await f.run({query:f.files[0].name,mode:"filename_ranked",findAll:false,limit:1});
+    expect(hit).toMatchObject({freshness:"catalog_snapshot",scan_complete:false,items:[{id:f.files[0].id}]});
+    expect(pages).toBe(16);
+    vi.setSystemTime(Date.now() + 301_000);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pages).toBe(32);
+    expect((await f.rpc("status"))[1].catalog).toMatchObject({complete:false,continuing:true,files:1});
+    const again=await f.run({query:f.files[1].name,mode:"filename_ranked",findAll:false,limit:1});
+    expect(again).toMatchObject({freshness:"catalog_snapshot",scan_complete:false,items:[{id:f.files[1].id}]});
+  } finally { globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
+});
+
 it("ranks a fresh partial children slice before completion and resumes past five minutes", async () => {
   vi.useFakeTimers();
   const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);

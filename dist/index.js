@@ -5211,11 +5211,11 @@ async function syncOneDriveCatalog(scope, options) {
       const preview = options.preview;
       const unit2 = state.units[0];
       if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now() - now < catalogFreshMs) {
-        const cumulative = state.started <= now && Date.now() - state.started < catalogFreshMs;
-        const observedAt = cumulative ? state.started : now;
+        const cumulative2 = state.started <= now && Date.now() - state.started < catalogFreshMs;
+        const observedAt2 = cumulative2 ? state.started : now;
         const units = state.units.map((source2) => {
           const ids = linkedRecent.get(source2) ?? /* @__PURE__ */ new Set();
-          if (cumulative && source2 !== unit2 && source2.phase !== "pending" && source2.mode === "children") {
+          if (cumulative2 && source2 !== unit2 && source2.phase !== "pending" && source2.mode === "children") {
             for (const row of source2.rows) if (!row.remote) ids.add(row.item);
           }
           const rows2 = new Map(source2.rows.map((row) => [row.item, row]));
@@ -5230,7 +5230,7 @@ async function syncOneDriveCatalog(scope, options) {
           }
           return {
             identity: source2.identity,
-            observedAt,
+            observedAt: observedAt2,
             phase: "done",
             mode: "children",
             folders: [],
@@ -5238,13 +5238,18 @@ async function syncOneDriveCatalog(scope, options) {
             rows: source2 === unit2 ? source2.rows : source2.rows.filter((row) => ids.has(row.item) && !row.remote)
           };
         });
-        const sync2 = { started: observedAt, running: false, units };
+        const sync2 = { started: observedAt2, running: false, units };
         const { items: items2, work: work2 } = plan(preview, sync2);
         if (!work2 && items2.some((item2) => item2.kind === "file"))
-          saveCatalogProgress(preview, { sync: sync2, items: items2, targets: sync2.units.map((u) => ({ identity: u.identity, observedAt, coverage: "partial" })) });
+          saveCatalogProgress(preview, { sync: sync2, items: items2, targets: sync2.units.map((u) => ({ identity: u.identity, observedAt: observedAt2, coverage: "partial" })) });
         return;
       }
       if (!preview || !options.maintenance || state.units.length !== 1 || unit2.mode !== "children" || !recent.size || Date.now() < now || Date.now() - now >= catalogFreshMs) return;
+      const cumulative = state.started <= now && Date.now() - state.started < catalogFreshMs;
+      const observedAt = cumulative ? state.started : now;
+      if (cumulative) {
+        for (const row of unit2.rows) if (!row.remote) recent.add(row.item);
+      }
       const rows = new Map(unit2.rows.map((row) => [row.item, row]));
       for (const id4 of [...recent]) {
         let row = rows.get(id4);
@@ -5257,17 +5262,17 @@ async function syncOneDriveCatalog(scope, options) {
       }
       const copy = {
         identity: unit2.identity,
-        observedAt: now,
+        observedAt,
         phase: "done",
         mode: "children",
         folders: [],
         routes: [],
         rows: unit2.rows.filter((row) => recent.has(row.item) && !row.remote)
       };
-      const sync = { started: now, running: false, units: [copy] };
+      const sync = { started: observedAt, running: false, units: [copy] };
       const { items, work } = plan(preview, sync);
       if (!work && items.some((item2) => item2.kind === "file"))
-        saveCatalogProgress(preview, { sync, items, targets: [{ identity: unit2.identity, observedAt: now, coverage: "partial" }] });
+        saveCatalogProgress(preview, { sync, items, targets: [{ identity: unit2.identity, observedAt, coverage: "partial" }] });
     };
     let recoverCheckpoint = options.recoverCheckpoint === true;
     for (let page3 = 0; page3 < budget; page3++) {
