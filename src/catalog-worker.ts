@@ -111,7 +111,10 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
     health(scope: SearchScope): CatalogHealth {
       if (failed.has(catalogId(scope))) return {state:"failed"};
       const job = jobs.get(slot(scope));
-      if (!job || job.revision !== revision(scope)) return {state:"queued"};
+      try {
+        const current = revision(scope);
+        if (!job || job.revision !== current) return {state:"queued"};
+      } catch { return {state:"unsupported"}; }
       const observedAt = Date.now();
       const last = job.progress ?? job.queuedAt;
       const backoff = job.failures > 0 || (job.health.retryAt ?? 0) > observedAt;

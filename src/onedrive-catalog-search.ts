@@ -11,6 +11,13 @@ import { checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, i
 import { filenameIndex, discoveryEvidence } from "./onedrive-filename-index.js";
 import type { AllowedRoot } from "./policy.js";
 
+// Only named trusted drive roots have the account-bound instruction pin
+// required here. Never synthesize shortcut grants or change the policy root.
+export function localCatalogRoot(root: AllowedRoot, account?: string) {
+  return !!account && root.path === "/" && root.agents_instructions === "trusted" &&
+    root.shortcut_bindings === undefined;
+}
+
 type Binding = Pick<SyncAccess, "directory" | "key" | "account" | "root" | "agent" | "principal" | "sessionGrant"> & {
   sessionId?: string;
   current?: () => boolean;
@@ -128,8 +135,9 @@ export async function catalogSearch(api: object, request: {
   if (collect && (!host?.stateDir || !request.automatic || path || cursor || request.filters.directOnly)) return;
   if (!collect && (!sessionId || (host?.stateDir && !request.sessionKey?.trim())))
     request.unavailable?.("session_required");
+  const localDriveRoot = !!host?.stateDir && localCatalogRoot(root, routedAccount);
   if (!host || !agent || (!sessionId && !collect) || !root.include_descendants ||
-      (root.path === "/" && !root.shortcut_bindings)) return;
+      (root.path === "/" && !root.shortcut_bindings && !localDriveRoot)) return;
   const installed = !!host.stateDir;
   if (!installed && routedAccount === undefined) return;
   const managed = root.agents_instructions === "trusted";
@@ -137,7 +145,7 @@ export async function catalogSearch(api: object, request: {
   // Never synthesize bindings for readiness or enable legacy shortcut routes.
   const legacyFolder = routedAccount === undefined && root.shortcut_bindings === undefined && root.path !== "/";
   if (managed && (!installed || (!collect && !request.instructionReady) ||
-      (!legacyFolder && (!routedAccount || !root.shortcut_bindings)))) return;
+      (!legacyFolder && !localDriveRoot && (!routedAccount || !root.shortcut_bindings)))) return;
   // This storage-only namespace is outside the named account ID grammar.
   const account = routedAccount ?? "@legacy";
   const mode = catalogMode(api, account, agent, root.label);
@@ -515,6 +523,7 @@ export async function catalogSearch(api: object, request: {
         match_basis: "filename_and_path", match_rule: "filename_ranked" }
         : { match_basis: "filename", match_rule: request.mode }), freshness: "catalog_snapshot",
       coverage: { relative_path: path, includes_descendants: !request.filters.directOnly,
+        ...(localDriveRoot ? { shortcut_coverage: "excluded" } : {}),
         status: partial || more ? "partial" : "complete", scope: "catalog_snapshot",
         ...(partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}) },
       ...(more ? { continuationState: { catalog: { generation, offset: next, order } } } : {}),

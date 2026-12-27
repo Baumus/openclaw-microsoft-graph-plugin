@@ -2099,3 +2099,25 @@ it("applies plural extensions before paginating a trusted auto fallback", async 
   expect(page).toMatchObject({ items: [{ id: "f3" }], continuation: expect.any(String) });
   expect(await f.run({ ...params, continuation: page.continuation })).toMatchObject({ items: [{ id: "f6" }] });
 });
+
+it("indexes local children of a named trusted dynamic drive root without following remote aliases", async () => {
+  const f = fixture(false, true, true, undefined, true);
+  f.edges.push({ ...f.files[0], parentReference: {driveId: "A", id: "a"} } as any);
+  f.root.path = "/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const params = { ...f.context, rootLabel: f.root.label, relativeDirectory: "",
+    rootPin: JSON.stringify(["A", "a", "work"]), load: async () => Buffer.from("synthetic") };
+  const result = await instructions.discover(params);
+  await instructions.discover({ ...params, acknowledgement: result.acknowledgement });
+  vi.useFakeTimers();
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect((await f.rpc("status"))[1].catalog.state).toBe("ready");
+    const reply = await f.run({ ...ranked, accountId: "work", rootLabel: f.root.label, location: undefined });
+    expect(reply).toMatchObject({ ranking_available: true, scan_complete: false,
+      coverage: { shortcut_coverage: "excluded" }, items: [{relative_path: f.files[0].name}] });
+    expect(f.calls.some(url => url.includes("/drives/B/"))).toBe(false);
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});

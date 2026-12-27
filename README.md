@@ -771,6 +771,11 @@ ancestors can leave partial results. A binding is not a fallback result.
 Continue with unchanged arguments while a cursor is present, even after an
 empty page. A partial response without a cursor does not prove absence.
 
+For named trusted whole-drive grants without explicit bindings, the installed
+catalog indexes local children only. Snapshot coverage remains partial
+(`shortcut_coverage: excluded`); a miss cannot rule out a shared target.
+Direct access and instruction checks are unchanged.
+
 An empty explicit list authorizes no shortcuts. A legacy whole-drive grant
 has no independent inventory: Microsoft may omit unknown aliases. Root
 listing and search report partial discovery even when the available pages

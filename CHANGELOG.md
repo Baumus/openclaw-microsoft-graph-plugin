@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.1
+
+- Index local children for named trusted drive roots without explicit shortcut bindings. Report excluded shortcut coverage and distinguish rejected scope checks from queued work.
+
 ## 3.54.0-rc.7
 
 - Improve OneDrive selector handling, catalog diagnostics, bounded search recovery and trusted instruction retries.
