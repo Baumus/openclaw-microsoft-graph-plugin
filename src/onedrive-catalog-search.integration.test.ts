@@ -2701,3 +2701,33 @@ it("392 summarizes authorized worker state on demand without Graph traffic", asy
     expect(f.calls).toHaveLength(calls);
   } finally { await f.service().stop(); vi.useRealTimers(); }
 });
+
+it("406: serves local and completed sibling hits during another pin's Retry-After", async () => {
+  const f = fixture(false, true, true, undefined, true);
+  Object.assign(f.root.shortcut_bindings![1], {drive_id:"C", item_id:"c"});
+  Object.assign(f.edges[1].remoteItem, {id:"c", parentReference:{driveId:"C", id:"parent"}});
+  f.edges.push({...f.files[0], name:"Local.txt", parentReference:{driveId:"A",id:"a"}} as any);
+  const original = globalThis.fetch;
+  let attempts = 0;
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const path = new URL(input).pathname;
+    if (path.endsWith("/C/items/c")) return Response.json(f.edges[1].remoteItem);
+    if (path.endsWith("/C/items/c/children")) {
+      attempts++;
+      return new Response(null, {status:429, headers:{"Retry-After":"90"}});
+    }
+    return original(input, init);
+  });
+  vi.useFakeTimers();
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(attempts).toBe(1);
+    for (const [query, relative_path] of [["Local.txt","Local.txt"], [f.files[0].name,"Shared/"+f.files[0].name]]) {
+      expect(await f.run({...ranked, query})).toMatchObject({
+        freshness:"catalog_snapshot", scan_complete:false, items:[{relative_path}],
+      });
+    }
+    expect(attempts).toBe(1);
+  } finally { f.service().stop(); vi.useRealTimers(); }
+});

@@ -266,3 +266,28 @@ it("persists HTTP 503 Retry-After across maintenance restarts", async () => {
   await run();
   expect(attempted).toHaveLength(2);
 });
+
+it("406: resumes a throttled source independently while its sibling finishes", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const grant = access.grant;
+  access.grant = route => route.source?.drive === "A" && route.target.drive === "C" &&
+    route.target.item === "c" ? "subtree" : grant(route);
+  manage(access, "enable");
+  replies.push(delta(root, [item("x", "a", "Local"), item("one", "a", "One", "B"), item("two", "a", "Two", "C")]),
+    new Response(null, {status: 429, headers: {"Retry-After": "9"}}),
+    delta(nested, [item("doc", "c", "Sibling")]), children([item("doc", "b", "Recovered")]));
+  const preview = { ...access, sessionGrant: "preview" };
+  const deadline = Date.now() + 9000;
+  expect(await sync(access, { ...opts, preview })).toMatchObject({ status: "throttled", retryAt: deadline });
+  expect(paths()).toEqual([graph + root, graph + linked, graph + nested]);
+  expect(await sync({...access}, { ...opts, preview })).toMatchObject({ status: "throttled", retryAt: deadline });
+  expect(attempted).toHaveLength(3);
+  expect(read(preview)?.items.filter(row => row.kind === "file").map(row => row.name).sort())
+    .toEqual(["Local", "Sibling"]);
+  expect(read(preview)?.targets.every(t => t.coverage === "partial")).toBe(true);
+  vi.setSystemTime(deadline);
+  expect((await sync({...access}, { ...opts, preview })).status).toBe("fresh");
+  expect(paths()).toEqual([graph + root, graph + linked, graph + nested, graph + linked]);
+  expect(read(access)?.items.filter(row => row.kind === "file").map(row => row.name).sort())
+    .toEqual(["Local", "Recovered", "Sibling"]);
+});

@@ -412,8 +412,8 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
             p.drive_id === target.drive && p.item_id === target.item)) return feed;
       },
     };
-    const preview = request.automatic && !direct && (!pins.length || dynamic) && !capable(anchor.drive, anchor.item)
-      ? { ...scope, sessionGrant: digest([scope.sessionGrant, "partial-children-v1"]) } : undefined;
+    const preview = request.automatic && !direct && (pins.length || dynamic || !capable(anchor.drive, anchor.item))
+      ? { ...scope, sessionGrant: digest([scope.sessionGrant, pins.length && !dynamic ? "partial-pins-v1" : "partial-children-v1"]) } : undefined;
     // Metadata only: never enter the result/index/cache or session acknowledgement paths.
     if (request.maintenance) {
       const result = await syncOneDriveCatalog(scope, { token, signal, pages: 16, preview, yieldAt: request.yieldAt,
@@ -476,7 +476,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       const refreshed = await syncOneDriveCatalog(scope, { token, signal, ...(dynamic ? { preview, pages: 8 } : {}), recoverCheckpoint: mode === "managed" });
       if (refreshed.status === "throttled" || ("denied" in refreshed && refreshed.denied)) request.blockLiveFallback?.();
       if (refreshed.status !== "fresh") {
-        if (!dynamic || !preview || (refreshed.status !== "rebuilding" && refreshed.status !== "stale")) return;
+        if (!dynamic || !preview || (refreshed.status !== "rebuilding" && refreshed.status !== "stale" && refreshed.status !== "throttled")) return;
         reader = catalogReadScope(preview, host.cached, true);
         if (inspect(reader).status !== "fresh") return;
       }
