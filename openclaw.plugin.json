@@ -396,6 +396,9 @@
                               "enum": [
                                 "read",
                                 "delta_messages",
+                                "remove_attachment",
+                                "replace_attachment",
+                                "sync_attachments",
                                 "draft",
                                 "update",
                                 "move",
@@ -801,6 +804,9 @@
                                   "enum": [
                                     "read",
                                     "delta_messages",
+                                    "remove_attachment",
+                                    "replace_attachment",
+                                    "sync_attachments",
                                     "draft",
                                     "update",
                                     "move",

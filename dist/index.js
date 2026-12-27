@@ -1,10 +1,85 @@
+// src/draft-sync.ts
+import { createHash } from "node:crypto";
+
+// src/draft-inventory.ts
+import { isDeepStrictEqual } from "node:util";
+function draftInventory(rows) {
+  const inventory = /* @__PURE__ */ new Map();
+  for (const row of rows) {
+    const item2 = row;
+    if (!item2 || typeof item2.id !== "string" || !item2.id.trim() || inventory.has(item2.id))
+      throw new Error("invalid_provider_response");
+    inventory.set(item2.id, item2);
+  }
+  return inventory;
+}
+function withoutDraftFile(inventory, id4) {
+  const target = inventory.get(id4);
+  if (!target) throw new Error("attachment_not_found");
+  if (target["@odata.type"] !== "#microsoft.graph.fileAttachment" || target.isInline !== false || target.contentId || target.contentLocation)
+    throw new Error("protected_attachment");
+  const remaining = new Map(inventory);
+  remaining.delete(id4);
+  return remaining;
+}
+function verifyDraftInventory(expected, actual) {
+  if (!isDeepStrictEqual(expected, actual)) throw new Error("attachment_inventory_changed");
+}
+
+// src/draft-sync.ts
+function syncPlan(inventory, snapshot2, account, messageId, desired) {
+  const { keep, remove, uploads } = desired;
+  if (!Array.isArray(keep) || !Array.isArray(remove) || !Array.isArray(uploads) || keep.length > 512 || remove.length + uploads.length > 10 || inventory.size + uploads.length > 512)
+    throw Error("invalid_attachment_set");
+  const targets2 = /* @__PURE__ */ new Set();
+  const classify = (id4, destructive) => {
+    if (typeof id4 !== "string" || !inventory.has(id4) || targets2.has(id4)) throw Error("invalid_attachment_set");
+    if (destructive) {
+      if (id4 === "." || id4 === "..") throw Error("invalid_attachment_set");
+      withoutDraftFile(inventory, id4);
+    }
+    targets2.add(id4);
+  };
+  keep.forEach((id4) => classify(id4, false));
+  remove.forEach((id4) => classify(id4, true));
+  const keys = /* @__PURE__ */ new Set(), files = /* @__PURE__ */ new Set();
+  const ordered = [...uploads].map((u) => {
+    if (!u || typeof u.clientKey !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(u.clientKey) || keys.has(u.clientKey) || typeof u.sourceSha256 !== "string" || !/^[0-9a-f]{64}$/.test(u.sourceSha256) || !Number.isSafeInteger(u.sourceByteSize) || u.sourceByteSize < 1 || typeof u.attachmentName !== "string" || !u.attachmentName.trim() || typeof u.attachmentContentType !== "string" || !u.attachmentContentType.trim() || typeof u.attachmentMediaUri !== "string" || !u.attachmentMediaUri.startsWith("media://inbound/"))
+      throw Error("invalid_attachment_set");
+    const file = JSON.stringify([u.attachmentName, u.sourceSha256]);
+    if (files.has(file)) throw Error("invalid_attachment_set");
+    files.add(file);
+    keys.add(u.clientKey);
+    if (u.replaceId !== void 0) classify(u.replaceId, true);
+    return {
+      clientKey: u.clientKey,
+      replaceId: u.replaceId,
+      attachmentName: u.attachmentName,
+      attachmentContentType: u.attachmentContentType,
+      sourceSha256: u.sourceSha256,
+      sourceByteSize: u.sourceByteSize,
+      attachmentMediaUri: u.attachmentMediaUri
+    };
+  }).sort((a, b) => a.clientKey < b.clientKey ? -1 : 1);
+  if (targets2.size !== inventory.size) throw Error("invalid_attachment_set");
+  const publicUploads = ordered.map(({ attachmentMediaUri: _, ...info }) => info);
+  const plan2 = {
+    keep: [...keep].sort(),
+    remove: [...remove].sort(),
+    add: publicUploads.filter((u) => u.replaceId === void 0),
+    replace: publicUploads.filter((u) => u.replaceId !== void 0)
+  };
+  const binding = createHash("sha256").update(JSON.stringify(["sync-v1", account, messageId, snapshot2, plan2, ordered])).digest("hex");
+  return { plan: plan2, binding, ordered };
+}
+
 // src/shortcut-upgrade.ts
-import { createHash as createHash2, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, hkdfSync, randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash3, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, hkdfSync, randomBytes as randomBytes2 } from "node:crypto";
 import { readFileSync, writeFileSync, lstatSync } from "node:fs";
 import { join as join2 } from "node:path";
 
 // src/credential-vault.ts
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash as createHash2, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
@@ -46,7 +121,7 @@ function decodeVaultKey(value) {
 }
 function vaultKeyId(key3) {
   if (key3.byteLength !== 32) throw unavailable();
-  return createHash("sha256").update(key3).digest().subarray(0, 16).toString("base64url");
+  return createHash2("sha256").update(key3).digest().subarray(0, 16).toString("base64url");
 }
 function vaultCredentialDirectory(stateDir) {
   if (typeof stateDir !== "string" || !stateDir) throw unavailable();
@@ -62,11 +137,11 @@ function sentinelPath(stateDir) {
   return join(vaultCredentialDirectory(stateDir), ".initialized");
 }
 function digest(raw) {
-  return createHash("sha256").update(raw).digest("base64url");
+  return createHash2("sha256").update(raw).digest("base64url");
 }
 function vaultRecordBinding(record4) {
   const { generation: generation2, keyId } = record4.envelope;
-  const binding = createHash("sha256").update(JSON.stringify({ generation: generation2, keyId, digest: record4.digest })).digest("base64url");
+  const binding = createHash2("sha256").update(JSON.stringify({ generation: generation2, keyId, digest: record4.digest })).digest("base64url");
   return { generation: generation2, keyId, digest: record4.digest, binding };
 }
 function scanStringEnd(raw, start2) {
@@ -538,7 +613,7 @@ var LABEL = /^[a-z0-9][a-z0-9_-]{0,159}$/;
 var OPERATIONS = {
   onedrive: /* @__PURE__ */ new Set(["read", "write", "delete"]),
   calendar: /* @__PURE__ */ new Set(["read", "create", "update", "respond", "attach", "delete"]),
-  mail: /* @__PURE__ */ new Set(["read", "delta_messages", "draft", "update", "move", "mark", "send", "delete"]),
+  mail: /* @__PURE__ */ new Set(["read", "delta_messages", "remove_attachment", "replace_attachment", "sync_attachments", "draft", "update", "move", "mark", "send", "delete"]),
   contacts: /* @__PURE__ */ new Set(["read", "create", "update", "delete"]),
   todo: /* @__PURE__ */ new Set(["read", "create", "update", "delete"])
 };
@@ -578,7 +653,7 @@ var GraphPolicyServicesSchema = Type.Object({
     }, { additionalProperties: false }))
   }, { additionalProperties: false }),
   calendar: Type.Object({ agents: agents(["read", "create", "update", "respond", "attach", "delete"]) }, { additionalProperties: false }),
-  mail: Type.Object({ agents: agents(["read", "delta_messages", "draft", "update", "move", "mark", "send", "delete"]) }, { additionalProperties: false }),
+  mail: Type.Object({ agents: agents(["read", "delta_messages", "remove_attachment", "replace_attachment", "sync_attachments", "draft", "update", "move", "mark", "send", "delete"]) }, { additionalProperties: false }),
   contacts: Type.Optional(Type.Object({ agents: agents(["read", "create", "update", "delete"]) }, { additionalProperties: false })),
   todo: Type.Object({ agents: agents(["read", "create", "update", "delete"]) }, { additionalProperties: false })
 }, { additionalProperties: false });
@@ -673,7 +748,7 @@ function eligible(root3) {
   return root3.include_descendants && root3.shortcut_bindings === void 0 && root3.permissions.read && (root3.permissions.write || root3.permissions.delete);
 }
 function store(dir, secret, root3, revision = "") {
-  const scope = createHash2("sha256").update(JSON.stringify([dir, root3.label, root3.drive_id, root3.item_id])).digest("hex");
+  const scope = createHash3("sha256").update(JSON.stringify([dir, root3.label, root3.drive_id, root3.item_id])).digest("hex");
   const file = join2(vaultCredentialDirectory(dir), "links-" + scope + revision);
   const key3 = hkdfSync("sha256", decodeVaultKey(secret), scope, "graph-links-v1" + revision, 32);
   return { file, key: key3 };
@@ -692,7 +767,7 @@ function recordLinks(dir, secret, root3, pins2, revision = "", inventoryVersion 
   }
 }
 function successor(bytes) {
-  return ".direct-" + createHash2("sha256").update(bytes).digest("hex");
+  return ".direct-" + createHash3("sha256").update(bytes).digest("hex");
 }
 function extendsLinks(previous2, pins2) {
   for (const old of previous2) {
@@ -1009,10 +1084,10 @@ function discoveryEvidence(score, source2, filters) {
 }
 
 // src/search-page-trail.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 function advanceLink(lane, next) {
   if (!next) return;
-  const key3 = createHash3("sha256").update(next).digest("base64url");
+  const key3 = createHash4("sha256").update(next).digest("base64url");
   const trail = lane.trail ??= [];
   if (trail.includes(key3)) throw new Error("provider_page_loop");
   if (trail.length >= 512) throw new Error("provider_page_limit");
@@ -1020,11 +1095,11 @@ function advanceLink(lane, next) {
 }
 
 // src/onedrive-shortcuts.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { debuglog } from "node:util";
 
 // src/graph.ts
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 var GRAPH = "https://graph.microsoft.com/v1.0";
 var MAX_JSON_BYTES = 512 * 1024;
 var DEFAULT_GRAPH_REQUEST_TIMEOUT_MS = 3e4;
@@ -1231,7 +1306,7 @@ async function readBytes(response, maximum) {
 async function readDigest(response, maximum) {
   const length = Number(response.headers.get("content-length"));
   if (Number.isFinite(length) && length > maximum) throw new Error("provider_response_too_large");
-  const hash = createHash4("sha256");
+  const hash = createHash5("sha256");
   if (!response.body) return { bytes: 0, sha256: hash.digest("hex") };
   const reader = response.body.getReader();
   let total = 0;
@@ -2173,7 +2248,7 @@ async function driveWriteSource(root3, relativePath, token2, source2, contentTyp
     const sourceFailure = {};
     let streamCompleted = source2.size === 0;
     async function* bodyChunks() {
-      const hash2 = createHash4("sha256");
+      const hash2 = createHash5("sha256");
       try {
         for (let offset = 0; offset < source2.size; ) {
           const chunk = await source2.readChunk(offset, Math.min(uploadChunkBytes, source2.size - offset));
@@ -2220,7 +2295,7 @@ async function driveWriteSource(root3, relativePath, token2, source2, contentTyp
     signal
   }, fetchFn);
   const uploadUrl = canonicalDriveUploadUrl(session?.uploadUrl);
-  const hash = createHash4("sha256");
+  const hash = createHash5("sha256");
   let chunks = 0;
   try {
     for (let offset = 0; offset < source2.size; ) {
@@ -2327,7 +2402,7 @@ function itemPath(ref) {
   return `/drives/${id(ref.drive)}/items/${id(ref.id)}`;
 }
 function routeKey(seen) {
-  return createHash5("sha256").update(JSON.stringify([...seen])).digest("base64url");
+  return createHash6("sha256").update(JSON.stringify([...seen])).digest("base64url");
 }
 function segment(name3) {
   return typeof name3 === "string" && name3.length <= 255 && !!name3 && !name3.includes("/") && name3 !== "." && normalizeSegment(name3);
@@ -3360,7 +3435,7 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
             }];
           });
           const hits = filenameIndex(candidates)("filename_ranked", search.query, path, filters, ranking.variants);
-          const order = createHash5("sha256").update(JSON.stringify([
+          const order = createHash6("sha256").update(JSON.stringify([
             values.map((item2) => [item2.id, item2.name]),
             hits.map((hit) => [hit.path, hit.key, hit.score, hit.item.modifiedAt])
           ])).digest("base64url");
@@ -3520,17 +3595,17 @@ async function inspectDelete(root3, path, folder, token2, signal) {
     route: target.route,
     eTag,
     descendants: rows.length,
-    digest: createHash5("sha256").update(JSON.stringify(rows.sort())).digest("hex")
+    digest: createHash6("sha256").update(JSON.stringify(rows.sort())).digest("hex")
   };
 }
 
 // src/onedrive-search-setup.ts
-import { createHash as createHash8, randomUUID } from "node:crypto";
+import { createHash as createHash9, randomUUID } from "node:crypto";
 import { lstatSync as lstatSync5, realpathSync as realpathSync3, renameSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname, join as join5 } from "node:path";
 
 // src/onedrive-search-storage.ts
-import { createHash as createHash7, randomBytes as randomBytes4 } from "node:crypto";
+import { createHash as createHash8, randomBytes as randomBytes4 } from "node:crypto";
 import {
   readdirSync,
   closeSync as closeSync2,
@@ -3548,7 +3623,7 @@ import {
 import { isAbsolute as isAbsolute2, join as join4 } from "node:path";
 
 // src/onedrive-catalog.ts
-import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, createHash as createHash6, createHmac as createHmac2, randomBytes as randomBytes3 } from "node:crypto";
+import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, createHash as createHash7, createHmac as createHmac2, randomBytes as randomBytes3 } from "node:crypto";
 import { closeSync, lstatSync as lstatSync2, openSync, realpathSync, unlinkSync } from "node:fs";
 import { isAbsolute, join as join3 } from "node:path";
 import { Type as Type2 } from "typebox";
@@ -3631,7 +3706,7 @@ function exists(path, directory = false) {
 function location({ directory, account, root: root3 }) {
   requireSafe(isAbsolute(directory) && realpathSync(directory) === directory && exists(directory, true));
   requireSafe(typeof account === "string" && account.trim() && typeof root3 === "string" && root3.trim());
-  const digest5 = createHash6("sha256").update(JSON.stringify([account, root3])).digest("hex");
+  const digest5 = createHash7("sha256").update(JSON.stringify([account, root3])).digest("hex");
   const file = join3(directory, digest5 + ".sqlite");
   requireSafe(!exists(file + "-wal") && !exists(file + "-shm"));
   const journal = exists(file + "-journal");
@@ -3885,7 +3960,7 @@ function privateDirectory(path) {
   check(info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 4095) === 448 && realpathSync2(path) === path);
 }
 function catalogId({ account, root: root3, agent }) {
-  return createHash7("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
+  return createHash8("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
 }
 function paths({ stateDir, account, root: root3, agent }) {
   check(isAbsolute2(stateDir) && [account, root3, agent].every((v) => typeof v === "string" && v.trim()));
@@ -4025,7 +4100,7 @@ function statusFields(health) {
 }
 var unavailable2 = (reason) => ({ status: "degraded", reason });
 function marker({ stateDir, account, agent, root: root3 }) {
-  const id4 = createHash8("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
+  const id4 = createHash9("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
   return join5(stateDir, "onedrive-search-" + id4);
 }
 function safeBase(base) {
@@ -4288,7 +4363,7 @@ function catalogWorker(list, revision, build2, authority) {
 }
 
 // src/credential.ts
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile);
@@ -4301,8 +4376,8 @@ var EXPIRES_IN_MAX_SECONDS = 86400;
 var accessTokenCache = /* @__PURE__ */ new Map();
 var accessTokenRefreshes = /* @__PURE__ */ new Map();
 function accessTokenCacheKey(credential, requestedScopes, durableIdentity) {
-  const refreshFingerprint = durableIdentity ?? createHash9("sha256").update(credential.refreshToken).digest("base64url");
-  return createHash9("sha256").update(JSON.stringify({
+  const refreshFingerprint = durableIdentity ?? createHash10("sha256").update(credential.refreshToken).digest("base64url");
+  return createHash10("sha256").update(JSON.stringify({
     tenant: credential.tenant.toLowerCase(),
     clientId: credential.clientId,
     scopes: [...new Set(requestedScopes.map((scope) => scope.toLowerCase()))].sort(),
@@ -4442,7 +4517,7 @@ function exchangePrincipal(credential, payload, requested) {
     if (![uid, utid].every((v) => typeof v === "string" && id4.test(v) && /[1-9a-f]/i.test(v))) return;
     const grants = [...new Set(payload.scope.toLowerCase().split(/\s+/).filter(Boolean))].sort();
     if (!requested.every((scope) => grants.includes(scope.toLowerCase()))) return;
-    return createHash9("sha256").update(JSON.stringify([
+    return createHash10("sha256").update(JSON.stringify([
       "ms-client-v1",
       credential.clientId,
       credential.tenant.toLowerCase(),
@@ -4614,7 +4689,7 @@ async function tokenForAuthorizedOperation(params) {
 import { debuglog as debuglog2 } from "node:util";
 
 // src/onedrive-agents-instructions.ts
-import { createHash as createHash10, createHmac as createHmac3, randomBytes as randomBytes5, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { createHash as createHash11, createHmac as createHmac3, randomBytes as randomBytes5, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 var ONEDRIVE_AGENTS_MAX_DEPTH = 16;
 var ONEDRIVE_AGENTS_MAX_REQUESTS = ONEDRIVE_AGENTS_MAX_DEPTH + 1;
 var ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES = 3;
@@ -4675,7 +4750,7 @@ function decodeInstruction(relativePath, bytes) {
     relativePath,
     content,
     bytes: bytes.byteLength,
-    sha256: createHash10("sha256").update(bytes).digest("hex")
+    sha256: createHash11("sha256").update(bytes).digest("hex")
   };
 }
 async function mapBounded(values, limit2, action) {
@@ -4748,7 +4823,7 @@ var OneDriveAgentsSessionCache = class {
     if (entries.some((entry) => !entry)) return "discover";
     const chain = entries.flatMap((entry) => entry.present ? [{ relativePath: entry.relativePath, bytes: entry.bytes, sha256: entry.sha256 }] : []);
     if (params.acknowledgement !== void 0) {
-      const chainHash = createHash10("sha256").update(JSON.stringify(chain)).digest("hex");
+      const chainHash = createHash11("sha256").update(JSON.stringify(chain)).digest("hex");
       return receiptMatches(receiptForChain(root3, chainHash), params.acknowledgement) ? "ready" : "invalid";
     }
     return chain.every((entry) => root3.acknowledgedEntries.has(`${entry.relativePath}\0${entry.sha256}`)) ? "ready" : "discover";
@@ -4909,7 +4984,7 @@ var OneDriveAgentsSessionCache = class {
     const outputBytes = resolved.reduce((total, { entry }) => total + (entry.present ? entry.bytes : 0), 0);
     if (outputBytes > ONEDRIVE_AGENTS_MAX_OUTPUT_BYTES) throw new Error("instruction_output_too_large");
     const chain = resolved.flatMap(({ entry }) => entry.present ? [{ relativePath: entry.relativePath, bytes: entry.bytes, sha256: entry.sha256 }] : []);
-    const chainHash = createHash10("sha256").update(JSON.stringify(chain)).digest("hex");
+    const chainHash = createHash11("sha256").update(JSON.stringify(chain)).digest("hex");
     const expectedReceipt = receiptForChain(root3, chainHash);
     if (acknowledgement !== void 0) {
       if (!receiptMatches(expectedReceipt, acknowledgement)) {
@@ -4947,7 +5022,7 @@ var OneDriveAgentsSessionCache = class {
 var oneDriveAgentsSessionCache = new OneDriveAgentsSessionCache();
 
 // src/onedrive-catalog-search.ts
-import { createHash as createHash11, createHmac as createHmac4 } from "node:crypto";
+import { createHash as createHash12, createHmac as createHmac4 } from "node:crypto";
 
 // src/onedrive-sync.ts
 function check2(condition) {
@@ -5407,7 +5482,7 @@ function catalogMode(api, account, agent, root3) {
   const stateDir = hosts.get(api)?.stateDir?.();
   return stateDir && agent ? searchMode({ stateDir, account: account ?? "@legacy", agent, root: root3 }) : "legacy";
 }
-var digest2 = (value) => createHash11("sha256").update(JSON.stringify(value)).digest("hex");
+var digest2 = (value) => createHash12("sha256").update(JSON.stringify(value)).digest("hex");
 function confirmedFeeds(directory, key3, account, root3, agent) {
   try {
     const bytes = protectedBytes(directory + ".subtree-v1", 65 * 256);
@@ -6604,7 +6679,7 @@ ${filename2 === "excel" ? excelProgram(script3) : "exec(" + JSON.stringify(scrip
 }
 
 // src/documents.ts
-import { createHash as createHash14, randomBytes as randomBytes6, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
+import { createHash as createHash15, randomBytes as randomBytes6, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 import { constants as constants4 } from "node:fs";
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -6621,7 +6696,7 @@ import { saveMediaStream as saveMediaStream2 } from "openclaw/plugin-sdk/media-s
 
 // src/stage-workspace-file.ts
 import { execFile as execFile2 } from "node:child_process";
-import { createHash as createHash13, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash14, randomUUID as randomUUID2 } from "node:crypto";
 import { constants as constants3 } from "node:fs";
 import { lstat, mkdir, open as open2, readFile as readFile2, readdir, readlink, realpath, statfs } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -6630,7 +6705,7 @@ import { root as secureRoot } from "@openclaw/fs-safe";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 
 // src/attachment-download.ts
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash13 } from "node:crypto";
 var MAX_SAFE_FILENAME_BYTES = 180;
 function fail(message) {
   throw new Error(message);
@@ -6722,7 +6797,7 @@ async function downloadOneDriveFile(options) {
   const name3 = sanitizeAttachmentName(metadata.name);
   const contentType2 = sanitizeAttachmentMime(metadata.file.mimeType ?? "application/octet-stream");
   const response = await graphStreamRequest(options.token, target ? target.pathname + "/content" : drivePath(options.root, options.relativePath, "/content"), { signal: options.signal }, fetchFn);
-  const hash = createHash12("sha256");
+  const hash = createHash13("sha256");
   let streamedBytes = 0;
   async function* source2() {
     if (!response.body && metadata.size !== 0) fail("invalid_provider_response");
@@ -6835,7 +6910,7 @@ async function downloadOutlookFileAttachment(options) {
   const name3 = sanitizeAttachmentName(item2.name);
   const contentType2 = sanitizeAttachmentMime(item2.contentType);
   const response = await graphStreamRequest(options.token, `${base}/$value`, { signal: options.signal }, fetchFn);
-  const hash = createHash12("sha256");
+  const hash = createHash13("sha256");
   async function* hashingSource() {
     for await (const chunk of boundedResponseBody(response, item2.size, options.maxBytes, options.readIdleTimeoutMs)) {
       hash.update(chunk);
@@ -6894,7 +6969,7 @@ async function exportMessageMime(options) {
   return withTransfer("download", async (save) => {
     guard();
     const response = await graphStreamRequest(token2, base + "/$value", { signal, messageMime: true }, fetchFn);
-    const hash = createHash12("sha256");
+    const hash = createHash13("sha256");
     let bytes = 0, complete = false;
     async function* source2() {
       for await (const chunk of boundedResponseBody(response, 1, maxBytes2, readIdleTimeoutMs)) {
@@ -6981,7 +7056,7 @@ async function processStart(pid) {
   if (fields3?.length && fields3.length > 19 && /^\d+$/.test(fields3[19])) return fields3[19];
   if (process.platform !== "darwin" || !Number.isSafeInteger(pid) || pid <= 0) return void 0;
   const value = await systemText("/bin/ps", ["-o", "lstart=", "-p", String(pid)]);
-  return value ? createHash13("sha256").update(`darwin:${value}`).digest("hex") : void 0;
+  return value ? createHash14("sha256").update(`darwin:${value}`).digest("hex") : void 0;
 }
 function validProcessStart(value) {
   return typeof value === "string" && (/^\d+$/.test(value) || /^[0-9a-f]{64}$/.test(value));
@@ -7541,7 +7616,7 @@ async function stageUploadStream(source2, workspaceDir, contentType2 = "applicat
         releaseLocal();
       };
     }
-    const hash = createHash13("sha256");
+    const hash = createHash14("sha256");
     let count = 0;
     async function* chunks() {
       for await (const chunk of source2.chunks()) {
@@ -8051,7 +8126,7 @@ function contentType(name3) {
   }
   return formats[ext] || workspaceFileContentType(name3);
 }
-var digest3 = (data) => createHash14("sha256").update(data).digest("hex");
+var digest3 = (data) => createHash15("sha256").update(data).digest("hex");
 function requireValid2(value) {
   if (!value) throw new Error("invalid_document_request");
 }
@@ -8621,7 +8696,7 @@ function searchResults(page3, indexed, accountId) {
 }
 
 // src/onedrive-request-trace.ts
-import { createHash as createHash15, createHmac as createHmac5, randomBytes as randomBytes7 } from "node:crypto";
+import { createHash as createHash16, createHmac as createHmac5, randomBytes as randomBytes7 } from "node:crypto";
 import { readFileSync as readFileSync2 } from "node:fs";
 var generation = randomBytes7(12).toString("hex");
 var keySymbol = /* @__PURE__ */ Symbol.for("@baumus/graph/onedrive-request-trace-key/v1");
@@ -8630,7 +8705,7 @@ var build;
 var loadedAt = Date.now();
 function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = fetch) {
   const match = process.env.OPENCLAW_GRAPH_TRACE_FOLDER_SHA256;
-  if (!match || Date.now() - loadedAt > 30 * 6e4 || match !== createHash15("sha256").update(JSON.stringify([account ?? null, root3, parent])).digest("hex")) return fetchFn;
+  if (!match || Date.now() - loadedAt > 30 * 6e4 || match !== createHash16("sha256").update(JSON.stringify([account ?? null, root3, parent])).digest("hex")) return fetchFn;
   const key3 = globals2[keySymbol] ??= randomBytes7(32);
   const fingerprint2 = (kind, value) => createHmac5("sha256", key3).update(kind + "\0" + value).digest("hex").slice(0, 24);
   const correlation = fingerprint2("folder", match);
@@ -8662,7 +8737,7 @@ function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = 
     const emit = (status) => {
       if (!details || Date.now() - loadedAt > 30 * 6e4) return;
       try {
-        build ??= createHash15("sha256").update(readFileSync2(new URL(import.meta.url))).digest("hex");
+        build ??= createHash16("sha256").update(readFileSync2(new URL(import.meta.url))).digest("hex");
         log(JSON.stringify({ event: "microsoft_graph_onedrive_target_trace", operation, correlation, call, build, generation, ...details, status }));
       } catch {
       }
@@ -8680,15 +8755,15 @@ function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = 
 }
 
 // src/onedrive-shortcut-target-cache.ts
-import { createHash as createHash16, randomUUID as randomUUID5 } from "node:crypto";
+import { createHash as createHash17, randomUUID as randomUUID5 } from "node:crypto";
 import { link as link2, mkdir as mkdir2, open as open3, unlink as unlink2, writeFile } from "node:fs/promises";
 import { constants as constants5 } from "node:fs";
 import { join as join9 } from "node:path";
 function shortcutCacheFile(stateDir, scope) {
-  return join9(stateDir, "onedrive-shortcut-targets-v1", createHash16("sha256").update(JSON.stringify(scope)).digest("hex"));
+  return join9(stateDir, "onedrive-shortcut-targets-v1", createHash17("sha256").update(JSON.stringify(scope)).digest("hex"));
 }
 async function shortcutTargetKnown(file, identity2) {
-  const expected = createHash16("sha256").update(identity2).digest("hex");
+  const expected = createHash17("sha256").update(identity2).digest("hex");
   let handle;
   try {
     handle = await open3(file, constants5.O_RDONLY | constants5.O_NOFOLLOW | constants5.O_NONBLOCK);
@@ -8710,7 +8785,7 @@ async function rememberShortcutTarget(file, identity2) {
   if (await shortcutTargetKnown(file, identity2)) return;
   const temp = file + "." + randomUUID5();
   await mkdir2(join9(file, ".."), { recursive: true, mode: 448 });
-  await writeFile(temp, createHash16("sha256").update(identity2).digest("hex"), { mode: 384, flag: "wx" });
+  await writeFile(temp, createHash17("sha256").update(identity2).digest("hex"), { mode: 384, flag: "wx" });
   try {
     try {
       await link2(temp, file);
@@ -8724,7 +8799,7 @@ async function rememberShortcutTarget(file, identity2) {
 }
 
 // src/onedrive-mutation.ts
-import { createHash as createHash17 } from "node:crypto";
+import { createHash as createHash18 } from "node:crypto";
 async function resolveMutationRoute(root3, relative2, kind, token2, signal, fetchFn = fetch) {
   const path = normalizeRelativePath(relative2);
   const pins2 = root3.shortcut_bindings ?? [];
@@ -8861,7 +8936,7 @@ async function moveVerified(root3, path, source2, destination, changes, token2, 
   };
 }
 function moveFingerprint(identity2) {
-  return createHash17("sha256").update(identity2).digest("hex");
+  return createHash18("sha256").update(identity2).digest("hex");
 }
 async function previewMoves(root3, sources2, directory, token2, signal, fetchFn = fetch) {
   if (!Array.isArray(sources2) || !sources2.length || sources2.length > 4) throw Error("invalid_destination");
@@ -9414,7 +9489,7 @@ async function searchSlice(read, saved, signal, indexed, limit2) {
 }
 
 // src/index.ts
-import { createHash as createHash23, createHmac as createHmac6, randomBytes as randomBytes9 } from "node:crypto";
+import { createHash as createHash24, createHmac as createHmac6, randomBytes as randomBytes9 } from "node:crypto";
 import { resolve as resolve3 } from "node:path";
 import { Type as Type5 } from "typebox";
 import { root as secureRoot2 } from "@openclaw/fs-safe";
@@ -9502,7 +9577,7 @@ async function openSandboxSnapshot(sandbox, relativePath, maxBytes2, signal) {
 }
 
 // src/sandbox-download.ts
-import { createHash as createHash18, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash19, randomUUID as randomUUID6 } from "node:crypto";
 import { basename as basename3, dirname as dirname3 } from "node:path";
 import { root as root2 } from "@openclaw/fs-safe";
 import { resolveMediaBufferPath } from "openclaw/plugin-sdk/media-store";
@@ -9577,7 +9652,7 @@ async function stageDownloadedCopy(context, requested, artifact, sha256, signal)
     const dir = await root2(dirname3(path), { hardlinks: "reject", symlinks: "reject" });
     opened = await dir.open(basename3(path), { hardlinks: "reject", symlinks: "reject" });
     if (!opened.stat.isFile() || opened.stat.size !== artifact.sizeBytes) throw new Error("sandbox_copy_failed");
-    const hash = createHash18("sha256");
+    const hash = createHash19("sha256");
     started = true;
     await run("start", 0);
     for (let offset = 0; offset < artifact.sizeBytes; ) {
@@ -9604,7 +9679,7 @@ async function stageDownloadedCopy(context, requested, artifact, sha256, signal)
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 
 // src/service-health.ts
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 var cache = /* @__PURE__ */ new Map();
 var flights = /* @__PURE__ */ new Map();
 var unavailable3 = (reason) => ({ status: "unavailable", reason, evidence: "observed_request_failure" });
@@ -9678,7 +9753,7 @@ async function automaticServiceHealth(params) {
     if (Date.now() - started >= budget) return unavailable3("diagnostic_timeout");
     if (!record4.credential.scopes.some((s) => s.toLowerCase() === "servicehealth.read.all")) return noGrant();
     if (["consumers", "common"].includes(record4.credential.tenant.toLowerCase())) return { status: "unsupported", reason: "organizational_tenant_required", evidence: "observed_request_failure" };
-    const key3 = createHash19("sha256").update(JSON.stringify([params.stateDir, record4.envelope.keyId, record4.envelope.generation, record4.digest, params.service])).digest("hex");
+    const key3 = createHash20("sha256").update(JSON.stringify([params.stateDir, record4.envelope.keyId, record4.envelope.generation, record4.digest, params.service])).digest("hex");
     const hit = cache.get(key3);
     if (hit && hit.until > Date.now()) return hit.value;
     const current = flights.get(key3);
@@ -9735,7 +9810,7 @@ function failureCategory(code, status) {
 
 // src/credential-cli.ts
 import { ensureDirectoryWithinRoot } from "@openclaw/fs-safe/advanced";
-import { createHash as createHash20, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
+import { createHash as createHash21, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename as basename4, isAbsolute as isAbsolute3 } from "node:path";
@@ -10057,7 +10132,7 @@ function resolveHostCliInvocation(execPath = process.execPath, argv = process.ar
 }
 function sameCredential(left, right) {
   const canonical = (value) => JSON.stringify({ clientId: value.clientId, refreshToken: value.refreshToken, tenant: value.tenant, scopes: value.scopes });
-  return timingSafeEqual4(createHash20("sha256").update(canonical(left)).digest(), createHash20("sha256").update(canonical(right)).digest());
+  return timingSafeEqual4(createHash21("sha256").update(canonical(left)).digest(), createHash21("sha256").update(canonical(right)).digest());
 }
 function requiredPolicyScopes(policy) {
   const required = /* @__PURE__ */ new Set();
@@ -10459,7 +10534,7 @@ Use the SAME Microsoft account as the existing connection. Open ${started.verifi
 import { ensureDirectoryWithinRoot as ensureDirectoryWithinRoot2 } from "@openclaw/fs-safe/advanced";
 
 // src/config-activation.ts
-import { createHash as createHash21, randomUUID as randomUUID8 } from "node:crypto";
+import { createHash as createHash22, randomUUID as randomUUID8 } from "node:crypto";
 import { join as join10 } from "node:path";
 import { readSecureFile as readSecureFile2 } from "@openclaw/fs-safe/secure-file";
 import { createSecretFileAtomic as createSecretFileAtomic2 } from "@openclaw/fs-safe/secret";
@@ -10601,7 +10676,7 @@ function planPolicyToolReconciliation(policy, entries, globalDeny = [], preserve
 }
 
 // src/config-activation.ts
-var digest4 = (v) => createHash21("sha256").update(canonicalPolicy(v)).digest("hex");
+var digest4 = (v) => createHash22("sha256").update(canonicalPolicy(v)).digest("hex");
 var policyHash = (v) => digest4(validatePolicy(v));
 var configEntry = (s) => s.config.plugins?.entries?.["microsoft-graph"]?.config;
 var savedPolicy = (s, accountId) => accountId === void 0 ? configEntry(s)?.policy : configEntry(s)?.accounts?.[accountId];
@@ -10780,7 +10855,7 @@ var ActivationJournal = class {
 };
 
 // src/config-ui-rpc.ts
-import { createHash as createHash22 } from "node:crypto";
+import { createHash as createHash23 } from "node:crypto";
 function activationOwner(client) {
   if (typeof client?.authenticatedUserId === "string" && client.authenticatedUserId.trim()) return `user:${client.authenticatedUserId}`;
   const deviceId = client?.connect?.device?.id;
@@ -10812,7 +10887,7 @@ function registerConfigurationUiMethods(api, config, stateDir) {
 }
 function registerConfigurationHandlers(api, config, stateDir) {
   const activeVersion = api.version ?? null;
-  const digest5 = (value) => createHash22("sha256").update(canonicalPolicy(validatePolicy(value))).digest("hex");
+  const digest5 = (value) => createHash23("sha256").update(canonicalPolicy(validatePolicy(value))).digest("hex");
   let activePolicyHash;
   try {
     if (config?.policy) activePolicyHash = digest5(config.policy);
@@ -11426,6 +11501,7 @@ var sandboxUploadTokens = globalThis[SANDBOX_UPLOAD_TOKENS_KEY] ?? (globalThis[S
 var sandboxUploadLimits = /* @__PURE__ */ new Map([
   ["onedrive_upload", ONEDRIVE_WRITE_MAX_BYTES],
   ["onedrive_update", ONEDRIVE_WRITE_MAX_BYTES],
+  ["outlook_mail_write:replace_attachment", OUTLOOK_ATTACHMENT_MAX_BYTES],
   ["outlook_mail_write:add_attachment", OUTLOOK_ATTACHMENT_MAX_BYTES],
   ["outlook_calendar_write:attach", OUTLOOK_ATTACHMENT_MAX_BYTES],
   ["microsoft_todo_write:add_attachment", TODO_ATTACHMENT_MAX_BYTES]
@@ -11573,6 +11649,13 @@ var NativeApprovalSnapshotStore = class {
   }
   maximum;
   #approvedDeletes = /* @__PURE__ */ new WeakSet();
+  #draftApprovedAt = /* @__PURE__ */ new WeakMap();
+  #expired(snapshot2) {
+    const start2 = this.#draftApprovedAt.get(snapshot2);
+    if (start2 === void 0) return false;
+    const age = Date.now() - start2;
+    return age < 0 || age >= 3e5;
+  }
   #snapshots = /* @__PURE__ */ new Map();
   record(toolCallId, snapshot2, approvedDelete = false) {
     if (!toolCallId || !snapshot2.toolName) throw new Error("approval_context_invalid_or_changed");
@@ -11581,13 +11664,16 @@ var NativeApprovalSnapshotStore = class {
     if (!this.#snapshots.has(toolCallId) && this.#snapshots.size >= this.maximum) throw new Error("approval_context_capacity_exceeded");
     const stored = existing ?? (snapshot2.oneDriveRoot ? { ...snapshot2, oneDriveRoot: { ...snapshot2.oneDriveRoot } } : { ...snapshot2 });
     this.#snapshots.set(toolCallId, stored);
-    if (approvedDelete) this.#approvedDeletes.add(stored);
+    if (approvedDelete) {
+      this.#approvedDeletes.add(stored);
+      if (stored.toolName === "outlook_mail_write" && !this.#draftApprovedAt.has(stored)) this.#draftApprovedAt.set(stored, Date.now());
+    }
   }
   // Only an explicit native allow-once counts, never a policy bypass. Execution
   // still consumes the original snapshot; discard and session reset remove it.
   matchesApprovedDelete(toolCallId, binding) {
     const stored = this.#snapshots.get(toolCallId);
-    return !!stored && this.#approvedDeletes.has(stored) && normalizedCriteria(stored) === normalizedCriteria(binding);
+    return !!stored && !this.#expired(stored) && this.#approvedDeletes.has(stored) && normalizedCriteria(stored) === normalizedCriteria(binding);
   }
   // A host may preflight the same invocation at native admission and dispatch.
   // Reuse only its already-bound private artifact, never a newly staged replacement.
@@ -11595,7 +11681,9 @@ var NativeApprovalSnapshotStore = class {
     const snapshot2 = this.#snapshots.get(toolCallId);
     if (!snapshot2) return void 0;
     const { resolvedArtifactParams, resolvedTodoListId: _todo, shortcutUpdate, ...originalBinding } = snapshot2;
-    if (!resolvedArtifactParams || normalizedCriteria(originalBinding) !== normalizedCriteria(binding)) throw new Error("approval_context_invalid_or_changed");
+    if (snapshot2.toolName === "outlook_mail_write" && this.#approvedDeletes.has(snapshot2))
+      delete originalBinding.mutationIdentity;
+    if (this.#expired(snapshot2) || !resolvedArtifactParams || normalizedCriteria(originalBinding) !== normalizedCriteria(binding)) throw new Error("approval_context_invalid_or_changed");
     return {
       params: resolvedArtifactParams,
       shortcutUpdate,
@@ -11614,6 +11702,7 @@ var NativeApprovalSnapshotStore = class {
       return void 0;
     }
     this.#snapshots.delete(toolCallId);
+    if (this.#expired(snapshot2)) return false;
     const resolvedRoot = typeof oneDriveRoot === "function" ? oneDriveRoot() : oneDriveRoot;
     const checks = {
       snapshot_present: true,
@@ -11749,6 +11838,29 @@ function lifecycleResult(toolName, value) {
   const ok = record4.ok !== false;
   const incomplete = toolName === "onedrive_search" && record4.scan_complete === false || record4.truncated === true || record4.completeness === "partial" || record4.completeness === "unknown" || record4.outcome === "partial" || record4.outcome === "applied_with_warning" || record4.action === "aggregate_open_tasks" && (record4.outputLimited === true || record4.coverageOutputLimited === true);
   const code = typeof record4.error === "string" ? record4.error : ok ? incomplete ? "partial_results" : "ok" : "operation_failed";
+  if (toolName === "outlook_mail_write" && record4.action === "sync_attachments" && !ok && record4.writeAttempted) {
+    const applied = Array.isArray(record4.completed) && record4.completed.length > 0;
+    return {
+      ...record4,
+      code,
+      phase: applied ? "partial" : "failed",
+      writeStatus: "uncertain",
+      mutationApplied: applied ? true : "unknown",
+      safeToRetry: false,
+      retrySafety: "readback_before_retry"
+    };
+  }
+  if (toolName === "outlook_mail_write" && record4.action === "replace_attachment" && !ok && record4.writeAttempted) {
+    return {
+      ...record4,
+      code,
+      phase: record4.uploadAccepted ? "partial" : "failed",
+      writeStatus: "uncertain",
+      mutationApplied: record4.uploadAccepted ? true : "unknown",
+      safeToRetry: false,
+      retrySafety: "readback_before_retry"
+    };
+  }
   if (toolName === "onedrive_download" && !ok && record4.documentReady === false) {
     const nextAction2 = (/* @__PURE__ */ new Map([
       ["document_requester_missing", "Check autonomousByAgent or start a direct authenticated request. Never supply identity in tool arguments."],
@@ -11809,7 +11921,7 @@ function lifecycleResult(toolName, value) {
   const evidence = toolName === "onedrive_search" ? searchEvidence(record4) : {};
   const scopedSearchAction = evidence.next_action === "acknowledge" ? "Read the required onedrive_agents_instructions and acknowledge them before proceeding." : ok && toolName === "onedrive_search" ? record4.search_recovery === "verify_metadata" ? "For a known exact root-relative path, use onedrive_read with mode metadata in the same authorized account, root and folder. Do not retry a denied request." : record4.search_recovery === "try_literal_filename" ? "Incomplete coverage, not a confirmed miss. Start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, no variants or cursor. Respect folder instructions." : record4.continuation_reason === "provider_throttled" && record4.continuation ? "Microsoft throttled this search. If further results are needed, wait before continuing with the same criteria and cursor; do not restart." : record4.continuation ? record4.match_satisfied === true ? "Matches are not proof of uniqueness. Continue with the same criteria and cursor only if more results are needed. Before selecting a document, narrow the folder or ask for the exact path if ambiguous." : "Continue with the same criteria and cursor; this is not a confirmed miss. Alternatively narrow the folder without the cursor or use directOnly:true for immediate children." : incomplete ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent. A match is not proof of uniqueness; narrow the folder or ask for the exact path." : record4.match_satisfied === true ? "Search completed with matches under the supplied criteria. Consider all pages; if multiple documents fit, ask for the exact path before download. Never select the first by default." : "No match under the supplied criteria in the checked search scope; this does not prove the file is absent. Try filename_exact in the expected folder or onedrive_list." : void 0;
   const writeStatus = !mutation2 ? void 0 : operations && operations.some((op) => !op.ok) ? "uncertain" : !ok ? conflict ? "conflict" : uncertain || record4.draftCreated ? "uncertain" : "failed" : "accepted";
-  const recovery = code === "availability_changed" ? "Not booked. Refresh find_slots; do not bypass the recheck." : toolName === "outlook_calendar_write" && record4.appliedButUnverified ? "Read the exact event on the target calendar; never repeat creation." : toolName === "outlook_mail_write" && ok && typeof record4.action === "string" && record4.action.endsWith("_draft") && record4.action !== "send_draft" ? "Saved, not sent. Verify the same draft with get_message including full HTML, recipients, subject, changeKey and list_attachments before sending." : writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write." : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record4.draftCreated ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : void 0;
+  const recovery = code === "attachment_removed_draft_changed" ? "Attachment absent but draft verification failed. Inspect the remaining files and message; do not repeat." : code === "availability_changed" ? "Not booked. Refresh find_slots; do not bypass the recheck." : toolName === "outlook_calendar_write" && record4.appliedButUnverified ? "Read the exact event on the target calendar; never repeat creation." : toolName === "outlook_mail_write" && ok && typeof record4.action === "string" && record4.action.endsWith("_draft") && record4.action !== "send_draft" ? "Saved, not sent. Verify the same draft with get_message including full HTML, recipients, subject, changeKey and list_attachments before sending." : writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write." : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record4.draftCreated ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : void 0;
   return { ...record4, ...evidence, ...writeStatus ? { writeStatus, safeToRetry: false } : {}, phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: filingAction ?? documentAction ?? recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation2 ? record4.httpStatus === 423 || conflict || uncertain || record4.action === "send_draft" || record4.action === "multiwrite" || record4.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...record4.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}, ...record4.items && Array.isArray(record4.items) && record4.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record4.match_satisfied !== true) } : {} };
 }
 function result(value, toolName) {
@@ -12183,7 +12295,7 @@ async function openProtectedMediaUploadSource(sourceMediaUri, workspaceDir) {
       if (bytesRead !== maximumBytes) throw new Error("invalid_source_media_uri");
       return buffer;
     };
-    const hash = createHash23("sha256");
+    const hash = createHash24("sha256");
     for (let offset = 0; offset < initial.size; ) {
       const chunk = await readChunk(offset, Math.min(4 * 1024 * 1024, initial.size - offset));
       hash.update(chunk);
@@ -12241,7 +12353,7 @@ var ACTION_SCHEMA_GUIDANCE = {
   outlook_calendar_read: "find_slots: explicit offset startDateTime/endDateTime up to seven days, durationMinutes, target calendarId plus additionalCalendarIds, schedules for required and optionalSchedules for optional guests (work/school only, 20 total); 15-minute grid. list_calendars: no ID; list_events/search_events: optional exact calendarId from list_calendars and bounded dates; get_event/list_attachments: eventId plus calendarId when non-default; download_attachment: also attachmentId; get_schedule: startDateTime, endDateTime, schedules. Continue list pages; narrow client-filtered searches.",
   outlook_calendar_write: "create: subject/startDateTime/endDateTime; for booking copy expectedOptionalConflicts from an available option; update: eventId plus changed fields; multiwrite: operations with unique operationId and create/update payloads; respond: eventId and response; attach: eventId and private media; delete: eventId. calendarId must be an exact authorized ID. Native approval is separate from deprecated chat fields.",
   outlook_mail_read: "list_folders: no ID or parentFolderId; list_messages/search_messages: folder/folderId or mailbox-wide; get_message/list_attachments: messageId; export_message: messageId and expectedChangeKey from get_message; download_attachment: messageId and attachmentId; delta_messages: exact policy-granted folderId; pass either the preceding continuation or the last completed checkpoint, never both. Folder and message IDs come from preceding read actions; follow continuation.",
-  outlook_mail_write: 'reply_draft: native answer to one exact original; bodyHtml/bodyText is ONLY the new answer, never include quoted history. Omitting content creates the native draft unchanged; reply_all_draft: only when all recipients are intended; create_draft: only for a new, independent message with subject and body. If the original message is ambiguous or missing, ask the user; do not fall back to create_draft. prepend_reply_draft: prepend only new bodyHtml/bodyText to an existing draft while retaining its opaque HTML and images (not idempotent; read before retry). update_draft: revise the exact existing draft in place, using its own messageId from the draft receipt or outlook_mail_read (not the original email ID). Read the exact current draft with get_message, includeBody: true and bodyContentType: html before editing. Decide which content to change, then supply the complete revised HTML in bodyHtml, keeping any signature, quoted history and images that should remain. Use bodyText only when intentionally replacing the whole body with plain text. Omit body fields for metadata-only changes. Omitted fields stay unchanged. Re-read the same draft to verify; do not delete or recreate it on failure. update_properties: messageId and changed metadata fields, not draft text; forward_draft: original messageId, confirmed to address and new covering content; check all attachment pages and history; copy/move: messageId and exactly one destination or destinationFolderId; mark_read: messageId and isRead; add_attachment: messageId, attachmentName and exactly one of sourceWorkspacePath relative to this agent workspace or an existing attachmentMediaUri. The plugin privately stages and fingerprints the file before native approval. add_message_attachment: existing draft messageId, original sourceMessageId, optional .eml attachmentName; attaches original MIME up to 150 MB using direct or upload-session transport, requires read and update access, never sends. For an inline image, place <img src="cid:IMAGE_ID"> at the desired position in bodyHtml, then add_attachment with the same inlineContentId=IMAGE_ID and an image MIME type; send_draft/delete: messageId. Send only on explicit intent after checking actual draft body, subject, To/Cc/Bcc, attachments and expectedChangeKey; never resend on timeout. Native approval remains sole authority.',
+  outlook_mail_write: 'sync_attachments: preview desired {keep, remove, uploads} with messageId and expectedChangeKey. Apply only with apply:true and returned binding; never retry uncertain steps. replace_attachment: same target and version as remove_attachment plus one ordinary add_attachment source; upload and verify before removal. Never retry a partial result. remove_attachment: only an ordinary file on an unsent draft; supply messageId, exact attachmentId from list_attachments and fresh expectedChangeKey from get_message. Requires read and remove_attachment plus native allow-once. Never use delete for this. Reconcile unknown outcomes before retry. reply_draft: native answer to one exact original; bodyHtml/bodyText is ONLY the new answer, never include quoted history. Omitting content creates the native draft unchanged; reply_all_draft: only when all recipients are intended; create_draft: only for a new, independent message with subject and body. If the original message is ambiguous or missing, ask the user; do not fall back to create_draft. prepend_reply_draft: prepend only new bodyHtml/bodyText to an existing draft while retaining its opaque HTML and images (not idempotent; read before retry). update_draft: revise the exact existing draft in place, using its own messageId from the draft receipt or outlook_mail_read (not the original email ID). Read the exact current draft with get_message, includeBody: true and bodyContentType: html before editing. Decide which content to change, then supply the complete revised HTML in bodyHtml, keeping any signature, quoted history and images that should remain. Use bodyText only when intentionally replacing the whole body with plain text. Omit body fields for metadata-only changes. Omitted fields stay unchanged. Re-read the same draft to verify; do not delete or recreate it on failure. update_properties: messageId and changed metadata fields, not draft text; forward_draft: original messageId, confirmed to address and new covering content; check all attachment pages and history; copy/move: messageId and exactly one destination or destinationFolderId; mark_read: messageId and isRead; add_attachment: messageId, attachmentName and exactly one of sourceWorkspacePath relative to this agent workspace or an existing attachmentMediaUri. The plugin privately stages and fingerprints the file before native approval. add_message_attachment: existing draft messageId, original sourceMessageId, optional .eml attachmentName; attaches original MIME up to 150 MB using direct or upload-session transport, requires read and update access, never sends. For an inline image, place <img src="cid:IMAGE_ID"> at the desired position in bodyHtml, then add_attachment with the same inlineContentId=IMAGE_ID and an image MIME type; send_draft/delete: messageId. Send only on explicit intent after checking actual draft body, subject, To/Cc/Bcc, attachments and expectedChangeKey; never resend on timeout. Native approval remains sole authority.',
   outlook_contacts_read: "list_contacts: optional limit/continuation; search_contacts: search plus optional limit, capped client-side scan; get_contact: exact contactId. Search may be incomplete; never treat a truncated search as proof of absence.",
   outlook_contacts_write: "create: at least one name or email field; update: exact contactId and at least one changed field; delete: exact contactId. Search and disambiguate before changing an existing contact. Addresses require all five components or null to clear; omitted addresses/faxes are unchanged, empty fax clears. Fax writes return provider readback, never a caller-input echo. Native approval remains sole authority.",
   microsoft_todo_read: "list_lists: no ID; search_lists: search; aggregate_open_tasks: optional limit (5 by default, up to 20); inspect coverage and output limits; list_tasks/search_tasks: listId from list_lists. Only search_tasks accepts status (notStarted/inProgress/completed/waitingOnOthers/deferred), not isCompleted; omit status for all states. Unfinished includes every non-completed state, not just notStarted. For summary results (view: summary), use get_task with listId and taskId to read omitted fields. get_task/list_checklist/list_linked_resources/list_attachments: listId and taskId; get_attachment: also attachmentId. Follow continuation where offered; narrow capped search.",
@@ -12271,7 +12383,7 @@ function callerCapabilities(config, agentId) {
     const unsupportedResources = meOnly && resources.some((resource) => resource !== "me" && !deltaResources.includes(resource));
     const advertisedResources = executable2 ? meOnly ? ["me"] : resources : [];
     const limitation = unsupportedResources ? executable2 ? "This service uses /me; other resource grants are unsupported." : "This service uses /me; this caller has no executable me grant. Ask the policy owner for a me grant if needed." : void 0;
-    const actions = executable2 ? (grant?.operations ?? []).filter((operation) => operation !== "delta_messages") : [];
+    const actions = executable2 ? (grant?.operations ?? []).filter((operation) => operation !== "delta_messages" && (operation !== "sync_attachments" || ["read", "update", "remove_attachment", "replace_attachment"].every((op) => grant?.operations.includes(op)) && (grant?.resources ?? ["me"]).includes("me")) && (operation !== "replace_attachment" || ["read", "update", "remove_attachment"].every((op) => grant?.operations.includes(op)) && (grant?.resources ?? ["me"]).includes("me")) && (operation !== "remove_attachment" || grant?.operations.includes("read") && (grant.resources ?? ["me"]).includes("me"))) : [];
     return [service, {
       actions: [...actions, ...deltaScope === "mailbox" || deltaResources.length ? ["delta_messages"] : []],
       resources: advertisedResources,
@@ -12866,11 +12978,29 @@ var mailReadSchema = Type5.Object({
   changeType: Type5.Optional(Type5.Literal("created", { description: "delta_messages only: Graph folder creation filter, not evidence of delivery." })),
   checkpoint: Type5.Optional(Type5.String({ pattern: "^mgc1_[A-Za-z0-9_-]{43}$", description: "delta_messages only: opaque checkpoint from the last completed round." }))
 }, { additionalProperties: false });
+var syncId = Type5.String({ description: "Exact attachment identifier or file name, not a path.", minLength: 1, maxLength: 512 });
+var syncDigest = Type5.String({ description: "Lowercase SHA-256 digest of the staged bytes or returned preview binding.", pattern: "^[0-9a-f]{64}$" });
 var mailWriteSchema = Type5.Object({
+  desired: Type5.Optional(Type5.Object({
+    keep: Type5.Array(syncId, { description: "Explicit IDs to retain, including all protected files.", maxItems: 512 }),
+    remove: Type5.Array(syncId, { description: "Explicit ordinary file IDs to remove after verification.", maxItems: 10 }),
+    uploads: Type5.Array(Type5.Object({
+      clientKey: Type5.String({ description: "Stable unique upload key.", pattern: "^[A-Za-z0-9_-]{1,64}$" }),
+      replaceId: Type5.Optional(syncId),
+      attachmentMediaUri: Type5.String({ description: "Private staged media://inbound/ URI.", minLength: 1, maxLength: 1024 }),
+      attachmentName: syncId,
+      attachmentContentType: Type5.String({ description: "MIME type for the uploaded file.", minLength: 1, maxLength: 160 }),
+      sourceSha256: syncDigest,
+      sourceByteSize: Type5.Integer({ description: "Exact staged file size in bytes.", minimum: 1, maximum: OUTLOOK_ATTACHMENT_MAX_BYTES })
+    }, { additionalProperties: false }), { description: "New files and replacements; supply replaceId only for replacement.", maxItems: 10 })
+  }, { description: "Complete desired draft attachment set. Classify each current ID once.", additionalProperties: false })),
+  apply: Type5.Optional(Type5.Boolean({ description: "Default preview only. True requires binding and native single-use approval." })),
+  binding: Type5.Optional(syncDigest),
   expectedChangeKey: Type5.Optional(Type5.String({ minLength: 1, maxLength: 1024, description: "Exact changeKey from reviewed get_message. Recheck original before reply/forward or draft before revise/send; requires mail read." })),
-  action: Type5.Union([Type5.Literal("create_draft"), Type5.Literal("update_draft"), Type5.Literal("update_properties"), Type5.Literal("reply_draft"), Type5.Literal("reply_all_draft"), Type5.Literal("prepend_reply_draft"), Type5.Literal("forward_draft"), Type5.Literal("copy"), Type5.Literal("add_attachment"), Type5.Literal("add_message_attachment"), Type5.Literal("move"), Type5.Literal("mark_read"), Type5.Literal("send_draft"), Type5.Literal("delete")]),
+  action: Type5.Union([Type5.Literal("create_draft"), Type5.Literal("update_draft"), Type5.Literal("update_properties"), Type5.Literal("reply_draft"), Type5.Literal("reply_all_draft"), Type5.Literal("prepend_reply_draft"), Type5.Literal("forward_draft"), Type5.Literal("copy"), Type5.Literal("add_attachment"), Type5.Literal("remove_attachment"), Type5.Literal("replace_attachment"), Type5.Literal("sync_attachments"), Type5.Literal("add_message_attachment"), Type5.Literal("move"), Type5.Literal("mark_read"), Type5.Literal("send_draft"), Type5.Literal("delete")]),
   chatConfirmed,
   chatConfirmationToken,
+  attachmentId: Type5.Optional(resourceId),
   messageId: Type5.Optional(resourceId),
   subject: Type5.Optional(Type5.String({ maxLength: 998 })),
   bodyHtml,
@@ -13083,6 +13213,9 @@ var WRITE_ACTION_FIELDS = {
     forward_draft: ["action", "messageId", "expectedChangeKey", "bodyHtml", "bodyText", "to", "cc", "bcc"],
     copy: ["action", "messageId", "destination", "destinationFolderId"],
     add_attachment: ["action", "messageId", "attachmentName", "attachmentContentType", "attachmentMediaUri", "sourceWorkspacePath", "sourceSha256", "sourceByteSize", "inlineContentId"],
+    sync_attachments: ["action", "messageId", "expectedChangeKey", "desired", "apply", "binding"],
+    replace_attachment: ["action", "messageId", "attachmentId", "expectedChangeKey", "attachmentName", "attachmentContentType", "attachmentMediaUri", "sourceWorkspacePath", "sourceSha256", "sourceByteSize"],
+    remove_attachment: ["action", "messageId", "attachmentId", "expectedChangeKey"],
     add_message_attachment: ["action", "messageId", "sourceMessageId", "attachmentName"],
     move: ["action", "messageId", "destination", "destinationFolderId"],
     mark_read: ["action", "messageId", "isRead"],
@@ -13204,7 +13337,7 @@ async function openVerifiedProtectedMediaUploadSource(sourceMediaUri, workspaceD
   throw new Error("invalid_source_fingerprint");
 }
 function isMailAttachment(toolName, params) {
-  return toolName === "outlook_mail_write" && params.action === "add_attachment";
+  return toolName === "outlook_mail_write" && (params.action === "add_attachment" || params.action === "replace_attachment");
 }
 async function bindMailAttachmentArtifact(params, context, onStaged) {
   const bound = await bindOneDriveWriteArtifact("onedrive_upload", {
@@ -13327,7 +13460,7 @@ function mutationApprovalText(toolName, rawParams) {
     title: "Prepare offline document Python",
     description: [
       "Offline only, separate native exec. Inspect full code in tool request before approval. No Graph write.",
-      "Code SHA-256: " + createHash23("sha256").update(String(params.code)).digest("hex"),
+      "Code SHA-256: " + createHash24("sha256").update(String(params.code)).digest("hex"),
       ...["inputs", "outputs"].map((field) => {
         const list = params[field];
         if (!Array.isArray(list)) return field + ": invalid";
@@ -13443,7 +13576,13 @@ function classifyApproval(toolName, rawParams) {
   if (toolName in readOnlyActions) return action && readOnlyActions[toolName].has(action) ? "none" : "warning";
   const mutatingTools = /* @__PURE__ */ new Set(["onedrive_upload", "onedrive_update", "onedrive_metadata_update", "onedrive_create_folder", "onedrive_delete", "outlook_calendar_write", "outlook_mail_write", "outlook_contacts_write", "microsoft_todo_write"]);
   if (!mutatingTools.has(toolName)) return "none";
-  const destructive = toolName === "onedrive_delete" || action === "delete" || action?.startsWith("delete_") || action === "send_draft" || action === "respond";
+  if (toolName === "outlook_mail_write" && action === "sync_attachments") {
+    const p = callParams(rawParams);
+    const desired = callParams(p.desired);
+    const preview = (p.apply === void 0 || p.apply === false) && p.binding === void 0 && typeof p.messageId === "string" && !!p.messageId.trim() && typeof p.expectedChangeKey === "string" && !!p.expectedChangeKey.trim() && Array.isArray(desired.keep) && Array.isArray(desired.remove) && Array.isArray(desired.uploads);
+    return preview ? "none" : "critical";
+  }
+  const destructive = toolName === "outlook_mail_write" && (action === "remove_attachment" || action === "replace_attachment") || toolName === "onedrive_delete" || action === "delete" || action?.startsWith("delete_") || action === "send_draft" || action === "respond";
   return destructive ? "critical" : "warning";
 }
 var APPROVAL_INVENTORY_CALLS = [
@@ -13457,7 +13596,8 @@ var APPROVAL_INVENTORY_CALLS = [
   ...["update", "multiwrite", "respond", "attach", "delete"].map((action) => ({ tool: "outlook_calendar_write", action, params: { action } })),
   { tool: "outlook_calendar_write", condition: "unknown_or_missing_action", params: {} },
   ...["create_draft", "update_draft"].map((action) => ({ tool: "outlook_mail_write", action, params: { action } })),
-  ...["reply_draft", "reply_all_draft", "prepend_reply_draft", "forward_draft", "copy", "add_attachment", "add_message_attachment", "move", "mark_read", "update_properties", "send_draft", "delete"].map((action) => ({ tool: "outlook_mail_write", action, params: { action } })),
+  { tool: "outlook_mail_write", action: "sync_attachments", condition: "apply", params: { action: "sync_attachments", apply: true } },
+  ...["reply_draft", "reply_all_draft", "prepend_reply_draft", "forward_draft", "copy", "add_attachment", "remove_attachment", "replace_attachment", "add_message_attachment", "move", "mark_read", "update_properties", "send_draft", "delete"].map((action) => ({ tool: "outlook_mail_write", action, params: { action } })),
   { tool: "outlook_mail_write", condition: "unknown_or_missing_action", params: {} },
   ...["create", "update", "delete"].map((action) => ({ tool: "outlook_contacts_write", action, params: { action } })),
   { tool: "outlook_contacts_write", condition: "unknown_or_missing_action", params: {} },
@@ -13679,7 +13819,7 @@ var plugin = defineToolPlugin({
         } : {};
         const filters = { ...options, ...fileName === void 0 ? {} : { fileName: fileName.normalize("NFC").toLowerCase() }, ...directOnly ? { directOnly: true } : {}, fileExtension: fileExtension?.toLowerCase(), modifiedAfter, modifiedBefore };
         const max = boundedLimit(limit2, 5);
-        const policyDigest = createHash23("sha256").update(normalizedCriteria(config.policy)).digest("hex");
+        const policyDigest = createHash24("sha256").update(normalizedCriteria(config.policy)).digest("hex");
         const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel2, criteriaFor({ policyDigest, searchMode: searchMode2, requestedMode: mode2, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel: rootLabel2, location: location2, findAll, relativePath, query, variants, mode: mode2, exhaustive, limit: limit2, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...path ? { relativePath: path, ...filters } : {}, query: search.query, mode: ranked ? mode2 : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac6("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation2) continuationStore.verify(continuation2, binding);
@@ -13724,7 +13864,7 @@ var plugin = defineToolPlugin({
             const selected = selectAccount(live, account);
             authorizeRoot(validatePolicy(selected.policy), agent, rootLabel2, "read");
             const effective = folderAccess(selected, agent, "onedrive_search", rootLabel2);
-            return createHash23("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
+            return createHash24("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
           };
           if (!current()) throw Error("access_denied");
           let blockLiveFallback = false;
@@ -14002,7 +14142,7 @@ var plugin = defineToolPlugin({
             throw Object.assign(new Error(errorCode(error)), { writeAttempted: false });
           }
           const data = await readProtectedMediaSource(copy.sourceMediaUri, void 0, copy.sourceByteSize);
-          if (data.length !== copy.sourceByteSize || createHash23("sha256").update(data).digest("hex") !== copy.sourceSha256)
+          if (data.length !== copy.sourceByteSize || createHash24("sha256").update(data).digest("hex") !== copy.sourceSha256)
             throw new Error("invalid_source_fingerprint");
           let accepted;
           const report = await dispatch(
@@ -14131,7 +14271,7 @@ var plugin = defineToolPlugin({
           const [pin] = change.pins;
           const target = { rootLabel: rootLabel2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 };
           const data = await readProtectedMediaSource(change.sourceMediaUri, void 0, change.sourceByteSize);
-          if (data.length !== change.sourceByteSize || createHash23("sha256").update(data).digest("hex") !== change.sourceSha256)
+          if (data.length !== change.sourceByteSize || createHash24("sha256").update(data).digest("hex") !== change.sourceSha256)
             throw new Error("invalid_source_fingerprint");
           let accepted;
           const report = await dispatch(state, change.operationId, async () => {
@@ -14276,7 +14416,7 @@ var plugin = defineToolPlugin({
         if (live.enabled !== true || live.sessionAccounts !== void 0 !== wasBound || routedAccountId(live, toolContext, account) !== account) throw Error("access_denied");
         return selectAccount(live, account);
       })) }),
-      accountTool({ name: "outlook_mail_write", label: "Outlook Mail Write", optional: true, description: "Own-mailbox draft fields, reply/reply-all/forward drafts, copy/move, workspace-relative sourceWorkspacePath (64 MiB staging limit) or private attachmentMediaUri (150 MB), exactly one source, hash-bound before native approval and reverified before credentials; original-message .eml attachments up to 150 MB to existing drafts, send, and delete. Warning-level actions use configurable native approval; critical actions default to native allow-once approval.", parameters: mailWriteSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("outlook_mail_write", mailWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => mailWrite(config, toolContext.agentId, toolContext.workspaceDir, params, signal), void 0, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId))) }),
+      accountTool({ name: "outlook_mail_write", label: "Outlook Mail Write", optional: true, description: "Own-mailbox draft fields, reply/reply-all/forward drafts, copy/move, workspace-relative sourceWorkspacePath (64 MiB staging limit) or private attachmentMediaUri (150 MB), exactly one source, hash-bound before native approval and reverified before credentials; original-message .eml attachments up to 150 MB to existing drafts, send, and delete. Warning-level actions use configurable native approval; critical actions default to native allow-once approval.", parameters: mailWriteSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("outlook_mail_write", mailWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal, _shortcut, identity2) => mailWrite(config, toolContext.agentId, toolContext.workspaceDir, params, signal, identity2), void 0, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId))) }),
       accountTool({ name: "outlook_contacts_read", label: "Outlook Contacts Read", optional: true, description: TOOL_GUIDANCE.outlook_contacts_read, parameters: contactsReadSchema, factory: ({ config, toolContext, api }) => concrete("outlook_contacts_read", contactsReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => contactsRead(config, toolContext.agentId, params, signal)) }),
       accountTool({ name: "outlook_contacts_write", label: "Outlook Contacts Write", optional: true, description: TOOL_GUIDANCE.outlook_contacts_write, parameters: contactsWriteSchema, factory: ({ config, toolContext, api }) => concrete("outlook_contacts_write", contactsWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => contactsWrite(config, toolContext.agentId, params, signal), void 0, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "microsoft_todo_read", label: "Microsoft To Do Read", optional: true, description: "Use aggregate_open_tasks for a compact cross-list overview of open tasks, ordered by earliest due date; limit defaults to 5 (max 20). Check completeness and coverageOutputLimited before making global claims. Use get_task with exact listId/taskId for details. Also supports single-list reads and search, checklists, linked resources, and attachments.", parameters: todoReadSchema, factory: ({ config, toolContext, api }) => concrete("microsoft_todo_read", todoReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => todoRead(config, toolContext.agentId, params, signal)) }),
@@ -14792,7 +14932,7 @@ async function prepareAttachmentWritePlan(p, workspaceDir, type, maxBytes2) {
   if (p.attachmentMediaUri === void 0) throw new Error("invalid_attachment");
   const content = await readProtectedMediaSource(p.attachmentMediaUri, workspaceDir, maxBytes2);
   const fingerprint2 = sourceFingerprint(p);
-  if (fingerprint2 && (fingerprint2.sourceByteSize !== content.length || fingerprint2.sourceSha256 !== createHash23("sha256").update(content).digest("hex"))) throw new Error("invalid_source_fingerprint");
+  if (fingerprint2 && (fingerprint2.sourceByteSize !== content.length || fingerprint2.sourceSha256 !== createHash24("sha256").update(content).digest("hex"))) throw new Error("invalid_source_fingerprint");
   return attachmentWritePlan(p, type, maxBytes2, content);
 }
 function boundedAttachmentSummary(item2, expected) {
@@ -15304,7 +15444,7 @@ function planCalendarMultiwrite(operations) {
     const body = calendarEventPayload(operation);
     if (kind === "create") {
       if (!body.subject || !body.start || !body.end || operation.eventId !== void 0) throw new Error("invalid_event_payload");
-      const transactionId = typeof operation.transactionId === "string" ? operation.transactionId : `openclaw-msgraph-v2-${createHash23("sha256").update(JSON.stringify([operation.operationId, operation.calendarId ?? null, body])).digest("hex")}`;
+      const transactionId = typeof operation.transactionId === "string" ? operation.transactionId : `openclaw-msgraph-v2-${createHash24("sha256").update(JSON.stringify([operation.operationId, operation.calendarId ?? null, body])).digest("hex")}`;
       body.transactionId = transactionId;
       return { operationId: operation.operationId, kind, calendarId: operation.calendarId, transactionId, body, path: calendarCollectionPath(operation.calendarId) };
     }
@@ -15577,8 +15717,17 @@ function planMailWrite(p) {
     if (!body) throw new Error("invalid_mail_payload");
     replyFragment(body);
   }
-  const operation = p.action === "send_draft" ? "send" : p.action === "move" ? "move" : p.action === "mark_read" ? "mark" : p.action === "delete" ? "delete" : p.action === "create_draft" || p.action.endsWith("_draft") ? "draft" : "update";
-  const scope = p.action === "send_draft" ? "mail_send" : "mail_write";
+  if (p.action === "remove_attachment" || p.action === "replace_attachment") {
+    safeId(p.attachmentId);
+    if ([p.messageId, p.attachmentId].some((id5) => id5 === "." || id5 === "..")) throw Error("invalid_resource_id");
+    if (typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024)
+      throw new Error("invalid_change_key");
+  }
+  if (p.action === "sync_attachments") {
+    if (!p.desired || p.messageId === "." || p.messageId === ".." || typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024 || (p.apply === true ? typeof p.binding !== "string" : p.binding !== void 0)) throw Error("invalid_attachment_set");
+  }
+  const operation = p.action === "sync_attachments" ? "sync_attachments" : p.action === "replace_attachment" ? "replace_attachment" : p.action === "remove_attachment" ? "remove_attachment" : p.action === "send_draft" ? "send" : p.action === "move" ? "move" : p.action === "mark_read" ? "mark" : p.action === "delete" ? "delete" : p.action === "create_draft" || p.action.endsWith("_draft") ? "draft" : "update";
+  const scope = p.action === "sync_attachments" && p.apply !== true ? "mail_read" : p.action === "send_draft" ? "mail_send" : "mail_write";
   const replyForwardPlan = (/* @__PURE__ */ new Set(["reply_draft", "reply_all_draft", "forward_draft"])).has(p.action) ? mailReplyForwardPlan(p) : void 0;
   const id4 = p.messageId !== void 0 ? safeId(p.messageId) : void 0;
   if (p.action !== "create_draft" && !id4) throw new Error("invalid_resource_id");
@@ -15606,11 +15755,271 @@ async function prependNativeReply(token2, draftId, fragment, signal, expectedCha
   const content = prependReplyHtml(draft.body.content, fragment);
   return graphRequest(token2, path, { method: "PATCH", body: { body: { contentType: "HTML", content } }, signal, maxBytes: MAX_REPLY_HISTORY_BYTES * 6 });
 }
-async function mailWrite(config, agentId, workspaceDir, p, signal) {
+async function inspectDraftFiles(token2, signal, messageId, key3) {
+  const path = "/me/messages/" + safeId(messageId);
+  const root3 = path + "/attachments";
+  const draft = await graphRequest(token2, path + "?$select=id,isDraft,changeKey,subject,body,toRecipients,ccRecipients,bccRecipients,conversationId,replyTo", { signal, maxBytes: MAX_REPLY_HISTORY_BYTES * 6 });
+  if (draft?.id !== messageId || draft.isDraft !== true || !draft.changeKey || typeof draft.changeKey !== "string" || key3 !== void 0 && draft.changeKey !== key3) throw Error("item_conflict");
+  const rows = [];
+  let page3 = root3 + "?$select=id,name,contentType,size,isInline,lastModifiedDateTime";
+  const seen = /* @__PURE__ */ new Set();
+  while (page3) {
+    if (seen.has(page3) || seen.size >= 32) throw Error("invalid_provider_response");
+    seen.add(page3);
+    const data = await graphRequest(token2, page3, { signal });
+    if (!Array.isArray(data?.value) || rows.length + data.value.length > 512) throw Error("invalid_provider_response");
+    rows.push(...data.value);
+    page3 = nextGraphPath(data["@odata.nextLink"], root3);
+  }
+  const inventory = draftInventory(rows);
+  const check3 = await graphRequest(token2, path + "?$select=id,isDraft,changeKey", { signal });
+  if (check3?.id !== messageId || check3.isDraft !== true || check3.changeKey !== draft.changeKey) throw Error("item_conflict");
+  const { changeKey, "@odata.etag": etag, ...fields3 } = draft;
+  const digest5 = (input) => createHash24("sha256").update(normalizedCriteria(input)).digest("hex");
+  const content = digest5(fields3);
+  return { path, inventory, content, changeKey, identity: digest5([content, changeKey, [...inventory].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]) };
+}
+async function inspectRemoval(token2, signal, p) {
+  const state = await inspectDraftFiles(token2, signal, p.messageId, p.expectedChangeKey);
+  const remaining = withoutDraftFile(state.inventory, p.attachmentId);
+  const targetPath = state.path + "/attachments/" + safeId(p.attachmentId);
+  const file = await graphRequest(token2, targetPath + "?$select=id,isInline,contentId,contentLocation,name", { signal });
+  withoutDraftFile(draftInventory([file]), p.attachmentId);
+  if (file.name !== state.inventory.get(p.attachmentId)?.name) throw Error("item_conflict");
+  const last = await graphRequest(token2, state.path + "?$select=id,isDraft,changeKey", { signal });
+  if (last?.id !== p.messageId || last.isDraft !== true || last.changeKey !== state.changeKey) throw Error("item_conflict");
+  return { ...state, remaining, targetPath };
+}
+async function removeDraftFile(token2, signal, p, identity2) {
+  if (!identity2) throw Error("approval_context_invalid_or_changed");
+  const before = await inspectRemoval(token2, signal, p);
+  if (identity2 !== before.identity) throw Error("item_conflict");
+  const result2 = { action: p.action, messageId: p.messageId, attachmentId: p.attachmentId, writeAttempted: true };
+  let failure;
+  try {
+    await graphRequest(token2, before.targetPath, { signal, method: "DELETE" });
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    const after = await inspectDraftFiles(token2, signal, p.messageId);
+    if (failure && after.identity === before.identity && [403, 404].includes(failure.providerStatus))
+      return { ...result2, ok: false, error: errorCode(failure), httpStatus: failure.providerStatus, mutationApplied: false, safeToRetry: false };
+    try {
+      verifyDraftInventory(before.remaining, after.inventory);
+      if (after.changeKey === before.changeKey || after.content !== before.content) throw Error("item_conflict");
+    } catch {
+      if (after.inventory.has(p.attachmentId)) throw Error("item_conflict");
+      return {
+        ...result2,
+        ok: false,
+        outcome: "partial",
+        appliedButUnverified: true,
+        error: "attachment_removed_draft_changed",
+        changeKey: after.changeKey,
+        operations: [{ action: p.action, applied: true, ok: false }]
+      };
+    }
+    return { ...result2, ok: true, changeKey: after.changeKey, verified: true };
+  } catch {
+    return {
+      ...result2,
+      ok: false,
+      error: "attachment_removal_unverified",
+      outcomeUnknown: true,
+      safeToRetry: false,
+      nextAction: "Re-read the draft and complete attachment inventory before any further operation."
+    };
+  }
+}
+function checkReplacementGrants(config, agentId) {
+  const policy = validatePolicy(config.policy);
+  for (const op of ["read", "update", "remove_attachment", "replace_attachment"])
+    authorizeOperation(policy, agentId, "mail", op);
+}
+async function uploadDraftFile(config, token2, signal, p, plan2) {
+  const attachmentPath = mailMessageActionPath(p.messageId, "attachments");
+  if (plan2.mode === "direct") {
+    const item2 = await graphRequest(token2, attachmentPath, { method: "POST", body: plan2.directPayload, maxBytes: base64JsonResponseLimit(DIRECT_ATTACHMENT_MAX_BYTES - 1), signal });
+    return { ok: true, action: p.action, upload_mode: "direct", attachment: { ...boundedAttachmentSummary(item2, plan2), ...plan2.inlineContentId === void 0 ? {} : { isInline: true, contentId: plan2.inlineContentId } } };
+  }
+  const uploaded = await uploadAttachmentSession(token2, `${attachmentPath}/createUploadSession`, {
+    AttachmentItem: { attachmentType: "file", name: plan2.name, size: plan2.size, contentType: plan2.contentType, ...plan2.inlineContentId === void 0 ? {} : { isInline: true, contentId: plan2.inlineContentId } }
+  }, plan2.content.toString("base64"), "outlook", signal, fetch, config.requestTimeoutMs ?? 5e3);
+  return { ok: true, action: p.action, ...uploaded, attachment: { name: plan2.name, contentType: plan2.contentType, size: plan2.size, ...plan2.inlineContentId === void 0 ? {} : { isInline: true, contentId: plan2.inlineContentId } } };
+}
+async function replaceDraftFile(config, token2, signal, p, plan2, identity2) {
+  if (!identity2 || !p.sourceSha256 || plan2.inlineContentId) throw Error("approval_context_invalid_or_changed");
+  const before = await inspectRemoval(token2, signal, p);
+  if (before.identity !== identity2) throw Error("item_conflict");
+  let newAttachmentId;
+  let uploadResponseId;
+  let inventoryAdditionIds;
+  let uploadAccepted = false;
+  const partial = (error) => ({
+    ok: false,
+    action: p.action,
+    messageId: p.messageId,
+    attachmentId: p.attachmentId,
+    newAttachmentId,
+    error,
+    uploadResponseId,
+    inventoryAdditionIds,
+    uploadAccepted,
+    outcomeUnknown: true,
+    safeToRetry: false,
+    writeAttempted: true,
+    nextAction: error === "attachment_identity_conflict" ? "Re-read the draft. Upload response ID " + JSON.stringify(uploadResponseId) + " conflicts with inventory additions " + JSON.stringify(inventoryAdditionIds) + ". Verify both manually; do not retry or remove files." : "Re-read the draft and inspect both attachment IDs and bytes. Do not repeat the upload or remove files automatically."
+  });
+  let uploaded;
+  try {
+    uploaded = await uploadDraftFile(config, token2, signal, p, plan2);
+    uploadAccepted = true;
+    if ("id" in uploaded.attachment) uploadResponseId = uploaded.attachment.id;
+  } catch {
+    try {
+      const current = await inspectDraftFiles(token2, signal, p.messageId);
+      const additions = [...current.inventory.keys()].filter((id4) => !before.inventory.has(id4));
+      inventoryAdditionIds = additions;
+    } catch {
+    }
+    return partial("attachment_upload_unverified");
+  }
+  try {
+    const after = await inspectDraftFiles(token2, signal, p.messageId);
+    const additions = [...after.inventory.keys()].filter((id4) => !before.inventory.has(id4));
+    inventoryAdditionIds = additions;
+    if (additions.length !== 1) return partial("attachment_identity_ambiguous");
+    if (uploadResponseId !== void 0 && uploadResponseId !== additions[0]) return partial("attachment_identity_conflict");
+    newAttachmentId = additions[0];
+    if (newAttachmentId === "." || newAttachmentId === ".." || after.changeKey === before.changeKey || after.content !== before.content || after.inventory.get(newAttachmentId)?.name !== plan2.name) return partial("attachment_upload_conflict");
+    verifyDraftInventory(before.inventory, withoutDraftFile(after.inventory, newAttachmentId));
+    const path = after.path + "/attachments/" + safeId(newAttachmentId);
+    const meta = await graphRequest(token2, path + "?$select=id,isInline,contentId,contentLocation,name", { signal });
+    withoutDraftFile(draftInventory([meta]), newAttachmentId);
+    const bytes = await graphRequest(token2, path + "/$value", { signal, response: "bytes", maxBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
+    if (createHash24("sha256").update(Buffer.from(bytes)).digest("hex") !== p.sourceSha256)
+      return partial("attachment_digest_mismatch");
+    const result2 = await removeDraftFile(token2, signal, { ...p, action: "remove_attachment", expectedChangeKey: after.changeKey }, after.identity);
+    if (!result2.ok) return partial("attachment_removal_unverified");
+    return { ...result2, action: p.action, newAttachmentId };
+  } catch {
+    return partial("attachment_replacement_unverified");
+  }
+}
+async function inspectSync(token2, signal, p, workspaceDir) {
+  const state = await inspectDraftFiles(token2, signal, p.messageId, p.expectedChangeKey);
+  const review = syncPlan(state.inventory, state.identity, accountContext.getStore() ?? null, p.messageId, p.desired);
+  if (p.apply === true && p.binding !== review.binding) throw Error("item_conflict");
+  const removals = [...review.plan.remove, ...review.plan.replace.map((u) => u.replaceId)];
+  for (const attachmentId of removals) {
+    const checked = await inspectRemoval(token2, signal, { ...p, attachmentId });
+    if (checked.identity !== state.identity) throw Error("item_conflict");
+  }
+  let total = 0;
+  for (const file of review.ordered) {
+    total += file.sourceByteSize;
+    if (total > OUTLOOK_ATTACHMENT_MAX_BYTES) throw Error("invalid_attachment_set");
+    validateProtectedMediaUri(file.attachmentMediaUri);
+    await prepareAttachmentWritePlan(file, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
+  }
+  return { ...review, state, removals };
+}
+async function reconcileDraft(config, token2, signal, p, workspaceDir, identity2) {
+  const { plan: plan2, binding, ordered, state, removals } = await inspectSync(token2, signal, p, workspaceDir);
+  const base = { action: p.action, messageId: p.messageId, plan: plan2, binding };
+  let current = state;
+  const receipt2 = () => ({ inventory: [...current.inventory.keys()].sort(), changeKey: current.changeKey });
+  if (p.apply !== true) return { ...base, ...receipt2(), ok: true, preview: true };
+  if (identity2 !== binding) throw Error("approval_context_invalid_or_changed");
+  const pending = [...ordered.map((file) => "upload:" + file.clientKey), ...removals.map((id4) => "remove:" + id4)];
+  const completed = [];
+  let attempting = false;
+  let uploadResponseId;
+  let inventoryAdditionIds;
+  const finish = (attachmentId) => {
+    completed.push({ step: pending.shift(), attachmentId });
+    attempting = false;
+    uploadResponseId = inventoryAdditionIds = void 0;
+  };
+  try {
+    for (const file of ordered) {
+      const prepared = await prepareAttachmentWritePlan(file, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
+      const before = await inspectDraftFiles(token2, signal, p.messageId, current.changeKey);
+      if (before.identity !== current.identity) throw Error("item_conflict");
+      attempting = true;
+      const uploaded = await uploadDraftFile(config, token2, signal, p, prepared);
+      if ("id" in uploaded.attachment) uploadResponseId = uploaded.attachment.id;
+      const after = await inspectDraftFiles(token2, signal, p.messageId);
+      inventoryAdditionIds = [...after.inventory.keys()].filter((id5) => !before.inventory.has(id5));
+      const id4 = inventoryAdditionIds[0];
+      if (!id4 || id4 === "." || id4 === ".." || inventoryAdditionIds.length !== 1 || uploadResponseId !== void 0 && id4 !== uploadResponseId || after.content !== state.content || after.changeKey === before.changeKey || after.inventory.get(id4)?.name !== prepared.name) throw Error("attachment_identity_conflict");
+      verifyDraftInventory(before.inventory, withoutDraftFile(after.inventory, id4));
+      const path = after.path + "/attachments/" + safeId(id4);
+      const meta = await graphRequest(token2, path + "?$select=id,isInline,contentId,contentLocation,name", { signal });
+      withoutDraftFile(draftInventory([meta]), id4);
+      const bytes = await graphRequest(token2, path + "/$value", { signal, response: "bytes", maxBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
+      if (createHash24("sha256").update(Buffer.from(bytes)).digest("hex") !== file.sourceSha256)
+        throw Error("attachment_digest_mismatch");
+      const checked = await inspectDraftFiles(token2, signal, p.messageId, after.changeKey);
+      if (checked.identity !== after.identity) throw Error("item_conflict");
+      current = checked;
+      finish(id4);
+    }
+    for (const attachmentId of removals) {
+      const expected = withoutDraftFile(current.inventory, attachmentId);
+      attempting = true;
+      const result2 = await removeDraftFile(token2, signal, {
+        ...p,
+        action: "remove_attachment",
+        attachmentId,
+        expectedChangeKey: current.changeKey
+      }, current.identity);
+      if (!result2.ok || !("changeKey" in result2) || !result2.changeKey) throw Error("attachment_removal_unverified");
+      const after = await inspectDraftFiles(token2, signal, p.messageId, result2.changeKey);
+      verifyDraftInventory(expected, after.inventory);
+      if (after.content !== state.content) throw Error("item_conflict");
+      current = after;
+      finish(attachmentId);
+    }
+    return { ...base, ...receipt2(), ok: true, verified: true, completed, pending, uncertain: [] };
+  } catch {
+    const uncertain = attempting ? [pending.shift()] : [];
+    let refreshed;
+    try {
+      const observed = await inspectDraftFiles(token2, signal, p.messageId);
+      if (uncertain[0]?.startsWith("upload:"))
+        inventoryAdditionIds ??= [...observed.inventory.keys()].filter((id4) => !current.inventory.has(id4));
+      current = observed;
+      refreshed = receipt2();
+    } catch {
+    }
+    return {
+      ...base,
+      ...refreshed,
+      ok: false,
+      error: "attachment_sync_unverified",
+      writeAttempted: attempting || completed.length > 0,
+      outcomeUnknown: attempting,
+      safeToRetry: false,
+      completed,
+      pending,
+      uncertain,
+      uploadResponseId,
+      inventoryAdditionIds,
+      nextAction: "Reconcile the current draft, IDs and bytes manually. Do not retry or clean up automatically."
+    };
+  }
+}
+async function mailWrite(config, agentId, workspaceDir, p, signal, identity2) {
+  if (p.action === "replace_attachment" || p.action === "sync_attachments") checkReplacementGrants(config, agentId);
   const { operation, scope, replyForwardPlan, id: id4, messagePlan, destinationPlan } = planMailWrite(p);
   let attachmentPlan;
   if (p.expectedChangeKey !== void 0) authorizeOperation(validatePolicy(config.policy), agentId, "mail", "read");
   return withService(config, agentId, "mail", operation, scope, signal, async (token2, bounded2) => {
+    if (p.action === "sync_attachments") return reconcileDraft(config, token2, bounded2, p, workspaceDir, identity2);
+    if (p.action === "replace_attachment") return replaceDraftFile(config, token2, bounded2, p, attachmentPlan, identity2);
+    if (p.action === "remove_attachment") return removeDraftFile(token2, bounded2, p, identity2);
     if (p.expectedChangeKey !== void 0 && p.action !== "prepend_reply_draft") {
       const readToken = operation === "send" ? await tokenForAuthorizedOperation({
         config,
@@ -15694,15 +16103,7 @@ async function mailWrite(config, agentId, workspaceDir, p, signal) {
       }
     }
     if (p.action === "add_attachment") {
-      const attachmentPath = mailMessageActionPath(p.messageId, "attachments");
-      if (attachmentPlan.mode === "direct") {
-        const item2 = await graphRequest(token2, attachmentPath, { method: "POST", body: attachmentPlan.directPayload, maxBytes: base64JsonResponseLimit(DIRECT_ATTACHMENT_MAX_BYTES - 1), signal: bounded2 });
-        return { ok: true, action: p.action, upload_mode: "direct", attachment: { ...boundedAttachmentSummary(item2, attachmentPlan), ...attachmentPlan.inlineContentId === void 0 ? {} : { isInline: true, contentId: attachmentPlan.inlineContentId } } };
-      }
-      const uploaded = await uploadAttachmentSession(token2, `${attachmentPath}/createUploadSession`, {
-        AttachmentItem: { attachmentType: "file", name: attachmentPlan.name, size: attachmentPlan.size, contentType: attachmentPlan.contentType, ...attachmentPlan.inlineContentId === void 0 ? {} : { isInline: true, contentId: attachmentPlan.inlineContentId } }
-      }, attachmentPlan.content.toString("base64"), "outlook", signal, fetch, config.requestTimeoutMs ?? 5e3);
-      return { ok: true, action: p.action, ...uploaded, attachment: { name: attachmentPlan.name, contentType: attachmentPlan.contentType, size: attachmentPlan.size, ...attachmentPlan.inlineContentId === void 0 ? {} : { isInline: true, contentId: attachmentPlan.inlineContentId } } };
+      return uploadDraftFile(config, token2, bounded2, p, attachmentPlan);
     }
     if (p.action === "mark_read") return { ok: true, action: p.action, item: await graphRequest(token2, `/me/messages/${id4}`, { method: "PATCH", body: { isRead: p.isRead }, signal: bounded2 }) };
     if (p.action === "send_draft") {
@@ -15714,7 +16115,7 @@ async function mailWrite(config, agentId, workspaceDir, p, signal) {
       return { ok: true, action: p.action, deleted: true };
     }
     throw new Error("unsupported_action");
-  }, "me", p.action === "add_message_attachment" ? config.attachmentDownloadTimeoutMs ?? DEFAULT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS : void 0, p.action === "add_attachment" ? async () => {
+  }, "me", p.action === "add_message_attachment" ? config.attachmentDownloadTimeoutMs ?? DEFAULT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS : void 0, isMailAttachment("outlook_mail_write", p) ? async () => {
     attachmentPlan = await prepareAttachmentWritePlan(p, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
   } : p.action === "add_message_attachment" ? () => {
     authorizeOperation(validatePolicy(config.policy), agentId, "mail", "read");
@@ -16189,6 +16590,7 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
       if (params.expectedOptionalConflicts !== void 0) authorizeAvailability(runtimeConfig, ctx.agentId, availabilityPlan(params, plan2.eventPlan));
     } else if (event.toolName === "outlook_mail_write") {
       const plan2 = planMailWrite(params);
+      if (params.action === "replace_attachment" || params.action === "sync_attachments") checkReplacementGrants(runtimeConfig, ctx.agentId);
       authorizeOperation(validatePolicy(runtimeConfig.policy), ctx.agentId, "mail", plan2.operation);
       if (params.action === "add_message_attachment" || params.expectedChangeKey !== void 0) authorizeOperation(validatePolicy(runtimeConfig.policy), ctx.agentId, "mail", "read");
     } else if (event.toolName === "outlook_contacts_write") {
@@ -16396,6 +16798,39 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
       approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "recorded");
     };
     if (severity === "critical") {
+      if (event.toolName === "outlook_mail_write" && (params.action === "remove_attachment" || params.action === "replace_attachment")) {
+        try {
+          mutationIdentity = await withService(
+            runtimeConfig,
+            ctx.agentId,
+            "mail",
+            "read",
+            "mail_read",
+            ctx.abortSignal,
+            async (token2, signal) => (await inspectRemoval(token2, signal, params)).identity
+          );
+        } catch (error) {
+          return { block: true, blockReason: errorCode(error) };
+        }
+      }
+      let syncReview;
+      if (event.toolName === "outlook_mail_write" && params.action === "sync_attachments") {
+        try {
+          const review = await withService(
+            runtimeConfig,
+            ctx.agentId,
+            "mail",
+            "read",
+            "mail_read",
+            ctx.abortSignal,
+            (token2, signal) => inspectSync(token2, signal, params, stagingWorkspaceFor(ctx))
+          );
+          mutationIdentity = review.binding;
+          syncReview = review.plan;
+        } catch (error) {
+          return { block: true, blockReason: errorCode(error) };
+        }
+      }
       let folderDelete;
       if (event.toolName === "onedrive_delete" && params.folder === true) {
         try {
@@ -16424,16 +16859,35 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
         }
         return { params: hookParams() };
       }
-      const deleting = event.toolName === "onedrive_delete" || params.action === "delete" || event.toolName === "microsoft_todo_write" && String(params.action).startsWith("delete_");
+      const deleting = event.toolName === "outlook_mail_write" && (params.action === "sync_attachments" || params.action === "remove_attachment" || params.action === "replace_attachment") || event.toolName === "onedrive_delete" || params.action === "delete" || event.toolName === "microsoft_todo_write" && String(params.action).startsWith("delete_");
       if (deleting && event.toolCallId && ctx.agentId && ctx.sessionId) {
         try {
           await waitForApprovalResolution(event.toolCallId, ctx.abortSignal);
         } catch {
           return { block: true, blockReason: "approval_context_invalid_or_changed" };
         }
-        if (approvalSnapshots.matchesApprovedDelete(event.toolCallId, executionBinding())) return { params: hookParams() };
+        if (approvalSnapshots.matchesApprovedDelete(event.toolCallId, executionBinding())) {
+          if (reusedArtifact) bindOwnedLease();
+          return { params: hookParams() };
+        }
+        if (reusedArtifact) return { block: true, blockReason: "approval_context_invalid_or_changed" };
       }
       const approval2 = mutationApprovalText(event.toolName, params);
+      if (syncReview) {
+        approval2.title = "Apply Outlook draft attachment plan once";
+        approval2.description = JSON.stringify({
+          account: accountId ?? "default",
+          draft: params.messageId,
+          version: params.expectedChangeKey,
+          binding: mutationIdentity,
+          ...syncReview
+        }) + ". Verify uploads before permanent removal. Partial changes may remain.";
+      }
+      if (event.toolName === "outlook_mail_write" && (params.action === "remove_attachment" || params.action === "replace_attachment")) {
+        approval2.title = params.action === "replace_attachment" ? "Replace one Outlook draft attachment" : "Remove one Outlook draft attachment";
+        approval2.description = "Account " + (accountId ?? "default") + "; draft " + params.messageId + "; permanently remove attachment " + params.attachmentId + "; snapshot " + mutationIdentity?.slice(0, 16);
+        if (params.action === "replace_attachment") approval2.description += "; version " + params.expectedChangeKey + "; first upload and verify " + params.attachmentName + " (" + params.attachmentContentType + ", " + params.sourceByteSize + " bytes), SHA-256 " + params.sourceSha256 + ". Both files may remain if removal fails.";
+      }
       if (event.toolName === "onedrive_delete") {
         let path;
         try {
@@ -16445,7 +16899,7 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
         const clip = clipShortcutApprovalField;
         const scope2 = folderDelete ? "Recycle folder and ALL contents (" + folderDelete.descendants + " descendants)." : "Delete file.";
         const link3 = pin ? " Linked original: " + clip(pin.path, 48) + " (drive " + clip(pin.drive_id, 32, true) + ", folder " + clip(pin.item_id, 32, true) + ")." : "";
-        const ref = createHash23("sha256").update(JSON.stringify([accountId, params.rootLabel, path, pin])).digest("hex").slice(0, 16);
+        const ref = createHash24("sha256").update(JSON.stringify([accountId, params.rootLabel, path, pin])).digest("hex").slice(0, 16);
         approval2.description = "Action: delete. Target: OneDrive root " + clip(approvalDisplayValue(params.rootLabel, "unknown"), 32) + ", path " + clip(path.replace(/[\x00-\x1f\x7f]/g, " "), 120, true) + ". Risk: " + scope2 + link3 + " Connection: " + clip(accountId ?? "default", 32) + ". Ref: " + ref + ".";
       } else if (accountId) {
         approval2.description += " Connection: " + accountId + ".";
@@ -16749,7 +17203,7 @@ plugin.register = (api) => {
         }
       })) throw Error("access_denied");
       const config = accountContext.run(accountId, () => folderAccess(selected, agent, "onedrive_search", rootLabel2));
-      const policyDigest = createHash23("sha256").update(normalizedCriteria(config.policy)).digest("hex");
+      const policyDigest = createHash24("sha256").update(normalizedCriteria(config.policy)).digest("hex");
       return { accountId, config, policyDigest, location: location2 };
     };
     const serviceApi = api;
