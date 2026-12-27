@@ -2191,6 +2191,63 @@ it("isolates dynamic aliases from a forbidden sibling and resumes fresh linked s
   } finally { await f.service().stop(); vi.useRealTimers(); }
 });
 
+it("retains a fresh first-slice filename_ranked hit through dynamic alias and root checkpoint advances", async () => {
+  const f = fixture(false, true, true, undefined, true);
+  f.edges.push({ id: "local", name: "Local", folder: {}, parentReference: { driveId: "A", id: "a" },
+    eTag: "local", lastModifiedDateTime: "2026-03-01T00:00:00Z" } as any);
+  f.root.path = "/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const folders = Array.from({ length: 32 }, (_, i) => ({
+    id: "dir" + i, name: "Folder" + String(i).padStart(2, "0"), folder: {},
+    parentReference: { driveId: "B", id: "b" }, eTag: "dir" + i, lastModifiedDateTime: "2026-03-01T00:00:00Z",
+  }));
+  const aliases = ["Shared", "Mirror"];
+  for (const relativeDirectory of ["", ...aliases, ...aliases.flatMap(alias => folders.map(d => alias + "/" + d.name))]) {
+    const params = { ...f.context, rootLabel: f.root.label, relativeDirectory,
+      rootPin: JSON.stringify(["A", "a", "work"]), load: async () => Buffer.from("synthetic") };
+    const result = await instructions.discover(params);
+    if (result.acknowledgement) await instructions.discover({ ...params, acknowledgement: result.acknowledgement });
+  }
+  vi.useFakeTimers();
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(3000);
+    const original = globalThis.fetch;
+    const file = { ...f.files[0], parentReference: { driveId: "B", id: folders[0].id } };
+    const listed: string[] = [];
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      const path = decodeURIComponent(new URL(input).pathname);
+      if (path.endsWith("/B/items/b/children")) {
+        listed.push("b");
+        return Response.json({ value: folders });
+      }
+      if (path.endsWith("/B/items/dir0:/" + file.name + ":")) return Response.json(file);
+      for (const folder of folders) {
+        if (path.endsWith("/B/items/b:/" + folder.name + ":")) return Response.json(folder);
+        if (path.endsWith("/B/items/" + folder.id + "/children")) {
+          listed.push(folder.id);
+          return Response.json({ value: [folder === folders[0] ? file : {
+            ...file, id: "other-" + folder.id, name: folder.id + ".txt", parentReference: { driveId: "B", id: folder.id },
+          }] });
+        }
+      }
+      return original(input, init);
+    });
+    const query = { ...ranked, accountId: "work", rootLabel: f.root.label, location: undefined, query: f.files[0].name };
+    for (const relativePath of ["Shared", "Shared", undefined]) {
+      const before = listed.length;
+      const result = await f.run({ ...query, relativePath });
+      expect(listed.length).toBeGreaterThan(before);
+      expect(listed).toEqual(["b", ...folders.map(d => d.id)].slice(0, listed.length));
+      expect.soft(result, relativePath ?? "root").toMatchObject({
+        freshness: "catalog_snapshot", ranking_available: true,
+        items: [{ relative_path: (relativePath ?? "Mirror") + "/Folder00/" + file.name, source: "catalog" }],
+      });
+    }
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});
+
 it("retains dynamic progress when alternating two targets", async () => {
   const f = fixture(false, true, true, undefined, true);
   f.edges.push({ id: "local", name: "Local", folder: {}, parentReference: { driveId: "A", id: "a" },
