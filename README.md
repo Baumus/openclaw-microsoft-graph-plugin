@@ -595,18 +595,10 @@ When new delegated scopes are required, the page warns before saving. After the 
 
 ## Development
 
-```bash
-npm ci
-npm test
-npm run typecheck
-npm run build
-npm run plugin:build:check
-npm run plugin:validate
-npm run package:check
-npx --no-install clawhub package validate .
-```
-
-Tests use synthetic fixtures and mocked provider boundaries. They must not use real credentials or call Microsoft Graph.
+Start with [development setup](CONTRIBUTING.md#development-setup) and follow
+[required checks](CONTRIBUTING.md#required-checks) from the repository root.
+Use synthetic fixtures only; never use real credentials or call Microsoft Graph in tests.
+See [AGENTS.md](AGENTS.md) for focused test paths and stop conditions.
 
 ## License
 
