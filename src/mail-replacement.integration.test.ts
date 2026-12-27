@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import entry from "./index.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 import { workspaceStagingStore } from "./stage-workspace-file.js";
@@ -113,6 +113,15 @@ function provider(x: Fixture, drafts: Draft[], fault = "") {
       const item = d.files.find(f => f.id === target);
       if (!item) return new Response(null, { status: 404 });
       const wantsBytes = raw || !new URL(String(url)).searchParams.has("$select") || String(url).includes("contentBytes");
+      if (!wantsBytes) {
+        const fields = new URL(String(url)).searchParams.get("$select");
+        if (fields !== "id,isInline,microsoft.graph.fileAttachment/contentId,microsoft.graph.fileAttachment/contentLocation,name")
+          return reject();
+        if (fault === "metadata-400") {
+          trace.push("metadata-400:" + target);
+          return new Response(null, { status: 400 });
+        }
+      }
       if (wantsBytes) trace.push("bytes:" + target);
       const bytes = fault === "digest" && target.startsWith("new") ? "X".repeat(item.size) : item.bytes;
       if (raw) return new Response(bytes, { headers: { "content-type": item.contentType, "content-length": String(item.size) } });
@@ -165,6 +174,28 @@ function critical(gate: any) {
 
 const post = (id: string) => "POST /v1.0/me/messages/" + id + "/attachments";
 const remove = (id: string, slot: number) => "DELETE /v1.0/me/messages/" + id + "/attachments/old" + slot;
+
+describe.each(["remove_attachment", "replace_attachment"])("%s preflight", action => {
+  it.each(["metadata-400", "sent"])("blocks %s without provider writes", async fault => {
+    const x = await setup(), d = draft("alpha");
+    if (fault === "sent") Object.assign(d.message, { isDraft: false });
+    const before = structuredClone(d);
+    const mock = provider(x, [d], fault);
+    const gate = action === "replace_attachment" ? (await prepare(x, d)).gate :
+      await x.hooks.before_tool_call({ toolName: x.tool.name, toolCallId: dir, params: {
+        action, messageId: d.message.id, expectedChangeKey: d.message.changeKey, attachmentId: "old1",
+      } }, x.ctx);
+    expect(gate).toMatchObject({ block: true });
+    expect(gate.requireApproval).toBeUndefined();
+    if (fault === "metadata-400") {
+      expect(mock.trace).toContain("metadata-400:old1");
+      expect(gate.blockReason).toContain("provider_error_400");
+    }
+    expect(mock.unexpected).toEqual([]);
+    expect(mock.writes).toEqual([]);
+    expect(d).toEqual(before);
+  });
+});
 
 it("replaces two images sequentially on each of two drafts without changing thread, recipients, body or inline assets", async () => {
   const x = await setup();
