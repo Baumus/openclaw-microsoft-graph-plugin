@@ -459,3 +459,11 @@ it("keeps the same model-free search contract when upgrading a legacy opt-in", (
   });
   expect(upgraded.description).not.toMatch(/embedding|semantic_suggestion|model download/i);
 });
+
+it("409: exposes the three filename strategies on the registered tool", () => {
+  const search = getToolPluginMetadata(entry)!.tools.find(tool => tool.name === "onedrive_search")!;
+  expect(search.parameters).toMatchObject({ properties: { search_strategy: {
+    anyOf: ["fast", "reliable", "exhaustive"].map(value => ({ const: value })),
+  } } });
+  expect(search.description).toMatch(/search_strategy.*fast.*reliable.*exhaustive/);
+});

@@ -2817,3 +2817,131 @@ it.each(["filename_exact", "filename_ranked"])("408: stops verification at suffi
   expect(second).not.toHaveBeenCalled();
   expect(f.calls.some(p => p.endsWith("/children"))).toBe(false);
 });
+
+it("409: fast verifies catalog hits and reliable recovers missing files", async () => {
+  const f = fixture(true, false, true);
+  const params = { mode: "filename_exact", findAll: false };
+  await f.run(params);
+  f.calls.length = 0;
+  expect(await f.run({ ...params, search_strategy: "fast" })).toMatchObject({ items: [{ id: "f0" }] });
+  expect(f.calls.some(p => p.includes(":/"))).toBe(true);
+  const query = "Zephyr99173.pdf";
+  f.files.push({ ...f.files[0], id: "late", name: query });
+  f.calls.length = 0;
+  expect(await f.run({ ...params, query, search_strategy: "fast" })).toMatchObject({ items: [], scan_complete: false });
+  expect(f.calls.some(p => p.endsWith("/children") || p.includes("/search("))).toBe(false);
+  const original = fetch;
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
+    decodeURIComponent(String(input)).includes("/search(") ? Response.json({value:[]}) : original(input, init));
+  expect(await f.run({ ...params, query, search_strategy: "reliable" })).toMatchObject({ items: [{ id: "late" }] });
+});
+
+it("409: exhaustive pages bind strategy", async () => {
+  const f = fixture(true, false, true);
+  const params = { mode: "filename_contains", query: "007", limit: 1, search_strategy: "exhaustive" };
+  const page = await f.run(params);
+  expect(page).toMatchObject({ items: [{ id: "f0" }], continuation: expect.any(String), scan_complete: false });
+  expect(await f.run({ ...params, search_strategy: undefined, continuation: page.continuation })).toMatchObject({ ok: false });
+});
+
+it("409: invalid strategies fail before provider calls", async () => {
+  const f = fixture(true, false, true);
+  for (const params of [{search_strategy:"unknown"}, {search_strategy:"fast"}, {search_strategy:"reliable", mode:"provider",findAll:false},
+    {search_strategy:"exhaustive",findAll:false}]) expect(await f.run(params)).toMatchObject({ok:false});
+  expect(f.calls).toEqual([]);
+});
+
+it("409: cold fast never builds a catalog", async () => {
+  const f = fixture(true, false, true);
+  expect(await f.run({ mode: "auto", findAll: false, search_strategy: "fast" }))
+    .toMatchObject({ items: [], scan_complete: false });
+  expect(f.calls.some(p => /children|delta|search\(/.test(p))).toBe(false);
+});
+
+it("409: exhaustive returns identical names across pages and reports a denied sibling", async () => {
+  const f = fixture(true, false, true);
+  const original = fetch;
+  const file = f.files[0];
+  const folders = ["Open", "Denied"].map(name => ({ ...file, name, id: name, folder: {}, file: undefined }));
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const path = decodeURIComponent(new URL(input).pathname);
+    if (path.endsWith("/items/a/children")) return Response.json({ value: [file, ...folders] });
+    for (const folder of folders) {
+      if (path.endsWith(":/" + folder.name + ":") || path.endsWith("/items/" + folder.id)) return Response.json(folder);
+      if (path.endsWith("/" + folder.id + "/children") || path.endsWith("/" + folder.name + ":/children"))
+        return folder.name === "Denied" ? Response.json({}, {status:403}) :
+          Response.json({ value: [{ ...file, id:"copy", parentReference:{driveId:"A",id:folder.id} }] });
+    }
+    return original(input, init);
+  });
+  const params = {mode:"filename_exact", search_strategy:"exhaustive", limit:1};
+  let page = await f.run(params);
+  const ids = page.items.map((item:any) => item.id);
+  for (let i=0; page.continuation && i<6; i++) {
+    page = await f.run({...params, continuation:page.continuation});
+    ids.push(...page.items.map((item:any) => item.id));
+  }
+  expect(ids).toEqual(["f0","copy"]);
+  expect(page.scan_complete).toBe(false);
+  expect(page.continuation).toBeUndefined();
+});
+
+it.each([false, true])("409: trusted descendants require acknowledgment before listing (resume=%s)", async resume => {
+  const f = trustedLegacyFixture(false);
+  Object.assign(f.config, { maxConcurrent: 1 });
+  await f.discover("");
+  await f.discover("Local", false);
+  const original = fetch;
+  const file = f.files[0];
+  const folder = { ...file, name:"Local", id:"local", folder:{}, file:undefined };
+  let nested = 0;
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const path = decodeURIComponent(new URL(input).pathname);
+    if (path.endsWith("/items/a/children")) return Response.json({value:resume ? [file, folder] : [folder]});
+    if (path.endsWith(":/Local:") || path.endsWith("/items/local")) return Response.json(folder);
+    if (path.endsWith("/local/children") || path.endsWith("/Local:/children")) {
+      nested++;
+      return Response.json({value:[]});
+    }
+    return original(input, init);
+  });
+  const params = {mode:"filename_exact", search_strategy:"exhaustive", limit:1};
+  let page = await f.run(params);
+  const firstCursor = page.continuation;
+  if (resume) {
+    expect(page.continuation).toBeTruthy();
+    page = await f.run({...params, continuation:page.continuation});
+  }
+  expect(nested).toBe(0);
+  expect(page.ok).toBe(false);
+  expect(page.error).toContain("instructions_required");
+  const challenge = JSON.parse(page.error.slice("onedrive_agents_instructions_required:".length));
+  expect(page.retry.prerequisite).toMatchObject({ tool:"onedrive_agents_instructions",
+    arguments: { relativeDirectory:"Local", acknowledgement:challenge.acknowledgement } });
+  if (resume) {
+    expect(page.retry.patch.continuation).toBeTruthy();
+    expect(page.retry.patch.continuation).not.toBe(firstCursor);
+    expect(await f.run({...params, continuation:firstCursor})).toMatchObject({error:"invalid_continuation"});
+  }
+  expect(await f.acknowledge(page.retry.prerequisite.arguments))
+    .toMatchObject({ acknowledgementRequired: false });
+  const retry = await f.run({...params, ...page.retry.patch});
+  expect(retry).toMatchObject({ok:true, items:[]});
+  expect(nested).toBe(1);
+});
+
+it("409: exhaustive waits for equivalent mount acknowledgment with a single slot", async () => {
+  const f = managedFixture();
+  Object.assign(f.config, { maxConcurrent: 1 });
+  await f.discover("Shared");
+  await instructions.discover({ ...f.context, rootLabel:f.root.label, relativeDirectory:"Mirror",
+    rootPin:normalizedCriteria(["A","a","work",f.root.shortcut_bindings]), load:async () => Buffer.from("synthetic") });
+  const params = {mode:"filename_exact", search_strategy:"exhaustive", limit:1};
+  const page = await f.run(params);
+  expect(f.calls.some(path => path.endsWith("/B/items/b/children"))).toBe(false);
+  expect(page.retry?.prerequisite).toMatchObject({tool:"onedrive_agents_instructions",
+    arguments:{relativeDirectory:"Mirror",accountId:"work"}});
+  expect(await f.acknowledge(page.retry.prerequisite.arguments)).toMatchObject({acknowledgementRequired:false});
+  expect(await f.run({...params,...page.retry.patch})).toMatchObject({ok:true,items:[{id:"f0"}]});
+  expect(f.calls.some(path => path.endsWith("/B/items/b/children"))).toBe(true);
+});

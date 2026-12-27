@@ -161,6 +161,30 @@ logical paths only. No library fan-out or provider paging is needed.
 
 See [OneDrive search operations](https://github.com/Baumus/openclaw-microsoft-graph-plugin/blob/main/docs/SEARCH_OPERATIONS.md) for setup, freshness, fallback and purging stored metadata.
 
+For a trusted descendant challenge, read the chain and explicitly accept it
+using the returned `retry.prerequisite` tool and arguments. Repeat the original
+search with `retry.patch`: on resume this replaces the consumed continuation
+without repeating previously delivered pages. Never apply a descendant receipt
+to the starting directory.
+
+Optional `search_strategy` controls filename discovery, separately from
+`strategy: latest_candidates`. Omit it to preserve existing routing (reliable
+recovery for supported filename discovery, including scoped auto). Explicit
+`provider` and `full_text` modes do not accept a filename strategy.
+`fast` verifies catalog candidates live but never starts a crawl on a miss;
+`reliable` permits bounded recovery. Neither accepts `findAll: true` or
+`exhaustive: true`. Use `exhaustive` for deterministic filename searches
+(including auto without ranking options); it implies all matches and rejects
+explicit false flags, ranked mode and variants. `directOnly` still limits
+the search to immediate children. Follow cursors with the same strategy;
+denied branches and exhausted budgets can leave coverage partial.
+
+```json
+{"location":"Example Workspace","query":"launch.pdf","mode":"filename_exact","search_strategy":"fast"}
+{"location":"Example Workspace","query":"launch","mode":"auto","search_strategy":"reliable"}
+{"location":"Example Workspace","query":"launch.pdf","mode":"filename_exact","search_strategy":"exhaustive","limit":10}
+```
+
 Keep all pages for `findAll`; repeat identical criteria with the newest opaque
 `continuation` while available. A bounded call may return a partial empty page;
 follow `nextAction`, never infer absence from it. Check `match_basis`, `match_rule`,
