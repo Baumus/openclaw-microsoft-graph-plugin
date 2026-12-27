@@ -3,7 +3,7 @@ import {previewOneDriveShortcutTree} from "./onedrive-shortcuts.js";
 import { catalogWorker } from "./catalog-worker.js";
 export { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 import { registerSearchSetup, type CatalogHealth, type SearchScope } from "./onedrive-search-setup.js";
-import { invalidateMutationIndex, attachCatalogHost, catalogMode, catalogSession, endCatalogSession, stopCatalogSession, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
+import { localCatalogRoot, invalidateMutationIndex, attachCatalogHost, catalogMode, catalogSession, endCatalogSession, stopCatalogSession, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
 export { bindOneDriveCatalogSearch } from "./onedrive-catalog-search.js";
 import { dispatch } from "./routine-dispatch.js";
 import { version, unchanged, verifyBytes, verifyCopy, createCopy, replaceOriginal } from "./routine-drive.js";
@@ -5298,8 +5298,10 @@ plugin.register = (api) => {
       const root = authorizeRoot(validatePolicy(selected.policy), agent, rootLabel, "read");
       const location = callerCapabilities(selected, agent).locations?.find(l => l.rootLabel === rootLabel)?.location;
       const routes = live.sessionAccounts?.filter(r => r.agentId === agent && r.accountId === accountId);
-      if (!root.include_descendants || (root.path === "/" && !root.shortcut_bindings) ||
-          (root.agents_instructions === "trusted" && (accountId === undefined) !== (root.shortcut_bindings === undefined)))
+      const unsupportedDrive = root.path === "/" && !root.shortcut_bindings;
+      const incompatiblePin = root.agents_instructions === "trusted" &&
+        (accountId === undefined) !== (root.shortcut_bindings === undefined);
+      if (!root.include_descendants || (!localCatalogRoot(root, accountId) && (unsupportedDrive || incompatiblePin)))
         throw Error("unsupported_scope");
       if (!location ||
           !(routes ?? [{ sessionKey: undefined }]).some(({ sessionKey }) => {

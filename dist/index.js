@@ -4244,7 +4244,12 @@ function catalogWorker(list, revision, build2, authority) {
     health(scope) {
       if (failed.has(catalogId(scope))) return { state: "failed" };
       const job = jobs2.get(slot(scope));
-      if (!job || job.revision !== revision(scope)) return { state: "queued" };
+      try {
+        const current = revision(scope);
+        if (!job || job.revision !== current) return { state: "queued" };
+      } catch {
+        return { state: "unsupported" };
+      }
       const observedAt = Date.now();
       const last = job.progress ?? job.queuedAt;
       const backoff = job.failures > 0 || (job.health.retryAt ?? 0) > observedAt;
@@ -5281,6 +5286,9 @@ async function syncOneDriveCatalog(scope, options) {
 }
 
 // src/onedrive-catalog-search.ts
+function localCatalogRoot(root3, account) {
+  return !!account && root3.path === "/" && root3.agents_instructions === "trusted" && root3.shortcut_bindings === void 0;
+}
 var hosts = /* @__PURE__ */ new WeakMap();
 function invalidateMutationIndex(api) {
   const host = hosts.get(api);
@@ -5380,12 +5388,13 @@ async function catalogSearch(api, request) {
   if (collect && (!host?.stateDir || !request.automatic || path || cursor2 || request.filters.directOnly)) return;
   if (!collect && (!sessionId || host?.stateDir && !request.sessionKey?.trim()))
     request.unavailable?.("session_required");
-  if (!host || !agent || !sessionId && !collect || !root3.include_descendants || root3.path === "/" && !root3.shortcut_bindings) return;
+  const localDriveRoot = !!host?.stateDir && localCatalogRoot(root3, routedAccount);
+  if (!host || !agent || !sessionId && !collect || !root3.include_descendants || root3.path === "/" && !root3.shortcut_bindings && !localDriveRoot) return;
   const installed = !!host.stateDir;
   if (!installed && routedAccount === void 0) return;
   const managed = root3.agents_instructions === "trusted";
   const legacyFolder = routedAccount === void 0 && root3.shortcut_bindings === void 0 && root3.path !== "/";
-  if (managed && (!installed || !collect && !request.instructionReady || !legacyFolder && (!routedAccount || !root3.shortcut_bindings))) return;
+  if (managed && (!installed || !collect && !request.instructionReady || !legacyFolder && !localDriveRoot && (!routedAccount || !root3.shortcut_bindings))) return;
   const account = routedAccount ?? "@legacy";
   const mode2 = catalogMode(api, account, agent, root3.label);
   if (mode2 === "disabled" || mode2 === "invalid") return;
@@ -5797,6 +5806,7 @@ async function catalogSearch(api, request) {
       coverage: {
         relative_path: path,
         includes_descendants: !request.filters.directOnly,
+        ...localDriveRoot ? { shortcut_coverage: "excluded" } : {},
         status: partial || more ? "partial" : "complete",
         scope: "catalog_snapshot",
         ...partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}
@@ -16537,7 +16547,9 @@ plugin.register = (api) => {
       const root3 = authorizeRoot(validatePolicy(selected.policy), agent, rootLabel2, "read");
       const location2 = callerCapabilities(selected, agent).locations?.find((l) => l.rootLabel === rootLabel2)?.location;
       const routes = live.sessionAccounts?.filter((r) => r.agentId === agent && r.accountId === accountId);
-      if (!root3.include_descendants || root3.path === "/" && !root3.shortcut_bindings || root3.agents_instructions === "trusted" && accountId === void 0 !== (root3.shortcut_bindings === void 0))
+      const unsupportedDrive = root3.path === "/" && !root3.shortcut_bindings;
+      const incompatiblePin = root3.agents_instructions === "trusted" && accountId === void 0 !== (root3.shortcut_bindings === void 0);
+      if (!root3.include_descendants || !localCatalogRoot(root3, accountId) && (unsupportedDrive || incompatiblePin))
         throw Error("unsupported_scope");
       if (!location2 || !(routes ?? [{ sessionKey: void 0 }]).some(({ sessionKey }) => {
         try {

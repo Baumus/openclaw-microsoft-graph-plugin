@@ -82,3 +82,9 @@ it("recognizes ongoing slices over a long build and eventual readiness", async (
     expect(worker.health(scope)).toMatchObject({state:"ready",liveness:"active"});
   } finally { await worker.service.stop(); vi.useRealTimers(); }
 });
+
+it("does not present a rejected scope as queued when no job was admitted", () => {
+  const scope = {stateDir:"synthetic",account:"test",agent:"agent",root:"root"};
+  const worker = catalogWorker(() => [], () => { throw Error("unsupported_scope"); }, async () => ({state:"failed"}));
+  expect(worker.health(scope)).toEqual({state:"unsupported"});
+});
