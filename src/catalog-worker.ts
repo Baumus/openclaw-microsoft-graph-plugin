@@ -2,7 +2,7 @@ import { expireDisabled, safeBase, searchMode, type SearchScope, type CatalogHea
 import { catalogId, reconcileRevoked, manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 
 const grace = 5 * 60_000;
-type Job = { queuedAt: number; progress?: number; scope: SearchScope; revision: string; due: number; failures: number; health: CatalogHealth; controller: AbortController };
+type Job = { lastAttempt?: number; queuedAt: number; progress?: number; scope: SearchScope; revision: string; due: number; failures: number; health: CatalogHealth; controller: AbortController };
 const slot = (s: SearchScope) => JSON.stringify([s.stateDir,s.account,s.agent,s.root]);
 export function catalogWorker(list: () => SearchScope[], revision: (scope: SearchScope) => string,
   build: (scope: SearchScope, signal: AbortSignal, current: () => boolean) => Promise<CatalogHealth>,
@@ -64,6 +64,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
     };
     if (!current()) return;
     job.progress = Date.now();
+    job.lastAttempt = job.progress;
     const { lastSync } = job.health;
     job.health = lastSync === undefined ? { state: "building" } : { state: "refreshing", lastSync };
     try {
@@ -122,7 +123,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
         : backoff && job.due > observedAt ? "backoff"
         : observedAt > Math.max(job.due, last) + grace ? "overdue"
         : job.progress === undefined ? "waiting" : "active";
-      return { ...job.health, observedAt, liveness };
+      return { ...job.health, observedAt, liveness, ...(job.lastAttempt !== undefined && { lastAttempt: job.lastAttempt }) };
     },
   };
 }

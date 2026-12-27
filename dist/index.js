@@ -2154,17 +2154,17 @@ function metadataItem(root3, path, item2, resolved) {
   validateMetadataIdentity(item2);
   if (item2.remoteItem != null || !resolved && item2.parentReference?.driveId != null && item2.parentReference.driveId !== root3.drive_id || !resolved && !path.includes("/") && item2.parentReference?.id != null && item2.parentReference.id !== root3.item_id)
     throw new Error("invalid_provider_response");
-  const count = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const count2 = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
   return {
     root_label: root3.label,
     relative_path: path,
     id: item2.id,
     name: item2.name,
     is_folder: item2.folder != null,
-    size: item2.file ? count(item2.size) : null,
+    size: item2.file ? count2(item2.size) : null,
     mime_type: validTransferContentType(item2.file?.mimeType) ? item2.file.mimeType : null,
     last_modified: isStrictDateTimeOffset(item2.lastModifiedDateTime) ? item2.lastModifiedDateTime : null,
-    child_count: count(item2.folder?.childCount),
+    child_count: count2(item2.folder?.childCount),
     etag: typeof item2.eTag === "string" && item2.eTag.trim() && item2.eTag.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(item2.eTag) ? item2.eTag : null
   };
 }
@@ -3587,7 +3587,7 @@ async function inspectDelete(root3, path, folder, token2, signal) {
   for (const parent of queue) {
     const prefix = itemPath({ drive: target.ref.drive, id: parent.id }) + "/children";
     let next = prefix + "?$top=200&$select=" + ITEM_METADATA_SELECT;
-    let count = 0;
+    let count2 = 0;
     const pages2 = /* @__PURE__ */ new Set();
     while (next) {
       if (pages2.has(next) || pages2.size >= 100) throw Error("invalid_provider_response");
@@ -3601,11 +3601,11 @@ async function inspectDelete(root3, path, folder, token2, signal) {
         seen.add(identity2);
         rows.push(JSON.stringify([parent.id, child.id, child.name, !!child.folder, version3(child.eTag)]));
         if (child.folder) queue.push(child);
-        count++;
+        count2++;
       }
       next = page3["@odata.nextLink"] == null ? "" : canonicalProviderContinuation(page3["@odata.nextLink"], prefix);
     }
-    if (parent.folder.childCount !== count) throw Error("invalid_provider_response");
+    if (parent.folder.childCount !== count2) throw Error("invalid_provider_response");
   }
   return {
     pathname: target.pathname,
@@ -3613,6 +3613,27 @@ async function inspectDelete(root3, path, folder, token2, signal) {
     eTag,
     descendants: rows.length,
     digest: createHash7("sha256").update(JSON.stringify(rows.sort())).digest("hex")
+  };
+}
+
+// src/catalog-summary.ts
+var count = (n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+function sample(input, now) {
+  if (input === void 0) return { status: "absent" };
+  const { version: version3, source: source2, sampledAt, hits, eligible: eligible2, regressions } = input ?? {};
+  if (version3 !== 1 || source2 !== "synthetic" && source2 !== "live" || !count(sampledAt) || !sampledAt || sampledAt > now || !count(hits) || !count(eligible2) || !eligible2 || hits > eligible2 || !count(regressions) || regressions > eligible2 - hits) return { status: "incompatible" };
+  return { status: now - sampledAt > 3e5 ? "stale" : "current", source: source2, sampledAt, hits, eligible: eligible2, regressions };
+}
+function summarizeCatalog(health, snapshot2, now = Date.now()) {
+  const time2 = (n) => count(n) && n > 0 && n <= now ? n : null;
+  const traversal = health.state === "failed" ? "failed" : health.state === "policy-blocked" ? "blocked" : health.liveness === "overdue" ? "stalled" : health.state === "ready" && health.complete && !health.continuing ? "complete" : health.state === "ready" && !health.continuing ? "partial" : ["queued", "building", "refreshing", "ready", "awaiting-session"].includes(health.state) ? "pending" : "unknown";
+  return {
+    lastSuccessfulSync: time2(health.lastSync),
+    lastAttempt: time2(health.lastAttempt),
+    traversal,
+    indexedFiles: health.state === "ready" && count(health.files) ? health.files : null,
+    inventoryComplete: null,
+    measurement: sample(snapshot2, now)
   };
 }
 
@@ -4111,9 +4132,9 @@ function reconcileRevoked(stateDir, allowed) {
 }
 
 // src/onedrive-search-setup.ts
-function statusFields(health) {
-  const { observedAt, liveness, ...catalog } = health;
-  return { catalog, ...observedAt !== void 0 && liveness && { activity: { observedAt, liveness } } };
+function statusFields(health, diagnostic) {
+  const { observedAt, liveness, lastAttempt, ...catalog } = health;
+  return { ...diagnostic && { summary: summarizeCatalog(health, diagnostic.snapshot) }, catalog, ...observedAt !== void 0 && liveness && { activity: { observedAt, liveness } } };
 }
 var unavailable2 = (reason) => ({ status: "degraded", reason });
 function marker({ stateDir, account, agent, root: root3 }) {
@@ -4165,7 +4186,7 @@ function expireDisabled(scope, current) {
 }
 function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic = false) {
   const checking = /* @__PURE__ */ new Set();
-  async function run(scope, action) {
+  async function run(scope, action, diagnostic) {
     const { stateDir: base } = scope;
     if (!safeBase(base)) return unavailable2("unsafe_storage");
     const id4 = marker(scope);
@@ -4197,7 +4218,7 @@ function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic =
     if (automatic && action === "status") {
       const queued = await probe2(scope);
       if (!current() || searchMode(scope) !== mode2) return unavailable2("access_denied");
-      if (queued.state === "queued") return { status: "preparing", ...statusFields(queued) };
+      if (queued.state === "queued") return { status: "preparing", ...statusFields(queued, diagnostic) };
     }
     const storage = manageOneDriveSearchStorage(scope, action === "enable" ? "enable" : "status");
     if (storage.status !== "enabled") return unavailable2("storage_unavailable");
@@ -4211,19 +4232,23 @@ function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic =
       if (!current() || searchMode(scope) !== mode2) return unavailable2("access_denied");
       const catalog = await probe2(scope);
       if (!current() || searchMode(scope) !== mode2) return unavailable2("access_denied");
-      return catalog.state === "ready" && (automatic || catalog.complete) ? { status: "ready", protection, ...statusFields(catalog) } : { status: "degraded", protection, ...statusFields(catalog), reason: "catalog_not_ready" };
+      return catalog.state === "ready" && (automatic || catalog.complete) ? { status: "ready", protection, ...statusFields(catalog, diagnostic) } : { status: "degraded", protection, ...statusFields(catalog, diagnostic), reason: "catalog_not_ready" };
     } finally {
       checking.delete(id4);
     }
   }
   api.registerGatewayMethod("microsoft-graph.search.setup", async ({ params, respond }) => {
     const p = params;
-    if (!p || typeof p !== "object" || Array.isArray(p) || Object.keys(p).sort().join(",") !== "accountId,action,agentId,rootLabel" || typeof p.action !== "string" || !["enable", "disable", "purge", "status"].includes(p.action) || typeof p.accountId !== "string" || !/^(?:@legacy|[a-z][a-z0-9-]{0,62})$/.test(p.accountId) || typeof p.agentId !== "string" || typeof p.rootLabel !== "string" || [p.agentId, p.rootLabel].some((v) => !v.trim() || v.length > 256 || /[\x00-\x1f\x7f]/.test(v))) {
+    if (!p || typeof p !== "object" || Array.isArray(p) || Object.keys(p).sort().join(",") !== (p.action === "summary" && "snapshot" in p ? "accountId,action,agentId,rootLabel,snapshot" : "accountId,action,agentId,rootLabel") || typeof p.action !== "string" || !["enable", "disable", "purge", "status", "summary"].includes(p.action) || typeof p.accountId !== "string" || !/^(?:@legacy|[a-z][a-z0-9-]{0,62})$/.test(p.accountId) || typeof p.agentId !== "string" || typeof p.rootLabel !== "string" || [p.agentId, p.rootLabel].some((v) => !v.trim() || v.length > 256 || /[\x00-\x1f\x7f]/.test(v))) {
       respond(false, void 0, { code: "INVALID_REQUEST", message: "Invalid search setup request" });
       return;
     }
     try {
-      respond(true, await run({ stateDir: stateDir(), account: p.accountId, agent: p.agentId, root: p.rootLabel }, p.action));
+      respond(true, await run(
+        { stateDir: stateDir(), account: p.accountId, agent: p.agentId, root: p.rootLabel },
+        p.action === "summary" ? "status" : p.action,
+        p.action === "summary" ? { snapshot: p.snapshot } : void 0
+      ));
     } catch {
       respond(true, unavailable2("setup_unavailable"));
     }
@@ -4302,6 +4327,7 @@ function catalogWorker(list, revision, build2, authority) {
     };
     if (!current()) return;
     job.progress = Date.now();
+    job.lastAttempt = job.progress;
     const { lastSync } = job.health;
     job.health = lastSync === void 0 ? { state: "building" } : { state: "refreshing", lastSync };
     try {
@@ -4374,7 +4400,7 @@ function catalogWorker(list, revision, build2, authority) {
       const last = job.progress ?? job.queuedAt;
       const backoff = job.failures > 0 || (job.health.retryAt ?? 0) > observedAt;
       const liveness = last > observedAt || !Number.isSafeInteger(job.due) ? "unknown" : backoff && job.due > observedAt ? "backoff" : observedAt > Math.max(job.due, last) + grace ? "overdue" : job.progress === void 0 ? "waiting" : "active";
-      return { ...job.health, observedAt, liveness };
+      return { ...job.health, observedAt, liveness, ...job.lastAttempt !== void 0 && { lastAttempt: job.lastAttempt } };
     }
   };
 }
@@ -6558,18 +6584,18 @@ var invalid = compileToolParameterCheck(routineSchema);
 function requireValid(value) {
   if (!value) throw new Error("invalid_document_request");
 }
-function checkRoutine(request, count) {
+function checkRoutine(request, count2) {
   requireValid(!invalid(request));
   const { intent: i, copy } = request;
   if (i.action === "compare_docx" || i.action === "compare_xlsx") {
-    requireValid(count === 2 && !copy && !request.replaceOriginal && (!i.offset || i.pairVersion));
+    requireValid(count2 === 2 && !copy && !request.replaceOriginal && (!i.offset || i.pairVersion));
     return { extension: i.action.slice(8), write: false };
   }
   const extension = i.action.endsWith("_pdf") ? "pdf" : wordReadActions.includes(i.action) || i.action === "replace_text" ? "docx" : "xlsx";
   const write = !wordReadActions.includes(i.action) && !["read_range", "discover_workbook", "find_rows"].includes(i.action) && i.action !== "extract_pdf" && !(i.action === "replace_text" && i.expectedCount === void 0);
   requireValid(!request.replaceOriginal || !copy && write && extension === "xlsx");
   requireValid(!copy || write && copy.relativePath.endsWith("." + extension));
-  requireValid(i.action === "merge_pdf" ? count >= 1 && count <= 11 && new Set(i.parts.map((p) => p.source)).size === count && i.parts.every((p) => p.source <= count) : count === 1);
+  requireValid(i.action === "merge_pdf" ? count2 >= 1 && count2 <= 11 && new Set(i.parts.map((p) => p.source)).size === count2 && i.parts.every((p) => p.source <= count2) : count2 === 1);
   for (const p of i.parts ?? i.ranges ?? []) requireValid(!p.start || p.start <= p.end);
   if (i.columns) requireValid(new Set(i.columns).size === i.columns.length);
   if (i.values || i.rows) {
@@ -7647,16 +7673,16 @@ async function stageUploadStream(source2, workspaceDir, contentType2 = "applicat
       };
     }
     const hash = createHash15("sha256");
-    let count = 0;
+    let count2 = 0;
     async function* chunks() {
       for await (const chunk of source2.chunks()) {
         signal?.throwIfAborted();
-        count += chunk.byteLength;
-        if (count > source2.size) throw new Error("workspace_file_changed");
+        count2 += chunk.byteLength;
+        if (count2 > source2.size) throw new Error("workspace_file_changed");
         hash.update(chunk);
         yield chunk;
       }
-      if (count !== source2.size) throw new Error("workspace_file_changed");
+      if (count2 !== source2.size) throw new Error("workspace_file_changed");
     }
     const name3 = sanitizeAttachmentName(source2.name);
     signal?.throwIfAborted();
@@ -7701,7 +7727,7 @@ async function stageUploadStream(source2, workspaceDir, contentType2 = "applicat
     if (typeof saved.id !== "string" || saved.id !== savedName) throw new Error("workspace_file_unavailable");
     if (!identity2.isFile() || identity2.nlink !== 1 || identity2.size !== saved.size) throw new Error("workspace_file_unavailable");
     signal?.throwIfAborted();
-    if (saved.size !== source2.size || count !== source2.size) throw new Error("workspace_file_changed");
+    if (saved.size !== source2.size || count2 !== source2.size) throw new Error("workspace_file_changed");
     phase = "quota_publish";
     await publish?.();
     return { sourceMediaUri: `media://${STAGING_SUBDIR}/${store2.runId}/${saved.id}`, sourceSha256: hash.digest("hex"), sourceByteSize: saved.size, lease };
@@ -8282,8 +8308,8 @@ function previewEvidence(task) {
 function plannedChange(action, result2) {
   if (action === "replace_text") return { action, scope: result2.scope, matchCount: result2.matchCount };
   if (action === "merge_pdf") return { action, pageCount: result2.pageCount };
-  const { sheet, table, range, addresses, count } = result2;
-  return { action, sheet, table, range, addresses, count };
+  const { sheet, table, range, addresses, count: count2 } = result2;
+  return { action, sheet, table, range, addresses, count: count2 };
 }
 var registry = globalThis;
 var copies = registry[/* @__PURE__ */ Symbol.for("@baumus/graph/routine-copies/v1")] ??= /* @__PURE__ */ new Map();
@@ -11312,9 +11338,9 @@ function modelTextBytes(value) {
 }
 function boundedCollectionOutput(items, maximumBytes, render, measure = modelTextBytes) {
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1024) throw new Error("invalid_byte_limit");
-  for (let count = items.length; count >= (items.length ? 1 : 0); count -= 1) {
-    const value = render(items.slice(0, count), count < items.length);
-    if (measure(value) <= maximumBytes) return { value, remaining: items.slice(count) };
+  for (let count2 = items.length; count2 >= (items.length ? 1 : 0); count2 -= 1) {
+    const value = render(items.slice(0, count2), count2 < items.length);
+    if (measure(value) <= maximumBytes) return { value, remaining: items.slice(count2) };
   }
   throw new Error("invalid_collection_item_too_large");
 }
@@ -12355,7 +12381,7 @@ async function openProtectedMediaUploadSource(sourceMediaUri, workspaceDir) {
 var TOOL_GUIDANCE = {
   microsoft_graph_document_process: documentHelp,
   microsoft_graph_stage_sandbox_upload: "Pass the finished sandbox relativePath under graph-transfer/ and the existing upload target. Returns a same-session one-use sourceMediaUri; use it as attachmentMediaUri for attachments. No Microsoft write or approval occurs until the existing upload tool is called.",
-  onedrive_search: "For latest documents use mode auto, strategy latest_candidates, includeRecentUnmatched true, a listed relativePath, fileExtensions and limit >=2. For immediate files only set directOnly true; this excludes descendants and uses a separate managed snapshot. Inspect recent_unmatched separately from matches. Download candidates using returned paths and verify originals and coverage; modified order is not document order. Start with location + query from capabilities; no library fan-out. For a known filename use filename_exact; for an exact root-relative path use filename_ranked with the path as query. For topical requests derive a few relevant variants yourself from task context (synonyms, abbreviations, translations when useful); pass them together in variants in the same onedrive_search call. Preserve names, numbers, years and scope. Catalog discovery is partial; suggestions and misses never prove completeness. Use findAll for all deterministic matches and follow result continuation. Read items[].relative_path with returned root_label and accountId if present. Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, filename_ranked for approximate catalog matches (live fallback ranks one children page at a time where allowed; coverage is partial), or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. On result_source=literal_fallback, a partial filename pass already ran; respect Retry-After and resume only with original criteria and cursor. On search_recovery=try_literal_filename, start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, without variants or cursor. Respect instruction checks. An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
+  onedrive_search: "For latest documents use mode auto, strategy latest_candidates, includeRecentUnmatched true, a listed relativePath, fileExtensions and limit >=2. For immediate files only set directOnly true; this excludes descendants and uses a separate managed snapshot. Inspect recent_unmatched separately from matches. Download candidates using returned paths and verify originals and coverage; modified order is not document order. Start with location + query from capabilities; no library fan-out. For a known filename use filename_exact; for an exact root-relative path use filename_ranked with the path as query. For topical requests derive a few relevant variants yourself from task context (synonyms, abbreviations, translations when useful); pass them together in variants in the same onedrive_search call. Preserve names, numbers, years and scope. Catalog discovery is partial; suggestions and misses never prove completeness. Use findAll for all deterministic matches and follow result continuation. Read items[].relative_path with returned root_label and accountId if present. Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, filename_ranked for approximate catalog matches (live fallback ranks one children page at a time where allowed; coverage is partial), or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. On result_source=literal_fallback, a partial filename pass already ran; respect Retry-After and resume only with original criteria and cursor. On search_recovery=try_literal_filename, start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, without variants or cursor. Respect instruction checks. Never list children before required acknowledgement. On a miss check terms and up to four variants, then use onedrive_list on one verified relevant folder in the same scope. Distinguish catalog hits from independently verified metadata. If scope is ambiguous or budget exhausted, report uncertainty and one safe next step (clarify scope or verify a known path). An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
   onedrive_list: "List direct children of an allowlisted root or exact relative directory. Use returned folder relativePath to narrow onedrive_search; never guess a folder path. Continue only as needed. Trusted AGENTS.md instructions may require acknowledgement first.",
   onedrive_read: "Known OneDrive or SharePoint file/folder status, existence, type, size, last modified, child count, ID or eTag: use mode metadata directly with rootLabel and exact relativePath, without opening it. Use microsoft_graph_capabilities for roots/accounts; clarify ambiguity, never switch. Unknown path: onedrive_list or onedrive_search. For readable content use text (bounded); for SHA-256 use digest (reads bytes); private copy: onedrive_download; rename: onedrive_metadata_update. Null means unknown or inapplicable. Compare IDs only with a prior same-drive observation. Changed eTag proves neither content change nor recursive freshness. Unavailable does not prove deletion. For trusted AGENTS.md use onedrive_agents_instructions separately if required.",
   onedrive_download: "Download any file type from a read-authorized rootLabel and exact relativePath to private media, never inline bytes or a host path. Use list/search if the path is unknown. Download transfers opaque bytes; it does not parse, render, execute, or trust file content. Content reading remains type-restricted; uploading has separate authorization and source-integrity checks. Large transfers may exceed the host's 600-second outer limit; an aborted result may need readback.",
@@ -13458,7 +13484,7 @@ function approvalDisplayValue(value, fallback) {
   return sanitized.length <= APPROVAL_DISPLAY_VALUE_MAX_CHARS ? sanitized : `${sanitized.slice(0, APPROVAL_DISPLAY_VALUE_MAX_CHARS - 3)}...`;
 }
 function recipientCount(params) {
-  return ["to", "cc", "bcc"].reduce((count, field) => count + (Array.isArray(params[field]) ? params[field].length : 0), 0);
+  return ["to", "cc", "bcc"].reduce((count2, field) => count2 + (Array.isArray(params[field]) ? params[field].length : 0), 0);
 }
 function clipShortcutApprovalField(value, maxBytes2, tail = false) {
   if (Buffer.byteLength(value) <= maxBytes2) return value;
@@ -15015,14 +15041,14 @@ function normalizedMailFolder(folder) {
   if (typeof folder?.id !== "string" || typeof folder?.displayName !== "string" || folder.displayName.length > 512) throw new Error("invalid_provider_response");
   safeId(folder.id);
   if (folder.parentFolderId !== void 0) safeId(folder.parentFolderId);
-  const count = (value) => Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : void 0;
+  const count2 = (value) => Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : void 0;
   return {
     id: folder.id,
     displayName: folder.displayName,
     ...typeof folder.parentFolderId === "string" ? { parentFolderId: folder.parentFolderId } : {},
-    childFolderCount: count(folder.childFolderCount) ?? 0,
-    ...count(folder.unreadItemCount) !== void 0 ? { unreadItemCount: count(folder.unreadItemCount) } : {},
-    ...count(folder.totalItemCount) !== void 0 ? { totalItemCount: count(folder.totalItemCount) } : {},
+    childFolderCount: count2(folder.childFolderCount) ?? 0,
+    ...count2(folder.unreadItemCount) !== void 0 ? { unreadItemCount: count2(folder.unreadItemCount) } : {},
+    ...count2(folder.totalItemCount) !== void 0 ? { totalItemCount: count2(folder.totalItemCount) } : {},
     isHidden: folder.isHidden === true
   };
 }
@@ -16399,9 +16425,9 @@ async function todoRead(config, agentId, p, signal) {
         limit: p.limit ?? 5,
         // The enclosing read already holds one shared slot; extra workers
         // compete for the same slots as other tool calls.
-        runWorkers: async (worker, count) => {
-          if (count === 0) return;
-          const extras = Math.min(count - 1, Math.max(0, slots - activeRequests));
+        runWorkers: async (worker, count2) => {
+          if (count2 === 0) return;
+          const extras = Math.min(count2 - 1, Math.max(0, slots - activeRequests));
           await Promise.all([worker(), ...Array.from({ length: extras }, () => withConcurrency(slots, worker))]);
         }
       });

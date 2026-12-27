@@ -138,7 +138,7 @@ it("rejects foreign transport, unknown routes, content and writes", async () => 
     fetcher(url + "/content"), fetcher(url, { method: "POST" })]) await expect(request).rejects.toThrow();
 });
 
-function registered(named = false, duplicate = false, bound = false, pinned = true) {
+function registered(named = false, duplicate = false, bound = false, pinned = true, plugin = entry) {
   const graph = provider();
   vi.stubGlobal("fetch", graph.fetcher);
   const policy = graphPolicyFixture();
@@ -149,7 +149,7 @@ function registered(named = false, duplicate = false, bound = false, pinned = tr
   const context = { agentId: "fixture-reader", sessionId: "synthetic-search-oracle", sessionKey: "synthetic-key" };
   const registry = new Map<string, any>();
   let before: any;
-  entry.register({
+  plugin.register({
     pluginConfig: { enabled: true, ...(named ? {
       accounts: { work: policy, ...(duplicate ? { other: policy } : {}) },
       ...(bound ? { sessionAccounts: [{ agentId: context.agentId, sessionKey: context.sessionKey, accountId: "work" }] } : {}),
@@ -335,4 +335,24 @@ it("measures discovery, path lookup and search through the registered read tools
   expect((await measure("delayed", indexed, one)).last.rows).toBe(0);
   graph.refresh();
   expect((await measure("refreshed", indexed, one)).last.missingIds).toBe(0);
+});
+
+it("issues a search cursor, rejects it after expiry before transport and recovers on fresh lookup", async () => {
+  // The module-level store captures Date.now at construction.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.resetModules();
+  try {
+    const plugin = (await import("./index.js")).default;
+    const { registry, graph, root } = registered(false, false, false, true, plugin);
+    const search = registry.get("onedrive_search");
+    const params = { rootLabel: root.label, query: "Atlas", mode: "filename_contains", exhaustive: true, limit: 10 };
+    const first = (await search.execute("issue", params)).details;
+    expect(first.continuation).toEqual(expect.any(String));
+    const calls = graph.traffic.length;
+    vi.setSystemTime(Date.now() + 366000);
+    const expired = await search.execute("expire", { ...params, continuation: first.continuation });
+    expect(expired.details).toMatchObject({ ok: false, error: "invalid_continuation" });
+    expect(graph.traffic).toHaveLength(calls);
+    expect((await search.execute("recover", params)).details.items).toHaveLength(10);
+  } finally { vi.useRealTimers(); vi.resetModules(); }
 });
