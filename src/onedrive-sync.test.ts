@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { manageOneDriveCatalog as manage, readOneDriveCatalog as read } from "./onedrive-catalog.js";
+import { catalogReadScope, manageOneDriveCatalog as manage, readOneDriveCatalog as read } from "./onedrive-catalog.js";
 import { syncOneDriveCatalog as sync, inspectOneDriveCatalog as inspect, inspectDiscoveryWindow, type SyncAccess } from "./onedrive-sync.js";
 
 const graph = "https://graph.microsoft.com/v1.0";
@@ -290,4 +290,26 @@ it("406: resumes a throttled source independently while its sibling finishes", a
   expect(paths()).toEqual([graph + root, graph + linked, graph + nested, graph + linked]);
   expect(read(access)?.items.filter(row => row.kind === "file").map(row => row.name).sort())
     .toEqual(["Local", "Recovered", "Sibling"]);
+});
+
+it.each([false,true])("407: switches generations without extending freshness (expire=%s)", async expire => {
+  vi.useFakeTimers({toFake:["Date"]});
+  const initial = Date.now();
+  manage(access,"enable");
+  replies.push(delta(root,[item("x","a","Same"),item("y","a","Old"),item("z","a","Delete")]));
+  expect((await sync(access,opts)).status).toBe("fresh");
+  const names = () => read(catalogReadScope(access))?.items.map(i=>i.aliases[0]).sort();
+  expect(names()).toEqual(["Delete","Old","Same"]);
+  vi.setSystemTime(initial + 60000);
+  replies.push(Response.json({value:[item("new","a","New"),item("dir","a","Folder","folder"),
+    item("y","dir","Moved"),{id:"z",deleted:{}}],"@odata.nextLink":graph+root+"?token=more"}));
+  expect((await sync(access,{...opts,pages:1})).status).toBe("rebuilding");
+  expect(names()).toEqual(["Delete","Old","Same"]);
+  if (expire) {
+    vi.setSystemTime(initial + 300000);
+    expect(names()).toBeUndefined();
+  }
+  replies.push(delta(root,[]));
+  expect((await sync({...access},opts)).status).toBe("fresh");
+  expect(names()).toEqual(["Folder","Folder/Moved","New","Same"]);
 });

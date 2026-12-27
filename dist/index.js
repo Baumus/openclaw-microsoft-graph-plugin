@@ -3883,19 +3883,19 @@ function authenticatedSnapshot(scope, revision, secret, written, payload) {
   return data;
 }
 var sweepPositions = /* @__PURE__ */ new Map();
-function access(scope, update) {
+function access(scope, update, published = false) {
   try {
     const { file, present, digest: digest5 } = location(scope);
     if (!present) return;
     const { key: key3, agent, sessionGrant, principal: principal2, policyRevision, bindingRevision } = scope;
     requireSafe([agent, sessionGrant, principal2, policyRevision, bindingRevision].every((value) => typeof value === "string" && value.trim()));
     const slot2 = mac(key3, ["slot", digest5, agent, sessionGrant]).toString("hex");
-    const revision = mac(key3, ["revision", slot2, principal2, policyRevision, bindingRevision]).toString("hex");
-    const secret = mac(key3, ["snapshot", revision]);
+    const stage = mac(key3, ["staging-v1", digest5, agent, sessionGrant]).toString("hex");
+    const revisionFor = (id4) => mac(key3, ["revision", id4, principal2, policyRevision, bindingRevision]).toString("hex");
     const now = Date.now();
     return transact(file, false, (db) => {
       schema(db, mac(key3, ["enabled", digest5]).toString("hex"));
-      db.prepare("DELETE FROM snapshots WHERE slot = ? AND (revision <> ? OR written <= ? OR written > ?)").run(slot2, revision, now - day, now);
+      for (const id4 of [slot2, stage]) db.prepare("DELETE FROM snapshots WHERE slot = ? AND (revision <> ? OR written <= ? OR written > ?)").run(id4, revisionFor(id4), now - day, now);
       const until = performance.now() + 25;
       const scan = db.prepare("SELECT rowid, written FROM snapshots WHERE rowid > ? ORDER BY rowid LIMIT 64");
       scan.setReadBigInts(true);
@@ -3903,10 +3903,10 @@ function access(scope, update) {
       const remove = db.prepare("DELETE FROM snapshots WHERE rowid = ?");
       let removed = 0;
       let position = 0n;
-      for (const row2 of rows) {
-        requireSafe(typeof row2.rowid === "bigint" && typeof row2.written === "bigint");
-        position = row2.rowid;
-        if (row2.written <= now - day || row2.written > now) {
+      for (const row of rows) {
+        requireSafe(typeof row.rowid === "bigint" && typeof row.written === "bigint");
+        position = row.rowid;
+        if (row.written <= now - day || row.written > now) {
           remove.run(position);
           removed++;
         }
@@ -3918,37 +3918,46 @@ function access(scope, update) {
         sweepPositions.set(digest5, position);
       }
       const forget = () => {
-        db.prepare("DELETE FROM snapshots WHERE slot = ?").run(slot2);
+        db.prepare("DELETE FROM snapshots WHERE slot IN (?,?)").run(slot2, stage);
       };
       if (scope.authorized() !== true) return forget();
       if (update !== void 0) {
         const bytes = Buffer.from(JSON.stringify(update));
         if (scope.authorized(decode(bytes, true)) !== true) return forget();
+        const destination = update.sync?.running ? stage : slot2;
+        const revision = revisionFor(destination);
+        const secret = mac(key3, ["snapshot", revision]);
         const nonce = randomBytes3(12);
         const cipher = createCipheriv3("aes-256-gcm", secret, nonce);
         cipher.setAAD(Buffer.from(String(now)));
-        const payload2 = Buffer.concat([nonce, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
-        db.prepare("INSERT OR REPLACE INTO snapshots(slot,revision,payload,written) VALUES(?,?,?,?)").run(slot2, revision, payload2, now);
+        const payload = Buffer.concat([nonce, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
+        db.prepare("INSERT OR REPLACE INTO snapshots(slot,revision,payload,written) VALUES(?,?,?,?)").run(destination, revision, payload, now);
+        if (destination === slot2) db.prepare("DELETE FROM snapshots WHERE slot=?").run(stage);
         return true;
       }
-      const row = db.prepare("SELECT written,payload FROM snapshots WHERE slot=? AND revision=? AND length(payload)<=?").get(slot2, revision, maxBytes + 28);
-      if (!row) return;
-      requireSafe(row.payload instanceof Uint8Array);
-      const payload = Buffer.from(row.payload.buffer, row.payload.byteOffset, row.payload.byteLength);
-      const data = authenticatedSnapshot(scope, revision, secret, String(row.written), payload);
-      if (scope.authorized(data) !== true) return forget();
-      return data;
+      const lookup = db.prepare("SELECT written,payload FROM snapshots WHERE slot=? AND revision=? AND length(payload)<=?");
+      for (const id4 of published ? [slot2, stage] : [stage, slot2]) {
+        const revision = revisionFor(id4);
+        const row = lookup.get(id4, revision, maxBytes + 28);
+        if (!row) continue;
+        requireSafe(row.payload instanceof Uint8Array);
+        const payload = Buffer.from(row.payload.buffer, row.payload.byteOffset, row.payload.byteLength);
+        const data = authenticatedSnapshot(scope, revision, mac(key3, ["snapshot", revision]), String(row.written), payload);
+        if (scope.authorized(data) !== true) return forget();
+        return data;
+      }
     });
   } catch {
     return void 0;
   }
 }
 function loadCatalogProgress(scope) {
-  const value = access(scope);
+  const value = access(scope, void 0, searchReads.has(scope));
   if (value && value !== true) return value;
 }
 function readOneDriveCatalog(scope) {
-  const data = loadCatalogProgress(scope);
+  const data = access(scope, void 0, true);
+  if (!data || data === true) return;
   if (!data?.sync) return data;
   const now = Date.now();
   if (!routesAllowed(scope, data.sync.units) || data.sync.running || data.sync.started > now || now - data.sync.started >= catalogFreshMs) return;

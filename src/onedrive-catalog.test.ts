@@ -401,3 +401,34 @@ it("rolls back a blocked sweep and retries after a concurrent reader releases it
   expect(read(live)).toEqual(fixture);
   expect(read(scope)).toBeUndefined();
 });
+
+it("407: keeps the prior generation readable through interrupted staging and promotes atomically", () => {
+  populate();
+  const staging: CatalogSnapshot = {items:[], targets:[], sync:{started:Date.now(),running:true,units:[]}};
+  expect(saveCatalogProgress(scope, staging)).toBe(true);
+  expect(loadCatalogProgress({...scope})).toEqual(staging);
+  expect(read({...scope})).toEqual(fixture);
+  expect(saveCatalogProgress(scope, {...staging, sync:{...staging.sync!,started:-1}})).toBeFalsy();
+  expect(read({...scope})).toEqual(fixture);
+  const next = {...fixture, items:[{...fixture.items[0],name:"New.xlsx", aliases:["New.xlsx"]}]};
+  expect(save(scope, next)).toBe(true);
+  expect(read(scope)).toEqual(next);
+  expect(loadCatalogProgress(scope)).toEqual(next);
+});
+
+it("407: isolates corrupt staging, bounds generations and purges both on revocation", () => {
+  const file = populate();
+  const staging: CatalogSnapshot = {items:[], targets:[], sync:{started:Date.now(),running:true,units:[]}};
+  const db = new DatabaseSync(file);
+  try {
+    const count = () => db.prepare("SELECT count(*) AS n FROM snapshots").get()?.n;
+    for (let i=0; i<5; i++) expect(saveCatalogProgress(scope, staging)).toBe(true);
+    expect(count()).toBe(2);
+    db.exec("UPDATE snapshots SET payload=zeroblob(length(payload)) WHERE rowid=(SELECT max(rowid) FROM snapshots)");
+    expect(read(searchReader())).toEqual(fixture);
+    expect(saveCatalogProgress(scope, staging)).toBe(true);
+    expect(read({...scope, authorized:() => false})).toBeUndefined();
+    expect(count()).toBe(0);
+    expect(loadCatalogProgress(scope)).toBeUndefined();
+  } finally { db.close(); }
+});
