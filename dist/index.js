@@ -5211,8 +5211,13 @@ async function syncOneDriveCatalog(scope, options) {
       const preview = options.preview;
       const unit2 = state.units[0];
       if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now() - now < catalogFreshMs) {
+        const cumulative = state.started <= now && Date.now() - state.started < catalogFreshMs;
+        const observedAt = cumulative ? state.started : now;
         const units = state.units.map((source2) => {
           const ids = linkedRecent.get(source2) ?? /* @__PURE__ */ new Set();
+          if (cumulative && source2 !== unit2 && source2.phase !== "pending" && source2.mode === "children") {
+            for (const row of source2.rows) if (!row.remote) ids.add(row.item);
+          }
           const rows2 = new Map(source2.rows.map((row) => [row.item, row]));
           for (const id4 of ids) {
             let row = rows2.get(id4);
@@ -5225,7 +5230,7 @@ async function syncOneDriveCatalog(scope, options) {
           }
           return {
             identity: source2.identity,
-            observedAt: now,
+            observedAt,
             phase: "done",
             mode: "children",
             folders: [],
@@ -5233,10 +5238,10 @@ async function syncOneDriveCatalog(scope, options) {
             rows: source2 === unit2 ? source2.rows : source2.rows.filter((row) => ids.has(row.item) && !row.remote)
           };
         });
-        const sync2 = { started: now, running: false, units };
+        const sync2 = { started: observedAt, running: false, units };
         const { items: items2, work: work2 } = plan(preview, sync2);
         if (!work2 && items2.some((item2) => item2.kind === "file"))
-          saveCatalogProgress(preview, { sync: sync2, items: items2, targets: sync2.units.map((u) => ({ identity: u.identity, observedAt: now, coverage: "partial" })) });
+          saveCatalogProgress(preview, { sync: sync2, items: items2, targets: sync2.units.map((u) => ({ identity: u.identity, observedAt, coverage: "partial" })) });
         return;
       }
       if (!preview || !options.maintenance || state.units.length !== 1 || unit2.mode !== "children" || !recent.size || Date.now() < now || Date.now() - now >= catalogFreshMs) return;
