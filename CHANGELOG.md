@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.3
+
+- Check new linked subfolders before recursive listing and rank prepared folder links alongside local results. Keep partial coverage and existing access checks.
+
 ## 3.54.0-rc.7.2
 
 - Search live-verified dynamic folder links on named trusted drives in a separate, partial children catalog. Keep existing grants and instruction identities unchanged.

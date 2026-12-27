@@ -164,7 +164,8 @@ async function children(root: AllowedRoot, cursor: Cursor, token: string, limit:
 /** Read-only discovery. At upgrade, inspect direct links without crawling their libraries. */
 // Read-only catalog observation. Inventory includes AddToOneDrive aliases.
 // Narrow before touching remote targets, preserving every equivalent mount.
-export async function catalogMounts(root: AllowedRoot, token: string, signal: AbortSignal, fetchFn: typeof fetch, path: string) {
+export async function catalogMounts(root: AllowedRoot, token: string, signal: AbortSignal, fetchFn: typeof fetch, path: string,
+  ready?: (name: string) => boolean) {
   const edges = new Map<string, { id: string; remote: string }>();
   const candidate = { ...root, shortcut_bindings: [] };
   let cursor: Cursor = { path: "" };
@@ -180,10 +181,13 @@ export async function catalogMounts(root: AllowedRoot, token: string, signal: Ab
     if (!page.next) break;
     cursor = { path: "", next: page.next, parent: page.prefix };
   }
+  // Do not open a remote drive for an unprepared root-wide alias group.
+  const excluded = new Set<string>();
+  if (!path && ready) for (const [name, edge] of edges) if (!ready(name)) excluded.add(edge.remote);
   const selected = edges.get(path.split("/")[0]);
   const pins: ShortcutBinding[] = [];
   for (const [name, edge] of edges) {
-    if (path && edge.remote !== selected?.remote) continue;
+    if (excluded.has(edge.remote) || (path && edge.remote !== selected?.remote)) continue;
     await resolveOneDriveShortcutPath(candidate, name, token, signal, fetchFn, edge, undefined, pin => pins.push(pin));
   }
   return pins.sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);

@@ -2893,7 +2893,8 @@ const plugin = defineToolPlugin({
           return hasAccountGrants(capabilities) ? { ...capabilities, accountId: selected, ...describe(capabilities, config, selected) } : { ok: false, error: "access_denied" };
         }
         const accounts = Object.entries(config.accounts ?? {}).flatMap(([accountId, policy]) => {
-          if (config.retiredAccountIds?.[accountId]) return [];
+          // TypeBox versions infer different literal keys for regex records.
+          if ((config.retiredAccountIds as import("./accounts.js").AccountConfig["retiredAccountIds"])?.[accountId]) return [];
           const capabilities = callerCapabilities({ ...config, policy }, toolContext.agentId);
           return hasAccountGrants(capabilities) ? [{ accountId, ...capabilities, ...describe(capabilities, { ...config, policy }, accountId) }] : [];
         });

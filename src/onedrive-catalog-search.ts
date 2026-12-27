@@ -129,16 +129,25 @@ type CatalogRequest = {
   discovery?: boolean; limit: number; exhaustive: boolean; cursor?: CatalogCursor; token: string; signal: AbortSignal;
 };
 
+type LocalSnapshot = { items: CatalogSnapshot["items"]; generation: string; current: () => boolean };
+
 export async function catalogSearch(api: object, request: CatalogRequest) {
   if (!request.automatic || request.probe || request.maintenance || !localCatalogRoot(request.root, request.account))
     return searchPartition(api, request, false);
   if (request.path) return searchPartition(api, request, true);
-  const local = await searchPartition(api, request, false);
-  if (local?.items.length || request.filters.directOnly || !request.current()) return local;
-  return await searchPartition(api, request, true) ?? local;
+  if (request.filters.directOnly) return searchPartition(api, request, false);
+  // Capture the authenticated local projection, not a pre-paginated prefix.
+  // Local-only cursors must never migrate to a different ordering.
+  let local: LocalSnapshot | undefined;
+  const page = await searchPartition(api, request, false, snapshot => { local = snapshot; });
+  if (page || !request.current()) return page;
+  const combined = await searchPartition(api, request, true, undefined, local);
+  if (combined || request.cursor || !local || !request.current()) return combined;
+  return searchPartition(api, request, false);
 }
 
-async function searchPartition(api: object, request: CatalogRequest, linked: boolean) {
+async function searchPartition(api: object, request: CatalogRequest, linked: boolean,
+  capture?: (snapshot: LocalSnapshot) => void, localSnapshot?: LocalSnapshot) {
   const { agent, account: routedAccount, sessionId, root, path, token, signal, cursor } = request;
   const started = performance.now();
   const host = hosts.get(api);
@@ -224,8 +233,8 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       const observed = await catalogMounts(root, token, signal, (url, init) => {
         if (!authorized()) throw Error("access_denied");
         return fetch(url, init);
-      }, path);
-      if (!authorized()) return;
+      }, path, name => request.instructionReady?.(name) === true);
+      if (!authorized() || (!path && !observed.every(pin => ready(pin.path)))) return;
       if (!observed.length && !path) return;
       pins.push(...observed);
     }
@@ -331,8 +340,26 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
         if (validTree && Object.isFrozen(snapshot)) checkedTrees.add(snapshot);
         return validTree;
       },
-      async contains(_route, folder, relative) {
-        if (!installed || !authorized() || (managed && !collect && !ready(relative))) return false;
+      async contains(route, folder, relative) {
+        if (!installed || !authorized()) return false;
+        // A linked children walk reaches new directories before hit preparation.
+        // Discover instructions across equivalent aliases, never acknowledge them.
+        if (managed && dynamic && !direct && route.source) {
+          const suffix = relative.slice(route.path.length);
+          const aliases = pins.filter(pin => pin.drive_id === route.target.drive && pin.item_id === route.target.item)
+            .map(pin => pin.path + suffix);
+          if (!aliases.includes(relative)) return false;
+          const unseen = aliases.filter(alias => !directories.has(alias));
+          for (let i=0; i<unseen.length; i+=batchSize) {
+            if (!authorized()) return false;
+            const batch = unseen.slice(i,i+batchSize);
+            try { await request.prepareDirectories?.(batch); }
+            catch { request.unavailable?.("policy-blocked"); return false; }
+            if (!batch.every(ready) || !authorized()) return false;
+          }
+          if (!aliases.every(ready) || !authorized()) return false;
+        }
+        if (managed && !collect && !ready(relative)) return false;
         const { ref, metadata } = await resolve(relative);
         return authorized() && !!metadata.folder && ref.drive === folder.drive && ref.id === folder.item;
       },
@@ -432,7 +459,13 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     const matches = (snapshot?: CatalogSnapshot) => !!snapshot && !!fresh() && authorized() &&
       ((snapshot.items === data.items && snapshot.targets === data.targets) || generationOf(snapshot) === generation);
     const current = () => authorized() && matches(readOneDriveCatalog(reader));
-    if (cursor && cursor.generation !== generation) return;
+    if (capture && (!cursor || cursor.generation !== generation)) {
+      capture({items:data.items, generation, current});
+      return;
+    }
+    const pageGeneration = localSnapshot ? digest(["joint-v1",localSnapshot.generation,generation]) : generation;
+    if (cursor && cursor.generation !== pageGeneration) return;
+    if (localSnapshot && !localSnapshot.current()) return;
     // Only reuse postings after the encrypted snapshot passed the entire
     // current scope check. Never retain queries, tokens or live hit metadata.
     if (managed && !authorized()) return;
@@ -491,7 +524,9 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     }
     const lookup = performance.now();
     timing("stage=prepare ms=%d", Math.round(lookup - started));
-    const hits = host.cached.find(discovery ? "filename_ranked" : request.mode,
+    // Keep the joint index request-local; neither partition owns the other.
+    const find = localSnapshot ? filenameIndex([...localSnapshot.items, ...data.items]) : host.cached.find;
+    const hits = find(discovery ? "filename_ranked" : request.mode,
       request.query, path, request.filters, request.variants);
     timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
     // A snapshot miss is not proof of absence. Only a new request can
@@ -539,7 +574,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       }
       if (timedOut) break;
     }
-    if (!current()) {
+    if (!current() || (localSnapshot && !localSnapshot.current())) {
       if (!blocked) request.unavailable?.("snapshot_changed");
       return;
     }
@@ -556,7 +591,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
         ...(localDriveRoot ? { shortcut_coverage: dynamic ? "verified_partial" : "excluded" } : {}),
         status: partial || more ? "partial" : "complete", scope: "catalog_snapshot",
         ...(partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}) },
-      ...(more ? { continuationState: { catalog: { generation, offset: next, order } } } : {}),
+      ...(more ? { continuationState: { catalog: { generation: pageGeneration, offset: next, order } } } : {}),
     };
   } catch {
     signal.throwIfAborted();
