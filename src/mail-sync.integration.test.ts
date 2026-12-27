@@ -194,7 +194,7 @@ async function fixture(fault = "", operations = grants) {
     expect(gate.block, gate.blockReason).not.toBe(true);
     expect(gate.requireApproval).toBeUndefined();
     const result = await execute();
-    expect(result).toMatchObject({ ok: true, binding: expect.any(String) });
+    expect(result).toMatchObject({ ok: true, mutationApplied: false, binding: expect.any(String) });
     return result;
   };
   const apply = async (binding: string, decision = "allow-once") => {
@@ -295,7 +295,7 @@ it("previews deterministically, verifies both uploads before deleting by ID, and
   expect(second.requireApproval).toBeUndefined();
   expect(f.writes).toEqual([]);
   const result = await call.execute();
-  expect(result).toMatchObject({ ok: true, pending: [], uncertain: [], changeKey: "v5" });
+  expect(result).toMatchObject({ ok: true, mutationApplied: true, pending: [], uncertain: [], changeKey: "v5" });
   const firstDelete = f.trace.findIndex(s => s.startsWith("delete:"));
   expect(firstDelete).toBeGreaterThan(0);
   expect(f.trace.slice(0, firstDelete)).toEqual(expect.arrayContaining(["bytes:new-plus", "bytes:new-swap"]));

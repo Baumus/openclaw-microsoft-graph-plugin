@@ -520,7 +520,9 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
   const rejected = conflict || [400, 401, 403, 404, 405, 413, 415, 422, 423, 429].includes(Number(record.httpStatus));
   const uncertain = !rejected && mutation && !ok && record.writeAttempted !== false && !credentialFailure && (code === "invalid_provider_response" || !/^(invalid_|unsupported_|access_denied|connector_disabled|trusted_|approval_context_|instruction_|onedrive_agents_instructions_required|workspace_|exactly_one_)/.test(code));
   const operations = Array.isArray(record.operations) ? record.operations as Array<Record<string, unknown>> : undefined;
-  const mutationApplied = !mutation || (toolName === "onedrive_metadata_update" && record.preview === true) || record.noOp === true ? false : operations ? operations.some((entry) => entry.applied === true) ? true : operations.some((entry) => entry.status === 0) ? "unknown" : false : ok ? true : uncertain ? "unknown" : false;
+  const readOnlyPreview = record.preview === true && (toolName === "onedrive_metadata_update" ||
+    (toolName === "outlook_mail_write" && record.action === "sync_attachments"));
+  const mutationApplied = !mutation || readOnlyPreview || record.noOp === true ? false : operations ? operations.some((entry) => entry.applied === true) ? true : operations.some((entry) => entry.status === 0) ? "unknown" : false : ok ? true : uncertain ? "unknown" : false;
   const filingAction = toolName === "onedrive_metadata_update" && record.preview === true
     ? record.blocked ? "Stop. Resolve every collision, duplicate or reserved target before a new preview."
       : "Preview only. Use onedrive_metadata_update separately with each expectedMove and normal approval."
