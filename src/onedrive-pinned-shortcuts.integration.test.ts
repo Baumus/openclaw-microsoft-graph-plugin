@@ -355,3 +355,46 @@ it.each(["文", "a"])("bounds the final linked folder delete prompt without hidi
   for (const part of ["-Test", "ALL contents", "0 descendants", "original", "Local/Shared", "Connection:"])
     expect(card).toContain(part);
 });
+
+it.each([true, false])("405: deduplicates linked aliases but not same-ID local hits (omitted=%s)", async omitted => {
+  const { call, items, root, requests } = setup({ readOnly: true });
+  const children = items.get("/drives/one/items/local/children") as { value: unknown[] };
+  const mirror = { ...items.get("/drives/one/items/local:/Shared:") as object, id: "mirror", name: "Mirror" };
+  items.set("/drives/one/items/local:/Mirror:", mirror);
+  root.shortcut_bindings!.push({ ...bindings[0]!, path: "Local/Mirror", alias_item_id: "mirror" });
+  if (!omitted) children.value.push(mirror);
+  Object.assign(items.get("/drives/one/items/localdeep:/Report.txt:") as object, { id: "report" });
+  const params = { query: "Report.txt", mode: "filename_exact", findAll: true, limit: 1 };
+  const paths: string[] = [];
+  let continuation: string | undefined;
+  do {
+    const page = await call("onedrive_search", { ...params, ...(continuation ? { continuation } : {}) });
+    expect(page.ok).toBe(true);
+    for (const hit of page.items) {
+      expect(hit.id).toBe("report");
+      paths.push(hit.relative_path);
+    }
+    continuation = page.continuation;
+    expect(requests.length).toBeLessThan(200);
+  } while (continuation);
+  expect(paths).toHaveLength(2);
+  expect(paths).toContain("Local/Deep/Report.txt");
+  expect(paths.some(path => /^Local\/(Shared|Mirror)\/Deep\/Report\.txt$/.test(path))).toBe(true);
+  expect(requests.some(r => r.path === "/drives/one/items/local:/Mirror:")).toBe(true);
+  expect(requests.every(r => r.method === "GET" && !r.path.endsWith("/content"))).toBe(true);
+});
+
+it.each([false, true])("405: cold exact root lookup reconciles an omitted sole binding (retargeted=%s)", async changed => {
+  const { call, items, requests } = setup({ readOnly: true, ...(changed ? { mount: "changed" as const } : {}) });
+  const children = items.get("/drives/one/items/local/children") as { value: unknown[] };
+  children.value.pop();
+  const result = await call("onedrive_search", { query: "Report.txt", mode: "filename_exact", findAll: true });
+  expect(result).toMatchObject({ ok: true, items: changed
+    ? [{ relative_path: "Local/Deep/Report.txt" }]
+    : [{ relative_path: "Local/Deep/Report.txt" }, { relative_path: logical }] });
+  expect(requests.some(r => r.path === "/drives/one/items/local:/Shared:")).toBe(true);
+  if (changed) {
+    expect(result.scan_complete).toBe(false);
+    expect(requests.some(r => r.path.startsWith("/drives/sp/"))).toBe(false);
+  }
+});
