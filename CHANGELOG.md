@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.9
+
+- Fix HTTP 400 during Outlook draft attachment removal and replacement preflight by qualifying derived attachment metadata (#398).
+
 ## 3.54.0-rc.7.8
 
 - Use fresh, independently authorized direct OneDrive results when a recursive preview expires. Never reuse expired rows.
