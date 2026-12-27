@@ -1,3 +1,4 @@
+import { draftReview } from "./draft-review.js";
 import { syncPlan, type SyncSet } from "./draft-sync.js";
 import { draftInventory, withoutDraftFile, verifyDraftInventory } from "./draft-inventory.js";
 import {extendsLinks,eligible,recordLinks,effectiveLinks} from "./shortcut-upgrade.js";
@@ -5356,19 +5357,11 @@ async function beforeAccountToolCall(
     const approval = mutationApprovalText(event.toolName, params);
     if (syncReview) {
       approval.title = "Apply Outlook draft attachment plan once";
-      approval.description = JSON.stringify({ account: accountId ?? "default", draft: params.messageId,
-        version: params.expectedChangeKey, binding: mutationIdentity, ...syncReview }) +
-        ". Verify uploads before permanent removal. Partial changes may remain.";
-    }
-    if (event.toolName === "outlook_mail_write" && (params.action === "remove_attachment" || params.action === "replace_attachment")) {
+      approval.description = draftReview(accountId ?? "default", params, mutationIdentity!, syncReview);
+    } else if (event.toolName === "outlook_mail_write" && (params.action === "remove_attachment" || params.action === "replace_attachment")) {
       approval.title = params.action === "replace_attachment" ? "Replace one Outlook draft attachment" : "Remove one Outlook draft attachment";
-      approval.description = "Account " + (accountId ?? "default") + "; draft " + params.messageId + "; permanently remove attachment " + params.attachmentId + "; snapshot " + mutationIdentity?.slice(0, 16);
-      if (params.action === "replace_attachment") approval.description +=
-        "; version " + params.expectedChangeKey + "; first upload and verify " + params.attachmentName +
-        " (" + params.attachmentContentType + ", " + params.sourceByteSize + " bytes), SHA-256 " + params.sourceSha256 +
-        ". Both files may remain if removal fails.";
-    }
-    if (event.toolName === "onedrive_delete") {
+      approval.description = draftReview(accountId ?? "default", params, mutationIdentity!);
+    } else if (event.toolName === "onedrive_delete") {
       // Only shorten display fields. The execution binding still covers the full target.
       let path: string;
       try { path = normalizeRelativePath(String(params.relativePath)); }

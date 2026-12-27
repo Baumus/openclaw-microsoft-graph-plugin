@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 const grants = ["read", "update", "remove_attachment", "replace_attachment"];
-async function setup(operations = grants, wildcard = false) {
+async function setup(operations = grants, wildcard = false, accountId?: string) {
   vi.spyOn(workspaceStagingStore, "startReconciliation").mockImplementation(() => {});
   const network = vi.spyOn(globalThis, "fetch").mockRejectedValue(Error("unexpected_network"));
   dir = await mkdtemp(join(tmpdir(), "mg-replace-"));
@@ -38,7 +38,7 @@ async function setup(operations = grants, wildcard = false) {
   const ctx = { agentId: "main", sessionId: dir, workspaceDir };
   const hooks: Record<string, any> = {}, tools: any[] = [];
   entry.register({
-    pluginConfig: { enabled: true, warningApprovalsRequired: false, policy },
+    pluginConfig: { enabled: true, warningApprovalsRequired: false, policy, ...(accountId ? { accounts: { [accountId]: policy } } : {}) },
     runtime: { state: { resolveStateDir: () => stateDir } },
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     on: (name: string, handler: any) => { hooks[name] = handler; },
@@ -330,4 +330,23 @@ it.each(["unchanged", "changed-version", "changed-inventory"])("rechecks approve
     expect((await execute()).ok).toBe(false);
     expect(mock.writes).toEqual([]);
   }
+});
+
+it("bounds the final native replacement prompt on a long named connection", async () => {
+  const accountId = "a".repeat(63);
+  const x = await setup(grants, false, accountId);
+  const d = draft("M".repeat(150));
+  d.message.changeKey = "V".repeat(64);
+  d.files[0].id = "A".repeat(180);
+  const mock = provider(x, [d]);
+  const { gate, bytes } = await prepare(x, d, 1, { accountId, attachmentId: d.files[0].id,
+    attachmentName: "document".repeat(10) + ".docx",
+    attachmentContentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+  critical(gate);
+  const display = gate.requireApproval.description;
+  expect(display.length).toBeLessThanOrEqual(512);
+  expect(display).not.toContain("Connection:");
+  expect(display).toContain(createHash("sha256").update(bytes).digest("hex"));
+  await gate.requireApproval.onResolution("deny");
+  expect(mock.writes).toEqual([]);
 });
