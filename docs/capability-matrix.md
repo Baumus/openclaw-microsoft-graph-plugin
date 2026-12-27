@@ -50,3 +50,4 @@ sibling while disabling or misrouting just one action. These checks do not
 prove provider success, complete payload semantics, storage safety or approval
 binding; retain the dedicated integration tests for those paths.
 No runtime imports, grants or provider calls are added by the inventory.
+The sync_attachments preview dispatch checks inventory reads without mutation. Apply requires all replacement grants plus sync_attachments; see mail-sync.integration.test.ts for guarded writes.

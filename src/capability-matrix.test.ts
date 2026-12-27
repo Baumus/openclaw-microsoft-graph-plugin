@@ -169,6 +169,7 @@ const probes: Record<string, Record<string, object>> = {
     copy: { ...message, destinationFolderId: "target" }, move: { ...message, destinationFolderId: "target" },
     mark_read: { ...message, isRead: true }, send_draft: message, delete: message,
     add_attachment: { ...message, ...media }, add_message_attachment: { ...message, sourceMessageId: "original" },
+    sync_attachments: { ...message, expectedChangeKey: "v1", desired: { keep: ["file"], remove: [], uploads: [] } },
     replace_attachment: { ...message, ...media, expectedChangeKey: "v1", attachmentId: "file" },
     remove_attachment: { ...message, expectedChangeKey: "v1", attachmentId: "file" },
   },
@@ -223,6 +224,7 @@ const requests: Record<string, Record<string, string>> = {
     reply_all_draft: "POST " + draft + "/createReplyAll", forward_draft: "POST " + draft + "/createForward",
     copy: "POST " + draft + "/copy", move: "POST " + draft + "/move", send_draft: "POST " + draft + "/send",
     delete: "DELETE " + draft, add_attachment: "POST " + draft + "/attachments",
+    sync_attachments: "GET " + draft + "/attachments",
     replace_attachment: "POST " + draft + "/attachments",
     add_message_attachment: "POST " + draft + "/attachments", remove_attachment: "DELETE " + draft + "/attachments/file",
   },
@@ -339,6 +341,10 @@ function checkDispatch(route: string, service: Row["service"], spies: ReturnType
     expect(body.body.content).toContain("Example");
     expect(body.body.content.includes("History")).toBe(key === "prepend_reply_draft");
   }
+  if (key === "sync_attachments") {
+    expect(details).toMatchObject({ ok: true, preview: true, plan: { keep: ["file"] } });
+    expect(calls.every(c => c.request.startsWith("GET "))).toBe(true);
+  }
   if (key === "replace_attachment") {
     expect(calls.map(c => c.request)).toContain("GET " + draft + "/attachments/file");
     expect(details.action).toBe("replace_attachment");
@@ -400,8 +406,13 @@ it.each(implemented)("$resource.$operation dispatches $route", async ({ route, s
       expect(fetch).not.toHaveBeenCalled();
     }
     const gate = await hooks.before_tool_call(call, context);
-    expect(gate.block, gate.blockReason).not.toBe(true);
-    await gate.requireApproval.onResolution("allow-once");
+    if (action === "sync_attachments") {
+      // The inventory probe is deliberately read-only; apply is exercised separately.
+      expect(gate).toBeUndefined();
+    } else {
+      expect(gate.block, gate.blockReason).not.toBe(true);
+      await gate.requireApproval.onResolution("allow-once");
+    }
   }
   // Approval inspection must never count as execution evidence.
   vi.clearAllMocks();
