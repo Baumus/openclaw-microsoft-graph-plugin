@@ -24,15 +24,29 @@ export function searchEvidence(record: Record<string, unknown>) {
   const indexed = record.match_basis === "provider_index" || coverage.exhausted === "provider_index";
   const live = !snapshot && !indexed && reason !== "catalog_unavailable" && reason !== "catalog_changed";
   const done = record.scan_complete && !record.continuation;
-  const inventory = live && done && coverage.exhausted === "enumeration";
+  const shortcuts = coverage.shortcut_coverage;
+  const inventory = live && done && coverage.exhausted === "enumeration" &&
+    shortcuts !== "verified_partial" && shortcuts !== "excluded";
   const next_action = record.search_recovery === "verify_metadata" ? "verify_metadata"
     : record.search_recovery === "try_literal_filename" ? "literal_fallback"
     : record.continuation ? record.continuation_reason === "provider_throttled" ? "retry" : "resume"
-    : done && !indexed ? "complete" : "narrow";
-  return { next_action, coverage: { ...coverage,
+    : inventory ? "complete" : "narrow";
+  // Group by public source class, never by drive, path or number of mounts.
+  const source = indexed ? "provider_index" : live ? "enumeration" : "catalog";
+  const capped = ["slice_limit", "state_limit", "deadline_limit", "throttle_limit",
+    "path_limit", "depth_limit", "queue_limit", "result_tracking_limit", "fallback_step_limit",
+    "provider_page_limit", "search_budget_exhausted"].includes(String(reason));
+  const sources = [{ source, next_action,
+    reason: record.continuation ? record.continuation_reason === "provider_throttled" ? "throttled" : "pending"
+      : capped ? "capped" : !live && !indexed && !snapshot ? "blocked"
+      : indexed && done ? "index_only" : inventory ? "exhausted" : "incomplete" }];
+  if (shortcuts === "verified_partial" || shortcuts === "excluded")
+    sources.push({ source: "shortcuts", reason: shortcuts, next_action: "narrow" });
+  return { next_action, coverage: { ...coverage, sources,
+    index_freshness: indexed ? "unknown" : null,
     enumeration_exhausted: live ? inventory || reason === "live_page_ranking" : null,
     index_exhausted: indexed ? done : null,
-    catalog_exhausted: snapshot ? !record.continuation && !record.truncated : null,
+    catalog_exhausted: snapshot ? !record.continuation && !record.truncated && reason !== "verification_timeout" : null,
     catalog_freshness: snapshot ? "snapshot" : reason === "catalog_changed" ? "changed"
       : reason === "catalog_unavailable" ? "unavailable" : null,
     inventory_complete: inventory, unresolved_count: inventory ? 0 : null, content_verified: false,
@@ -71,7 +85,8 @@ export async function searchSlice(
       const retryAt = Date.now() + ((error as { retryAfterMs?: number }).retryAfterMs ?? 1000);
       return delay(retryAt, { ...prior, stalls, retryAt });
     }
-    if (error instanceof Error && ["provider_page_loop", "provider_page_limit", "search_budget_exhausted"].includes(error.message))
+    if (error instanceof Error && ["provider_page_loop", "path_limit", "depth_limit", "queue_limit", "result_tracking_limit", "fallback_step_limit",
+    "provider_page_limit", "search_budget_exhausted"].includes(error.message))
       return terminal(error.message);
     throw error;
   }

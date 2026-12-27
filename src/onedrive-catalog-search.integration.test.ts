@@ -2483,6 +2483,10 @@ it("pages local and linked matches together without losing or duplicating either
     const query = { ...ranked, accountId: "work", rootLabel: f.root.label, location: undefined, relativePath: undefined };
     const first = await f.run(query);
     expect(first).toMatchObject({coverage:{shortcut_coverage:"verified_partial"},continuation:expect.any(String)});
+    expect(first.coverage.sources).toEqual([
+      { source: "catalog", reason: "pending", next_action: "resume" },
+      { source: "shortcuts", reason: "verified_partial", next_action: "narrow" },
+    ]);
     const next = await f.run({...query,continuation:first.continuation});
     expect([...first.items,...next.items].map(x=>x.relative_path).sort()).toEqual(["Mirror/"+f.files[0].name,f.files[0].name].sort());
     expect(next.continuation).toBeTruthy();
