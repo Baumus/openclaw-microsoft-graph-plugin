@@ -15768,6 +15768,7 @@ async function prependNativeReply(token2, draftId, fragment, signal, expectedCha
   const content = prependReplyHtml(draft.body.content, fragment);
   return graphRequest(token2, path, { method: "PATCH", body: { body: { contentType: "HTML", content } }, signal, maxBytes: MAX_REPLY_HISTORY_BYTES * 6 });
 }
+var draftFileMetadataQuery = "?$select=id,isInline,microsoft.graph.fileAttachment/contentId,microsoft.graph.fileAttachment/contentLocation,name";
 async function inspectDraftFiles(token2, signal, messageId, key3) {
   const path = "/me/messages/" + safeId(messageId);
   const root3 = path + "/attachments";
@@ -15796,7 +15797,7 @@ async function inspectRemoval(token2, signal, p) {
   const state = await inspectDraftFiles(token2, signal, p.messageId, p.expectedChangeKey);
   const remaining = withoutDraftFile(state.inventory, p.attachmentId);
   const targetPath = state.path + "/attachments/" + safeId(p.attachmentId);
-  const file = await graphRequest(token2, targetPath + "?$select=id,isInline,contentId,contentLocation,name", { signal });
+  const file = await graphRequest(token2, targetPath + draftFileMetadataQuery, { signal });
   withoutDraftFile(draftInventory([file]), p.attachmentId);
   if (file.name !== state.inventory.get(p.attachmentId)?.name) throw Error("item_conflict");
   const last = await graphRequest(token2, state.path + "?$select=id,isDraft,changeKey", { signal });
@@ -15908,7 +15909,7 @@ async function replaceDraftFile(config, token2, signal, p, plan2, identity2) {
     if (newAttachmentId === "." || newAttachmentId === ".." || after.changeKey === before.changeKey || after.content !== before.content || after.inventory.get(newAttachmentId)?.name !== plan2.name) return partial("attachment_upload_conflict");
     verifyDraftInventory(before.inventory, withoutDraftFile(after.inventory, newAttachmentId));
     const path = after.path + "/attachments/" + safeId(newAttachmentId);
-    const meta = await graphRequest(token2, path + "?$select=id,isInline,contentId,contentLocation,name", { signal });
+    const meta = await graphRequest(token2, path + draftFileMetadataQuery, { signal });
     withoutDraftFile(draftInventory([meta]), newAttachmentId);
     const bytes = await graphRequest(token2, path + "/$value", { signal, response: "bytes", maxBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
     if (createHash24("sha256").update(Buffer.from(bytes)).digest("hex") !== p.sourceSha256)
@@ -15969,7 +15970,7 @@ async function reconcileDraft(config, token2, signal, p, workspaceDir, identity2
       if (!id4 || id4 === "." || id4 === ".." || inventoryAdditionIds.length !== 1 || uploadResponseId !== void 0 && id4 !== uploadResponseId || after.content !== state.content || after.changeKey === before.changeKey || after.inventory.get(id4)?.name !== prepared.name) throw Error("attachment_identity_conflict");
       verifyDraftInventory(before.inventory, withoutDraftFile(after.inventory, id4));
       const path = after.path + "/attachments/" + safeId(id4);
-      const meta = await graphRequest(token2, path + "?$select=id,isInline,contentId,contentLocation,name", { signal });
+      const meta = await graphRequest(token2, path + draftFileMetadataQuery, { signal });
       withoutDraftFile(draftInventory([meta]), id4);
       const bytes = await graphRequest(token2, path + "/$value", { signal, response: "bytes", maxBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
       if (createHash24("sha256").update(Buffer.from(bytes)).digest("hex") !== file.sourceSha256)
