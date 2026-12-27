@@ -5539,12 +5539,23 @@ async function catalogSearch(api, request) {
   if (request.path) return searchPartition(api, request, true);
   if (request.filters.directOnly) return searchPartition(api, request, false);
   let local;
-  const page3 = await searchPartition(api, request, false, (snapshot2) => {
-    local = snapshot2;
-  });
+  let expiredWindow = false;
+  const page3 = await searchPartition(
+    api,
+    request,
+    false,
+    (snapshot2) => {
+      local = snapshot2;
+    },
+    void 0,
+    false,
+    () => {
+      expiredWindow = true;
+    }
+  );
   if (page3 || !request.current()) return page3;
   let anchor;
-  if (local?.window && request.root.agents_instructions === "trusted") {
+  if ((local?.window || expiredWindow) && request.root.agents_instructions === "trusted") {
     await searchPartition(
       api,
       { ...request, filters: { ...request.filters, directOnly: true } },
@@ -5555,7 +5566,8 @@ async function catalogSearch(api, request) {
       void 0,
       true
     );
-    if (anchor) {
+    if (anchor && !local) local = anchor;
+    else if (anchor && local) {
       const base = local;
       const direct = anchor;
       local = {
@@ -5571,7 +5583,7 @@ async function catalogSearch(api, request) {
   if (combined || request.cursor || !local || !request.current()) return combined;
   return searchPartition(api, request, false, void 0, anchor);
 }
-async function searchPartition(api, request, linked, capture, localSnapshot, captureOnly = false) {
+async function searchPartition(api, request, linked, capture, localSnapshot, captureOnly = false, onPendingWindow) {
   const { agent, account: routedAccount, sessionId, root: root3, path, token: token2, signal, cursor: cursor2 } = request;
   const started = performance.now();
   const host = hosts.get(api);
@@ -5870,6 +5882,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       return;
     }
     if (request.automatic && !direct && !dynamic && status !== "fresh") {
+      if (preview && !blocked && (status === "stale" || status === "rebuilding") && authorized()) onPendingWindow?.();
       if (!blocked) request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
       return;
     }

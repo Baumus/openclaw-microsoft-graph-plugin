@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.54.0-rc.7.8
+
+- Use fresh, independently authorized direct OneDrive results when a recursive preview expires. Never reuse expired rows.
+- Guard Outlook draft attachment removal, replacement and reconciliation (#390).
+
 ## 3.54.0-rc.7.7
 
 - Include regular drive-root files in direct searches and partial recursive previews while preserving live verification and instruction checks.

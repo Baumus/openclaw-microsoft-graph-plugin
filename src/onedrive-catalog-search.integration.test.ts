@@ -2186,7 +2186,7 @@ it("indexes local children of a named trusted dynamic drive root without followi
   } finally { await f.service().stop(); vi.useRealTimers(); }
 });
 
-it.each([true, false])("finds an exact regular root filename despite a recursive partial catalog and dynamic alias (directOnly=%s)", async directOnly => {
+it.each([[true, false], [false, false], [false, true]] as const)("finds an exact regular root filename despite a recursive partial catalog and dynamic alias (directOnly=%s, expired=%s)", async (directOnly, expired) => {
   const f = fixture(false, true, true, undefined, true);
   f.root.path = "/";
   delete f.root.shortcut_bindings;
@@ -2222,6 +2222,7 @@ it.each([true, false])("finds an exact regular root filename despite a recursive
     await vi.advanceTimersByTimeAsync(1500);
     expect((await f.rpc("status"))[1], listed.join(",")).toMatchObject({ status: "ready", catalog: { complete: false, continuing: true } });
     expect(listed.some(path => path.startsWith("/drives/A/items/dir"))).toBe(true);
+    if (expired) vi.setSystemTime(Date.now() + 301_000);
     visible = true;
     listed.length = 0;
     await instructions.discover(discover(""));
