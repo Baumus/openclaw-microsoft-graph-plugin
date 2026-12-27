@@ -7,7 +7,7 @@ Contributions are welcome through normal repository review. Keep changes bounded
 Requirements:
 
 - Node.js `>=24.16.0 <25` or `>=26.1.0`
-- npm
+- npm, Git, Python 3, qpdf, Poppler utilities and Tesseract with English data
 - OpenClaw-compatible Linux or macOS development environment
 
 Install from the committed lockfile:
@@ -23,16 +23,24 @@ For discovery or permission copy, also use the [listing verification worksheet](
 ## Required checks
 
 ```bash
-npm test
-npm run typecheck
-npm run build
-npm run plugin:build
-npm run plugin:build:check
-npm run plugin:validate
-npm run package:check
-node scripts/check-include-save.mjs
-npx --no-install clawhub package validate .
-git diff --check
+npm run verify
+```
+
+This runs Vitest with two workers, then `npm run verify:package`: plugin build
+(including typecheck, bundle and manifest generation), metadata check, plugin
+validation, package checks, include-save regression, ClawHub validation against
+the installed host version and a Git whitespace check. For staged edits also run
+`git diff --cached --check`.
+
+CI tests the declared minimum on Node 24, the unchanged lockfile on Node 26
+and the current stable npm release on Node 26. The stable job resolves a
+numeric release once per run and logs it for reproduction. The lockfile
+job is authoritative for the manifest; stable also builds and validates the package. Browser checks below require Chromium.
+For offline document changes also reproduce the Linux CI checks:
+
+```bash
+python3 -I -B -m unittest discover -s scripts -p 'test_*.py'
+python3 -I -S -B scripts/excel-pilot-run.py --summary
 ```
 
 The include-save regression uses a disposable synthetic config and the pinned host SDK. To also qualify the installed host, set `OPENCLAW_CONFIG_MUTATION_SDK` to its absolute `plugin-sdk/config-mutation.js` path. It must reproduce a rejected cross-owner write, then preserve `$include` while saving the exact calendar policy and tool opt-in separately. It never reads or writes the live config.

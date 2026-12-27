@@ -55,6 +55,8 @@
     "src/control-ui.css"
   ],
   "scripts": {
+    "verify": "npm test -- --maxWorkers=2 && npm run verify:package",
+    "verify:package": "npm run plugin:build && npm run plugin:build:check && npm run plugin:validate && npm run package:check && node scripts/check-include-save.mjs && clawhub package validate . --openclaw-version \"$(node -p \"require('./node_modules/openclaw/package.json').version\")\" && git diff --check",
     "test": "vitest run --config ./vitest.config.ts",
     "test:ui:outlook": "node scripts/check-outlook-package.mjs --browser",
     "test:ui:browser": "node scripts/check-instructions-ui-browser.mjs",
