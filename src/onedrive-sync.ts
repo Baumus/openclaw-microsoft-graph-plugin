@@ -290,8 +290,14 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       const preview = options.preview;
       const unit = state.units[0];
       if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now()-now < catalogFreshMs) {
+        // Children units clear their rows on entry. Only reuse visited units
+        // inside this traversal's original freshness window.
+        const cumulative = state.started <= now && Date.now() - state.started < catalogFreshMs;
+        const observedAt = cumulative ? state.started : now;
         const units = state.units.map(source => {
           const ids = linkedRecent.get(source) ?? new Set<string>();
+          if (cumulative && source !== unit && source.phase !== "pending" && source.mode === "children")
+            for (const row of source.rows) if (!row.remote) ids.add(row.item);
           const rows = new Map(source.rows.map(row => [row.item, row]));
           for (const id of ids) {
             let row = rows.get(id);
@@ -302,13 +308,13 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
               ids.add(row.item);
             }
           }
-          return { identity: source.identity, observedAt: now, phase: "done", mode: "children",
+          return { identity: source.identity, observedAt, phase: "done", mode: "children",
             folders: [], routes: [], rows: source === unit ? source.rows : source.rows.filter(row => ids.has(row.item) && !row.remote) } satisfies CatalogUnit;
         });
-        const sync: State = { started: now, running: false, units };
+        const sync: State = { started: observedAt, running: false, units };
         const {items, work} = plan(preview, sync);
         if (!work && items.some(item => item.kind === "file"))
-          saveCatalogProgress(preview, { sync, items, targets: sync.units.map(u => ({identity: u.identity, observedAt: now, coverage: "partial"})) });
+          saveCatalogProgress(preview, { sync, items, targets: sync.units.map(u => ({identity: u.identity, observedAt, coverage: "partial"})) });
         return;
       }
       if (!preview || !options.maintenance || state.units.length !== 1 || unit.mode !== "children" ||

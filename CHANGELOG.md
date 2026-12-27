@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.4
+
+- Retain earlier linked file matches across partial search refreshes within the same fresh traversal. Preserve live verification and partial coverage.
+
 ## 3.54.0-rc.7.3
 
 - Check new linked subfolders before recursive listing and rank prepared folder links alongside local results. Keep partial coverage and existing access checks.
