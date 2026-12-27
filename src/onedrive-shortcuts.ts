@@ -743,7 +743,7 @@ export async function searchOneDriveShortcuts(root: AllowedRoot, search: Normali
   };
 }
 
-type FolderSearchFilters = import("./onedrive-filename-index.js").DiscoveryOptions & { probeIndex?: boolean; liveRank?: { variants?: string[] }; directOnly?: boolean; fileName?: string; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
+type FolderSearchFilters = import("./onedrive-filename-index.js").DiscoveryOptions & { beforeListing?: (directory: string) => Promise<void>; probeIndex?: boolean; liveRank?: { variants?: string[] }; directOnly?: boolean; fileName?: string; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
 type FolderState = PageTrail & { terminal?: string; target: string; route?: string; bindings?: string; next?: string; seen: string[]; incomplete: boolean; queue: Cursor[]; fallbackPages?: number; indexDone?: boolean; childTurns?: number };
 const MAX_FOLDER_INDEX_FALLBACK_PAGES = 192;
 const MAX_FOLDER_INDEX_STEPS_PER_CALL = 64;
@@ -1040,6 +1040,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
         signal?.throwIfAborted();
         const cursor = current.queue.shift()!;
         let page;
+        if (cursor.path) await filters.beforeListing?.(qualify(cursor.path));
         try { page = await children(walkRoot, walkCursor(cursor), token, 50, signal, measured("filename"), undefined, prefixIdentities); }
         catch (error) {
           if (!cursor.path || signal?.aborted || !branchFailed(cursor, error)) throw error;

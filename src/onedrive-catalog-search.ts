@@ -121,6 +121,7 @@ type CatalogRequest = {
   maintenance?: (health: CatalogHealth) => void;
   automatic?: boolean;
   probe?: (health: CatalogHealth) => void;
+  catalogOnly?: boolean;
   snapshotMiss?: () => void;
   blockLiveFallback?: () => void;
   unavailable?: (reason: "busy" | "session_required" | "policy-blocked" | "preflight_failed" |
@@ -473,6 +474,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       if (!blocked) request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
       return;
     }
+    if (request.catalogOnly && status !== "fresh") return;
     if (status !== "fresh" && !cursor) {
       const refreshed = await syncOneDriveCatalog(scope, { token, signal, ...(dynamic ? { preview, pages: 8 } : {}), recoverCheckpoint: mode === "managed" });
       if (refreshed.status === "throttled" || ("denied" in refreshed && refreshed.denied)) request.blockLiveFallback?.();

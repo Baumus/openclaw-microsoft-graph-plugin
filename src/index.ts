@@ -842,7 +842,12 @@ const instructionPrefix = "onedrive_agents_instructions_required:";
 function retryFields(tool: string, reason: string) {
   if ((tool !== "onedrive_list" && tool !== "onedrive_search") || !reason.startsWith(instructionPrefix)) return {};
   try {
-    const { acknowledgement, instructions } = JSON.parse(reason.slice(instructionPrefix.length));
+    const { acknowledgement, instructions, descendant, resume } = JSON.parse(reason.slice(instructionPrefix.length));
+    if (tool === "onedrive_search" && descendant && typeof acknowledgement === "string" &&
+        /^[A-Za-z0-9_-]{32}$/.test(acknowledgement) && Array.isArray(instructions) && instructions.length)
+      return { retry: { tool, after: "read_chain_and_explicitly_accept",
+        prerequisite: { tool: "onedrive_agents_instructions", arguments: { ...descendant, acknowledgement } },
+        preserveOriginalArguments: true, patch: resume ? { continuation: resume } : {} } };
     if (typeof acknowledgement === "string" && /^[A-Za-z0-9_-]{32}$/.test(acknowledgement) && Array.isArray(instructions) && instructions.length)
       return { retry: { tool, after: "read_chain_and_explicitly_accept", preserveOriginalArguments: true,
         patch: { agentsInstructionAck: acknowledgement } } };
@@ -1033,7 +1038,7 @@ export async function openProtectedMediaUploadSource(sourceMediaUri: string, wor
 const TOOL_GUIDANCE: Readonly<Record<string, string>> = {
   microsoft_graph_document_process: documentHelp,
   microsoft_graph_stage_sandbox_upload: "Pass the finished sandbox relativePath under graph-transfer/ and the existing upload target. Returns a same-session one-use sourceMediaUri; use it as attachmentMediaUri for attachments. No Microsoft write or approval occurs until the existing upload tool is called.",
-  onedrive_search: "For latest documents use mode auto, strategy latest_candidates, includeRecentUnmatched true, a listed relativePath, fileExtensions and limit >=2. For immediate files only set directOnly true; this excludes descendants and uses a separate managed snapshot. Inspect recent_unmatched separately from matches. Download candidates using returned paths and verify originals and coverage; modified order is not document order. Start with location + query from capabilities; no library fan-out. For a known filename use filename_exact; for an exact root-relative path use filename_ranked with the path as query. For topical requests derive a few relevant variants yourself from task context (synonyms, abbreviations, translations when useful); pass them together in variants in the same onedrive_search call. Preserve names, numbers, years and scope. Catalog discovery is partial; suggestions and misses never prove completeness. Use findAll for all deterministic matches and follow result continuation. Read items[].relative_path with returned root_label and accountId if present. Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, filename_ranked for approximate catalog matches (live fallback ranks one children page at a time where allowed; coverage is partial), or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. On result_source=literal_fallback, a partial filename pass already ran; respect Retry-After and resume only with original criteria and cursor. On search_recovery=try_literal_filename, start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, without variants or cursor. Respect instruction checks. Never list children before required acknowledgement. On a miss check terms and up to four variants, then use onedrive_list on one verified relevant folder in the same scope. Distinguish catalog hits from independently verified metadata. If scope is ambiguous or budget exhausted, report uncertainty and one safe next step (clarify scope or verify a known path). An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
+  onedrive_search: "For filename discovery search_strategy fast verifies catalog candidates only, reliable allows bounded recovery (default), exhaustive walks all deterministic matches across pages. For latest documents use mode auto, strategy latest_candidates, includeRecentUnmatched true, a listed relativePath, fileExtensions and limit >=2. For immediate files only set directOnly true; this excludes descendants and uses a separate managed snapshot. Inspect recent_unmatched separately from matches. Download candidates using returned paths and verify originals and coverage; modified order is not document order. Start with location + query from capabilities; no library fan-out. For a known filename use filename_exact; for an exact root-relative path use filename_ranked with the path as query. For topical requests derive a few relevant variants yourself from task context (synonyms, abbreviations, translations when useful); pass them together in variants in the same onedrive_search call. Preserve names, numbers, years and scope. Catalog discovery is partial; suggestions and misses never prove completeness. Use findAll for all deterministic matches and follow result continuation. Read items[].relative_path with returned root_label and accountId if present. Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, filename_ranked for approximate catalog matches (live fallback ranks one children page at a time where allowed; coverage is partial), or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. On result_source=literal_fallback, a partial filename pass already ran; respect Retry-After and resume only with original criteria and cursor. On search_recovery=try_literal_filename, start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, without variants or cursor. Respect instruction checks. Never list children before required acknowledgement. On a miss check terms and up to four variants, then use onedrive_list on one verified relevant folder in the same scope. Distinguish catalog hits from independently verified metadata. If scope is ambiguous or budget exhausted, report uncertainty and one safe next step (clarify scope or verify a known path). An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
   onedrive_list: "List direct children of an allowlisted root or exact relative directory. Use returned folder relativePath to narrow onedrive_search; never guess a folder path. Continue only as needed. Trusted AGENTS.md instructions may require acknowledgement first.",
   onedrive_read: "Known OneDrive or SharePoint file/folder status, existence, type, size, last modified, child count, ID or eTag: use mode metadata directly with rootLabel and exact relativePath, without opening it. Use microsoft_graph_capabilities for roots/accounts; clarify ambiguity, never switch. Unknown path: onedrive_list or onedrive_search. For readable content use text (bounded); for SHA-256 use digest (reads bytes); private copy: onedrive_download; rename: onedrive_metadata_update. Null means unknown or inapplicable. Compare IDs only with a prior same-drive observation. Changed eTag proves neither content change nor recursive freshness. Unavailable does not prove deletion. For trusted AGENTS.md use onedrive_agents_instructions separately if required.",
   onedrive_download: "Download any file type from a read-authorized rootLabel and exact relativePath to private media, never inline bytes or a host path. Use list/search if the path is unknown. Download transfers opaque bytes; it does not parse, render, execute, or trust file content. Content reading remains type-restricted; uploading has separate authorization and source-integrity checks. Large transfers may exceed the host's 600-second outer limit; an aborted result may need readback.",
@@ -2311,6 +2316,9 @@ const plugin = defineToolPlugin({
     const searchSchema = Type.Object({
       rootLabel: Type.Optional(rootLabel),
       location: Type.Optional(Type.String({ minLength: 1, description: "Exact unique location from microsoft_graph_capabilities({}) locations (including accounts). For mode auto supply a unique location or unique rootLabel; never guess or use another account to resolve ambiguity." })),
+      search_strategy: Type.Optional(Type.Union([Type.Literal("fast"), Type.Literal("reliable"), Type.Literal("exhaustive")], {
+        description: "Filename discovery: fast checks catalog candidates only, reliable (default) allows bounded recovery, exhaustive walks deterministic matches across pages. Keep unchanged on resume.",
+      })),
       findAll: Type.Optional(Type.Boolean({ description: "Request all deterministic filename matches. Follow result continuation with identical criteria until scan_complete or a terminal partial outcome. Not for indexed modes." })),
       agentsInstructionAck,
       relativePath: Type.Optional(Type.String({ maxLength: 1024, description: "Exact descendant folder path from listing, relative to location or rootLabel. Includes subfolders and eligible nested shortcuts. Omit for root-wide search." })),
@@ -2411,15 +2419,23 @@ const plugin = defineToolPlugin({
       });
     };
     const definitions = [
-      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: TOOL_GUIDANCE.onedrive_search, parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, location, findAll, relativePath, query, variants, mode, exhaustive, limit, continuation, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore, agentsInstructionAck }, signal) => {
+      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: TOOL_GUIDANCE.onedrive_search, parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, location, search_strategy, findAll, relativePath, query, variants, mode, exhaustive, limit, continuation, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore, agentsInstructionAck }, signal) => {
         const path = normalizeRelativePath(relativePath);
         const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
         if (typeof rootLabel !== "string" || (findAll !== undefined && (typeof findAll !== "boolean" ||
             (exhaustive !== undefined && findAll !== exhaustive)))) throw new Error("invalid_search");
-        const scoped = location !== undefined || mode === "auto";
+        if (search_strategy !== undefined) {
+          if (!["fast", "reliable", "exhaustive"].includes(search_strategy) ||
+              mode === "provider" || mode === "full_text" ||
+              (search_strategy === "exhaustive"
+                ? findAll === false || exhaustive === false || mode === "filename_ranked"
+                : findAll === true || exhaustive === true)) throw Error("invalid_search");
+          if (search_strategy === "exhaustive") exhaustive = true;
+        }
+        const scoped = location !== undefined || mode === "auto" || search_strategy !== undefined;
         const logical = scoped || findAll !== undefined;
         const automatic = logical && (mode === undefined || mode === "auto");
-        const enhanced = mode === "auto" || [fileExtensions, strategy, sortBy, includeRecentUnmatched].some(x => x !== undefined);
+        const enhanced = (mode === "auto" && search_strategy !== "exhaustive") || [fileExtensions, strategy, sortBy, includeRecentUnmatched].some(x => x !== undefined);
         if (enhanced && (!automatic || !scoped || findAll || exhaustive ||
             (strategy !== undefined && strategy !== "latest_candidates") ||
             (sortBy !== undefined && sortBy !== "modified_desc" && sortBy !== "relevance") ||
@@ -2486,7 +2502,7 @@ const plugin = defineToolPlugin({
         const filters = { ...options, ...(fileName === undefined ? {} : { fileName: fileName.normalize("NFC").toLowerCase() }), ...(directOnly ? { directOnly: true } : {}), fileExtension: fileExtension?.toLowerCase(), modifiedAfter, modifiedBefore };
         const max = boundedLimit(limit, 5);
         const policyDigest = createHash("sha256").update(normalizedCriteria(config.policy)).digest("hex");
-        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, searchMode, requestedMode: mode, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, location, findAll, relativePath, query, variants, mode, exhaustive, limit, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: ranked ? mode : search.mode, exhaustive: search.exhaustive, limit: max }));
+        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, searchMode, requestedMode: mode, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, location, search_strategy, findAll, relativePath, query, variants, mode, exhaustive, limit, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: ranked ? mode : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation) continuationStore.verify(continuation, binding);
         await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel, location, mode, relativePath: path, agentsInstructionAck }, signal);
@@ -2536,13 +2552,14 @@ const plugin = defineToolPlugin({
             if (state === "stale" && requestReason === "rebuilding") return "stale";
             return requestReason ?? (state === "ready" ? "request_unavailable" : state ?? "unavailable");
           };
-          if (enumerate && (!searchState || searchState.catalog)) {
+          if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog)) {
             const rootPin = root.agents_instructions === "trusted" ? instructionRootPin(root) : undefined;
             const cached = await catalogSearch(api, {
               account, agent, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey,
               root, token, signal: bounded, path, query: search.query, variants, mode: ranked ? mode : search.mode,
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
               current, discovery, automatic: catalogWorkers.has(api), exhaustive: search.exhaustive,
+              catalogOnly: search_strategy === "fast",
               snapshotMiss: () => { snapshotMiss = true; },
               blockLiveFallback: () => { blockLiveFallback = true; },
               unavailable: reason => { requestReason = reason; },
@@ -2571,6 +2588,9 @@ const plugin = defineToolPlugin({
               items: [], truncated: false, scan_complete: false, match_satisfied: searchState.catalog.offset > 0,
               coverage: { status: "partial", terminal_reason: "catalog_changed" } };
           }
+          if (search_strategy === "fast") return { ok: true, operation: "search", root_label: rootLabel,
+            items: [], truncated: false, scan_complete: false, match_satisfied: false,
+            coverage: { status: "partial", terminal_reason: "catalog_inconclusive" } };
           // Never bypass a failed preflight or a managed catalog gate.
           const liveRank = (discovery || ranked) && !search.exhaustive &&
             root.agents_instructions !== "trusted" && (root.shortcut_bindings !== undefined || root.path !== "/");
@@ -2600,9 +2620,47 @@ const plugin = defineToolPlugin({
           const probeIndex = snapshotMiss && !blockLiveFallback && !search.exhaustive && !pathQuery &&
             !directOnly && root.agents_instructions !== "trusted" && (path !== "" || root.path !== "/") &&
             (search.mode === "filename_exact" || liveRank);
+          // Reuse the authorized drive slot; a nested withConcurrency would
+          // fail at maxConcurrent=1. Never trust remote instruction sources.
+          const retryState = root.agents_instructions === "trusted" && searchState ? structuredClone(searchState) : undefined;
+          const beforeListing = root.agents_instructions === "trusted" ? async (directory: string) => {
+            if (!agent || !toolContext.sessionId || !current()) throw Error("access_denied");
+            const pins = root.shortcut_bindings ?? [];
+            const mount = pins.find(pin => directory === pin.path || directory.startsWith(pin.path + "/"));
+            const relativeDirectories = mount ? pins.filter(pin => pin.drive_id === mount.drive_id &&
+              pin.item_id === mount.item_id).map(pin => pin.path + directory.slice(mount.path.length)) : [directory];
+            for (const relativeDirectory of relativeDirectories) {
+              const discovered = await oneDriveAgentsSessionCache.discoverMany({
+                sessionId: toolContext.sessionId, agentId: agent, rootPin: instructionRootPin(root),
+                rootLabel, relativeDirectories: [relativeDirectory], parallelism: 1, signal: bounded,
+                load: async (relative, signal) => {
+                  if (!current()) throw Error("access_denied");
+                  if (pins.some(pin => relative.startsWith(pin.path + "/"))) return null;
+                  const guard = signal ? AbortSignal.any([bounded, signal]) : bounded;
+                  if (followsOneDriveShortcuts(root)) {
+                    try {
+                      const local = await resolveOneDriveShortcutPath({ ...root, shortcut_bindings: [] }, relative, token, guard, liveFetch);
+                      if (!local.metadata?.file) return null;
+                      return await driveReadInstructionsCandidate(root, relative, token, ONEDRIVE_AGENTS_MAX_FILE_BYTES, guard, liveFetch, local.pathname);
+                    } catch (error) {
+                      if (error instanceof Error && error.message === "item_not_found") return null;
+                      throw error;
+                    }
+                  }
+                  return driveReadInstructionsCandidate(root, relative, token, ONEDRIVE_AGENTS_MAX_FILE_BYTES, guard, liveFetch);
+                },
+              });
+              if (discovered.instructionsIncluded) throw Error(instructionPrefix + JSON.stringify({
+                rootLabel, relativeDirectories: [relativeDirectory],
+                descendant: { ...accountScopedParams({}), rootLabel, relativeDirectory },
+                ...(retryState ? { resume: continuationStore.issueState(binding, expectedPath, { ...retryState }) } : {}),
+                acknowledgement: discovered.acknowledgement, instructions: discovered.instructions,
+              }));
+            }
+          } : undefined;
           const readBatch = (state: unknown) => enumerate || path || root.shortcut_bindings !== undefined
             ? searchOneDriveFolder(root, path, literal ?? search,
-              literal ? { ...filters, directOnly: true } : liveRank ? { ...filters, probeIndex, liveRank: { variants } } : { ...filters, probeIndex },
+              literal ? { ...filters, directOnly: true } : liveRank ? { ...filters, probeIndex, liveRank: { variants } } : { ...filters, probeIndex, beforeListing },
               token, max, state as Record<string, unknown> | undefined, bounded, liveFetch)
             : followsOneDriveShortcuts(root)
             ? searchOneDriveShortcuts(root, search, token, max, state as Record<string, unknown> | undefined, bounded)
