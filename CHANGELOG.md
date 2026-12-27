@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.54.0-rc.7.11
+
+- Add scoped OneDrive coverage diagnostics and fast, reliable and exhaustive filename search, with bounded recovery and catalog repair during rebuilds (#413, #412).
+- Report Outlook attachment sync previews as read-only (#402).
+
 ## 3.54.0-rc.7.10
 
 - Keep Outlook draft attachment approval descriptions within the native 512-character limit (#400).
