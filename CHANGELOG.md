@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.54.0-rc.7.7
+
+- Include regular drive-root files in direct searches and partial recursive previews while preserving live verification and instruction checks.
+
+## 3.54.0-rc.7.6
+
+- Preserve earlier local files across partial maintenance rounds only within the original freshness window. Continue live verification and partial coverage.
+
 ## 3.54.0-rc.7.5
 
 - Wait briefly for active catalog maintenance before attempting an interactive search. Retain the existing lock, request cancellation and live verification.

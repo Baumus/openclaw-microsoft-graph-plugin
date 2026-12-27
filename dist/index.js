@@ -5286,11 +5286,11 @@ async function syncOneDriveCatalog(scope, options) {
       const preview = options.preview;
       const unit2 = state.units[0];
       if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now() - now < catalogFreshMs) {
-        const cumulative = state.started <= now && Date.now() - state.started < catalogFreshMs;
-        const observedAt = cumulative ? state.started : now;
+        const cumulative2 = state.started <= now && Date.now() - state.started < catalogFreshMs;
+        const observedAt2 = cumulative2 ? state.started : now;
         const units = state.units.map((source2) => {
           const ids = linkedRecent.get(source2) ?? /* @__PURE__ */ new Set();
-          if (cumulative && source2 !== unit2 && source2.phase !== "pending" && source2.mode === "children") {
+          if (cumulative2 && source2 !== unit2 && source2.phase !== "pending" && source2.mode === "children") {
             for (const row of source2.rows) if (!row.remote) ids.add(row.item);
           }
           const rows2 = new Map(source2.rows.map((row) => [row.item, row]));
@@ -5305,7 +5305,7 @@ async function syncOneDriveCatalog(scope, options) {
           }
           return {
             identity: source2.identity,
-            observedAt,
+            observedAt: observedAt2,
             phase: "done",
             mode: "children",
             folders: [],
@@ -5313,13 +5313,18 @@ async function syncOneDriveCatalog(scope, options) {
             rows: source2 === unit2 ? source2.rows : source2.rows.filter((row) => ids.has(row.item) && !row.remote)
           };
         });
-        const sync2 = { started: observedAt, running: false, units };
+        const sync2 = { started: observedAt2, running: false, units };
         const { items: items2, work: work2 } = plan(preview, sync2);
         if (!work2 && items2.some((item2) => item2.kind === "file"))
-          saveCatalogProgress(preview, { sync: sync2, items: items2, targets: sync2.units.map((u) => ({ identity: u.identity, observedAt, coverage: "partial" })) });
+          saveCatalogProgress(preview, { sync: sync2, items: items2, targets: sync2.units.map((u) => ({ identity: u.identity, observedAt: observedAt2, coverage: "partial" })) });
         return;
       }
       if (!preview || !options.maintenance || state.units.length !== 1 || unit2.mode !== "children" || !recent.size || Date.now() < now || Date.now() - now >= catalogFreshMs) return;
+      const cumulative = state.started <= now && Date.now() - state.started < catalogFreshMs;
+      const observedAt = cumulative ? state.started : now;
+      if (cumulative) {
+        for (const row of unit2.rows) if (!row.remote) recent.add(row.item);
+      }
       const rows = new Map(unit2.rows.map((row) => [row.item, row]));
       for (const id4 of [...recent]) {
         let row = rows.get(id4);
@@ -5332,17 +5337,17 @@ async function syncOneDriveCatalog(scope, options) {
       }
       const copy = {
         identity: unit2.identity,
-        observedAt: now,
+        observedAt,
         phase: "done",
         mode: "children",
         folders: [],
         routes: [],
         rows: unit2.rows.filter((row) => recent.has(row.item) && !row.remote)
       };
-      const sync = { started: now, running: false, units: [copy] };
+      const sync = { started: observedAt, running: false, units: [copy] };
       const { items, work } = plan(preview, sync);
       if (!work && items.some((item2) => item2.kind === "file"))
-        saveCatalogProgress(preview, { sync, items, targets: [{ identity: unit2.identity, observedAt: now, coverage: "partial" }] });
+        saveCatalogProgress(preview, { sync, items, targets: [{ identity: unit2.identity, observedAt, coverage: "partial" }] });
     };
     let recoverCheckpoint = options.recoverCheckpoint === true;
     for (let page3 = 0; page3 < budget; page3++) {
@@ -5538,11 +5543,35 @@ async function catalogSearch(api, request) {
     local = snapshot2;
   });
   if (page3 || !request.current()) return page3;
+  let anchor;
+  if (local?.window && request.root.agents_instructions === "trusted") {
+    await searchPartition(
+      api,
+      { ...request, filters: { ...request.filters, directOnly: true } },
+      false,
+      (snapshot2) => {
+        anchor = snapshot2;
+      },
+      void 0,
+      true
+    );
+    if (anchor) {
+      const base = local;
+      const direct = anchor;
+      local = {
+        items: [...direct.items, ...base.items],
+        generation: digest2(["joint-v1", direct.generation, base.generation]),
+        current: () => direct.current() && base.current()
+      };
+      if (request.cursor?.generation === local.generation)
+        return searchPartition(api, request, false, void 0, direct);
+    }
+  }
   const combined = await searchPartition(api, request, true, void 0, local);
   if (combined || request.cursor || !local || !request.current()) return combined;
-  return searchPartition(api, request, false);
+  return searchPartition(api, request, false, void 0, anchor);
 }
-async function searchPartition(api, request, linked, capture, localSnapshot) {
+async function searchPartition(api, request, linked, capture, localSnapshot, captureOnly = false) {
   const { agent, account: routedAccount, sessionId, root: root3, path, token: token2, signal, cursor: cursor2 } = request;
   const started = performance.now();
   const host = hosts.get(api);
@@ -5660,7 +5689,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot) {
       }
     }
     if (!folderRef) return;
-    const direct = managed && request.filters.directOnly && !!path;
+    const direct = managed && request.filters.directOnly && (!!path || localDriveRoot);
     const anchor = direct ? { drive: folderRef.drive, item: folderRef.id } : rootRef;
     const directAliases = /* @__PURE__ */ new Set([path]);
     if (direct) {
@@ -5819,6 +5848,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot) {
       });
       return;
     }
+    let localWindow = false;
     let reader = catalogReadScope(scope, host.cached, true);
     const inspect = discovery && !cursor2 && !request.probe ? inspectDiscoveryWindow : inspectOneDriveCatalog;
     let inspection = inspect(reader);
@@ -5826,6 +5856,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot) {
       const candidate = catalogReadScope(preview, host.cached, true);
       const window = inspect(candidate);
       if (window.status === "fresh") {
+        localWindow = !linked;
         reader = candidate;
         inspection = window;
       }
@@ -5878,11 +5909,12 @@ async function searchPartition(api, request, linked, capture, localSnapshot) {
     const generation2 = host.cached?.context === context && host.cached.items === data.items && host.cached.targets === data.targets ? host.cached.generation : generationOf(data);
     const matches4 = (snapshot2) => !!snapshot2 && !!fresh() && authorized() && (snapshot2.items === data.items && snapshot2.targets === data.targets || generationOf(snapshot2) === generation2);
     const current = () => authorized() && matches4(readOneDriveCatalog(reader));
-    if (capture && (!cursor2 || cursor2.generation !== generation2)) {
-      capture({ items: data.items, generation: generation2, current });
+    const projected = localSnapshot ? [...localSnapshot.items, ...data.items] : data.items;
+    const pageGeneration = localSnapshot ? digest2(["joint-v1", localSnapshot.generation, generation2]) : generation2;
+    if (capture && (captureOnly || !cursor2 || cursor2.generation !== pageGeneration)) {
+      capture({ window: localWindow, items: projected, generation: pageGeneration, current: () => current() && (!localSnapshot || localSnapshot.current()) });
       return;
     }
-    const pageGeneration = localSnapshot ? digest2(["joint-v1", localSnapshot.generation, generation2]) : generation2;
     if (cursor2 && cursor2.generation !== pageGeneration) return;
     if (localSnapshot && !localSnapshot.current()) return;
     if (managed && !authorized()) return;
@@ -5945,7 +5977,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot) {
     }
     const lookup = performance.now();
     timing("stage=prepare ms=%d", Math.round(lookup - started));
-    const find = localSnapshot ? filenameIndex([...localSnapshot.items, ...data.items]) : host.cached.find;
+    const find = localSnapshot ? filenameIndex(projected) : host.cached.find;
     const hits = find(
       discovery ? "filename_ranked" : request.mode,
       request.query,

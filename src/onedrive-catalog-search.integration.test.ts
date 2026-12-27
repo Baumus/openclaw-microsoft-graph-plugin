@@ -1615,6 +1615,70 @@ it("reports an explicit maintenance denial without exposing provider text", asyn
   } finally { globalThis.fetch = original; await f.service()?.stop(); vi.useRealTimers(); }
 });
 
+it("keeps earlier local files across fresh maintenance slices", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const original = globalThis.fetch;
+  let pages = 0;
+  try {
+    globalThis.fetch = async (...args) => {
+      const url = new URL(String(args[0]));
+      if (!url.pathname.endsWith("/children")) return original(...args);
+      pages++;
+      if (pages > 1 && url.searchParams.get("$skiptoken") !== "page"+pages) throw Error("wrong cursor");
+      return Response.json({value: pages === 1 ? [f.files[0]] : pages === 17 ? [f.files[1]] : [],
+        ...(pages < 33 ? {"@odata.nextLink":url.origin+url.pathname+"?$skiptoken=page"+(pages+1)} : {})});
+    };
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(pages).toBe(16);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{complete:false,continuing:true}});
+    await instructions.discover({...f.context,rootLabel:f.root.label,rootPin:JSON.stringify(["A","a"]),load:async()=>null,relativeDirectory:""});
+    const hit=await f.run({query:f.files[0].name,mode:"filename_ranked",findAll:false,limit:1});
+    expect(hit).toMatchObject({freshness:"catalog_snapshot",scan_complete:false,items:[{id:f.files[0].id}]});
+    expect(pages).toBe(16);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pages).toBe(32);
+    expect((await f.rpc("status"))[1].catalog).toMatchObject({complete:false,continuing:true,files:2});
+    const again=await f.run({query:f.files[0].name,mode:"filename_ranked",findAll:false,limit:1});
+    expect(again).toMatchObject({freshness:"catalog_snapshot",scan_complete:false,items:[{id:f.files[0].id}]});
+  } finally { globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
+});
+it("excludes expired local files when a new maintenance slice observes only B", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const original = globalThis.fetch;
+  let pages = 0;
+  try {
+    globalThis.fetch = async (...args) => {
+      const url = new URL(String(args[0]));
+      if (!url.pathname.endsWith("/children")) return original(...args);
+      pages++;
+      if (pages > 1 && url.searchParams.get("$skiptoken") !== "page"+pages) throw Error("wrong cursor");
+      return Response.json({value: pages === 1 ? [f.files[0]] : pages === 17 ? [f.files[1]] : [],
+        ...(pages < 33 ? {"@odata.nextLink":url.origin+url.pathname+"?$skiptoken=page"+(pages+1)} : {})});
+    };
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(pages).toBe(16);
+    expect((await f.rpc("status"))[1]).toMatchObject({status:"ready",catalog:{complete:false,continuing:true}});
+    await instructions.discover({...f.context,rootLabel:f.root.label,rootPin:JSON.stringify(["A","a"]),load:async()=>null,relativeDirectory:""});
+    const hit=await f.run({query:f.files[0].name,mode:"filename_ranked",findAll:false,limit:1});
+    expect(hit).toMatchObject({freshness:"catalog_snapshot",scan_complete:false,items:[{id:f.files[0].id}]});
+    expect(pages).toBe(16);
+    vi.setSystemTime(Date.now() + 301_000);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pages).toBe(32);
+    expect((await f.rpc("status"))[1].catalog).toMatchObject({complete:false,continuing:true,files:1});
+    const again=await f.run({query:f.files[1].name,mode:"filename_ranked",findAll:false,limit:1});
+    expect(again).toMatchObject({freshness:"catalog_snapshot",scan_complete:false,items:[{id:f.files[1].id}]});
+  } finally { globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
+});
+
 it("ranks a fresh partial children slice before completion and resumes past five minutes", async () => {
   vi.useFakeTimers();
   const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
@@ -2119,6 +2183,58 @@ it("indexes local children of a named trusted dynamic drive root without followi
     expect(reply).toMatchObject({ ranking_available: true, scan_complete: false,
       coverage: { shortcut_coverage: "excluded" }, items: [{relative_path: f.files[0].name}] });
     expect(f.calls.some(url => url.includes("/drives/B/"))).toBe(false);
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});
+
+it.each([true, false])("finds an exact regular root filename despite a recursive partial catalog and dynamic alias (directOnly=%s)", async directOnly => {
+  const f = fixture(false, true, true, undefined, true);
+  f.root.path = "/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  f.edges.pop();
+  const parentReference = { driveId: "A", id: "a" };
+  const file = { ...f.files[0], id: "regular", name: "Budget-2031.txt", parentReference };
+  const folders = Array.from({ length: 24 }, (_, i) => ({
+    id: "dir" + i, name: "Local" + i, folder: {}, parentReference,
+    eTag: "local", lastModifiedDateTime: file.lastModifiedDateTime,
+  }));
+  const original = globalThis.fetch;
+  const listed: string[] = [];
+  let visible = false;
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const path = decodeURIComponent(new URL(input).pathname.slice("/v1.0".length));
+    if (path.endsWith("/children")) listed.push(path);
+    if (path === "/drives/A/items/a/children")
+      return Response.json({ value: [...f.edges, { ...file, id: "other", name: "Other.csv" }, ...folders, ...(visible ? [file] : [])] });
+    if (visible && path === "/drives/A/items/a:/" + file.name + ":") return Response.json(file);
+    for (const dir of folders) {
+      if (path === "/drives/A/items/a:/" + dir.name + ":") return Response.json(dir);
+      if (path === "/drives/A/items/" + dir.id + "/children") return Response.json({ value: [] });
+    }
+    return original(input, init);
+  });
+  const query = { ...ranked, accountId: "work", rootLabel: f.root.label, location: undefined, query: file.name, directOnly };
+  const discover = (relativeDirectory: string) => ({ ...f.context, rootLabel: f.root.label, relativeDirectory,
+    rootPin: JSON.stringify(["A", "a", "work"]), load: async () => Buffer.from("synthetic") });
+  vi.useFakeTimers();
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect((await f.rpc("status"))[1], listed.join(",")).toMatchObject({ status: "ready", catalog: { complete: false, continuing: true } });
+    expect(listed.some(path => path.startsWith("/drives/A/items/dir"))).toBe(true);
+    visible = true;
+    listed.length = 0;
+    await instructions.discover(discover(""));
+    expect(JSON.stringify(await f.run(query))).toContain("onedrive_agents_instructions_required");
+    expect(listed).toEqual([]);
+    for (const path of ["", "Shared"]) {
+      const params = discover(path);
+      const result = await instructions.discover(params);
+      if (result.acknowledgement) await instructions.discover({ ...params, acknowledgement: result.acknowledgement });
+    }
+    const result = await f.run(query);
+    if (directOnly) expect.soft(listed).toEqual(["/drives/A/items/a/children"]);
+    expect(result).toMatchObject({ ranking_available: true, items: [{ id: file.id, relative_path: file.name }] });
   } finally { await f.service().stop(); vi.useRealTimers(); }
 });
 
