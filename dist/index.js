@@ -3681,6 +3681,11 @@ var style = Type2.Union([
 var unit = Type2.Object({
   identity: physical,
   mode: Type2.Union([Type2.Literal("root"), Type2.Literal("subtree"), Type2.Literal("children")]),
+  attemptOrder: Type2.Optional(time),
+  lastAttempt: Type2.Optional(time),
+  lastSuccess: Type2.Optional(time),
+  retryAt: Type2.Optional(time),
+  error: Type2.Optional(Type2.Literal("throttled")),
   phase: Type2.Union([Type2.Literal("pending"), Type2.Literal("running"), Type2.Literal("done")]),
   routes: Type2.Array(Type2.Object({
     path: Type2.String({ maxLength: 4096 }),
@@ -5181,6 +5186,7 @@ function plan(access2, state) {
   const live = /* @__PURE__ */ new Set();
   const incomplete = /* @__PURE__ */ new Set();
   let work;
+  const plannedAt = Date.now();
   let visits = 0;
   function visit(route, ancestors, parentUnit) {
     const id4 = key(route.target);
@@ -5201,7 +5207,9 @@ function plan(access2, state) {
     unit2.routes.push({ path: route.path, source: route.source });
     live.add(unit2);
     if (unit2.phase !== "done") {
-      work ??= { unit: unit2, route };
+      const due = (u) => Math.max(plannedAt, u.retryAt ?? 0);
+      if (!work || due(unit2) < due(work.unit) || due(unit2) === due(work.unit) && (unit2.attemptOrder ?? 0) < (work.unit.attemptOrder ?? 0))
+        work = { unit: unit2, route };
       return;
     }
     const children2 = /* @__PURE__ */ new Map();
@@ -5328,6 +5336,26 @@ async function syncOneDriveCatalog(scope, options) {
       stage = "preview";
       const preview = options.preview;
       const unit2 = state.units[0];
+      if (preview && unit2?.phase === "done" && state.units.some((u) => u.retryAt) && state.started <= Date.now() && Date.now() - state.started < catalogFreshMs) {
+        const sync2 = structuredClone(state);
+        const { items: items2 } = plan(preview, sync2);
+        sync2.running = false;
+        for (const source2 of sync2.units) {
+          if (source2.phase !== "done") source2.rows = [];
+          delete source2.next;
+          delete source2.delta;
+          delete source2.trail;
+        }
+        if (items2.some((item2) => item2.kind === "file") && saveCatalogProgress(preview, {
+          sync: sync2,
+          items: items2,
+          targets: sync2.units.map((source2) => ({
+            identity: source2.identity,
+            observedAt: sync2.started,
+            coverage: "partial"
+          }))
+        })) return;
+      }
       if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now() - now < catalogFreshMs) {
         const cumulative2 = state.started <= now && Date.now() - state.started < catalogFreshMs;
         const observedAt2 = cumulative2 ? state.started : now;
@@ -5398,6 +5426,14 @@ async function syncOneDriveCatalog(scope, options) {
       const { work } = plan(scope, state);
       check2(work);
       const { unit: unit2, route } = work;
+      if (unit2.retryAt && unit2.retryAt > Date.now()) {
+        publish();
+        return { status: "throttled", retryAt: unit2.retryAt };
+      }
+      delete unit2.retryAt;
+      delete unit2.error;
+      unit2.lastAttempt = Date.now();
+      unit2.attemptOrder = 1 + Math.max(0, ...state.units.map((u) => u.attemptOrder ?? 0));
       if (unit2.phase === "pending") {
         unit2.phase = "running";
         unit2.observedAt = Date.now();
@@ -5429,9 +5465,15 @@ async function syncOneDriveCatalog(scope, options) {
         const retryAfter = error?.retryAfterMs;
         if (code === 429 || code !== void 0 && code !== null && code >= 500 && code < 600 && retryAfter !== void 0) {
           stage = "checkpoint";
-          state.retryAt = Date.now() + Math.max(1e3, retryAfter ?? 1e3 + Math.floor(Math.random() * 1e3));
+          unit2.error = "throttled";
+          unit2.retryAt = Date.now() + Math.max(1e3, retryAfter ?? 1e3 + Math.floor(Math.random() * 1e3));
           persist();
-          return { status: "throttled", retryAt: state.retryAt };
+          const next = plan(scope, state).work?.unit;
+          if (next?.retryAt && next.retryAt > Date.now()) {
+            publish();
+            return { status: "throttled", retryAt: next.retryAt };
+          }
+          continue;
         }
         if (code === 410) {
           stage = "checkpoint";
@@ -5463,6 +5505,7 @@ async function syncOneDriveCatalog(scope, options) {
         for (const row of payload.value) ids.add(row.id);
         linkedRecent.set(unit2, ids);
       } else if (options.preview) for (const row of payload.value) recent.add(row.id);
+      if (unit2.phase === "done") unit2.lastSuccess = Date.now();
       const result2 = plan(scope, state);
       state.running = !!result2.work;
       stage = "checkpoint";
@@ -5855,7 +5898,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
         if (pins2.some((p) => p.path === path2 && p.alias_drive_id === source2.drive && p.alias_item_id === source2.item && p.drive_id === target.drive && p.item_id === target.item)) return feed;
       }
     };
-    const preview = request.automatic && !direct && (!pins2.length || dynamic) && !capable(anchor.drive, anchor.item) ? { ...scope, sessionGrant: digest2([scope.sessionGrant, "partial-children-v1"]) } : void 0;
+    const preview = request.automatic && !direct && (pins2.length || dynamic || !capable(anchor.drive, anchor.item)) ? { ...scope, sessionGrant: digest2([scope.sessionGrant, pins2.length && !dynamic ? "partial-pins-v1" : "partial-children-v1"]) } : void 0;
     if (request.maintenance) {
       const result2 = await syncOneDriveCatalog(scope, {
         token: token2,
@@ -5933,7 +5976,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       const refreshed = await syncOneDriveCatalog(scope, { token: token2, signal, ...dynamic ? { preview, pages: 8 } : {}, recoverCheckpoint: mode2 === "managed" });
       if (refreshed.status === "throttled" || "denied" in refreshed && refreshed.denied) request.blockLiveFallback?.();
       if (refreshed.status !== "fresh") {
-        if (!dynamic || !preview || refreshed.status !== "rebuilding" && refreshed.status !== "stale") return;
+        if (!dynamic || !preview || refreshed.status !== "rebuilding" && refreshed.status !== "stale" && refreshed.status !== "throttled") return;
         reader = catalogReadScope(preview, host.cached, true);
         if (inspect(reader).status !== "fresh") return;
       }
@@ -9463,13 +9506,37 @@ function searchEvidence(record4) {
   const indexed = record4.match_basis === "provider_index" || coverage.exhausted === "provider_index";
   const live = !snapshot2 && !indexed && reason !== "catalog_unavailable" && reason !== "catalog_changed";
   const done = record4.scan_complete && !record4.continuation;
-  const inventory = live && done && coverage.exhausted === "enumeration";
-  const next_action = record4.search_recovery === "verify_metadata" ? "verify_metadata" : record4.search_recovery === "try_literal_filename" ? "literal_fallback" : record4.continuation ? record4.continuation_reason === "provider_throttled" ? "retry" : "resume" : done && !indexed ? "complete" : "narrow";
+  const shortcuts = coverage.shortcut_coverage;
+  const inventory = live && done && coverage.exhausted === "enumeration" && shortcuts !== "verified_partial" && shortcuts !== "excluded";
+  const next_action = record4.search_recovery === "verify_metadata" ? "verify_metadata" : record4.search_recovery === "try_literal_filename" ? "literal_fallback" : record4.continuation ? record4.continuation_reason === "provider_throttled" ? "retry" : "resume" : inventory ? "complete" : "narrow";
+  const source2 = indexed ? "provider_index" : live ? "enumeration" : "catalog";
+  const capped = [
+    "slice_limit",
+    "state_limit",
+    "deadline_limit",
+    "throttle_limit",
+    "path_limit",
+    "depth_limit",
+    "queue_limit",
+    "result_tracking_limit",
+    "fallback_step_limit",
+    "provider_page_limit",
+    "search_budget_exhausted"
+  ].includes(String(reason));
+  const sources2 = [{
+    source: source2,
+    next_action,
+    reason: record4.continuation ? record4.continuation_reason === "provider_throttled" ? "throttled" : "pending" : capped ? "capped" : !live && !indexed && !snapshot2 ? "blocked" : indexed && done ? "index_only" : inventory ? "exhausted" : "incomplete"
+  }];
+  if (shortcuts === "verified_partial" || shortcuts === "excluded")
+    sources2.push({ source: "shortcuts", reason: shortcuts, next_action: "narrow" });
   return { next_action, coverage: {
     ...coverage,
+    sources: sources2,
+    index_freshness: indexed ? "unknown" : null,
     enumeration_exhausted: live ? inventory || reason === "live_page_ranking" : null,
     index_exhausted: indexed ? done : null,
-    catalog_exhausted: snapshot2 ? !record4.continuation && !record4.truncated : null,
+    catalog_exhausted: snapshot2 ? !record4.continuation && !record4.truncated && reason !== "verification_timeout" : null,
     catalog_freshness: snapshot2 ? "snapshot" : reason === "catalog_changed" ? "changed" : reason === "catalog_unavailable" ? "unavailable" : null,
     inventory_complete: inventory,
     unresolved_count: inventory ? 0 : null,
@@ -9506,7 +9573,16 @@ async function searchSlice(read, saved, signal, indexed, limit2) {
       const retryAt = Date.now() + (error.retryAfterMs ?? 1e3);
       return delay(retryAt, { ...prior, stalls: stalls2, retryAt });
     }
-    if (error instanceof Error && ["provider_page_loop", "provider_page_limit", "search_budget_exhausted"].includes(error.message))
+    if (error instanceof Error && [
+      "provider_page_loop",
+      "path_limit",
+      "depth_limit",
+      "queue_limit",
+      "result_tracking_limit",
+      "fallback_step_limit",
+      "provider_page_limit",
+      "search_budget_exhausted"
+    ].includes(error.message))
       return terminal(error.message);
     throw error;
   }
