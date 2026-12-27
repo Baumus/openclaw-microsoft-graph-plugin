@@ -162,6 +162,33 @@ async function children(root: AllowedRoot, cursor: Cursor, token: string, limit:
 }
 
 /** Read-only discovery. At upgrade, inspect direct links without crawling their libraries. */
+// Read-only catalog observation. Inventory includes AddToOneDrive aliases.
+// Narrow before touching remote targets, preserving every equivalent mount.
+export async function catalogMounts(root: AllowedRoot, token: string, signal: AbortSignal, fetchFn: typeof fetch, path: string) {
+  const edges = new Map<string, { id: string; remote: string }>();
+  const candidate = { ...root, shortcut_bindings: [] };
+  let cursor: Cursor = { path: "" };
+  for (let pageNumber = 0; ; pageNumber++) {
+    if (pageNumber >= 128) throw Error("shortcut_preview_limit");
+    const page = await children(candidate, cursor, token, 100, signal, fetchFn, undefined, undefined, true);
+    for (const row of page.values) {
+      if (!row) throw Error("invalid_provider_response");
+      if (!row.remoteItem?.folder) continue;
+      if (!segment(row.name) || edges.has(row.name) || edges.size >= 64) throw Error("invalid_provider_response");
+      edges.set(row.name, { id: row.id, remote: itemPath({ drive: row.remoteItem.parentReference?.driveId, id: row.remoteItem.id }) });
+    }
+    if (!page.next) break;
+    cursor = { path: "", next: page.next, parent: page.prefix };
+  }
+  const selected = edges.get(path.split("/")[0]);
+  const pins: ShortcutBinding[] = [];
+  for (const [name, edge] of edges) {
+    if (path && edge.remote !== selected?.remote) continue;
+    await resolveOneDriveShortcutPath(candidate, name, token, signal, fetchFn, edge, undefined, pin => pins.push(pin));
+  }
+  return pins.sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
 export async function previewOneDriveShortcutTree(root: AllowedRoot, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, scope: "tree" | "direct" = "tree", before?: number, onPartial?: () => void) {
   let skipped = 0;
   const pins: ShortcutBinding[] = [];

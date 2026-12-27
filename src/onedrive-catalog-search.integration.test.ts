@@ -2121,3 +2121,115 @@ it("indexes local children of a named trusted dynamic drive root without followi
     expect(f.calls.some(url => url.includes("/drives/B/"))).toBe(false);
   } finally { await f.service().stop(); vi.useRealTimers(); }
 });
+
+it("finds live dynamic folder aliases in a named trusted automatic catalog and rejects retargeting", async () => {
+  const f = fixture(false, true, true, undefined, true);
+  f.edges.push({ id: "local", name: "Local", folder: {}, parentReference: { driveId: "A", id: "a" },
+    eTag: "local", lastModifiedDateTime: "2026-03-01T00:00:00Z" } as any);
+  f.root.path = "/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  for (const relativeDirectory of ["", "Shared", "Mirror"]) {
+    const params = { ...f.context, rootLabel: f.root.label, relativeDirectory,
+      rootPin: JSON.stringify(["A", "a", "work"]), load: async () => Buffer.from("synthetic") };
+    const result = await instructions.discover(params);
+    if (result.acknowledgement) await instructions.discover({ ...params, acknowledgement: result.acknowledgement });
+  }
+  vi.useFakeTimers();
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(3000);
+    const query = { ...ranked, accountId: "work", rootLabel: f.root.label, location: undefined, relativePath: "Shared" };
+    expect(await f.run(query)).toMatchObject({ ranking_available: true, freshness: "catalog_snapshot",
+      items: [{relative_path: "Shared/" + f.files[0].name}] });
+    expect(f.root.shortcut_bindings).toBeUndefined();
+    expect(await f.run({ ...query, relativePath: undefined })).toMatchObject({ ranking_available: true,
+      coverage: { shortcut_coverage: "verified_partial" }, items: [{relative_path: "Mirror/" + f.files[0].name}] });
+    f.edges[0].remoteItem.id = "changed";
+    expect((await f.run(query)).items ?? []).toHaveLength(0);
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});
+
+it("isolates dynamic aliases from a forbidden sibling and resumes fresh linked slices after five minutes", async () => {
+  const f = fixture(false, true, true, undefined, true);
+  f.edges.push({ id: "local", name: "Local", folder: {}, parentReference: { driveId: "A", id: "a" },
+    eTag: "local", lastModifiedDateTime: "2026-03-01T00:00:00Z" } as any);
+  f.root.path = "/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  for (const relativeDirectory of ["", "Shared", "Mirror"]) {
+    const params = { ...f.context, rootLabel: f.root.label, relativeDirectory,
+      rootPin: JSON.stringify(["A", "a", "work"]), load: async () => Buffer.from("synthetic") };
+    const result = await instructions.discover(params);
+    if (result.acknowledgement) await instructions.discover({ ...params, acknowledgement: result.acknowledgement });
+  }
+  vi.useFakeTimers();
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(3000);
+    const query = { ...ranked, accountId: "work", rootLabel: f.root.label, location: undefined, relativePath: "Shared" };
+    f.edges.push({...f.edges[0], id:"Other", name:"Other", remoteItem:{...f.edges[0].remoteItem, id:"forbidden"}});
+    const original = globalThis.fetch;
+    let pages = 0, forbidden = 0;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.pathname.includes("forbidden")) { forbidden++; return new Response(null,{status:403}); }
+      if (url.pathname.endsWith("/B/items/b/children")) {
+        pages++;
+        expect(url.searchParams.get("$skiptoken")).toBe(pages === 1 ? null : "p"+pages);
+        return Response.json({value: pages === 1 ? [f.files[0]] : pages === 8 ? [f.files[1]] : [],
+          ...(pages < 9 ? {"@odata.nextLink":url.origin+url.pathname+"?$skiptoken=p"+(pages+1)} : {})});
+      }
+      return original(input,init);
+    });
+    expect(await f.run(query)).toMatchObject({ freshness:"catalog_snapshot", items:[{relative_path:"Shared/"+f.files[0].name}] });
+    expect(pages).toBe(7);
+    vi.setSystemTime(Date.now()+301000);
+    expect(await f.run({...query,query:f.files[1].name})).toMatchObject({ freshness:"catalog_snapshot", items:[{relative_path:"Shared/"+f.files[1].name}] });
+    expect(pages).toBe(9);
+    expect(forbidden).toBe(0);
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});
+
+it("retains dynamic progress when alternating two targets", async () => {
+  const f = fixture(false, true, true, undefined, true);
+  f.edges.push({ id: "local", name: "Local", folder: {}, parentReference: { driveId: "A", id: "a" },
+    eTag: "local", lastModifiedDateTime: "2026-03-01T00:00:00Z" } as any);
+  f.root.path = "/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  for (const relativeDirectory of ["", "Shared", "Mirror", "Other"]) {
+    const params = { ...f.context, rootLabel: f.root.label, relativeDirectory,
+      rootPin: JSON.stringify(["A", "a", "work"]), load: async () => Buffer.from("synthetic") };
+    const result = await instructions.discover(params);
+    if (result.acknowledgement) await instructions.discover({ ...params, acknowledgement: result.acknowledgement });
+  }
+  vi.useFakeTimers();
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(3000);
+    const query = { ...ranked, accountId: "work", rootLabel: f.root.label, location: undefined, relativePath: "Shared" };
+    f.edges.push({...f.edges[0], id:"Other", name:"Other", remoteItem:{...f.edges[0].remoteItem, id:"forbidden"}});
+    const original = globalThis.fetch;
+    let pages = 0, other = 0;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.pathname.endsWith("/items/forbidden")) return Response.json(f.edges[3].remoteItem);
+      if (url.pathname.endsWith("/items/forbidden/children")) { other++; return Response.json({value:[]}); }
+      if (url.pathname.endsWith("/B/items/b/children")) {
+        pages++;
+        expect(url.searchParams.get("$skiptoken")).toBe(pages === 1 ? null : "p"+pages);
+        return Response.json({value: pages === 1 ? [f.files[0]] : pages === 8 ? [f.files[1]] : [],
+          ...(pages < 9 ? {"@odata.nextLink":url.origin+url.pathname+"?$skiptoken=p"+(pages+1)} : {})});
+      }
+      return original(input,init);
+    });
+    expect(await f.run(query)).toMatchObject({ freshness:"catalog_snapshot", items:[{relative_path:"Shared/"+f.files[0].name}] });
+    expect(pages).toBe(7);
+    await f.run({...query,relativePath:"Other"});
+    expect(other).toBe(1);
+    expect(await f.run({...query,query:f.files[1].name})).toMatchObject({ freshness:"catalog_snapshot", items:[{relative_path:"Shared/"+f.files[1].name}] });
+    expect(pages).toBe(9);
+
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});

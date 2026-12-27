@@ -316,12 +316,17 @@ The registered tool derives the anchor and permitted shortcut edges from
 the current selected policy after routing, instruction preflight and credential
 authorization. It verifies the root, requested folder and pins live, uses only
 scoped children or explicitly confirmed item feeds, and re-resolves returned paths plus any continuation lookahead
-against live Graph metadata. No broad root Delta probes. Dynamic unpinned
-drive-root shortcuts and nonrecursive grants remain outside the catalog.
+against live Graph metadata. No broad root Delta probes. Nonrecursive grants remain outside the catalog.
+For named trusted dynamic drive roots, automatic local snapshots stay local.
+On a scoped lookup or a root miss, a separate children partition handles
+direct folder links. Inventory and revalidate the alias and target identities
+without writing grants. Scoped requests include equivalent mounts only.
+Linked results are partial; nested links and remote files are not followed.
+An existing local match is not a combined ranking across both partitions.
 Installed trusted catalogs support named roots with explicit bindings and
 separately provisioned policy-only recursive subfolders without bindings.
 The latter keep their original drive/item instruction pin and authorize no
-shortcuts; unbound drive roots remain excluded. Both use children only:
+shortcuts; legacy unnamed drive roots remain excluded. Both use children only:
 Delta cannot preflight arbitrary descendants. Execution checks the requested
 chain outside the drive slot. Inside it, require current session/agent/root-pin
 cache readiness for every logical directory, including each alias of a shared

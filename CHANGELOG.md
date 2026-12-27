@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.2
+
+- Search live-verified dynamic folder links on named trusted drives in a separate, partial children catalog. Keep existing grants and instruction identities unchanged.
+
 ## 3.54.0-rc.7.1
 
 - Index local children for named trusted drive roots without explicit shortcut bindings. Report excluded shortcut coverage and distinguish rejected scope checks from queued work.

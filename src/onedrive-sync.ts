@@ -284,10 +284,33 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
     // Publish only rows observed in this slice plus their verified folder chain.
     // Keep the encrypted recursive checkpoint independent and untouched.
     const recent = new Set<string>();
+    const linkedRecent = new Map<CatalogUnit, Set<string>>();
     const publish = () => {
       stage = "preview";
       const preview = options.preview;
       const unit = state.units[0];
+      if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now()-now < catalogFreshMs) {
+        const units = state.units.map(source => {
+          const ids = linkedRecent.get(source) ?? new Set<string>();
+          const rows = new Map(source.rows.map(row => [row.item, row]));
+          for (const id of ids) {
+            let row = rows.get(id);
+            for (let depth = 0; row && row.parent !== source.identity.item; depth++) {
+              check(depth < 48);
+              row = rows.get(row.parent);
+              check(row?.folder && !row.remote);
+              ids.add(row.item);
+            }
+          }
+          return { identity: source.identity, observedAt: now, phase: "done", mode: "children",
+            folders: [], routes: [], rows: source === unit ? source.rows : source.rows.filter(row => ids.has(row.item) && !row.remote) } satisfies CatalogUnit;
+        });
+        const sync: State = { started: now, running: false, units };
+        const {items, work} = plan(preview, sync);
+        if (!work && items.some(item => item.kind === "file"))
+          saveCatalogProgress(preview, { sync, items, targets: sync.units.map(u => ({identity: u.identity, observedAt: now, coverage: "partial"})) });
+        return;
+      }
       if (!preview || !options.maintenance || state.units.length !== 1 || unit.mode !== "children" ||
           !recent.size || Date.now() < now || Date.now() - now >= catalogFreshMs) return;
       const rows = new Map(unit.rows.map(row => [row.item, row]));
@@ -333,7 +356,7 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       try {
         stage = "request";
         payload = await graphRequest(options.token, path + query, {
-          redirect: "error", readRetries: 0, signal: options.signal, requestTimeoutMs: 15_000, maxBytes: 4_194_304,
+          redirect: "error", readRetries: 0, signal: options.signal, ...(scope.linkedChildrenOnly && !route.source ? { headers: { Prefer: "Include-Feature=AddToOneDrive" } } : {}), requestTimeoutMs: 15_000, maxBytes: 4_194_304,
         }, options.fetchFn);
       } catch (error) {
         const code = graphHttpErrorStatus(error);
@@ -366,7 +389,18 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       check(await permitted());
       stage = "page";
       applyPage(unit, payload, path, scope.directPath !== undefined);
-      if (options.preview) for (const row of payload.value) recent.add(row.id);
+      // Keep the separately refreshed local inventory out of the linked
+      // partition. Its anchor contributes only direct folder edges.
+      if (scope.linkedChildrenOnly && !route.source) {
+        unit.rows = unit.rows.filter(row => row.folder && row.remote);
+        unit.folders = unit.folders.filter(id => id === scope.anchor.item);
+        if (!unit.folders.length) unit.phase = "done";
+      }
+      if (options.preview && scope.linkedChildrenOnly && route.source) {
+        const ids = linkedRecent.get(unit) ?? new Set<string>();
+        for (const row of payload.value) ids.add(row.id);
+        linkedRecent.set(unit, ids);
+      } else if (options.preview) for (const row of payload.value) recent.add(row.id);
       const result = plan(scope, state);
       state.running = !!result.work;
       stage = "checkpoint";

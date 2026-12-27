@@ -2447,6 +2447,30 @@ async function children(root3, cursor2, token2, limit2, signal, fetchFn = fetch,
   const receivedRemoteItemFacets = !cursor2.path && debug.enabled ? parsed.filter((item2) => item2?.remoteItem != null).length : 0;
   return { values, parsed, target, receivedRemoteItemFacets, prefix, next: next === void 0 ? void 0 : canonicalProviderContinuation(next, prefix, "invalid_provider_response") };
 }
+async function catalogMounts(root3, token2, signal, fetchFn, path) {
+  const edges = /* @__PURE__ */ new Map();
+  const candidate = { ...root3, shortcut_bindings: [] };
+  let cursor2 = { path: "" };
+  for (let pageNumber = 0; ; pageNumber++) {
+    if (pageNumber >= 128) throw Error("shortcut_preview_limit");
+    const page3 = await children(candidate, cursor2, token2, 100, signal, fetchFn, void 0, void 0, true);
+    for (const row of page3.values) {
+      if (!row) throw Error("invalid_provider_response");
+      if (!row.remoteItem?.folder) continue;
+      if (!segment(row.name) || edges.has(row.name) || edges.size >= 64) throw Error("invalid_provider_response");
+      edges.set(row.name, { id: row.id, remote: itemPath({ drive: row.remoteItem.parentReference?.driveId, id: row.remoteItem.id }) });
+    }
+    if (!page3.next) break;
+    cursor2 = { path: "", next: page3.next, parent: page3.prefix };
+  }
+  const selected = edges.get(path.split("/")[0]);
+  const pins2 = [];
+  for (const [name3, edge] of edges) {
+    if (path && edge.remote !== selected?.remote) continue;
+    await resolveOneDriveShortcutPath(candidate, name3, token2, signal, fetchFn, edge, void 0, (pin) => pins2.push(pin));
+  }
+  return pins2.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
 async function previewOneDriveShortcutTree(root3, token2, signal, fetchFn = fetch, scope = "tree", before, onPartial) {
   let skipped = 0;
   const pins2 = [];
@@ -5177,10 +5201,40 @@ async function syncOneDriveCatalog(scope, options) {
     check2(Number.isInteger(budget) && budget > 0 && budget <= 32);
     persist();
     const recent = /* @__PURE__ */ new Set();
+    const linkedRecent = /* @__PURE__ */ new Map();
     const publish = () => {
       stage = "preview";
       const preview = options.preview;
       const unit2 = state.units[0];
+      if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now() - now < catalogFreshMs) {
+        const units = state.units.map((source2) => {
+          const ids = linkedRecent.get(source2) ?? /* @__PURE__ */ new Set();
+          const rows2 = new Map(source2.rows.map((row) => [row.item, row]));
+          for (const id4 of ids) {
+            let row = rows2.get(id4);
+            for (let depth = 0; row && row.parent !== source2.identity.item; depth++) {
+              check2(depth < 48);
+              row = rows2.get(row.parent);
+              check2(row?.folder && !row.remote);
+              ids.add(row.item);
+            }
+          }
+          return {
+            identity: source2.identity,
+            observedAt: now,
+            phase: "done",
+            mode: "children",
+            folders: [],
+            routes: [],
+            rows: source2 === unit2 ? source2.rows : source2.rows.filter((row) => ids.has(row.item) && !row.remote)
+          };
+        });
+        const sync2 = { started: now, running: false, units };
+        const { items: items2, work: work2 } = plan(preview, sync2);
+        if (!work2 && items2.some((item2) => item2.kind === "file"))
+          saveCatalogProgress(preview, { sync: sync2, items: items2, targets: sync2.units.map((u) => ({ identity: u.identity, observedAt: now, coverage: "partial" })) });
+        return;
+      }
       if (!preview || !options.maintenance || state.units.length !== 1 || unit2.mode !== "children" || !recent.size || Date.now() < now || Date.now() - now >= catalogFreshMs) return;
       const rows = new Map(unit2.rows.map((row) => [row.item, row]));
       for (const id4 of [...recent]) {
@@ -5234,6 +5288,7 @@ async function syncOneDriveCatalog(scope, options) {
           redirect: "error",
           readRetries: 0,
           signal: options.signal,
+          ...scope.linkedChildrenOnly && !route.source ? { headers: { Prefer: "Include-Feature=AddToOneDrive" } } : {},
           requestTimeoutMs: 15e3,
           maxBytes: 4194304
         }, options.fetchFn);
@@ -5266,7 +5321,16 @@ async function syncOneDriveCatalog(scope, options) {
       check2(await permitted());
       stage = "page";
       applyPage(unit2, payload, path, scope.directPath !== void 0);
-      if (options.preview) for (const row of payload.value) recent.add(row.id);
+      if (scope.linkedChildrenOnly && !route.source) {
+        unit2.rows = unit2.rows.filter((row) => row.folder && row.remote);
+        unit2.folders = unit2.folders.filter((id4) => id4 === scope.anchor.item);
+        if (!unit2.folders.length) unit2.phase = "done";
+      }
+      if (options.preview && scope.linkedChildrenOnly && route.source) {
+        const ids = linkedRecent.get(unit2) ?? /* @__PURE__ */ new Set();
+        for (const row of payload.value) ids.add(row.id);
+        linkedRecent.set(unit2, ids);
+      } else if (options.preview) for (const row of payload.value) recent.add(row.id);
       const result2 = plan(scope, state);
       state.running = !!result2.work;
       stage = "checkpoint";
@@ -5381,6 +5445,14 @@ function localBinding(host, account, root3, agent, sessionId) {
 }
 var timing = debuglog2("openclaw-onedrive-catalog");
 async function catalogSearch(api, request) {
+  if (!request.automatic || request.probe || request.maintenance || !localCatalogRoot(request.root, request.account))
+    return searchPartition(api, request, false);
+  if (request.path) return searchPartition(api, request, true);
+  const local = await searchPartition(api, request, false);
+  if (local?.items.length || request.filters.directOnly || !request.current()) return local;
+  return await searchPartition(api, request, true) ?? local;
+}
+async function searchPartition(api, request, linked) {
   const { agent, account: routedAccount, sessionId, root: root3, path, token: token2, signal, cursor: cursor2 } = request;
   const started = performance.now();
   const host = hosts.get(api);
@@ -5447,6 +5519,17 @@ async function catalogSearch(api, request) {
       sessions.set(slot2, { sessionId, sessionKey: request.sessionKey });
     }
     if (!authorized()) return;
+    if (linked) {
+      if (!localDriveRoot || !request.automatic || !authorized()) return;
+      const observed = await catalogMounts(root3, token2, signal, (url, init) => {
+        if (!authorized()) throw Error("access_denied");
+        return fetch(url, init);
+      }, path);
+      if (!authorized()) return;
+      if (!observed.length && !path) return;
+      pins2.push(...observed);
+    }
+    const dynamic = linked && pins2.length > 0;
     const strict2 = { ...root3, shortcut_bindings: pins2 };
     const resolve4 = (relative2, pending, valid2 = authorized, budget = signal) => resolveOneDriveShortcutPath(strict2, relative2, token2, budget, (url, init) => {
       if (!valid2()) throw Error("access_denied");
@@ -5505,7 +5588,8 @@ async function catalogSearch(api, request) {
       ])).digest("hex"),
       policyRevision: request.policyDigest,
       directPath: direct ? path : void 0,
-      sessionGrant: request.automatic && !direct ? digest2([binding.sessionGrant, "metadata-v1", account, agent, root3.label]) : digest2([
+      linkedChildrenOnly: dynamic && !direct,
+      sessionGrant: dynamic && !direct ? digest2([binding.sessionGrant, "linked-children-v1", account, agent, root3.label, pins2.map((pin) => pin.path)]) : request.automatic && !direct ? digest2([binding.sessionGrant, "metadata-v1", account, agent, root3.label]) : digest2([
         binding.sessionGrant,
         sessionId,
         request.sessionKey,
@@ -5515,6 +5599,7 @@ async function catalogSearch(api, request) {
         "coverage-v2",
         root3,
         binding.subtreeFeeds,
+        ...dynamic ? ["observed-v1", pins2] : [],
         ...direct ? ["direct-v1", anchor, path] : []
       ]),
       authorized(snapshot2) {
@@ -5560,7 +5645,7 @@ async function catalogSearch(api, request) {
         if (pins2.some((p) => p.path === path2 && p.alias_drive_id === source2.drive && p.alias_item_id === source2.item && p.drive_id === target.drive && p.item_id === target.item)) return feed;
       }
     };
-    const preview = request.automatic && !direct && !pins2.length && !capable(anchor.drive, anchor.item) ? { ...scope, sessionGrant: digest2([scope.sessionGrant, "partial-children-v1"]) } : void 0;
+    const preview = request.automatic && !direct && (!pins2.length || dynamic) && !capable(anchor.drive, anchor.item) ? { ...scope, sessionGrant: digest2([scope.sessionGrant, "partial-children-v1"]) } : void 0;
     if (request.maintenance) {
       const result2 = await syncOneDriveCatalog(scope, {
         token: token2,
@@ -5611,7 +5696,7 @@ async function catalogSearch(api, request) {
     let reader = catalogReadScope(scope, host.cached, true);
     const inspect = discovery && !cursor2 && !request.probe ? inspectDiscoveryWindow : inspectOneDriveCatalog;
     let inspection = inspect(reader);
-    if (preview && (inspection.status === "rebuilding" || inspection.status === "stale")) {
+    if (preview && (!dynamic || cursor2) && (inspection.status === "rebuilding" || inspection.status === "stale")) {
       const candidate = catalogReadScope(preview, host.cached, true);
       const window = inspect(candidate);
       if (window.status === "fresh") {
@@ -5627,14 +5712,18 @@ async function catalogSearch(api, request) {
       else if (status === "rebuilding") request.probe({ state: "incomplete" });
       return;
     }
-    if (request.automatic && !direct && status !== "fresh") {
+    if (request.automatic && !direct && !dynamic && status !== "fresh") {
       if (!blocked) request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
       return;
     }
     if (status !== "fresh" && !cursor2) {
-      const refreshed = await syncOneDriveCatalog(scope, { token: token2, signal, recoverCheckpoint: mode2 === "managed" });
+      const refreshed = await syncOneDriveCatalog(scope, { token: token2, signal, ...dynamic ? { preview, pages: 8 } : {}, recoverCheckpoint: mode2 === "managed" });
       if (refreshed.status === "throttled" || "denied" in refreshed && refreshed.denied) request.blockLiveFallback?.();
-      if (refreshed.status !== "fresh") return;
+      if (refreshed.status !== "fresh") {
+        if (!dynamic || !preview || refreshed.status !== "rebuilding" && refreshed.status !== "stale") return;
+        reader = catalogReadScope(preview, host.cached, true);
+        if (inspect(reader).status !== "fresh") return;
+      }
     }
     const data = readOneDriveCatalog(reader);
     const fresh = () => data && data.targets.length && data.targets.every((t) => (installed || t.coverage === "complete") && t.observedAt <= Date.now() && Date.now() - t.observedAt < catalogFreshMs);
@@ -5806,7 +5895,7 @@ async function catalogSearch(api, request) {
       coverage: {
         relative_path: path,
         includes_descendants: !request.filters.directOnly,
-        ...localDriveRoot ? { shortcut_coverage: "excluded" } : {},
+        ...localDriveRoot ? { shortcut_coverage: dynamic ? "verified_partial" : "excluded" } : {},
         status: partial || more ? "partial" : "complete",
         scope: "catalog_snapshot",
         ...partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}
