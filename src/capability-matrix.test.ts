@@ -169,6 +169,7 @@ const probes: Record<string, Record<string, object>> = {
     copy: { ...message, destinationFolderId: "target" }, move: { ...message, destinationFolderId: "target" },
     mark_read: { ...message, isRead: true }, send_draft: message, delete: message,
     add_attachment: { ...message, ...media }, add_message_attachment: { ...message, sourceMessageId: "original" },
+    replace_attachment: { ...message, ...media, expectedChangeKey: "v1", attachmentId: "file" },
     remove_attachment: { ...message, expectedChangeKey: "v1", attachmentId: "file" },
   },
   contacts: {
@@ -222,6 +223,7 @@ const requests: Record<string, Record<string, string>> = {
     reply_all_draft: "POST " + draft + "/createReplyAll", forward_draft: "POST " + draft + "/createForward",
     copy: "POST " + draft + "/copy", move: "POST " + draft + "/move", send_draft: "POST " + draft + "/send",
     delete: "DELETE " + draft, add_attachment: "POST " + draft + "/attachments",
+    replace_attachment: "POST " + draft + "/attachments",
     add_message_attachment: "POST " + draft + "/attachments", remove_attachment: "DELETE " + draft + "/attachments/file",
   },
   contacts: {
@@ -337,7 +339,11 @@ function checkDispatch(route: string, service: Row["service"], spies: ReturnType
     expect(body.body.content).toContain("Example");
     expect(body.body.content.includes("History")).toBe(key === "prepend_reply_draft");
   }
-  if (key === "add_attachment" || key === "attach") expect(body.name).toBe("file.txt");
+  if (key === "replace_attachment") {
+    expect(calls.map(c => c.request)).toContain("GET " + draft + "/attachments/file");
+    expect(details.action).toBe("replace_attachment");
+  }
+  if (key === "add_attachment" || key === "attach" || key === "replace_attachment") expect(body.name).toBe("file.txt");
   if (key === "add_message_attachment") {
     expect(calls.map(c => c.request)).toContain("GET /me/messages/original/$value");
     expect(body.contentType).toBe("message/rfc822");

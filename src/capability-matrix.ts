@@ -73,7 +73,7 @@ family("message", "mail", resource("message"), [
 family("mailAttachment", "mail", resource("attachment"), [
   "w.add_attachment update", "r.download_attachment read", "r.list_attachments read", immutable,
   "w.remove_attachment read remove_attachment",
-], { attachMessage: "+w.add_message_attachment read update", replace_attachment: "+#384", sync_attachments: "+#386" });
+], { attachMessage: "+w.add_message_attachment read update", replace_attachment: "+w.replace_attachment read update remove_attachment replace_attachment", sync_attachments: "+#386" });
 family("contact", "contacts", resource("contact"), [
   "w.create create", "r.get_contact read", "r.list_contacts read", "w.update update", "w.delete delete",
 ], { search: "+r.search_contacts read", delta: "-Default personal collection only, no persistent change tracking" });

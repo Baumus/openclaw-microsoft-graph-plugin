@@ -26,6 +26,9 @@ No network crawl runs in CI.
    [removal](https://learn.microsoft.com/graph/api/attachment-delete?view=graph-rest-1.0)
    (#383) requires both read and remove_attachment. Replacement (#384)
    and set reconciliation (#386) are plugin workflows, not Graph PATCH.
+
+   Replacement requires read, update, remove_attachment and replace_attachment. Its dispatch test checks the original file read and upload; mail-replacement.integration.test.ts verifies the download and guarded deletion.
+
    Record additional prerequisites in tests: e.g. a mixed calendar batch
    needs both create and update; a single-kind batch needs just its kind.
    Default To Do list resolution and mail version checks can add read;

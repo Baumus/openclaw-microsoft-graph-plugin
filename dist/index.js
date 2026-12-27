@@ -563,7 +563,7 @@ var LABEL = /^[a-z0-9][a-z0-9_-]{0,159}$/;
 var OPERATIONS = {
   onedrive: /* @__PURE__ */ new Set(["read", "write", "delete"]),
   calendar: /* @__PURE__ */ new Set(["read", "create", "update", "respond", "attach", "delete"]),
-  mail: /* @__PURE__ */ new Set(["read", "delta_messages", "remove_attachment", "draft", "update", "move", "mark", "send", "delete"]),
+  mail: /* @__PURE__ */ new Set(["read", "delta_messages", "remove_attachment", "replace_attachment", "draft", "update", "move", "mark", "send", "delete"]),
   contacts: /* @__PURE__ */ new Set(["read", "create", "update", "delete"]),
   todo: /* @__PURE__ */ new Set(["read", "create", "update", "delete"])
 };
@@ -603,7 +603,7 @@ var GraphPolicyServicesSchema = Type.Object({
     }, { additionalProperties: false }))
   }, { additionalProperties: false }),
   calendar: Type.Object({ agents: agents(["read", "create", "update", "respond", "attach", "delete"]) }, { additionalProperties: false }),
-  mail: Type.Object({ agents: agents(["read", "delta_messages", "remove_attachment", "draft", "update", "move", "mark", "send", "delete"]) }, { additionalProperties: false }),
+  mail: Type.Object({ agents: agents(["read", "delta_messages", "remove_attachment", "replace_attachment", "draft", "update", "move", "mark", "send", "delete"]) }, { additionalProperties: false }),
   contacts: Type.Optional(Type.Object({ agents: agents(["read", "create", "update", "delete"]) }, { additionalProperties: false })),
   todo: Type.Object({ agents: agents(["read", "create", "update", "delete"]) }, { additionalProperties: false })
 }, { additionalProperties: false });
@@ -11419,6 +11419,7 @@ var sandboxUploadTokens = globalThis[SANDBOX_UPLOAD_TOKENS_KEY] ?? (globalThis[S
 var sandboxUploadLimits = /* @__PURE__ */ new Map([
   ["onedrive_upload", ONEDRIVE_WRITE_MAX_BYTES],
   ["onedrive_update", ONEDRIVE_WRITE_MAX_BYTES],
+  ["outlook_mail_write:replace_attachment", OUTLOOK_ATTACHMENT_MAX_BYTES],
   ["outlook_mail_write:add_attachment", OUTLOOK_ATTACHMENT_MAX_BYTES],
   ["outlook_calendar_write:attach", OUTLOOK_ATTACHMENT_MAX_BYTES],
   ["microsoft_todo_write:add_attachment", TODO_ATTACHMENT_MAX_BYTES]
@@ -11598,7 +11599,9 @@ var NativeApprovalSnapshotStore = class {
     const snapshot2 = this.#snapshots.get(toolCallId);
     if (!snapshot2) return void 0;
     const { resolvedArtifactParams, resolvedTodoListId: _todo, shortcutUpdate, ...originalBinding } = snapshot2;
-    if (!resolvedArtifactParams || normalizedCriteria(originalBinding) !== normalizedCriteria(binding)) throw new Error("approval_context_invalid_or_changed");
+    if (snapshot2.toolName === "outlook_mail_write" && this.#approvedDeletes.has(snapshot2))
+      delete originalBinding.mutationIdentity;
+    if (this.#expired(snapshot2) || !resolvedArtifactParams || normalizedCriteria(originalBinding) !== normalizedCriteria(binding)) throw new Error("approval_context_invalid_or_changed");
     return {
       params: resolvedArtifactParams,
       shortcutUpdate,
@@ -11753,6 +11756,17 @@ function lifecycleResult(toolName, value) {
   const ok = record4.ok !== false;
   const incomplete = toolName === "onedrive_search" && record4.scan_complete === false || record4.truncated === true || record4.completeness === "partial" || record4.completeness === "unknown" || record4.outcome === "partial" || record4.outcome === "applied_with_warning" || record4.action === "aggregate_open_tasks" && (record4.outputLimited === true || record4.coverageOutputLimited === true);
   const code = typeof record4.error === "string" ? record4.error : ok ? incomplete ? "partial_results" : "ok" : "operation_failed";
+  if (toolName === "outlook_mail_write" && record4.action === "replace_attachment" && !ok && record4.writeAttempted) {
+    return {
+      ...record4,
+      code,
+      phase: record4.uploadAccepted ? "partial" : "failed",
+      writeStatus: "uncertain",
+      mutationApplied: record4.uploadAccepted ? true : "unknown",
+      safeToRetry: false,
+      retrySafety: "readback_before_retry"
+    };
+  }
   if (toolName === "onedrive_download" && !ok && record4.documentReady === false) {
     const nextAction2 = (/* @__PURE__ */ new Map([
       ["document_requester_missing", "Check autonomousByAgent or start a direct authenticated request. Never supply identity in tool arguments."],
@@ -12245,7 +12259,7 @@ var ACTION_SCHEMA_GUIDANCE = {
   outlook_calendar_read: "find_slots: explicit offset startDateTime/endDateTime up to seven days, durationMinutes, target calendarId plus additionalCalendarIds, schedules for required and optionalSchedules for optional guests (work/school only, 20 total); 15-minute grid. list_calendars: no ID; list_events/search_events: optional exact calendarId from list_calendars and bounded dates; get_event/list_attachments: eventId plus calendarId when non-default; download_attachment: also attachmentId; get_schedule: startDateTime, endDateTime, schedules. Continue list pages; narrow client-filtered searches.",
   outlook_calendar_write: "create: subject/startDateTime/endDateTime; for booking copy expectedOptionalConflicts from an available option; update: eventId plus changed fields; multiwrite: operations with unique operationId and create/update payloads; respond: eventId and response; attach: eventId and private media; delete: eventId. calendarId must be an exact authorized ID. Native approval is separate from deprecated chat fields.",
   outlook_mail_read: "list_folders: no ID or parentFolderId; list_messages/search_messages: folder/folderId or mailbox-wide; get_message/list_attachments: messageId; export_message: messageId and expectedChangeKey from get_message; download_attachment: messageId and attachmentId; delta_messages: exact policy-granted folderId; pass either the preceding continuation or the last completed checkpoint, never both. Folder and message IDs come from preceding read actions; follow continuation.",
-  outlook_mail_write: 'remove_attachment: only an ordinary file on an unsent draft; supply messageId, exact attachmentId from list_attachments and fresh expectedChangeKey from get_message. Requires read and remove_attachment plus native allow-once. Never use delete for this. Reconcile unknown outcomes before retry. reply_draft: native answer to one exact original; bodyHtml/bodyText is ONLY the new answer, never include quoted history. Omitting content creates the native draft unchanged; reply_all_draft: only when all recipients are intended; create_draft: only for a new, independent message with subject and body. If the original message is ambiguous or missing, ask the user; do not fall back to create_draft. prepend_reply_draft: prepend only new bodyHtml/bodyText to an existing draft while retaining its opaque HTML and images (not idempotent; read before retry). update_draft: revise the exact existing draft in place, using its own messageId from the draft receipt or outlook_mail_read (not the original email ID). Read the exact current draft with get_message, includeBody: true and bodyContentType: html before editing. Decide which content to change, then supply the complete revised HTML in bodyHtml, keeping any signature, quoted history and images that should remain. Use bodyText only when intentionally replacing the whole body with plain text. Omit body fields for metadata-only changes. Omitted fields stay unchanged. Re-read the same draft to verify; do not delete or recreate it on failure. update_properties: messageId and changed metadata fields, not draft text; forward_draft: original messageId, confirmed to address and new covering content; check all attachment pages and history; copy/move: messageId and exactly one destination or destinationFolderId; mark_read: messageId and isRead; add_attachment: messageId, attachmentName and exactly one of sourceWorkspacePath relative to this agent workspace or an existing attachmentMediaUri. The plugin privately stages and fingerprints the file before native approval. add_message_attachment: existing draft messageId, original sourceMessageId, optional .eml attachmentName; attaches original MIME up to 150 MB using direct or upload-session transport, requires read and update access, never sends. For an inline image, place <img src="cid:IMAGE_ID"> at the desired position in bodyHtml, then add_attachment with the same inlineContentId=IMAGE_ID and an image MIME type; send_draft/delete: messageId. Send only on explicit intent after checking actual draft body, subject, To/Cc/Bcc, attachments and expectedChangeKey; never resend on timeout. Native approval remains sole authority.',
+  outlook_mail_write: 'replace_attachment: same target and version as remove_attachment plus one ordinary add_attachment source; upload and verify before removal. Never retry a partial result. remove_attachment: only an ordinary file on an unsent draft; supply messageId, exact attachmentId from list_attachments and fresh expectedChangeKey from get_message. Requires read and remove_attachment plus native allow-once. Never use delete for this. Reconcile unknown outcomes before retry. reply_draft: native answer to one exact original; bodyHtml/bodyText is ONLY the new answer, never include quoted history. Omitting content creates the native draft unchanged; reply_all_draft: only when all recipients are intended; create_draft: only for a new, independent message with subject and body. If the original message is ambiguous or missing, ask the user; do not fall back to create_draft. prepend_reply_draft: prepend only new bodyHtml/bodyText to an existing draft while retaining its opaque HTML and images (not idempotent; read before retry). update_draft: revise the exact existing draft in place, using its own messageId from the draft receipt or outlook_mail_read (not the original email ID). Read the exact current draft with get_message, includeBody: true and bodyContentType: html before editing. Decide which content to change, then supply the complete revised HTML in bodyHtml, keeping any signature, quoted history and images that should remain. Use bodyText only when intentionally replacing the whole body with plain text. Omit body fields for metadata-only changes. Omitted fields stay unchanged. Re-read the same draft to verify; do not delete or recreate it on failure. update_properties: messageId and changed metadata fields, not draft text; forward_draft: original messageId, confirmed to address and new covering content; check all attachment pages and history; copy/move: messageId and exactly one destination or destinationFolderId; mark_read: messageId and isRead; add_attachment: messageId, attachmentName and exactly one of sourceWorkspacePath relative to this agent workspace or an existing attachmentMediaUri. The plugin privately stages and fingerprints the file before native approval. add_message_attachment: existing draft messageId, original sourceMessageId, optional .eml attachmentName; attaches original MIME up to 150 MB using direct or upload-session transport, requires read and update access, never sends. For an inline image, place <img src="cid:IMAGE_ID"> at the desired position in bodyHtml, then add_attachment with the same inlineContentId=IMAGE_ID and an image MIME type; send_draft/delete: messageId. Send only on explicit intent after checking actual draft body, subject, To/Cc/Bcc, attachments and expectedChangeKey; never resend on timeout. Native approval remains sole authority.',
   outlook_contacts_read: "list_contacts: optional limit/continuation; search_contacts: search plus optional limit, capped client-side scan; get_contact: exact contactId. Search may be incomplete; never treat a truncated search as proof of absence.",
   outlook_contacts_write: "create: at least one name or email field; update: exact contactId and at least one changed field; delete: exact contactId. Search and disambiguate before changing an existing contact. Addresses require all five components or null to clear; omitted addresses/faxes are unchanged, empty fax clears. Fax writes return provider readback, never a caller-input echo. Native approval remains sole authority.",
   microsoft_todo_read: "list_lists: no ID; search_lists: search; aggregate_open_tasks: optional limit (5 by default, up to 20); inspect coverage and output limits; list_tasks/search_tasks: listId from list_lists. Only search_tasks accepts status (notStarted/inProgress/completed/waitingOnOthers/deferred), not isCompleted; omit status for all states. Unfinished includes every non-completed state, not just notStarted. For summary results (view: summary), use get_task with listId and taskId to read omitted fields. get_task/list_checklist/list_linked_resources/list_attachments: listId and taskId; get_attachment: also attachmentId. Follow continuation where offered; narrow capped search.",
@@ -12275,7 +12289,7 @@ function callerCapabilities(config, agentId) {
     const unsupportedResources = meOnly && resources.some((resource) => resource !== "me" && !deltaResources.includes(resource));
     const advertisedResources = executable2 ? meOnly ? ["me"] : resources : [];
     const limitation = unsupportedResources ? executable2 ? "This service uses /me; other resource grants are unsupported." : "This service uses /me; this caller has no executable me grant. Ask the policy owner for a me grant if needed." : void 0;
-    const actions = executable2 ? (grant?.operations ?? []).filter((operation) => operation !== "delta_messages" && (operation !== "remove_attachment" || grant?.operations.includes("read") && (grant.resources ?? ["me"]).includes("me"))) : [];
+    const actions = executable2 ? (grant?.operations ?? []).filter((operation) => operation !== "delta_messages" && (operation !== "replace_attachment" || ["read", "update", "remove_attachment"].every((op) => grant?.operations.includes(op)) && (grant?.resources ?? ["me"]).includes("me")) && (operation !== "remove_attachment" || grant?.operations.includes("read") && (grant.resources ?? ["me"]).includes("me"))) : [];
     return [service, {
       actions: [...actions, ...deltaScope === "mailbox" || deltaResources.length ? ["delta_messages"] : []],
       resources: advertisedResources,
@@ -12872,7 +12886,7 @@ var mailReadSchema = Type5.Object({
 }, { additionalProperties: false });
 var mailWriteSchema = Type5.Object({
   expectedChangeKey: Type5.Optional(Type5.String({ minLength: 1, maxLength: 1024, description: "Exact changeKey from reviewed get_message. Recheck original before reply/forward or draft before revise/send; requires mail read." })),
-  action: Type5.Union([Type5.Literal("create_draft"), Type5.Literal("update_draft"), Type5.Literal("update_properties"), Type5.Literal("reply_draft"), Type5.Literal("reply_all_draft"), Type5.Literal("prepend_reply_draft"), Type5.Literal("forward_draft"), Type5.Literal("copy"), Type5.Literal("add_attachment"), Type5.Literal("remove_attachment"), Type5.Literal("add_message_attachment"), Type5.Literal("move"), Type5.Literal("mark_read"), Type5.Literal("send_draft"), Type5.Literal("delete")]),
+  action: Type5.Union([Type5.Literal("create_draft"), Type5.Literal("update_draft"), Type5.Literal("update_properties"), Type5.Literal("reply_draft"), Type5.Literal("reply_all_draft"), Type5.Literal("prepend_reply_draft"), Type5.Literal("forward_draft"), Type5.Literal("copy"), Type5.Literal("add_attachment"), Type5.Literal("remove_attachment"), Type5.Literal("replace_attachment"), Type5.Literal("add_message_attachment"), Type5.Literal("move"), Type5.Literal("mark_read"), Type5.Literal("send_draft"), Type5.Literal("delete")]),
   chatConfirmed,
   chatConfirmationToken,
   attachmentId: Type5.Optional(resourceId),
@@ -13088,6 +13102,7 @@ var WRITE_ACTION_FIELDS = {
     forward_draft: ["action", "messageId", "expectedChangeKey", "bodyHtml", "bodyText", "to", "cc", "bcc"],
     copy: ["action", "messageId", "destination", "destinationFolderId"],
     add_attachment: ["action", "messageId", "attachmentName", "attachmentContentType", "attachmentMediaUri", "sourceWorkspacePath", "sourceSha256", "sourceByteSize", "inlineContentId"],
+    replace_attachment: ["action", "messageId", "attachmentId", "expectedChangeKey", "attachmentName", "attachmentContentType", "attachmentMediaUri", "sourceWorkspacePath", "sourceSha256", "sourceByteSize"],
     remove_attachment: ["action", "messageId", "attachmentId", "expectedChangeKey"],
     add_message_attachment: ["action", "messageId", "sourceMessageId", "attachmentName"],
     move: ["action", "messageId", "destination", "destinationFolderId"],
@@ -13210,7 +13225,7 @@ async function openVerifiedProtectedMediaUploadSource(sourceMediaUri, workspaceD
   throw new Error("invalid_source_fingerprint");
 }
 function isMailAttachment(toolName, params) {
-  return toolName === "outlook_mail_write" && params.action === "add_attachment";
+  return toolName === "outlook_mail_write" && (params.action === "add_attachment" || params.action === "replace_attachment");
 }
 async function bindMailAttachmentArtifact(params, context, onStaged) {
   const bound = await bindOneDriveWriteArtifact("onedrive_upload", {
@@ -13449,7 +13464,7 @@ function classifyApproval(toolName, rawParams) {
   if (toolName in readOnlyActions) return action && readOnlyActions[toolName].has(action) ? "none" : "warning";
   const mutatingTools = /* @__PURE__ */ new Set(["onedrive_upload", "onedrive_update", "onedrive_metadata_update", "onedrive_create_folder", "onedrive_delete", "outlook_calendar_write", "outlook_mail_write", "outlook_contacts_write", "microsoft_todo_write"]);
   if (!mutatingTools.has(toolName)) return "none";
-  const destructive = toolName === "outlook_mail_write" && action === "remove_attachment" || toolName === "onedrive_delete" || action === "delete" || action?.startsWith("delete_") || action === "send_draft" || action === "respond";
+  const destructive = toolName === "outlook_mail_write" && (action === "remove_attachment" || action === "replace_attachment") || toolName === "onedrive_delete" || action === "delete" || action?.startsWith("delete_") || action === "send_draft" || action === "respond";
   return destructive ? "critical" : "warning";
 }
 var APPROVAL_INVENTORY_CALLS = [
@@ -13463,7 +13478,7 @@ var APPROVAL_INVENTORY_CALLS = [
   ...["update", "multiwrite", "respond", "attach", "delete"].map((action) => ({ tool: "outlook_calendar_write", action, params: { action } })),
   { tool: "outlook_calendar_write", condition: "unknown_or_missing_action", params: {} },
   ...["create_draft", "update_draft"].map((action) => ({ tool: "outlook_mail_write", action, params: { action } })),
-  ...["reply_draft", "reply_all_draft", "prepend_reply_draft", "forward_draft", "copy", "add_attachment", "remove_attachment", "add_message_attachment", "move", "mark_read", "update_properties", "send_draft", "delete"].map((action) => ({ tool: "outlook_mail_write", action, params: { action } })),
+  ...["reply_draft", "reply_all_draft", "prepend_reply_draft", "forward_draft", "copy", "add_attachment", "remove_attachment", "replace_attachment", "add_message_attachment", "move", "mark_read", "update_properties", "send_draft", "delete"].map((action) => ({ tool: "outlook_mail_write", action, params: { action } })),
   { tool: "outlook_mail_write", condition: "unknown_or_missing_action", params: {} },
   ...["create", "update", "delete"].map((action) => ({ tool: "outlook_contacts_write", action, params: { action } })),
   { tool: "outlook_contacts_write", condition: "unknown_or_missing_action", params: {} },
@@ -15583,13 +15598,13 @@ function planMailWrite(p) {
     if (!body) throw new Error("invalid_mail_payload");
     replyFragment(body);
   }
-  if (p.action === "remove_attachment") {
+  if (p.action === "remove_attachment" || p.action === "replace_attachment") {
     safeId(p.attachmentId);
     if ([p.messageId, p.attachmentId].some((id5) => id5 === "." || id5 === "..")) throw Error("invalid_resource_id");
     if (typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024)
       throw new Error("invalid_change_key");
   }
-  const operation = p.action === "remove_attachment" ? "remove_attachment" : p.action === "send_draft" ? "send" : p.action === "move" ? "move" : p.action === "mark_read" ? "mark" : p.action === "delete" ? "delete" : p.action === "create_draft" || p.action.endsWith("_draft") ? "draft" : "update";
+  const operation = p.action === "replace_attachment" ? "replace_attachment" : p.action === "remove_attachment" ? "remove_attachment" : p.action === "send_draft" ? "send" : p.action === "move" ? "move" : p.action === "mark_read" ? "mark" : p.action === "delete" ? "delete" : p.action === "create_draft" || p.action.endsWith("_draft") ? "draft" : "update";
   const scope = p.action === "send_draft" ? "mail_send" : "mail_write";
   const replyForwardPlan = (/* @__PURE__ */ new Set(["reply_draft", "reply_all_draft", "forward_draft"])).has(p.action) ? mailReplyForwardPlan(p) : void 0;
   const id4 = p.messageId !== void 0 ? safeId(p.messageId) : void 0;
@@ -15695,11 +15710,88 @@ async function removeDraftFile(token2, signal, p, identity2) {
     };
   }
 }
+function checkReplacementGrants(config, agentId) {
+  const policy = validatePolicy(config.policy);
+  for (const op of ["read", "update", "remove_attachment", "replace_attachment"])
+    authorizeOperation(policy, agentId, "mail", op);
+}
+async function uploadDraftFile(config, token2, signal, p, plan2) {
+  const attachmentPath = mailMessageActionPath(p.messageId, "attachments");
+  if (plan2.mode === "direct") {
+    const item2 = await graphRequest(token2, attachmentPath, { method: "POST", body: plan2.directPayload, maxBytes: base64JsonResponseLimit(DIRECT_ATTACHMENT_MAX_BYTES - 1), signal });
+    return { ok: true, action: p.action, upload_mode: "direct", attachment: { ...boundedAttachmentSummary(item2, plan2), ...plan2.inlineContentId === void 0 ? {} : { isInline: true, contentId: plan2.inlineContentId } } };
+  }
+  const uploaded = await uploadAttachmentSession(token2, `${attachmentPath}/createUploadSession`, {
+    AttachmentItem: { attachmentType: "file", name: plan2.name, size: plan2.size, contentType: plan2.contentType, ...plan2.inlineContentId === void 0 ? {} : { isInline: true, contentId: plan2.inlineContentId } }
+  }, plan2.content.toString("base64"), "outlook", signal, fetch, config.requestTimeoutMs ?? 5e3);
+  return { ok: true, action: p.action, ...uploaded, attachment: { name: plan2.name, contentType: plan2.contentType, size: plan2.size, ...plan2.inlineContentId === void 0 ? {} : { isInline: true, contentId: plan2.inlineContentId } } };
+}
+async function replaceDraftFile(config, token2, signal, p, plan2, identity2) {
+  if (!identity2 || !p.sourceSha256 || plan2.inlineContentId) throw Error("approval_context_invalid_or_changed");
+  const before = await inspectRemoval(token2, signal, p);
+  if (before.identity !== identity2) throw Error("item_conflict");
+  let newAttachmentId;
+  let uploadResponseId;
+  let inventoryAdditionIds;
+  let uploadAccepted = false;
+  const partial = (error) => ({
+    ok: false,
+    action: p.action,
+    messageId: p.messageId,
+    attachmentId: p.attachmentId,
+    newAttachmentId,
+    error,
+    uploadResponseId,
+    inventoryAdditionIds,
+    uploadAccepted,
+    outcomeUnknown: true,
+    safeToRetry: false,
+    writeAttempted: true,
+    nextAction: error === "attachment_identity_conflict" ? "Re-read the draft. Upload response ID " + JSON.stringify(uploadResponseId) + " conflicts with inventory additions " + JSON.stringify(inventoryAdditionIds) + ". Verify both manually; do not retry or remove files." : "Re-read the draft and inspect both attachment IDs and bytes. Do not repeat the upload or remove files automatically."
+  });
+  let uploaded;
+  try {
+    uploaded = await uploadDraftFile(config, token2, signal, p, plan2);
+    uploadAccepted = true;
+    if ("id" in uploaded.attachment) uploadResponseId = uploaded.attachment.id;
+  } catch {
+    try {
+      const current = await inspectDraftFiles(token2, signal, p.messageId);
+      const additions = [...current.inventory.keys()].filter((id4) => !before.inventory.has(id4));
+      inventoryAdditionIds = additions;
+    } catch {
+    }
+    return partial("attachment_upload_unverified");
+  }
+  try {
+    const after = await inspectDraftFiles(token2, signal, p.messageId);
+    const additions = [...after.inventory.keys()].filter((id4) => !before.inventory.has(id4));
+    inventoryAdditionIds = additions;
+    if (additions.length !== 1) return partial("attachment_identity_ambiguous");
+    if (uploadResponseId !== void 0 && uploadResponseId !== additions[0]) return partial("attachment_identity_conflict");
+    newAttachmentId = additions[0];
+    if (newAttachmentId === "." || newAttachmentId === ".." || after.changeKey === before.changeKey || after.content !== before.content || after.inventory.get(newAttachmentId)?.name !== plan2.name) return partial("attachment_upload_conflict");
+    verifyDraftInventory(before.inventory, withoutDraftFile(after.inventory, newAttachmentId));
+    const path = after.path + "/attachments/" + safeId(newAttachmentId);
+    const meta = await graphRequest(token2, path + "?$select=id,isInline,contentId,contentLocation,name", { signal });
+    withoutDraftFile(draftInventory([meta]), newAttachmentId);
+    const bytes = await graphRequest(token2, path + "/$value", { signal, response: "bytes", maxBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
+    if (createHash23("sha256").update(Buffer.from(bytes)).digest("hex") !== p.sourceSha256)
+      return partial("attachment_digest_mismatch");
+    const result2 = await removeDraftFile(token2, signal, { ...p, action: "remove_attachment", expectedChangeKey: after.changeKey }, after.identity);
+    if (!result2.ok) return partial("attachment_removal_unverified");
+    return { ...result2, action: p.action, newAttachmentId };
+  } catch {
+    return partial("attachment_replacement_unverified");
+  }
+}
 async function mailWrite(config, agentId, workspaceDir, p, signal, identity2) {
+  if (p.action === "replace_attachment") checkReplacementGrants(config, agentId);
   const { operation, scope, replyForwardPlan, id: id4, messagePlan, destinationPlan } = planMailWrite(p);
   let attachmentPlan;
   if (p.expectedChangeKey !== void 0) authorizeOperation(validatePolicy(config.policy), agentId, "mail", "read");
   return withService(config, agentId, "mail", operation, scope, signal, async (token2, bounded2) => {
+    if (p.action === "replace_attachment") return replaceDraftFile(config, token2, bounded2, p, attachmentPlan, identity2);
     if (p.action === "remove_attachment") return removeDraftFile(token2, bounded2, p, identity2);
     if (p.expectedChangeKey !== void 0 && p.action !== "prepend_reply_draft") {
       const readToken = operation === "send" ? await tokenForAuthorizedOperation({
@@ -15784,15 +15876,7 @@ async function mailWrite(config, agentId, workspaceDir, p, signal, identity2) {
       }
     }
     if (p.action === "add_attachment") {
-      const attachmentPath = mailMessageActionPath(p.messageId, "attachments");
-      if (attachmentPlan.mode === "direct") {
-        const item2 = await graphRequest(token2, attachmentPath, { method: "POST", body: attachmentPlan.directPayload, maxBytes: base64JsonResponseLimit(DIRECT_ATTACHMENT_MAX_BYTES - 1), signal: bounded2 });
-        return { ok: true, action: p.action, upload_mode: "direct", attachment: { ...boundedAttachmentSummary(item2, attachmentPlan), ...attachmentPlan.inlineContentId === void 0 ? {} : { isInline: true, contentId: attachmentPlan.inlineContentId } } };
-      }
-      const uploaded = await uploadAttachmentSession(token2, `${attachmentPath}/createUploadSession`, {
-        AttachmentItem: { attachmentType: "file", name: attachmentPlan.name, size: attachmentPlan.size, contentType: attachmentPlan.contentType, ...attachmentPlan.inlineContentId === void 0 ? {} : { isInline: true, contentId: attachmentPlan.inlineContentId } }
-      }, attachmentPlan.content.toString("base64"), "outlook", signal, fetch, config.requestTimeoutMs ?? 5e3);
-      return { ok: true, action: p.action, ...uploaded, attachment: { name: attachmentPlan.name, contentType: attachmentPlan.contentType, size: attachmentPlan.size, ...attachmentPlan.inlineContentId === void 0 ? {} : { isInline: true, contentId: attachmentPlan.inlineContentId } } };
+      return uploadDraftFile(config, token2, bounded2, p, attachmentPlan);
     }
     if (p.action === "mark_read") return { ok: true, action: p.action, item: await graphRequest(token2, `/me/messages/${id4}`, { method: "PATCH", body: { isRead: p.isRead }, signal: bounded2 }) };
     if (p.action === "send_draft") {
@@ -15804,7 +15888,7 @@ async function mailWrite(config, agentId, workspaceDir, p, signal, identity2) {
       return { ok: true, action: p.action, deleted: true };
     }
     throw new Error("unsupported_action");
-  }, "me", p.action === "add_message_attachment" ? config.attachmentDownloadTimeoutMs ?? DEFAULT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS : void 0, p.action === "add_attachment" ? async () => {
+  }, "me", p.action === "add_message_attachment" ? config.attachmentDownloadTimeoutMs ?? DEFAULT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS : void 0, isMailAttachment("outlook_mail_write", p) ? async () => {
     attachmentPlan = await prepareAttachmentWritePlan(p, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
   } : p.action === "add_message_attachment" ? () => {
     authorizeOperation(validatePolicy(config.policy), agentId, "mail", "read");
@@ -16279,6 +16363,7 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
       if (params.expectedOptionalConflicts !== void 0) authorizeAvailability(runtimeConfig, ctx.agentId, availabilityPlan(params, plan2.eventPlan));
     } else if (event.toolName === "outlook_mail_write") {
       const plan2 = planMailWrite(params);
+      if (params.action === "replace_attachment") checkReplacementGrants(runtimeConfig, ctx.agentId);
       authorizeOperation(validatePolicy(runtimeConfig.policy), ctx.agentId, "mail", plan2.operation);
       if (params.action === "add_message_attachment" || params.expectedChangeKey !== void 0) authorizeOperation(validatePolicy(runtimeConfig.policy), ctx.agentId, "mail", "read");
     } else if (event.toolName === "outlook_contacts_write") {
@@ -16486,7 +16571,7 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
       approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "recorded");
     };
     if (severity === "critical") {
-      if (event.toolName === "outlook_mail_write" && params.action === "remove_attachment") {
+      if (event.toolName === "outlook_mail_write" && (params.action === "remove_attachment" || params.action === "replace_attachment")) {
         try {
           mutationIdentity = await withService(
             runtimeConfig,
@@ -16529,19 +16614,24 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
         }
         return { params: hookParams() };
       }
-      const deleting = event.toolName === "outlook_mail_write" && params.action === "remove_attachment" || event.toolName === "onedrive_delete" || params.action === "delete" || event.toolName === "microsoft_todo_write" && String(params.action).startsWith("delete_");
+      const deleting = event.toolName === "outlook_mail_write" && (params.action === "remove_attachment" || params.action === "replace_attachment") || event.toolName === "onedrive_delete" || params.action === "delete" || event.toolName === "microsoft_todo_write" && String(params.action).startsWith("delete_");
       if (deleting && event.toolCallId && ctx.agentId && ctx.sessionId) {
         try {
           await waitForApprovalResolution(event.toolCallId, ctx.abortSignal);
         } catch {
           return { block: true, blockReason: "approval_context_invalid_or_changed" };
         }
-        if (approvalSnapshots.matchesApprovedDelete(event.toolCallId, executionBinding())) return { params: hookParams() };
+        if (approvalSnapshots.matchesApprovedDelete(event.toolCallId, executionBinding())) {
+          if (reusedArtifact) bindOwnedLease();
+          return { params: hookParams() };
+        }
+        if (reusedArtifact) return { block: true, blockReason: "approval_context_invalid_or_changed" };
       }
       const approval2 = mutationApprovalText(event.toolName, params);
-      if (event.toolName === "outlook_mail_write" && params.action === "remove_attachment") {
-        approval2.title = "Remove one Outlook draft attachment";
+      if (event.toolName === "outlook_mail_write" && (params.action === "remove_attachment" || params.action === "replace_attachment")) {
+        approval2.title = params.action === "replace_attachment" ? "Replace one Outlook draft attachment" : "Remove one Outlook draft attachment";
         approval2.description = "Account " + (accountId ?? "default") + "; draft " + params.messageId + "; permanently remove attachment " + params.attachmentId + "; snapshot " + mutationIdentity?.slice(0, 16);
+        if (params.action === "replace_attachment") approval2.description += "; version " + params.expectedChangeKey + "; first upload and verify " + params.attachmentName + " (" + params.attachmentContentType + ", " + params.sourceByteSize + " bytes), SHA-256 " + params.sourceSha256 + ". Both files may remain if removal fails.";
       }
       if (event.toolName === "onedrive_delete") {
         let path;
