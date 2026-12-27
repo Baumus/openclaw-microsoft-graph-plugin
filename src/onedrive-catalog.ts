@@ -162,6 +162,7 @@ export type SyncAccess = CatalogAccess & {
   anchor: CatalogUnit["identity"];
   // A non-recursive children feed rooted at this logical directory.
   directPath?: string;
+  linkedChildrenOnly?: boolean;
   grant(route: CatalogRoute): CatalogUnit["mode"] | undefined;
   contains(route: CatalogRoute, folder: CatalogUnit["identity"], relativePath: string): boolean | Promise<boolean>;
 };

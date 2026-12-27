@@ -5,7 +5,7 @@ import { createHash, createHmac } from "node:crypto";
 import { installedStorage, protectedBytes } from "./onedrive-search-storage.js";
 import { searchMode, type CatalogHealth, type SearchScope } from "./onedrive-search-setup.js";
 import { catalogVerificationSignal, safeDriveItem } from "./graph.js";
-import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
+import { catalogMounts, resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { catalogReadScope, rememberCatalogRead, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
 import { checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, inspectDiscoveryWindow } from "./onedrive-sync.js";
 import { filenameIndex, discoveryEvidence } from "./onedrive-filename-index.js";
@@ -113,7 +113,7 @@ function localBinding(host: Host, account: string, root: AllowedRoot, agent: str
 
 const timing = debuglog("openclaw-onedrive-catalog");
 
-export async function catalogSearch(api: object, request: {
+type CatalogRequest = {
   agent?: string; account?: string; sessionId?: string; sessionKey?: string;
   policyDigest: string; current: () => boolean;
   yieldAt?: number;
@@ -127,7 +127,18 @@ export async function catalogSearch(api: object, request: {
   instructionReady?: (directory: string) => boolean;
   root: AllowedRoot; path: string; query: string; variants?: string[]; mode: string; filters: Parameters<ReturnType<typeof filenameIndex>>[3];
   discovery?: boolean; limit: number; exhaustive: boolean; cursor?: CatalogCursor; token: string; signal: AbortSignal;
-}) {
+};
+
+export async function catalogSearch(api: object, request: CatalogRequest) {
+  if (!request.automatic || request.probe || request.maintenance || !localCatalogRoot(request.root, request.account))
+    return searchPartition(api, request, false);
+  if (request.path) return searchPartition(api, request, true);
+  const local = await searchPartition(api, request, false);
+  if (local?.items.length || request.filters.directOnly || !request.current()) return local;
+  return await searchPartition(api, request, true) ?? local;
+}
+
+async function searchPartition(api: object, request: CatalogRequest, linked: boolean) {
   const { agent, account: routedAccount, sessionId, root, path, token, signal, cursor } = request;
   const started = performance.now();
   const host = hosts.get(api);
@@ -206,6 +217,19 @@ export async function catalogSearch(api: object, request: {
       sessions.set(slot, { sessionId, sessionKey: request.sessionKey });
     }
     if (!authorized()) return;
+    // A request-local observation, never a policy write. Only existing dynamic
+    // read scopes qualify. Re-resolve every observed edge under strict rules.
+    if (linked) {
+      if (!localDriveRoot || !request.automatic || !authorized()) return;
+      const observed = await catalogMounts(root, token, signal, (url, init) => {
+        if (!authorized()) throw Error("access_denied");
+        return fetch(url, init);
+      }, path);
+      if (!authorized()) return;
+      if (!observed.length && !path) return;
+      pins.push(...observed);
+    }
+    const dynamic = linked && pins.length > 0;
     // Force strict segment names and reject any unbound shortcut at every depth.
     const strict = { ...root, shortcut_bindings: pins };
     // Recheck before each segment and every transport retry. Preserve
@@ -266,9 +290,11 @@ export async function catalogSearch(api: object, request: {
         proof ? ["verified-v1", proof] : token])).digest("hex"),
       policyRevision: request.policyDigest,
       directPath: direct ? path : undefined,
-      sessionGrant: request.automatic && !direct ? digest([binding.sessionGrant,"metadata-v1",account,agent,root.label]) : digest([binding.sessionGrant, sessionId, request.sessionKey,
+      linkedChildrenOnly: dynamic && !direct,
+      sessionGrant: dynamic && !direct ? digest([binding.sessionGrant, "linked-children-v1", account, agent, root.label, pins.map(pin => pin.path)]) : request.automatic && !direct ? digest([binding.sessionGrant,"metadata-v1",account,agent,root.label]) : digest([binding.sessionGrant, sessionId, request.sessionKey,
         ...(direct ? ["direct-v1", anchor, path] : [])]),
       bindingRevision: digest(["coverage-v2", root, binding.subtreeFeeds,
+        ...(dynamic ? ["observed-v1", pins] : []),
         ...(direct ? ["direct-v1", anchor, path] : [])]),
       authorized(snapshot?: CatalogSnapshot) {
         if (!authorized()) return false;
@@ -319,7 +345,7 @@ export async function catalogSearch(api: object, request: {
             p.drive_id === target.drive && p.item_id === target.item)) return feed;
       },
     };
-    const preview = request.automatic && !direct && !pins.length && !capable(anchor.drive, anchor.item)
+    const preview = request.automatic && !direct && (!pins.length || dynamic) && !capable(anchor.drive, anchor.item)
       ? { ...scope, sessionGrant: digest([scope.sessionGrant, "partial-children-v1"]) } : undefined;
     // Metadata only: never enter the result/index/cache or session acknowledgement paths.
     if (request.maintenance) {
@@ -355,7 +381,7 @@ export async function catalogSearch(api: object, request: {
     let reader = catalogReadScope(scope, host.cached, true);
     const inspect = discovery && !cursor && !request.probe ? inspectDiscoveryWindow : inspectOneDriveCatalog;
     let inspection = inspect(reader);
-    if (preview && (inspection.status === "rebuilding" || inspection.status === "stale")) {
+    if (preview && (!dynamic || cursor) && (inspection.status === "rebuilding" || inspection.status === "stale")) {
       const candidate = catalogReadScope(preview, host.cached, true);
       const window = inspect(candidate);
       if (window.status === "fresh") {
@@ -372,14 +398,18 @@ export async function catalogSearch(api: object, request: {
       else if (status === "rebuilding") request.probe({ state: "incomplete" });
       return;
     }
-    if (request.automatic && !direct && status !== "fresh") {
+    if (request.automatic && !direct && !dynamic && status !== "fresh") {
       if (!blocked) request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
       return;
     }
     if (status !== "fresh" && !cursor) {
-      const refreshed = await syncOneDriveCatalog(scope, { token, signal, recoverCheckpoint: mode === "managed" });
+      const refreshed = await syncOneDriveCatalog(scope, { token, signal, ...(dynamic ? { preview, pages: 8 } : {}), recoverCheckpoint: mode === "managed" });
       if (refreshed.status === "throttled" || ("denied" in refreshed && refreshed.denied)) request.blockLiveFallback?.();
-      if (refreshed.status !== "fresh") return;
+      if (refreshed.status !== "fresh") {
+        if (!dynamic || !preview || (refreshed.status !== "rebuilding" && refreshed.status !== "stale")) return;
+        reader = catalogReadScope(preview, host.cached, true);
+        if (inspect(reader).status !== "fresh") return;
+      }
     }
     const data = readOneDriveCatalog(reader);
     const fresh = () => data && data.targets.length && data.targets.every(t =>
@@ -523,7 +553,7 @@ export async function catalogSearch(api: object, request: {
         match_basis: "filename_and_path", match_rule: "filename_ranked" }
         : { match_basis: "filename", match_rule: request.mode }), freshness: "catalog_snapshot",
       coverage: { relative_path: path, includes_descendants: !request.filters.directOnly,
-        ...(localDriveRoot ? { shortcut_coverage: "excluded" } : {}),
+        ...(localDriveRoot ? { shortcut_coverage: dynamic ? "verified_partial" : "excluded" } : {}),
         status: partial || more ? "partial" : "complete", scope: "catalog_snapshot",
         ...(partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}) },
       ...(more ? { continuationState: { catalog: { generation, offset: next, order } } } : {}),
