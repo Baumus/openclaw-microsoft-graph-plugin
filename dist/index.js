@@ -5468,11 +5468,35 @@ async function catalogSearch(api, request) {
     local = snapshot2;
   });
   if (page3 || !request.current()) return page3;
+  let anchor;
+  if (local?.window && request.root.agents_instructions === "trusted") {
+    await searchPartition(
+      api,
+      { ...request, filters: { ...request.filters, directOnly: true } },
+      false,
+      (snapshot2) => {
+        anchor = snapshot2;
+      },
+      void 0,
+      true
+    );
+    if (anchor) {
+      const base = local;
+      const direct = anchor;
+      local = {
+        items: [...direct.items, ...base.items],
+        generation: digest2(["joint-v1", direct.generation, base.generation]),
+        current: () => direct.current() && base.current()
+      };
+      if (request.cursor?.generation === local.generation)
+        return searchPartition(api, request, false, void 0, direct);
+    }
+  }
   const combined = await searchPartition(api, request, true, void 0, local);
   if (combined || request.cursor || !local || !request.current()) return combined;
-  return searchPartition(api, request, false);
+  return searchPartition(api, request, false, void 0, anchor);
 }
-async function searchPartition(api, request, linked, capture, localSnapshot) {
+async function searchPartition(api, request, linked, capture, localSnapshot, captureOnly = false) {
   const { agent, account: routedAccount, sessionId, root: root3, path, token: token2, signal, cursor: cursor2 } = request;
   const started = performance.now();
   const host = hosts.get(api);
@@ -5590,7 +5614,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot) {
       }
     }
     if (!folderRef) return;
-    const direct = managed && request.filters.directOnly && !!path;
+    const direct = managed && request.filters.directOnly && (!!path || localDriveRoot);
     const anchor = direct ? { drive: folderRef.drive, item: folderRef.id } : rootRef;
     const directAliases = /* @__PURE__ */ new Set([path]);
     if (direct) {
@@ -5749,6 +5773,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot) {
       });
       return;
     }
+    let localWindow = false;
     let reader = catalogReadScope(scope, host.cached, true);
     const inspect = discovery && !cursor2 && !request.probe ? inspectDiscoveryWindow : inspectOneDriveCatalog;
     let inspection = inspect(reader);
@@ -5756,6 +5781,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot) {
       const candidate = catalogReadScope(preview, host.cached, true);
       const window = inspect(candidate);
       if (window.status === "fresh") {
+        localWindow = !linked;
         reader = candidate;
         inspection = window;
       }
@@ -5808,11 +5834,12 @@ async function searchPartition(api, request, linked, capture, localSnapshot) {
     const generation2 = host.cached?.context === context && host.cached.items === data.items && host.cached.targets === data.targets ? host.cached.generation : generationOf(data);
     const matches4 = (snapshot2) => !!snapshot2 && !!fresh() && authorized() && (snapshot2.items === data.items && snapshot2.targets === data.targets || generationOf(snapshot2) === generation2);
     const current = () => authorized() && matches4(readOneDriveCatalog(reader));
-    if (capture && (!cursor2 || cursor2.generation !== generation2)) {
-      capture({ items: data.items, generation: generation2, current });
+    const projected = localSnapshot ? [...localSnapshot.items, ...data.items] : data.items;
+    const pageGeneration = localSnapshot ? digest2(["joint-v1", localSnapshot.generation, generation2]) : generation2;
+    if (capture && (captureOnly || !cursor2 || cursor2.generation !== pageGeneration)) {
+      capture({ window: localWindow, items: projected, generation: pageGeneration, current: () => current() && (!localSnapshot || localSnapshot.current()) });
       return;
     }
-    const pageGeneration = localSnapshot ? digest2(["joint-v1", localSnapshot.generation, generation2]) : generation2;
     if (cursor2 && cursor2.generation !== pageGeneration) return;
     if (localSnapshot && !localSnapshot.current()) return;
     if (managed && !authorized()) return;
@@ -5875,7 +5902,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot) {
     }
     const lookup = performance.now();
     timing("stage=prepare ms=%d", Math.round(lookup - started));
-    const find = localSnapshot ? filenameIndex([...localSnapshot.items, ...data.items]) : host.cached.find;
+    const find = localSnapshot ? filenameIndex(projected) : host.cached.find;
     const hits = find(
       discovery ? "filename_ranked" : request.mode,
       request.query,
