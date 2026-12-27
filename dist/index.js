@@ -1,5 +1,22 @@
-// src/draft-sync.ts
+// src/draft-review.ts
 import { createHash } from "node:crypto";
+function label(value, limit2 = 36) {
+  const raw = String(value);
+  const safe = raw.replace(/[^a-zA-Z0-9._+/@=-]/g, "_");
+  if (safe === raw && raw.length <= limit2) return raw;
+  const ref = createHash("sha256").update(raw).digest("hex").slice(0, 16);
+  return safe.slice(0, limit2 - 26) + "~" + safe.slice(-8) + "#" + ref;
+}
+function draftReview(account, p, identity2, plan2) {
+  const target = "Account " + label(account) + "; draft " + label(p.messageId) + "; version " + label(p.expectedChangeKey);
+  if (plan2) return target + "; keep " + plan2.keep.length + ", add " + plan2.add.length + ", replace " + plan2.replace.length + ", remove " + plan2.remove.length + ". Check full preview binding: " + identity2 + ". Verify uploads before permanent removal. Partial changes may remain.";
+  const removal = target + "; permanently remove attachment " + label(p.attachmentId) + "; snapshot " + identity2.slice(0, 16);
+  if (p.action === "remove_attachment") return removal;
+  return removal + "; first upload and verify " + label(p.attachmentName, 48) + " (" + label(p.attachmentContentType) + ", " + p.sourceByteSize + " bytes), SHA-256 " + p.sourceSha256 + ". Both files may remain if removal fails.";
+}
+
+// src/draft-sync.ts
+import { createHash as createHash2 } from "node:crypto";
 
 // src/draft-inventory.ts
 import { isDeepStrictEqual } from "node:util";
@@ -69,17 +86,17 @@ function syncPlan(inventory, snapshot2, account, messageId, desired) {
     add: publicUploads.filter((u) => u.replaceId === void 0),
     replace: publicUploads.filter((u) => u.replaceId !== void 0)
   };
-  const binding = createHash("sha256").update(JSON.stringify(["sync-v1", account, messageId, snapshot2, plan2, ordered])).digest("hex");
+  const binding = createHash2("sha256").update(JSON.stringify(["sync-v1", account, messageId, snapshot2, plan2, ordered])).digest("hex");
   return { plan: plan2, binding, ordered };
 }
 
 // src/shortcut-upgrade.ts
-import { createHash as createHash3, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, hkdfSync, randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash4, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, hkdfSync, randomBytes as randomBytes2 } from "node:crypto";
 import { readFileSync, writeFileSync, lstatSync } from "node:fs";
 import { join as join2 } from "node:path";
 
 // src/credential-vault.ts
-import { createCipheriv, createDecipheriv, createHash as createHash2, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash as createHash3, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
@@ -121,7 +138,7 @@ function decodeVaultKey(value) {
 }
 function vaultKeyId(key3) {
   if (key3.byteLength !== 32) throw unavailable();
-  return createHash2("sha256").update(key3).digest().subarray(0, 16).toString("base64url");
+  return createHash3("sha256").update(key3).digest().subarray(0, 16).toString("base64url");
 }
 function vaultCredentialDirectory(stateDir) {
   if (typeof stateDir !== "string" || !stateDir) throw unavailable();
@@ -137,11 +154,11 @@ function sentinelPath(stateDir) {
   return join(vaultCredentialDirectory(stateDir), ".initialized");
 }
 function digest(raw) {
-  return createHash2("sha256").update(raw).digest("base64url");
+  return createHash3("sha256").update(raw).digest("base64url");
 }
 function vaultRecordBinding(record4) {
   const { generation: generation2, keyId } = record4.envelope;
-  const binding = createHash2("sha256").update(JSON.stringify({ generation: generation2, keyId, digest: record4.digest })).digest("base64url");
+  const binding = createHash3("sha256").update(JSON.stringify({ generation: generation2, keyId, digest: record4.digest })).digest("base64url");
   return { generation: generation2, keyId, digest: record4.digest, binding };
 }
 function scanStringEnd(raw, start2) {
@@ -748,7 +765,7 @@ function eligible(root3) {
   return root3.include_descendants && root3.shortcut_bindings === void 0 && root3.permissions.read && (root3.permissions.write || root3.permissions.delete);
 }
 function store(dir, secret, root3, revision = "") {
-  const scope = createHash3("sha256").update(JSON.stringify([dir, root3.label, root3.drive_id, root3.item_id])).digest("hex");
+  const scope = createHash4("sha256").update(JSON.stringify([dir, root3.label, root3.drive_id, root3.item_id])).digest("hex");
   const file = join2(vaultCredentialDirectory(dir), "links-" + scope + revision);
   const key3 = hkdfSync("sha256", decodeVaultKey(secret), scope, "graph-links-v1" + revision, 32);
   return { file, key: key3 };
@@ -767,7 +784,7 @@ function recordLinks(dir, secret, root3, pins2, revision = "", inventoryVersion 
   }
 }
 function successor(bytes) {
-  return ".direct-" + createHash3("sha256").update(bytes).digest("hex");
+  return ".direct-" + createHash4("sha256").update(bytes).digest("hex");
 }
 function extendsLinks(previous2, pins2) {
   for (const old of previous2) {
@@ -777,10 +794,10 @@ function extendsLinks(previous2, pins2) {
   }
   return pins2.length > previous2.length;
 }
-function effectiveLinks(config, dir, label, legacyEmpty, revision = "", prior) {
+function effectiveLinks(config, dir, label2, legacyEmpty, revision = "", prior) {
   if (!dir || !config.policy || !config.credentialVaultKey) return config;
   const policy = validatePolicy(config.policy);
-  const root3 = policy.services.onedrive.allowed_roots.find((r) => r.label === label);
+  const root3 = policy.services.onedrive.allowed_roots.find((r) => r.label === label2);
   if (!root3 || !eligible(root3)) return config;
   const { file, key: key3 } = store(dir, config.credentialVaultKey, root3, revision);
   let bytes;
@@ -806,7 +823,7 @@ function effectiveLinks(config, dir, label, legacyEmpty, revision = "", prior) {
   const pins2 = payload?.version === 2 ? payload.pins : payload;
   if (!Array.isArray(pins2)) throw Error("access_denied");
   const copy = structuredClone(policy);
-  copy.services.onedrive.allowed_roots.find((r) => r.label === label).shortcut_bindings = pins2;
+  copy.services.onedrive.allowed_roots.find((r) => r.label === label2).shortcut_bindings = pins2;
   const result2 = { ...config, policy: validatePolicy(copy) };
   if (prior && !extendsLinks(prior.pins, pins2)) {
     if (prior.pins.length === 0 && pins2.length === 0 && payload.version === 2 && !Object.hasOwn(payload, "retryBefore") && Object.keys(payload).length === 2) return result2;
@@ -819,7 +836,7 @@ function effectiveLinks(config, dir, label, legacyEmpty, revision = "", prior) {
     before = Math.min(prior.before, payload.retryBefore);
   } else return result2;
   const next = successor(bytes);
-  const restored = effectiveLinks(config, dir, label, legacyEmpty, next, { before, pins: pins2 });
+  const restored = effectiveLinks(config, dir, label2, legacyEmpty, next, { before, pins: pins2 });
   if (restored !== config) return restored;
   legacyEmpty?.(next, before);
   return result2;
@@ -1084,10 +1101,10 @@ function discoveryEvidence(score, source2, filters) {
 }
 
 // src/search-page-trail.ts
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 function advanceLink(lane, next) {
   if (!next) return;
-  const key3 = createHash4("sha256").update(next).digest("base64url");
+  const key3 = createHash5("sha256").update(next).digest("base64url");
   const trail = lane.trail ??= [];
   if (trail.includes(key3)) throw new Error("provider_page_loop");
   if (trail.length >= 512) throw new Error("provider_page_limit");
@@ -1095,11 +1112,11 @@ function advanceLink(lane, next) {
 }
 
 // src/onedrive-shortcuts.ts
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { debuglog } from "node:util";
 
 // src/graph.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 var GRAPH = "https://graph.microsoft.com/v1.0";
 var MAX_JSON_BYTES = 512 * 1024;
 var DEFAULT_GRAPH_REQUEST_TIMEOUT_MS = 3e4;
@@ -1306,7 +1323,7 @@ async function readBytes(response, maximum) {
 async function readDigest(response, maximum) {
   const length = Number(response.headers.get("content-length"));
   if (Number.isFinite(length) && length > maximum) throw new Error("provider_response_too_large");
-  const hash = createHash5("sha256");
+  const hash = createHash6("sha256");
   if (!response.body) return { bytes: 0, sha256: hash.digest("hex") };
   const reader = response.body.getReader();
   let total = 0;
@@ -2248,7 +2265,7 @@ async function driveWriteSource(root3, relativePath, token2, source2, contentTyp
     const sourceFailure = {};
     let streamCompleted = source2.size === 0;
     async function* bodyChunks() {
-      const hash2 = createHash5("sha256");
+      const hash2 = createHash6("sha256");
       try {
         for (let offset = 0; offset < source2.size; ) {
           const chunk = await source2.readChunk(offset, Math.min(uploadChunkBytes, source2.size - offset));
@@ -2295,7 +2312,7 @@ async function driveWriteSource(root3, relativePath, token2, source2, contentTyp
     signal
   }, fetchFn);
   const uploadUrl = canonicalDriveUploadUrl(session?.uploadUrl);
-  const hash = createHash5("sha256");
+  const hash = createHash6("sha256");
   let chunks = 0;
   try {
     for (let offset = 0; offset < source2.size; ) {
@@ -2402,7 +2419,7 @@ function itemPath(ref) {
   return `/drives/${id(ref.drive)}/items/${id(ref.id)}`;
 }
 function routeKey(seen) {
-  return createHash6("sha256").update(JSON.stringify([...seen])).digest("base64url");
+  return createHash7("sha256").update(JSON.stringify([...seen])).digest("base64url");
 }
 function segment(name3) {
   return typeof name3 === "string" && name3.length <= 255 && !!name3 && !name3.includes("/") && name3 !== "." && normalizeSegment(name3);
@@ -3435,7 +3452,7 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
             }];
           });
           const hits = filenameIndex(candidates)("filename_ranked", search.query, path, filters, ranking.variants);
-          const order = createHash6("sha256").update(JSON.stringify([
+          const order = createHash7("sha256").update(JSON.stringify([
             values.map((item2) => [item2.id, item2.name]),
             hits.map((hit) => [hit.path, hit.key, hit.score, hit.item.modifiedAt])
           ])).digest("base64url");
@@ -3595,17 +3612,17 @@ async function inspectDelete(root3, path, folder, token2, signal) {
     route: target.route,
     eTag,
     descendants: rows.length,
-    digest: createHash6("sha256").update(JSON.stringify(rows.sort())).digest("hex")
+    digest: createHash7("sha256").update(JSON.stringify(rows.sort())).digest("hex")
   };
 }
 
 // src/onedrive-search-setup.ts
-import { createHash as createHash9, randomUUID } from "node:crypto";
+import { createHash as createHash10, randomUUID } from "node:crypto";
 import { lstatSync as lstatSync5, realpathSync as realpathSync3, renameSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname, join as join5 } from "node:path";
 
 // src/onedrive-search-storage.ts
-import { createHash as createHash8, randomBytes as randomBytes4 } from "node:crypto";
+import { createHash as createHash9, randomBytes as randomBytes4 } from "node:crypto";
 import {
   readdirSync,
   closeSync as closeSync2,
@@ -3623,7 +3640,7 @@ import {
 import { isAbsolute as isAbsolute2, join as join4 } from "node:path";
 
 // src/onedrive-catalog.ts
-import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, createHash as createHash7, createHmac as createHmac2, randomBytes as randomBytes3 } from "node:crypto";
+import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, createHash as createHash8, createHmac as createHmac2, randomBytes as randomBytes3 } from "node:crypto";
 import { closeSync, lstatSync as lstatSync2, openSync, realpathSync, unlinkSync } from "node:fs";
 import { isAbsolute, join as join3 } from "node:path";
 import { Type as Type2 } from "typebox";
@@ -3706,7 +3723,7 @@ function exists(path, directory = false) {
 function location({ directory, account, root: root3 }) {
   requireSafe(isAbsolute(directory) && realpathSync(directory) === directory && exists(directory, true));
   requireSafe(typeof account === "string" && account.trim() && typeof root3 === "string" && root3.trim());
-  const digest5 = createHash7("sha256").update(JSON.stringify([account, root3])).digest("hex");
+  const digest5 = createHash8("sha256").update(JSON.stringify([account, root3])).digest("hex");
   const file = join3(directory, digest5 + ".sqlite");
   requireSafe(!exists(file + "-wal") && !exists(file + "-shm"));
   const journal = exists(file + "-journal");
@@ -3960,7 +3977,7 @@ function privateDirectory(path) {
   check(info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 4095) === 448 && realpathSync2(path) === path);
 }
 function catalogId({ account, root: root3, agent }) {
-  return createHash8("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
+  return createHash9("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
 }
 function paths({ stateDir, account, root: root3, agent }) {
   check(isAbsolute2(stateDir) && [account, root3, agent].every((v) => typeof v === "string" && v.trim()));
@@ -4100,7 +4117,7 @@ function statusFields(health) {
 }
 var unavailable2 = (reason) => ({ status: "degraded", reason });
 function marker({ stateDir, account, agent, root: root3 }) {
-  const id4 = createHash9("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
+  const id4 = createHash10("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
   return join5(stateDir, "onedrive-search-" + id4);
 }
 function safeBase(base) {
@@ -4363,7 +4380,7 @@ function catalogWorker(list, revision, build2, authority) {
 }
 
 // src/credential.ts
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile);
@@ -4376,8 +4393,8 @@ var EXPIRES_IN_MAX_SECONDS = 86400;
 var accessTokenCache = /* @__PURE__ */ new Map();
 var accessTokenRefreshes = /* @__PURE__ */ new Map();
 function accessTokenCacheKey(credential, requestedScopes, durableIdentity) {
-  const refreshFingerprint = durableIdentity ?? createHash10("sha256").update(credential.refreshToken).digest("base64url");
-  return createHash10("sha256").update(JSON.stringify({
+  const refreshFingerprint = durableIdentity ?? createHash11("sha256").update(credential.refreshToken).digest("base64url");
+  return createHash11("sha256").update(JSON.stringify({
     tenant: credential.tenant.toLowerCase(),
     clientId: credential.clientId,
     scopes: [...new Set(requestedScopes.map((scope) => scope.toLowerCase()))].sort(),
@@ -4517,7 +4534,7 @@ function exchangePrincipal(credential, payload, requested) {
     if (![uid, utid].every((v) => typeof v === "string" && id4.test(v) && /[1-9a-f]/i.test(v))) return;
     const grants = [...new Set(payload.scope.toLowerCase().split(/\s+/).filter(Boolean))].sort();
     if (!requested.every((scope) => grants.includes(scope.toLowerCase()))) return;
-    return createHash10("sha256").update(JSON.stringify([
+    return createHash11("sha256").update(JSON.stringify([
       "ms-client-v1",
       credential.clientId,
       credential.tenant.toLowerCase(),
@@ -4689,7 +4706,7 @@ async function tokenForAuthorizedOperation(params) {
 import { debuglog as debuglog2 } from "node:util";
 
 // src/onedrive-agents-instructions.ts
-import { createHash as createHash11, createHmac as createHmac3, randomBytes as randomBytes5, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { createHash as createHash12, createHmac as createHmac3, randomBytes as randomBytes5, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 var ONEDRIVE_AGENTS_MAX_DEPTH = 16;
 var ONEDRIVE_AGENTS_MAX_REQUESTS = ONEDRIVE_AGENTS_MAX_DEPTH + 1;
 var ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES = 3;
@@ -4750,7 +4767,7 @@ function decodeInstruction(relativePath, bytes) {
     relativePath,
     content,
     bytes: bytes.byteLength,
-    sha256: createHash11("sha256").update(bytes).digest("hex")
+    sha256: createHash12("sha256").update(bytes).digest("hex")
   };
 }
 async function mapBounded(values, limit2, action) {
@@ -4823,7 +4840,7 @@ var OneDriveAgentsSessionCache = class {
     if (entries.some((entry) => !entry)) return "discover";
     const chain = entries.flatMap((entry) => entry.present ? [{ relativePath: entry.relativePath, bytes: entry.bytes, sha256: entry.sha256 }] : []);
     if (params.acknowledgement !== void 0) {
-      const chainHash = createHash11("sha256").update(JSON.stringify(chain)).digest("hex");
+      const chainHash = createHash12("sha256").update(JSON.stringify(chain)).digest("hex");
       return receiptMatches(receiptForChain(root3, chainHash), params.acknowledgement) ? "ready" : "invalid";
     }
     return chain.every((entry) => root3.acknowledgedEntries.has(`${entry.relativePath}\0${entry.sha256}`)) ? "ready" : "discover";
@@ -4984,7 +5001,7 @@ var OneDriveAgentsSessionCache = class {
     const outputBytes = resolved.reduce((total, { entry }) => total + (entry.present ? entry.bytes : 0), 0);
     if (outputBytes > ONEDRIVE_AGENTS_MAX_OUTPUT_BYTES) throw new Error("instruction_output_too_large");
     const chain = resolved.flatMap(({ entry }) => entry.present ? [{ relativePath: entry.relativePath, bytes: entry.bytes, sha256: entry.sha256 }] : []);
-    const chainHash = createHash11("sha256").update(JSON.stringify(chain)).digest("hex");
+    const chainHash = createHash12("sha256").update(JSON.stringify(chain)).digest("hex");
     const expectedReceipt = receiptForChain(root3, chainHash);
     if (acknowledgement !== void 0) {
       if (!receiptMatches(expectedReceipt, acknowledgement)) {
@@ -5022,7 +5039,7 @@ var OneDriveAgentsSessionCache = class {
 var oneDriveAgentsSessionCache = new OneDriveAgentsSessionCache();
 
 // src/onedrive-catalog-search.ts
-import { createHash as createHash12, createHmac as createHmac4 } from "node:crypto";
+import { createHash as createHash13, createHmac as createHmac4 } from "node:crypto";
 
 // src/onedrive-sync.ts
 function check2(condition) {
@@ -5482,7 +5499,7 @@ function catalogMode(api, account, agent, root3) {
   const stateDir = hosts.get(api)?.stateDir?.();
   return stateDir && agent ? searchMode({ stateDir, account: account ?? "@legacy", agent, root: root3 }) : "legacy";
 }
-var digest2 = (value) => createHash12("sha256").update(JSON.stringify(value)).digest("hex");
+var digest2 = (value) => createHash13("sha256").update(JSON.stringify(value)).digest("hex");
 function confirmedFeeds(directory, key3, account, root3, agent) {
   try {
     const bytes = protectedBytes(directory + ".subtree-v1", 65 * 256);
@@ -6692,7 +6709,7 @@ ${filename2 === "excel" ? excelProgram(script3) : "exec(" + JSON.stringify(scrip
 }
 
 // src/documents.ts
-import { createHash as createHash15, randomBytes as randomBytes6, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
+import { createHash as createHash16, randomBytes as randomBytes6, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 import { constants as constants4 } from "node:fs";
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -6709,7 +6726,7 @@ import { saveMediaStream as saveMediaStream2 } from "openclaw/plugin-sdk/media-s
 
 // src/stage-workspace-file.ts
 import { execFile as execFile2 } from "node:child_process";
-import { createHash as createHash14, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash15, randomUUID as randomUUID2 } from "node:crypto";
 import { constants as constants3 } from "node:fs";
 import { lstat, mkdir, open as open2, readFile as readFile2, readdir, readlink, realpath, statfs } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -6718,7 +6735,7 @@ import { root as secureRoot } from "@openclaw/fs-safe";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 
 // src/attachment-download.ts
-import { createHash as createHash13 } from "node:crypto";
+import { createHash as createHash14 } from "node:crypto";
 var MAX_SAFE_FILENAME_BYTES = 180;
 function fail(message) {
   throw new Error(message);
@@ -6810,7 +6827,7 @@ async function downloadOneDriveFile(options) {
   const name3 = sanitizeAttachmentName(metadata.name);
   const contentType2 = sanitizeAttachmentMime(metadata.file.mimeType ?? "application/octet-stream");
   const response = await graphStreamRequest(options.token, target ? target.pathname + "/content" : drivePath(options.root, options.relativePath, "/content"), { signal: options.signal }, fetchFn);
-  const hash = createHash13("sha256");
+  const hash = createHash14("sha256");
   let streamedBytes = 0;
   async function* source2() {
     if (!response.body && metadata.size !== 0) fail("invalid_provider_response");
@@ -6923,7 +6940,7 @@ async function downloadOutlookFileAttachment(options) {
   const name3 = sanitizeAttachmentName(item2.name);
   const contentType2 = sanitizeAttachmentMime(item2.contentType);
   const response = await graphStreamRequest(options.token, `${base}/$value`, { signal: options.signal }, fetchFn);
-  const hash = createHash13("sha256");
+  const hash = createHash14("sha256");
   async function* hashingSource() {
     for await (const chunk of boundedResponseBody(response, item2.size, options.maxBytes, options.readIdleTimeoutMs)) {
       hash.update(chunk);
@@ -6982,7 +6999,7 @@ async function exportMessageMime(options) {
   return withTransfer("download", async (save) => {
     guard();
     const response = await graphStreamRequest(token2, base + "/$value", { signal, messageMime: true }, fetchFn);
-    const hash = createHash13("sha256");
+    const hash = createHash14("sha256");
     let bytes = 0, complete = false;
     async function* source2() {
       for await (const chunk of boundedResponseBody(response, 1, maxBytes2, readIdleTimeoutMs)) {
@@ -7069,7 +7086,7 @@ async function processStart(pid) {
   if (fields3?.length && fields3.length > 19 && /^\d+$/.test(fields3[19])) return fields3[19];
   if (process.platform !== "darwin" || !Number.isSafeInteger(pid) || pid <= 0) return void 0;
   const value = await systemText("/bin/ps", ["-o", "lstart=", "-p", String(pid)]);
-  return value ? createHash14("sha256").update(`darwin:${value}`).digest("hex") : void 0;
+  return value ? createHash15("sha256").update(`darwin:${value}`).digest("hex") : void 0;
 }
 function validProcessStart(value) {
   return typeof value === "string" && (/^\d+$/.test(value) || /^[0-9a-f]{64}$/.test(value));
@@ -7629,7 +7646,7 @@ async function stageUploadStream(source2, workspaceDir, contentType2 = "applicat
         releaseLocal();
       };
     }
-    const hash = createHash14("sha256");
+    const hash = createHash15("sha256");
     let count = 0;
     async function* chunks() {
       for await (const chunk of source2.chunks()) {
@@ -8119,27 +8136,27 @@ function contentType(name3) {
     ["pp", "presentationml", "powerpoint", "presentation"]
   ]) {
     const standard = prefix === "xl" ? "xls" : prefix === "do" ? "doc" : "ppt";
-    for (const [stem2, label] of [
+    for (const [stem2, label2] of [
       [standard, kind],
       [prefix === "pp" ? "pot" : prefix === "xl" ? "xlt" : "dot", "template"],
       ...prefix === "pp" ? [["pps", "slideshow"]] : []
     ]) {
-      formats[stem2 + "x"] = "application/vnd.openxmlformats-officedocument." + long + "." + label;
-      formats[stem2 + "m"] = "application/vnd.ms-" + short + "." + label + ".macroEnabled.12";
+      formats[stem2 + "x"] = "application/vnd.openxmlformats-officedocument." + long + "." + label2;
+      formats[stem2 + "m"] = "application/vnd.ms-" + short + "." + label2 + ".macroEnabled.12";
     }
   }
-  for (const [letter, label] of Object.entries({
+  for (const [letter, label2] of Object.entries({
     s: "spreadsheet",
     p: "presentation",
     g: "graphics",
     t: "text"
   })) {
-    formats["od" + letter] = "application/vnd.oasis.opendocument." + label;
+    formats["od" + letter] = "application/vnd.oasis.opendocument." + label2;
     formats["ot" + letter] = formats["od" + letter] + "-template";
   }
   return formats[ext] || workspaceFileContentType(name3);
 }
-var digest3 = (data) => createHash15("sha256").update(data).digest("hex");
+var digest3 = (data) => createHash16("sha256").update(data).digest("hex");
 function requireValid2(value) {
   if (!value) throw new Error("invalid_document_request");
 }
@@ -8709,7 +8726,7 @@ function searchResults(page3, indexed, accountId) {
 }
 
 // src/onedrive-request-trace.ts
-import { createHash as createHash16, createHmac as createHmac5, randomBytes as randomBytes7 } from "node:crypto";
+import { createHash as createHash17, createHmac as createHmac5, randomBytes as randomBytes7 } from "node:crypto";
 import { readFileSync as readFileSync2 } from "node:fs";
 var generation = randomBytes7(12).toString("hex");
 var keySymbol = /* @__PURE__ */ Symbol.for("@baumus/graph/onedrive-request-trace-key/v1");
@@ -8718,7 +8735,7 @@ var build;
 var loadedAt = Date.now();
 function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = fetch) {
   const match = process.env.OPENCLAW_GRAPH_TRACE_FOLDER_SHA256;
-  if (!match || Date.now() - loadedAt > 30 * 6e4 || match !== createHash16("sha256").update(JSON.stringify([account ?? null, root3, parent])).digest("hex")) return fetchFn;
+  if (!match || Date.now() - loadedAt > 30 * 6e4 || match !== createHash17("sha256").update(JSON.stringify([account ?? null, root3, parent])).digest("hex")) return fetchFn;
   const key3 = globals2[keySymbol] ??= randomBytes7(32);
   const fingerprint2 = (kind, value) => createHmac5("sha256", key3).update(kind + "\0" + value).digest("hex").slice(0, 24);
   const correlation = fingerprint2("folder", match);
@@ -8750,7 +8767,7 @@ function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = 
     const emit = (status) => {
       if (!details || Date.now() - loadedAt > 30 * 6e4) return;
       try {
-        build ??= createHash16("sha256").update(readFileSync2(new URL(import.meta.url))).digest("hex");
+        build ??= createHash17("sha256").update(readFileSync2(new URL(import.meta.url))).digest("hex");
         log(JSON.stringify({ event: "microsoft_graph_onedrive_target_trace", operation, correlation, call, build, generation, ...details, status }));
       } catch {
       }
@@ -8768,15 +8785,15 @@ function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = 
 }
 
 // src/onedrive-shortcut-target-cache.ts
-import { createHash as createHash17, randomUUID as randomUUID5 } from "node:crypto";
+import { createHash as createHash18, randomUUID as randomUUID5 } from "node:crypto";
 import { link as link2, mkdir as mkdir2, open as open3, unlink as unlink2, writeFile } from "node:fs/promises";
 import { constants as constants5 } from "node:fs";
 import { join as join9 } from "node:path";
 function shortcutCacheFile(stateDir, scope) {
-  return join9(stateDir, "onedrive-shortcut-targets-v1", createHash17("sha256").update(JSON.stringify(scope)).digest("hex"));
+  return join9(stateDir, "onedrive-shortcut-targets-v1", createHash18("sha256").update(JSON.stringify(scope)).digest("hex"));
 }
 async function shortcutTargetKnown(file, identity2) {
-  const expected = createHash17("sha256").update(identity2).digest("hex");
+  const expected = createHash18("sha256").update(identity2).digest("hex");
   let handle;
   try {
     handle = await open3(file, constants5.O_RDONLY | constants5.O_NOFOLLOW | constants5.O_NONBLOCK);
@@ -8798,7 +8815,7 @@ async function rememberShortcutTarget(file, identity2) {
   if (await shortcutTargetKnown(file, identity2)) return;
   const temp = file + "." + randomUUID5();
   await mkdir2(join9(file, ".."), { recursive: true, mode: 448 });
-  await writeFile(temp, createHash17("sha256").update(identity2).digest("hex"), { mode: 384, flag: "wx" });
+  await writeFile(temp, createHash18("sha256").update(identity2).digest("hex"), { mode: 384, flag: "wx" });
   try {
     try {
       await link2(temp, file);
@@ -8812,7 +8829,7 @@ async function rememberShortcutTarget(file, identity2) {
 }
 
 // src/onedrive-mutation.ts
-import { createHash as createHash18 } from "node:crypto";
+import { createHash as createHash19 } from "node:crypto";
 async function resolveMutationRoute(root3, relative2, kind, token2, signal, fetchFn = fetch) {
   const path = normalizeRelativePath(relative2);
   const pins2 = root3.shortcut_bindings ?? [];
@@ -8949,7 +8966,7 @@ async function moveVerified(root3, path, source2, destination, changes, token2, 
   };
 }
 function moveFingerprint(identity2) {
-  return createHash18("sha256").update(identity2).digest("hex");
+  return createHash19("sha256").update(identity2).digest("hex");
 }
 async function previewMoves(root3, sources2, directory, token2, signal, fetchFn = fetch) {
   if (!Array.isArray(sources2) || !sources2.length || sources2.length > 4) throw Error("invalid_destination");
@@ -9502,7 +9519,7 @@ async function searchSlice(read, saved, signal, indexed, limit2) {
 }
 
 // src/index.ts
-import { createHash as createHash24, createHmac as createHmac6, randomBytes as randomBytes9 } from "node:crypto";
+import { createHash as createHash25, createHmac as createHmac6, randomBytes as randomBytes9 } from "node:crypto";
 import { resolve as resolve3 } from "node:path";
 import { Type as Type5 } from "typebox";
 import { root as secureRoot2 } from "@openclaw/fs-safe";
@@ -9590,7 +9607,7 @@ async function openSandboxSnapshot(sandbox, relativePath, maxBytes2, signal) {
 }
 
 // src/sandbox-download.ts
-import { createHash as createHash19, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash20, randomUUID as randomUUID6 } from "node:crypto";
 import { basename as basename3, dirname as dirname3 } from "node:path";
 import { root as root2 } from "@openclaw/fs-safe";
 import { resolveMediaBufferPath } from "openclaw/plugin-sdk/media-store";
@@ -9665,7 +9682,7 @@ async function stageDownloadedCopy(context, requested, artifact, sha256, signal)
     const dir = await root2(dirname3(path), { hardlinks: "reject", symlinks: "reject" });
     opened = await dir.open(basename3(path), { hardlinks: "reject", symlinks: "reject" });
     if (!opened.stat.isFile() || opened.stat.size !== artifact.sizeBytes) throw new Error("sandbox_copy_failed");
-    const hash = createHash19("sha256");
+    const hash = createHash20("sha256");
     started = true;
     await run("start", 0);
     for (let offset = 0; offset < artifact.sizeBytes; ) {
@@ -9692,7 +9709,7 @@ async function stageDownloadedCopy(context, requested, artifact, sha256, signal)
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 
 // src/service-health.ts
-import { createHash as createHash20 } from "node:crypto";
+import { createHash as createHash21 } from "node:crypto";
 var cache = /* @__PURE__ */ new Map();
 var flights = /* @__PURE__ */ new Map();
 var unavailable3 = (reason) => ({ status: "unavailable", reason, evidence: "observed_request_failure" });
@@ -9766,7 +9783,7 @@ async function automaticServiceHealth(params) {
     if (Date.now() - started >= budget) return unavailable3("diagnostic_timeout");
     if (!record4.credential.scopes.some((s) => s.toLowerCase() === "servicehealth.read.all")) return noGrant();
     if (["consumers", "common"].includes(record4.credential.tenant.toLowerCase())) return { status: "unsupported", reason: "organizational_tenant_required", evidence: "observed_request_failure" };
-    const key3 = createHash20("sha256").update(JSON.stringify([params.stateDir, record4.envelope.keyId, record4.envelope.generation, record4.digest, params.service])).digest("hex");
+    const key3 = createHash21("sha256").update(JSON.stringify([params.stateDir, record4.envelope.keyId, record4.envelope.generation, record4.digest, params.service])).digest("hex");
     const hit = cache.get(key3);
     if (hit && hit.until > Date.now()) return hit.value;
     const current = flights.get(key3);
@@ -9823,7 +9840,7 @@ function failureCategory(code, status) {
 
 // src/credential-cli.ts
 import { ensureDirectoryWithinRoot } from "@openclaw/fs-safe/advanced";
-import { createHash as createHash21, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
+import { createHash as createHash22, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename as basename4, isAbsolute as isAbsolute3 } from "node:path";
@@ -9853,7 +9870,7 @@ function validClientId(value) {
   return /^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/.test(value);
 }
 function validTenant(value) {
-  return validClientId(value) || ["common", "organizations", "consumers"].includes(value) || value.length <= 253 && value.includes(".") && value.split(".").every((label) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label));
+  return validClientId(value) || ["common", "organizations", "consumers"].includes(value) || value.length <= 253 && value.includes(".") && value.split(".").every((label2) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label2));
 }
 
 // src/device-code.ts
@@ -10145,7 +10162,7 @@ function resolveHostCliInvocation(execPath = process.execPath, argv = process.ar
 }
 function sameCredential(left, right) {
   const canonical = (value) => JSON.stringify({ clientId: value.clientId, refreshToken: value.refreshToken, tenant: value.tenant, scopes: value.scopes });
-  return timingSafeEqual4(createHash21("sha256").update(canonical(left)).digest(), createHash21("sha256").update(canonical(right)).digest());
+  return timingSafeEqual4(createHash22("sha256").update(canonical(left)).digest(), createHash22("sha256").update(canonical(right)).digest());
 }
 function requiredPolicyScopes(policy) {
   const required = /* @__PURE__ */ new Set();
@@ -10547,7 +10564,7 @@ Use the SAME Microsoft account as the existing connection. Open ${started.verifi
 import { ensureDirectoryWithinRoot as ensureDirectoryWithinRoot2 } from "@openclaw/fs-safe/advanced";
 
 // src/config-activation.ts
-import { createHash as createHash22, randomUUID as randomUUID8 } from "node:crypto";
+import { createHash as createHash23, randomUUID as randomUUID8 } from "node:crypto";
 import { join as join10 } from "node:path";
 import { readSecureFile as readSecureFile2 } from "@openclaw/fs-safe/secure-file";
 import { createSecretFileAtomic as createSecretFileAtomic2 } from "@openclaw/fs-safe/secret";
@@ -10689,7 +10706,7 @@ function planPolicyToolReconciliation(policy, entries, globalDeny = [], preserve
 }
 
 // src/config-activation.ts
-var digest4 = (v) => createHash22("sha256").update(canonicalPolicy(v)).digest("hex");
+var digest4 = (v) => createHash23("sha256").update(canonicalPolicy(v)).digest("hex");
 var policyHash = (v) => digest4(validatePolicy(v));
 var configEntry = (s) => s.config.plugins?.entries?.["microsoft-graph"]?.config;
 var savedPolicy = (s, accountId) => accountId === void 0 ? configEntry(s)?.policy : configEntry(s)?.accounts?.[accountId];
@@ -10868,7 +10885,7 @@ var ActivationJournal = class {
 };
 
 // src/config-ui-rpc.ts
-import { createHash as createHash23 } from "node:crypto";
+import { createHash as createHash24 } from "node:crypto";
 function activationOwner(client) {
   if (typeof client?.authenticatedUserId === "string" && client.authenticatedUserId.trim()) return `user:${client.authenticatedUserId}`;
   const deviceId = client?.connect?.device?.id;
@@ -10900,7 +10917,7 @@ function registerConfigurationUiMethods(api, config, stateDir) {
 }
 function registerConfigurationHandlers(api, config, stateDir) {
   const activeVersion = api.version ?? null;
-  const digest5 = (value) => createHash23("sha256").update(canonicalPolicy(validatePolicy(value))).digest("hex");
+  const digest5 = (value) => createHash24("sha256").update(canonicalPolicy(validatePolicy(value))).digest("hex");
   let activePolicyHash;
   try {
     if (config?.policy) activePolicyHash = digest5(config.policy);
@@ -11556,15 +11573,15 @@ var Config = Type5.Object({
   attachmentDownloadTimeoutMs: Type5.Optional(Type5.Integer({ minimum: 3e4, maximum: 18e5, default: DEFAULT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS, description: "Whole-operation timeout for Outlook attachment downloads and original-message attachment transfers." })),
   oneDriveTransferTimeoutMs: Type5.Optional(Type5.Integer({ minimum: 3e4, maximum: 7 * 24 * 60 * 60 * 1e3, default: DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS, description: "Whole-operation deadline for OneDrive private-media downloads and uploads; each Graph request remains bounded by requestTimeoutMs." }))
 }, { additionalProperties: false });
-function folderAccess(config, agent, tool, label) {
+function folderAccess(config, agent, tool, label2) {
   if (!tool.startsWith("onedrive_") || !agent) return config;
-  const root3 = config.policy?.services.onedrive.allowed_roots.find((r) => r.label === label);
+  const root3 = config.policy?.services.onedrive.allowed_roots.find((r) => r.label === label2);
   const grant = root3?.agents[agent]?.permissions;
   if (tool === "onedrive_delete") {
     if (!grant?.delete || !root3?.permissions.delete) return config;
   } else if (!grant?.read || !(grant.write || grant.delete && tool === "onedrive_agents_instructions")) return config;
   if (root3?.path === "/" && ["onedrive_list", "onedrive_search"].includes(tool)) return config;
-  return effectiveLinks(config, stateDirForVault(), label);
+  return effectiveLinks(config, stateDirForVault(), label2);
 }
 function oneDriveApprovalRoot(root3) {
   return {
@@ -12308,7 +12325,7 @@ async function openProtectedMediaUploadSource(sourceMediaUri, workspaceDir) {
       if (bytesRead !== maximumBytes) throw new Error("invalid_source_media_uri");
       return buffer;
     };
-    const hash = createHash24("sha256");
+    const hash = createHash25("sha256");
     for (let offset = 0; offset < initial.size; ) {
       const chunk = await readChunk(offset, Math.min(4 * 1024 * 1024, initial.size - offset));
       hash.update(chunk);
@@ -13473,7 +13490,7 @@ function mutationApprovalText(toolName, rawParams) {
     title: "Prepare offline document Python",
     description: [
       "Offline only, separate native exec. Inspect full code in tool request before approval. No Graph write.",
-      "Code SHA-256: " + createHash24("sha256").update(String(params.code)).digest("hex"),
+      "Code SHA-256: " + createHash25("sha256").update(String(params.code)).digest("hex"),
       ...["inputs", "outputs"].map((field) => {
         const list = params[field];
         if (!Array.isArray(list)) return field + ": invalid";
@@ -13832,7 +13849,7 @@ var plugin = defineToolPlugin({
         } : {};
         const filters = { ...options, ...fileName === void 0 ? {} : { fileName: fileName.normalize("NFC").toLowerCase() }, ...directOnly ? { directOnly: true } : {}, fileExtension: fileExtension?.toLowerCase(), modifiedAfter, modifiedBefore };
         const max = boundedLimit(limit2, 5);
-        const policyDigest = createHash24("sha256").update(normalizedCriteria(config.policy)).digest("hex");
+        const policyDigest = createHash25("sha256").update(normalizedCriteria(config.policy)).digest("hex");
         const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel2, criteriaFor({ policyDigest, searchMode: searchMode2, requestedMode: mode2, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel: rootLabel2, location: location2, findAll, relativePath, query, variants, mode: mode2, exhaustive, limit: limit2, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...path ? { relativePath: path, ...filters } : {}, query: search.query, mode: ranked ? mode2 : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac6("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation2) continuationStore.verify(continuation2, binding);
@@ -13877,7 +13894,7 @@ var plugin = defineToolPlugin({
             const selected = selectAccount(live, account);
             authorizeRoot(validatePolicy(selected.policy), agent, rootLabel2, "read");
             const effective = folderAccess(selected, agent, "onedrive_search", rootLabel2);
-            return createHash24("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
+            return createHash25("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
           };
           if (!current()) throw Error("access_denied");
           let blockLiveFallback = false;
@@ -14155,7 +14172,7 @@ var plugin = defineToolPlugin({
             throw Object.assign(new Error(errorCode(error)), { writeAttempted: false });
           }
           const data = await readProtectedMediaSource(copy.sourceMediaUri, void 0, copy.sourceByteSize);
-          if (data.length !== copy.sourceByteSize || createHash24("sha256").update(data).digest("hex") !== copy.sourceSha256)
+          if (data.length !== copy.sourceByteSize || createHash25("sha256").update(data).digest("hex") !== copy.sourceSha256)
             throw new Error("invalid_source_fingerprint");
           let accepted;
           const report = await dispatch(
@@ -14284,7 +14301,7 @@ var plugin = defineToolPlugin({
           const [pin] = change.pins;
           const target = { rootLabel: rootLabel2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 };
           const data = await readProtectedMediaSource(change.sourceMediaUri, void 0, change.sourceByteSize);
-          if (data.length !== change.sourceByteSize || createHash24("sha256").update(data).digest("hex") !== change.sourceSha256)
+          if (data.length !== change.sourceByteSize || createHash25("sha256").update(data).digest("hex") !== change.sourceSha256)
             throw new Error("invalid_source_fingerprint");
           let accepted;
           const report = await dispatch(state, change.operationId, async () => {
@@ -14945,7 +14962,7 @@ async function prepareAttachmentWritePlan(p, workspaceDir, type, maxBytes2) {
   if (p.attachmentMediaUri === void 0) throw new Error("invalid_attachment");
   const content = await readProtectedMediaSource(p.attachmentMediaUri, workspaceDir, maxBytes2);
   const fingerprint2 = sourceFingerprint(p);
-  if (fingerprint2 && (fingerprint2.sourceByteSize !== content.length || fingerprint2.sourceSha256 !== createHash24("sha256").update(content).digest("hex"))) throw new Error("invalid_source_fingerprint");
+  if (fingerprint2 && (fingerprint2.sourceByteSize !== content.length || fingerprint2.sourceSha256 !== createHash25("sha256").update(content).digest("hex"))) throw new Error("invalid_source_fingerprint");
   return attachmentWritePlan(p, type, maxBytes2, content);
 }
 function boundedAttachmentSummary(item2, expected) {
@@ -15457,7 +15474,7 @@ function planCalendarMultiwrite(operations) {
     const body = calendarEventPayload(operation);
     if (kind === "create") {
       if (!body.subject || !body.start || !body.end || operation.eventId !== void 0) throw new Error("invalid_event_payload");
-      const transactionId = typeof operation.transactionId === "string" ? operation.transactionId : `openclaw-msgraph-v2-${createHash24("sha256").update(JSON.stringify([operation.operationId, operation.calendarId ?? null, body])).digest("hex")}`;
+      const transactionId = typeof operation.transactionId === "string" ? operation.transactionId : `openclaw-msgraph-v2-${createHash25("sha256").update(JSON.stringify([operation.operationId, operation.calendarId ?? null, body])).digest("hex")}`;
       body.transactionId = transactionId;
       return { operationId: operation.operationId, kind, calendarId: operation.calendarId, transactionId, body, path: calendarCollectionPath(operation.calendarId) };
     }
@@ -15789,7 +15806,7 @@ async function inspectDraftFiles(token2, signal, messageId, key3) {
   const check3 = await graphRequest(token2, path + "?$select=id,isDraft,changeKey", { signal });
   if (check3?.id !== messageId || check3.isDraft !== true || check3.changeKey !== draft.changeKey) throw Error("item_conflict");
   const { changeKey, "@odata.etag": etag, ...fields3 } = draft;
-  const digest5 = (input) => createHash24("sha256").update(normalizedCriteria(input)).digest("hex");
+  const digest5 = (input) => createHash25("sha256").update(normalizedCriteria(input)).digest("hex");
   const content = digest5(fields3);
   return { path, inventory, content, changeKey, identity: digest5([content, changeKey, [...inventory].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]) };
 }
@@ -15912,7 +15929,7 @@ async function replaceDraftFile(config, token2, signal, p, plan2, identity2) {
     const meta = await graphRequest(token2, path + draftFileMetadataQuery, { signal });
     withoutDraftFile(draftInventory([meta]), newAttachmentId);
     const bytes = await graphRequest(token2, path + "/$value", { signal, response: "bytes", maxBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
-    if (createHash24("sha256").update(Buffer.from(bytes)).digest("hex") !== p.sourceSha256)
+    if (createHash25("sha256").update(Buffer.from(bytes)).digest("hex") !== p.sourceSha256)
       return partial("attachment_digest_mismatch");
     const result2 = await removeDraftFile(token2, signal, { ...p, action: "remove_attachment", expectedChangeKey: after.changeKey }, after.identity);
     if (!result2.ok) return partial("attachment_removal_unverified");
@@ -15973,7 +15990,7 @@ async function reconcileDraft(config, token2, signal, p, workspaceDir, identity2
       const meta = await graphRequest(token2, path + draftFileMetadataQuery, { signal });
       withoutDraftFile(draftInventory([meta]), id4);
       const bytes = await graphRequest(token2, path + "/$value", { signal, response: "bytes", maxBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
-      if (createHash24("sha256").update(Buffer.from(bytes)).digest("hex") !== file.sourceSha256)
+      if (createHash25("sha256").update(Buffer.from(bytes)).digest("hex") !== file.sourceSha256)
         throw Error("attachment_digest_mismatch");
       const checked = await inspectDraftFiles(token2, signal, p.messageId, after.changeKey);
       if (checked.identity !== after.identity) throw Error("item_conflict");
@@ -16889,20 +16906,11 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
       const approval2 = mutationApprovalText(event.toolName, params);
       if (syncReview) {
         approval2.title = "Apply Outlook draft attachment plan once";
-        approval2.description = JSON.stringify({
-          account: accountId ?? "default",
-          draft: params.messageId,
-          version: params.expectedChangeKey,
-          binding: mutationIdentity,
-          ...syncReview
-        }) + ". Verify uploads before permanent removal. Partial changes may remain.";
-      }
-      if (event.toolName === "outlook_mail_write" && (params.action === "remove_attachment" || params.action === "replace_attachment")) {
+        approval2.description = draftReview(accountId ?? "default", params, mutationIdentity, syncReview);
+      } else if (event.toolName === "outlook_mail_write" && (params.action === "remove_attachment" || params.action === "replace_attachment")) {
         approval2.title = params.action === "replace_attachment" ? "Replace one Outlook draft attachment" : "Remove one Outlook draft attachment";
-        approval2.description = "Account " + (accountId ?? "default") + "; draft " + params.messageId + "; permanently remove attachment " + params.attachmentId + "; snapshot " + mutationIdentity?.slice(0, 16);
-        if (params.action === "replace_attachment") approval2.description += "; version " + params.expectedChangeKey + "; first upload and verify " + params.attachmentName + " (" + params.attachmentContentType + ", " + params.sourceByteSize + " bytes), SHA-256 " + params.sourceSha256 + ". Both files may remain if removal fails.";
-      }
-      if (event.toolName === "onedrive_delete") {
+        approval2.description = draftReview(accountId ?? "default", params, mutationIdentity);
+      } else if (event.toolName === "onedrive_delete") {
         let path;
         try {
           path = normalizeRelativePath(String(params.relativePath));
@@ -16913,7 +16921,7 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
         const clip = clipShortcutApprovalField;
         const scope2 = folderDelete ? "Recycle folder and ALL contents (" + folderDelete.descendants + " descendants)." : "Delete file.";
         const link3 = pin ? " Linked original: " + clip(pin.path, 48) + " (drive " + clip(pin.drive_id, 32, true) + ", folder " + clip(pin.item_id, 32, true) + ")." : "";
-        const ref = createHash24("sha256").update(JSON.stringify([accountId, params.rootLabel, path, pin])).digest("hex").slice(0, 16);
+        const ref = createHash25("sha256").update(JSON.stringify([accountId, params.rootLabel, path, pin])).digest("hex").slice(0, 16);
         approval2.description = "Action: delete. Target: OneDrive root " + clip(approvalDisplayValue(params.rootLabel, "unknown"), 32) + ", path " + clip(path.replace(/[\x00-\x1f\x7f]/g, " "), 120, true) + ". Risk: " + scope2 + link3 + " Connection: " + clip(accountId ?? "default", 32) + ". Ref: " + ref + ".";
       } else if (accountId) {
         approval2.description += " Connection: " + accountId + ".";
@@ -17002,15 +17010,15 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
     if ((event.toolName === "onedrive_update" || event.toolName === "onedrive_upload") && authorizedRoot?.shortcut_bindings === void 0) {
       try {
         const policy = validatePolicy(runtimeConfig.policy);
-        const label = String(params.rootLabel);
-        const root3 = authorizeRoot(policy, ctx.agentId, label, "write");
+        const label2 = String(params.rootLabel);
+        const root3 = authorizeRoot(policy, ctx.agentId, label2, "write");
         if (followsOneDriveShortcuts(root3) && (event.toolName === "onedrive_update" || String(params.relativePath).includes("/"))) {
           const path = normalizeRelativePath(String(params.relativePath));
           if (reusedArtifact) shortcutUpdate = reusedArtifact.shortcutUpdate;
           else {
             let canRead = true;
             try {
-              authorizeRoot(policy, ctx.agentId, label, "read");
+              authorizeRoot(policy, ctx.agentId, label2, "read");
             } catch (error) {
               if (errorCode(error) !== "access_denied") throw error;
               canRead = false;
@@ -17018,7 +17026,7 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
             if (canRead) shortcutUpdate = await withDrive(
               runtimeConfig,
               ctx.agentId,
-              label,
+              label2,
               "read",
               ctx.abortSignal,
               (readRoot, token2, bounded2) => event.toolName === "onedrive_upload" ? resolveLegacyCreateTarget(readRoot, path, token2, bounded2) : resolveLegacyUpdateTarget(readRoot, path, token2, bounded2)
@@ -17217,7 +17225,7 @@ plugin.register = (api) => {
         }
       })) throw Error("access_denied");
       const config = accountContext.run(accountId, () => folderAccess(selected, agent, "onedrive_search", rootLabel2));
-      const policyDigest = createHash24("sha256").update(normalizedCriteria(config.policy)).digest("hex");
+      const policyDigest = createHash25("sha256").update(normalizedCriteria(config.policy)).digest("hex");
       return { accountId, config, policyDigest, location: location2 };
     };
     const serviceApi = api;
