@@ -202,3 +202,65 @@ Stop all consumers and serialize maintenance. Use the trusted local
 See [offline qualification](SEARCH_QUALIFICATION.md) and the
 [synthetic oracle](SEARCH_ORACLE.md).
 Fixture measurements are not live service guarantees.
+
+## Offline evidence and recovery (#392)
+
+For **every agent**, use onedrive_read (mode metadata) for a known exact path.
+For discovery, check terms and up to four variants in the same scope. Resume
+only with unchanged criteria and the latest cursor, respecting Retry-After
+and budgets, even on empty pages. Without a cursor inspect the terminal
+reason; do not loop. If ranking is unavailable follow search_recovery;
+literal_fallback already performed a partial pass. List one verified relevant
+folder with onedrive_list after required acknowledgement. Distinguish
+catalog candidates from independently checked metadata. Even a finished
+indexed scan cannot prove absence. If uncertain, report the gap and one
+next step (clarify scope or check a known path); never widen a denial.
+
+### Fixture report v1 — 2026-12-27, synthetic
+Run `npm test -- src/onedrive-catalog-search.integration.test.ts -t 392`.
+One fixed drive/root, eight entries, catalog-only ranked snapshot vs a
+later three-page children listing (empty middle page). A replacement under
+the same name yields 7 matched, 1 inventory-only and 1 catalog-only at
+end-of-list. This measures identity drift, not a global recall rate.
+Denied, throttled, interrupted or capped listings are inconclusive.
+
+### On-demand operator summary
+Use the existing operator.admin microsoft-graph.search.setup request with
+action summary and the same authorized accountId, agentId and rootLabel.
+Ordinary status is unchanged. No polling, history or new enumeration.
+summary.lastAttempt records worker start, not the status read; lastSuccessfulSync
+is the worker's lastSync snapshot timestamp, not proof of completeness.
+Times are epoch milliseconds. Null is unknown. A complete traversal covers
+only configured feeds; indexedFiles is not inventory. Pending: allow work
+to finish. Stalled: check worker activity. Failed: inspect the safe stage.
+Blocked: verify the existing grant; do not widen it. Missing summary is
+not evidence of an empty index.
+
+Optionally supply snapshot {version:1,source:"synthetic",sampledAt:...,
+hits:7,eligible:8,regressions:1} for this scope only. Counts are caller
+observations, never authenticated live telemetry, even if labeled live.
+Regressions count previously found, still reachable misses. More than
+five minutes old is stale. Absent/incompatible samples and zero eligibility
+do not establish zero misses. Synthetic samples never qualify live health.
+
+### One-time measurement #394 (2026-12-27; do not repeat)
+[Aggregate report](search-394.json). 100 rounds at 61 simulated seconds
+apart, 24 distinct identities per round, independent registered metadata
+lookup before search, one observation per identity regardless of pagination.
+93 clean rounds: 2,232/2,232. Overall 2,394/2,396; 4 metadata anomalies
+(replaced identity at original path as moved proxy, 404, 403, 500) excluded,
+not passes. Two previously reachable hits lost: interrupted transport at
+60, delayed provider index at 70. Recovery on next round (including
+explicit provider refresh at 71); re-registration at 51 models restart,
+not process or storage durability. No absence inferred. No additional grants.
+Unlike the inventory fixture, healthy filename_exact uses live enumeration,
+not a stale catalog. Different populations: do not pool rates. Both show
+why index-only misses are inconclusive. No live or global reliability claim.
+
+Round 7 remains non-pass. The harness installed fake Date after the
+module-level continuation store captured Date.now. It did not retain
+cursor issuance or the rejection code separately; its generic reason
+cannot prove a production defect. The independent single-cursor regression
+in onedrive-search-oracle.test.ts initializes the module after fake Date,
+asserts issuance, invalid_continuation at +366s with no provider calls,
+then successful fresh discovery. This does not reclassify the original run.

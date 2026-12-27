@@ -2558,3 +2558,72 @@ it("waits for active maintenance before ranking a live verified file", async () 
     expect(await search).toMatchObject({freshness:"catalog_snapshot",items:[{id:"f0"}]});
   } finally { release(); globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
 });
+
+type Physical = { id: string; parentReference: { driveId: string } };
+async function inventory392(next: (cursor?: string) => Promise<{value: Physical[]; cursor?: string}>, cap = 4) {
+  const keys = new Set<string>();
+  let cursor: string | undefined;
+  try {
+    for (let pages = 1; pages <= cap; pages++) {
+      const page = await next(cursor);
+      for (const row of page.value) keys.add(JSON.stringify([row.parentReference.driveId, row.id]));
+      cursor = page.cursor;
+      if (!cursor) return { keys, pages, complete: true };
+    }
+  } catch { /* No comparison on partial inventory. */ }
+  return { complete: false };
+}
+
+it("392 independent inventory detects same-name omissions without fallback", async () => {
+  const f = fixture();
+  const result = await f.run({ ...ranked, query: "Müller", limit: 50 });
+  expect(result.freshness).toBe("catalog_snapshot");
+  expect(result.continuation).toBeFalsy();
+  // One fixed drive, no links. Snapshot precedes an independently listed replacement.
+  const catalog = new Set<string>(result.items.map((row: any) => {
+    expect(row.source).toBe("catalog");
+    return JSON.stringify(["A", row.id]);
+  }));
+  const live = f.files.map(row => ({ ...row }));
+  live[0].id = "replacement";
+  const pages = [live.slice(0, 3), [], live.slice(3)];
+  const endpoint = "https://graph.microsoft.com/v1.0/drives/A/items/a/children";
+  vi.stubGlobal("fetch", async (input: string) => {
+    const n = Number(new URL(input).searchParams.get("page"));
+    return Response.json({ value: pages[n], ...(n < 2 && { "@odata.nextLink": endpoint + "?page=" + (n+1) }) });
+  });
+  const inventory = await inventory392(async cursor => {
+    const page = await (await fetch(cursor ?? endpoint)).json();
+    return { value: page.value, cursor: page["@odata.nextLink"] };
+  });
+  expect(inventory.complete).toBe(true);
+  const matched = [...inventory.keys!].filter(k => catalog.has(k)).length;
+  expect({ pages: inventory.pages, matched, inventoryOnly: inventory.keys!.size - matched,
+    catalogOnly: catalog.size - matched }).toEqual({ pages: 3, matched: 7, inventoryOnly: 1, catalogOnly: 1 });
+});
+
+it.each(["denied","throttled","interrupted","capped"])("392 inconclusive listing: %s", async reason => {
+  expect(await inventory392(async cursor => {
+    if (cursor && reason !== "capped") throw Error(reason);
+    return { value: [], cursor: "more" };
+  })).toEqual({ complete: false });
+});
+
+it("392 summarizes authorized worker state on demand without Graph traffic", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, undefined, true);
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    const calls = f.calls.length;
+    const snapshot = { version: 1, source: "synthetic", sampledAt: Date.now(), hits: 7, eligible: 8, regressions: 1 };
+    const response = (await f.rpc("summary", { snapshot }))[1];
+    expect(response.summary).toEqual({ lastSuccessfulSync: expect.any(Number), lastAttempt: expect.any(Number),
+      traversal: expect.stringMatching(/^(complete|partial)$/), indexedFiles: 8, inventoryComplete: null,
+      measurement: { status: "current", source: "synthetic", sampledAt: snapshot.sampledAt, hits: 7, eligible: 8, regressions: 1 } });
+    expect((await f.rpc("status"))[1].summary).toBeUndefined();
+    f.root.agents["fixture-reader"].permissions.read = false;
+    expect((await f.rpc("summary", { snapshot }))[1].summary).toBeUndefined();
+    expect(f.calls).toHaveLength(calls);
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});
