@@ -2993,3 +2993,60 @@ it("410: preflight Retry-After blocks repairs and ordinary maintenance", async (
     expect(attempts[1]-attempts[0]).toBeGreaterThanOrEqual(120000);
   } finally { await f.service().stop(); vi.useRealTimers(); }
 });
+
+it("411: warm exact catalog timing with fixed five millisecond mock latency", async () => {
+  const f = fixture(true,false,true);
+  const params = {mode:"filename_exact",findAll:false,limit:1};
+  await f.run(params);
+  f.slow();
+  const times:number[] = [];
+  let maxGraph = 0;
+  for (let i=0; i<110; i++) {
+    f.calls.length = 0;
+    const start = performance.now();
+    const page = await f.run({...params,search_strategy:"fast"});
+    const elapsed = performance.now()-start;
+    expect(page).toMatchObject({freshness:"catalog_snapshot",items:[{id:"f0"}]});
+    expect(f.calls.some(p=>p.endsWith("/children") || p.includes("/search("))).toBe(false);
+    maxGraph = Math.max(maxGraph,f.calls.length);
+    if (i>=10) times.push(elapsed);
+  }
+  expect(maxGraph).toBeLessThanOrEqual(8);
+  console.info(JSON.stringify({node:process.version,platform:process.platform,arch:process.arch,
+    samples:times.length,p95:times.sort((a,b)=>a-b)[94],maxGraph}));
+}, 30000);
+
+it("411: unchanged files stay searchable while a second children page is throttled", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false,false,true,undefined,true);
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    const original = fetch;
+    let paused = false;
+    vi.stubGlobal("fetch",async (input:string, init?:RequestInit) => {
+      const url = new URL(input);
+      if (url.pathname.endsWith("/children")) {
+        if (url.searchParams.has("$skiptoken")) {
+          paused = true;
+          return Response.json({}, {status:429,headers:{"Retry-After":"120"}});
+        }
+        return Response.json({value:[f.files[0]],"@odata.nextLink":url.origin+url.pathname+"?$skiptoken=second"});
+      }
+      return original(input,init);
+    });
+    await vi.advanceTimersByTimeAsync(305000);
+    expect(paused).toBe(true);
+    let requests = 0;
+    vi.stubGlobal("fetch",async (input:string, init?:RequestInit) => {
+      requests++;
+      return decodeURIComponent(String(input)).includes("/search(") ? Response.json({value:[]}) : original(input,init);
+    });
+    for (const file of f.files) {
+      requests = 0;
+      const page = await f.run({mode:"filename_exact",query:file.name,findAll:false,search_strategy:"reliable"});
+      expect(page).toMatchObject({freshness:file.id === "f0" ? "catalog_snapshot" : "live_not_snapshot",items:[{id:file.id}]});
+      expect(requests).toBeLessThanOrEqual(8);
+    }
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});
