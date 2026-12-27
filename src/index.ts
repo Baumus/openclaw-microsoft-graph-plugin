@@ -5358,12 +5358,10 @@ async function beforeAccountToolCall(
     if (syncReview) {
       approval.title = "Apply Outlook draft attachment plan once";
       approval.description = draftReview(accountId ?? "default", params, mutationIdentity!, syncReview);
-    }
-    if (event.toolName === "outlook_mail_write" && (params.action === "remove_attachment" || params.action === "replace_attachment")) {
+    } else if (event.toolName === "outlook_mail_write" && (params.action === "remove_attachment" || params.action === "replace_attachment")) {
       approval.title = params.action === "replace_attachment" ? "Replace one Outlook draft attachment" : "Remove one Outlook draft attachment";
       approval.description = draftReview(accountId ?? "default", params, mutationIdentity!);
-    }
-    if (event.toolName === "onedrive_delete") {
+    } else if (event.toolName === "onedrive_delete") {
       // Only shorten display fields. The execution binding still covers the full target.
       let path: string;
       try { path = normalizeRelativePath(String(params.relativePath)); }
