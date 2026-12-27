@@ -356,3 +356,39 @@ it("issues a search cursor, rejects it after expiry before transport and recover
     expect((await search.execute("recover", params)).details.items).toHaveLength(10);
   } finally { vi.useRealTimers(); vi.resetModules(); }
 });
+
+it("411: exact scoped recall through every eligible ancestor within transport caps", async () => {
+  const { registry, graph, context, before, root } = registered();
+  let calls = 0, maxGraph = 0;
+  for (const relativePath of ["", "Local", "Shared", "Shared/Nested", "Mirror", "Mirror/Nested", "Hidden", "Facet", "Filtered"]) {
+    const scope = expected.filter(row => relativePath ? row.path.startsWith(relativePath + "/") : !row.path.startsWith("Mirror/"));
+    const found: Row[] = [];
+    for (const query of new Set(scope.map(row => row.path.split("/").at(-1)!))) {
+      const wanted = scope.filter(row => row.path.endsWith("/" + query));
+      const rows: Row[] = [];
+      const start = graph.traffic.length;
+      let continuation: string | undefined, pages = 0;
+      do {
+        expect(++pages).toBeLessThanOrEqual(32);
+        const toolName = "onedrive_search", toolCallId = "recall-" + ++calls;
+        const params = {rootLabel:root.label, mode:"filename_exact", query, limit:2, search_strategy:"exhaustive",
+          ...(relativePath && {relativePath}), ...(continuation && {continuation})};
+        const gate = await before({toolName,toolCallId,params},context);
+        expect(gate?.block || gate?.requireApproval).toBeFalsy();
+        const {details} = await registry.get(toolName).execute(toolCallId,gate?.params ?? params);
+        expect(details.ok).toBe(true);
+        expect(JSON.stringify(details)).not.toMatch(/Sibling|outside-/);
+        for (const item of details.items) rows.push({id:item.id,path:item.relative_path});
+        continuation = details.continuation;
+        if (continuation) expect(details.scan_complete).toBe(false);
+        if (details.scan_complete) expect(compare(wanted,rows).missingIds).toBe(0);
+      } while (continuation);
+      expect(rows.map(key).sort()).toEqual(wanted.map(key).sort());
+      found.push(...rows);
+      maxGraph = Math.max(maxGraph,graph.traffic.length-start);
+      expect(maxGraph).toBeLessThanOrEqual(256);
+    }
+    console.info({scope:relativePath || "root",hits:found.length,eligible:scope.length,maxGraph});
+  }
+  expect(graph.rejected).toEqual([]);
+}, 30000);
