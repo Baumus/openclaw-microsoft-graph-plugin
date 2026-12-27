@@ -259,7 +259,7 @@ function authenticatedSnapshot(scope: CatalogAccess, revision: string, secret: B
 // Only a scan hint; never grants access. Losing it restarts the bounded scan.
 const sweepPositions = new Map<string, bigint>();
 
-function access(scope: CatalogAccess, update?: CatalogSnapshot, published = false) {
+function access(scope: CatalogAccess, update?: CatalogSnapshot, published = false, expected?: CatalogSnapshot) {
   try {
     const { file, present, digest } = location(scope);
     if (!present) return;
@@ -300,6 +300,15 @@ function access(scope: CatalogAccess, update?: CatalogSnapshot, published = fals
       const forget = () => { db.prepare("DELETE FROM snapshots WHERE slot IN (?,?)").run(slot, stage); };
       if (scope.authorized() !== true) return forget();
       if (update !== undefined) {
+        if (expected) {
+          if (db.prepare("SELECT 1 FROM snapshots WHERE slot=?").get(stage)) return;
+          const rev = revisionFor(slot);
+          const row = db.prepare("SELECT written,payload FROM snapshots WHERE slot=? AND revision=? AND length(payload)<=?")
+            .get(slot, rev, maxBytes + 28);
+          if (!(row?.payload instanceof Uint8Array)) return;
+          const original = authenticatedSnapshot(scope, rev, mac(key, ["snapshot", rev]), String(row.written), Buffer.from(row.payload));
+          if (JSON.stringify(original) !== JSON.stringify(expected) || !scope.authorized(update)) return;
+        }
         const bytes = Buffer.from(JSON.stringify(update));
         if (scope.authorized(decode(bytes, true)) !== true) return forget();
         const destination = update.sync?.running ? stage : slot;
@@ -348,8 +357,8 @@ export function forgetCatalogProgress(scope: CatalogAccess) {
   access({ ...scope, authorized: () => false });
 }
 
-export function saveCatalogProgress(scope: CatalogAccess, data: CatalogSnapshot) {
-  return access(scope, data) === true;
+export function saveCatalogProgress(scope: CatalogAccess, data: CatalogSnapshot, expected?: CatalogSnapshot) {
+  return access(scope, data, false, expected) === true;
 }
 
 export function replaceOneDriveCatalog(scope: CatalogAccess, data: CatalogSnapshot): boolean {

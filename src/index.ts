@@ -3,7 +3,7 @@ import { syncPlan, type SyncSet } from "./draft-sync.js";
 import { draftInventory, withoutDraftFile, verifyDraftInventory } from "./draft-inventory.js";
 import {extendsLinks,eligible,recordLinks,effectiveLinks} from "./shortcut-upgrade.js";
 import {previewOneDriveShortcutTree} from "./onedrive-shortcuts.js";
-import { catalogWorker } from "./catalog-worker.js";
+import { catalogWorker, type RepairHint } from "./catalog-worker.js";
 export { manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 import { registerSearchSetup, type CatalogHealth, type SearchScope } from "./onedrive-search-setup.js";
 import { localCatalogRoot, invalidateMutationIndex, attachCatalogHost, catalogMode, catalogSession, endCatalogSession, stopCatalogSession, catalogSearch, type CatalogCursor } from "./onedrive-catalog-search.js";
@@ -2541,6 +2541,7 @@ const plugin = defineToolPlugin({
           if (!current()) throw Error("access_denied");
           let snapshotMiss = false;
           let blockLiveFallback = false;
+          let omission: { generation:string; oldest:number } | undefined;
           let requestReason: string | undefined;
           const catalogReason = () => {
             if (searchMode === "disabled") return "disabled";
@@ -2560,6 +2561,7 @@ const plugin = defineToolPlugin({
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
               current, discovery, automatic: catalogWorkers.has(api), exhaustive: search.exhaustive,
               catalogOnly: search_strategy === "fast",
+              omission: (generation, oldest) => { omission = {generation, oldest}; },
               snapshotMiss: () => { snapshotMiss = true; },
               blockLiveFallback: () => { blockLiveFallback = true; },
               unavailable: reason => { requestReason = reason; },
@@ -2658,9 +2660,18 @@ const plugin = defineToolPlugin({
               }));
             }
           } : undefined;
+          let candidate: RepairHint | undefined;
+          const onFile = (file:any, relative:string) => {
+            if (!omission || candidate || searchState || !file?.file || file.remoteItem ||
+                !(Date.parse(file.lastModifiedDateTime) <= omission.oldest)) return;
+            const drive = file.parentReference?.driveId, parent = file.parentReference?.id;
+            if (![drive,parent,file.id,file.eTag].every(v => typeof v === "string" && v.length && v.length <= 1024)) return;
+            candidate = {drive,parent,item:file.id,version:file.eTag,path:relative,
+              generation:omission.generation,observedAt:Date.now()};
+          };
           const readBatch = (state: unknown) => enumerate || path || root.shortcut_bindings !== undefined
             ? searchOneDriveFolder(root, path, literal ?? search,
-              literal ? { ...filters, directOnly: true } : liveRank ? { ...filters, probeIndex, liveRank: { variants } } : { ...filters, probeIndex, beforeListing },
+              literal ? { ...filters, directOnly: true } : liveRank ? { ...filters, probeIndex, liveRank: { variants } } : { ...filters, probeIndex, beforeListing, onFile },
               token, max, state as Record<string, unknown> | undefined, bounded, liveFetch)
             : followsOneDriveShortcuts(root)
             ? searchOneDriveShortcuts(root, search, token, max, state as Record<string, unknown> | undefined, bounded)
@@ -2679,6 +2690,11 @@ const plugin = defineToolPlugin({
             page = await advance(page.continuationState);
           }
           if (!current()) throw Error("access_denied");
+          if (candidate && agent && !bounded.aborted && !page.truncated && page.scan_complete &&
+              !ranked && !liveRank && !literal && !indexed) {
+            catalogWorkers.get(api)?.signalRepair({stateDir:getResolvePluginStateDir()!(),
+              account:account ?? "@legacy", agent, root:rootLabel}, policyDigest, candidate);
+          }
           if (ranked || liveRank || literal) {
             page.scan_complete = false;
             if (page.coverage) delete page.coverage.exhausted;
@@ -5748,7 +5764,17 @@ plugin.register = (api) => {
           exhaustive:false,automatic:true,yieldAt,maintenance:value=>{health=value;}});
         return health;
       },()=>{if (!current()) throw Error("access_denied");}));
-    }, authority) : undefined;
+    }, authority, async (scope, abort, current, hint) => {
+      const {accountId,config,policyDigest} = setupGrant(scope);
+      const repair = {hint,repaired:false};
+      await accountContext.run(accountId, () => withDrive(config,scope.agent,scope.root,"read",abort,async (root,token,signal) => {
+        if (!current()) return;
+        await catalogSearch(registrationApi,{account:accountId,agent:scope.agent,root,token,signal,
+          path:"",query:"",mode:"filename_contains",filters:{},limit:1,policyDigest,current,discovery:true,
+          exhaustive:false,automatic:true,repair,maintenance:()=>{}});
+      },()=>{if (!current()) throw Error("access_denied");}));
+      return repair;
+    }) : undefined;
     if (worker) {
       serviceApi.registerService!(worker.service);
       catalogWorkers.set(registrationApi,worker);

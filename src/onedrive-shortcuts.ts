@@ -743,7 +743,7 @@ export async function searchOneDriveShortcuts(root: AllowedRoot, search: Normali
   };
 }
 
-type FolderSearchFilters = import("./onedrive-filename-index.js").DiscoveryOptions & { beforeListing?: (directory: string) => Promise<void>; probeIndex?: boolean; liveRank?: { variants?: string[] }; directOnly?: boolean; fileName?: string; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
+type FolderSearchFilters = import("./onedrive-filename-index.js").DiscoveryOptions & { onFile?: (file: any, path: string) => void; beforeListing?: (directory: string) => Promise<void>; probeIndex?: boolean; liveRank?: { variants?: string[] }; directOnly?: boolean; fileName?: string; fileExtension?: string; modifiedAfter?: string; modifiedBefore?: string };
 type FolderState = PageTrail & { terminal?: string; target: string; route?: string; bindings?: string; next?: string; seen: string[]; incomplete: boolean; queue: Cursor[]; fallbackPages?: number; indexDone?: boolean; childTurns?: number };
 const MAX_FOLDER_INDEX_FALLBACK_PAGES = 192;
 const MAX_FOLDER_INDEX_STEPS_PER_CALL = 64;
@@ -850,6 +850,7 @@ export async function searchOneDriveFolder(root: AllowedRoot, path: string, sear
             (filters.modifiedBefore && ms >= Date.parse(filters.modifiedBefore))) return;
       }
       seen.add(key);
+      filters.onFile?.(item, relativePath);
       items.push({ ...describe(root, item, relativePath),
         ...(score === undefined ? {} : discoveryEvidence(score, "live", filters)) });
     };

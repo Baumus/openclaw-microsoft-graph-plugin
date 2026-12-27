@@ -2,11 +2,15 @@ import { expireDisabled, safeBase, searchMode, type SearchScope, type CatalogHea
 import { catalogId, reconcileRevoked, manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 
 const grace = 5 * 60_000;
-type Job = { lastAttempt?: number; queuedAt: number; progress?: number; scope: SearchScope; revision: string; due: number; failures: number; health: CatalogHealth; controller: AbortController };
+export type RepairHint = { generation: string; drive: string; parent: string; item: string; version: string; path: string; observedAt: number };
+type Repair = (scope: SearchScope, signal: AbortSignal, current: () => boolean, hint: RepairHint) =>
+  Promise<{ repaired: boolean; retryAt?: number }>;
+type Pending = { hint?: RepairHint; attempts: number; due: number };
+type Job = { repairs: Map<string, Pending>; lastAttempt?: number; queuedAt: number; progress?: number; scope: SearchScope; revision: string; due: number; failures: number; health: CatalogHealth; controller: AbortController };
 const slot = (s: SearchScope) => JSON.stringify([s.stateDir,s.account,s.agent,s.root]);
 export function catalogWorker(list: () => SearchScope[], revision: (scope: SearchScope) => string,
   build: (scope: SearchScope, signal: AbortSignal, current: () => boolean) => Promise<CatalogHealth>,
-  authority?: () => {stateDir: string; scopes: SearchScope[]} | undefined) {
+  authority?: () => {stateDir: string; scopes: SearchScope[]} | undefined, repair?: Repair) {
   const jobs = new Map<string, Job>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active: Promise<void> | undefined;
@@ -42,7 +46,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
         const id = slot(scope), rev = revision(scope);
         if (jobs.get(id)?.revision !== rev) {
           cancel(scope);
-          jobs.set(id,{ queuedAt: Date.now(), scope, revision: rev, due: 0, failures: 0, health: {state:"queued"}, controller: new AbortController() });
+          jobs.set(id,{ repairs: new Map(), queuedAt: Date.now(), scope, revision: rev, due: 0, failures: 0, health: {state:"queued"}, controller: new AbortController() });
         }
         keep.add(id);
       } catch { /* not authorized */ }
@@ -53,9 +57,15 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
     try { reconcile(); uncertain = false; return true; }
     catch { uncertain = true; for (const j of jobs.values()) cancel(j.scope); return false; }
   }
+  function eligible(j: Job) {
+    if (j.health.state !== "ready" || j.health.continuing) return j.due;
+    let due = j.due;
+    for (const entry of j.repairs.values()) if (entry.hint) due = Math.min(due, entry.due);
+    return Math.max(due, j.health.retryAt ?? 0);
+  }
   async function tick() {
     if (!safeReconcile()) return;
-    const job = [...jobs.values()].filter(j => j.due <= Date.now()).sort((a,b)=>a.due-b.due)[0];
+    const job = [...jobs.values()].filter(j => eligible(j) <= Date.now()).sort((a,b)=>eligible(a)-eligible(b))[0];
     if (!job) return;
     const {scope, controller} = job;
     const current = () => {
@@ -63,6 +73,30 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
         ["legacy","managed"].includes(searchMode(scope)); } catch { return false; }
     };
     if (!current()) return;
+    // Normal maintenance wins ties. A repair never advances the regular checkpoint clock.
+    if (repair && job.due > Date.now()) {
+      const entry = [...job.repairs.values()].find(e => e.hint && e.due <= Date.now());
+      if (!entry?.hint) return;
+      let result: Awaited<ReturnType<Repair>> = { repaired: false };
+      if (Date.now() - entry.hint.observedAt < grace && entry.hint.observedAt <= Date.now()) {
+        try { result = await repair(scope, controller.signal, current, entry.hint); }
+        catch (error) {
+          const delay = (error as {retryAfterMs?:number})?.retryAfterMs;
+          if (delay && delay > 0) result.retryAt = Date.now() + delay;
+        }
+      } else entry.attempts = 2;
+      if (!current()) return;
+      if (result.retryAt && result.retryAt > Date.now()) {
+        job.health.retryAt = result.retryAt;
+        job.due = Math.max(job.due, result.retryAt);
+      }
+      entry.attempts++;
+      if (result.repaired || entry.attempts >= 2) {
+        delete entry.hint;
+        entry.due = Date.now() + grace;
+      } else entry.due = Math.max(Date.now() + 5000, result.retryAt ?? 0);
+      return;
+    }
     job.progress = Date.now();
     job.lastAttempt = job.progress;
     const { lastSync } = job.health;
@@ -93,7 +127,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
         clearTimeout(timer);
         timer = undefined;
         let next = uncertain ? 1000 : 15000;
-        for (const job of jobs.values()) next = Math.min(next, job.due - Date.now());
+        for (const job of jobs.values()) next = Math.min(next, eligible(job) - Date.now());
         schedule(Math.max(1000,next));
       });
       schedule();
@@ -108,6 +142,23 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
       clearTimeout(timer);
       timer = undefined;
       schedule();
+    },
+    signalRepair(scope: SearchScope, expected: string, hint: RepairHint) {
+      const job = jobs.get(slot(scope));
+      if (!running || !repair || !job || job.revision !== expected || job.health.state !== "ready" ||
+          job.health.continuing || job.controller.signal.aborted) return false;
+      try {
+        if (revision(scope) !== expected || !["legacy","managed"].includes(searchMode(scope))) return false;
+      } catch { return false; }
+      const now = Date.now();
+      for (const [key, e] of job.repairs) if (!e.hint && e.due <= now) job.repairs.delete(key);
+      const key = JSON.stringify([hint.drive, hint.parent]);
+      if (job.repairs.size >= 32 || job.repairs.has(key)) return false;
+      job.repairs.set(key, {hint: {...hint}, attempts: 0, due: now});
+      clearTimeout(timer);
+      timer = undefined;
+      schedule();
+      return true;
     },
     health(scope: SearchScope): CatalogHealth {
       if (failed.has(catalogId(scope))) return {state:"failed"};

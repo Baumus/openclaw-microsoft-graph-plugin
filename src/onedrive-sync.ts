@@ -466,3 +466,33 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
     return { status: "rebuilding" };
   } catch { return options.maintenance ? { status: "unavailable", stage } : { status: "unavailable" }; }
 }
+
+// Insert only a re-resolved file under an already represented physical parent.
+// Preserve source clocks, coverage, delta tokens and unrelated projections.
+export function repairCatalogFile(scope: SyncAccess, hint: import("./catalog-worker.js").RepairHint,
+  generationOf: (snapshot: CatalogSnapshot) => string, metadata: any) {
+  const snapshot = loadCatalogProgress(scope);
+  if (!snapshot?.sync || snapshot.sync.running || !scope.authorized(snapshot) ||
+      generationOf({ items:snapshot.items, targets:snapshot.targets }) !== hint.generation) return false;
+  const { drive, parent, item, path, version } = hint;
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const modifiedAt = Date.parse(metadata?.lastModifiedDateTime);
+  if (!metadata?.file || metadata.remoteItem || metadata.folder || metadata.deleted ||
+      metadata.name !== name || metadata.id !== item || metadata.eTag !== version ||
+      metadata.parentReference?.driveId !== drive || metadata.parentReference.id !== parent ||
+      !Number.isSafeInteger(modifiedAt) || modifiedAt < 0 ||
+      snapshot.items.some(i => (i.identity.drive === drive && i.identity.item === item) || i.aliases.includes(path))) return false;
+  const state = structuredClone(snapshot.sync);
+  const owners = state.units.filter(u => u.identity.drive === drive &&
+    (u.identity.item === parent || u.rows.some(r => r.item === parent && r.folder && !r.remote)));
+  const unit = owners[0];
+  if (owners.length !== 1 || unit.phase !== "done" || unit.retryAt || modifiedAt > unit.observedAt ||
+      unit.observedAt > hint.observedAt || Date.now() - unit.observedAt >= catalogFreshMs ||
+      unit.rows.some(r => r.item === item || (r.parent === parent && r.name.toLowerCase() === name.toLowerCase()))) return false;
+  unit.rows.push({item,parent,name,folder:false,version,modifiedAt});
+  const result = plan(scope,state);
+  const added = result.items.find(i => i.identity.drive === drive && i.identity.item === item);
+  if (result.work || !added?.aliases.includes(path) || result.items.length !== snapshot.items.length + 1 ||
+      state.units.length !== snapshot.sync.units.length || !scope.authorized()) return false;
+  return saveCatalogProgress(scope, {sync:state, items:[...snapshot.items, added], targets:snapshot.targets}, snapshot);
+}

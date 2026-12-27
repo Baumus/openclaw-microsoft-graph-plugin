@@ -88,3 +88,35 @@ it("does not present a rejected scope as queued when no job was admitted", () =>
   const worker = catalogWorker(() => [], () => { throw Error("unsupported_scope"); }, async () => ({state:"failed"}));
   expect(worker.health(scope)).toEqual({state:"unsupported"});
 });
+
+it.each(["success","failure","cancel","revoke"])("410: scoped repair %s respects deadlines, coalescing and authority", async outcome => {
+  vi.useFakeTimers();
+  const scope = {stateDir:"synthetic",account:"test",agent:"agent",root:"root"};
+  const hint = { generation:"g", drive:"D", parent:"P", item:"I", version:"v1", path:"Folder/File", observedAt:Date.now() };
+  let rev = "v1";
+  const repair = vi.fn(async () => ({ repaired: outcome === "success", retryAt: Date.now()+12000 }));
+  const build = vi.fn(async () => ({state:"ready" as const, freshness:"fresh" as const,
+    lastSync:Date.now(), files:1, complete:true, retryAt:Date.now()+8000}));
+  const worker = catalogWorker(() => [scope], () => rev, build, undefined, repair);
+  try {
+    expect(worker.signalRepair(scope, rev, hint)).toBe(false);
+    worker.service.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(worker.signalRepair(scope, "wrong", hint)).toBe(false);
+    expect(worker.signalRepair(scope, rev, hint)).toBe(true);
+    expect(worker.signalRepair(scope, rev, {...hint,item:"other"})).toBe(false);
+    if (outcome === "cancel") worker.cancel(scope);
+    if (outcome === "revoke") rev = "v2";
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(repair).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(12000);
+    const allowed = outcome === "success" || outcome === "failure";
+    expect(repair).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(repair).toHaveBeenCalledTimes(outcome === "failure" ? 2 : allowed ? 1 : 0);
+    if (allowed) {
+      expect(build).toHaveBeenCalledTimes(1);
+      expect(worker.signalRepair(scope, rev, hint)).toBe(false);
+    }
+  } finally { await worker.service.stop(); vi.useRealTimers(); }
+});

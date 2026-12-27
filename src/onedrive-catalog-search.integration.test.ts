@@ -2945,3 +2945,51 @@ it("409: exhaustive waits for equivalent mount acknowledgment with a single slot
   expect(await f.run({...params,...page.retry.patch})).toMatchObject({ok:true,items:[{id:"f0"}]});
   expect(f.calls.some(path => path.endsWith("/B/items/b/children"))).toBe(true);
 });
+
+it("410: repairs a missing file once without rebuilding the root", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false,false,true,undefined,true);
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    const query = "Zephyr99173.pdf";
+    f.files.push({...f.files[0],id:"missing",name:query});
+    const params = {mode:"filename_exact",query,findAll:false};
+    const original = fetch;
+    vi.stubGlobal("fetch", async (input:string, init?:RequestInit) =>
+      decodeURIComponent(String(input)).includes("/search(") ? Response.json({value:[]}) : original(input,init));
+    expect(await f.run({...params,search_strategy:"fast"})).toMatchObject({items:[]});
+    const hit = await f.run({...params,search_strategy:"reliable"});
+    expect(hit.items).toMatchObject([{id:"missing"}]);
+    f.calls.length = 0;
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.calls.filter(p=>p.endsWith(":/"+query+":"))).toHaveLength(1);
+    expect(f.calls.some(p=>p.endsWith("/children") || p.endsWith("/delta"))).toBe(false);
+    expect(await f.run({...params,search_strategy:"fast"})).toMatchObject({items:[{id:"missing"}],freshness:"catalog_snapshot"});
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});
+
+it("410: preflight Retry-After blocks repairs and ordinary maintenance", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false,false,true,undefined,true);
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    const query = "Zephyr99173.pdf";
+    f.files.push({...f.files[0],id:"missing",name:query});
+    const original = fetch;
+    vi.stubGlobal("fetch", async (input:string, init?:RequestInit) =>
+      decodeURIComponent(String(input)).includes("/search(") ? Response.json({value:[]}) : original(input,init));
+    expect((await f.run({mode:"filename_exact",query,findAll:false,search_strategy:"reliable"})).items)
+      .toMatchObject([{id:"missing"}]);
+    const attempts: number[] = [];
+    vi.stubGlobal("fetch",async () => {
+      attempts.push(Date.now());
+      return Response.json({}, {status:429,headers:{"Retry-After":"120"}});
+    });
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(attempts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(attempts[1]-attempts[0]).toBeGreaterThanOrEqual(120000);
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});
