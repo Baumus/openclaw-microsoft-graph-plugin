@@ -190,6 +190,20 @@ Search continuations are single-use, session-, caller-, account- and policy-boun
 - A continuation can mean a result limit, bounded work, a deadline or throttling. On `provider_throttled`, wait at least `retry_after_ms` before using the latest handle. A retry can reread the last uncommitted batch. Repeated stalls end with `throttle_limit` or `deadline_limit`; do not retry indefinitely.
 - Without a continuation, an incomplete scan has a `coverage.terminal_reason`. For example, `coverage_gap` can include denied or unavailable branches; `queue_limit`, `depth_limit`, `provider_page_loop` and state or step limits mean the scan could not finish. Narrow the scope instead of inferring absence.
 
+Read `match_satisfied` independently of `scan_complete`. Only
+`coverage.inventory_complete` confirms inventory coverage in scope.
+`coverage.sources` groups evidence by public source class, not by mount.
+For example, a hit with more pages can have
+`{"source":"catalog","reason":"pending","next_action":"resume"}`
+alongside `{"source":"shortcuts","reason":"verified_partial","next_action":"narrow"}`.
+Resume only with a returned cursor; for throttled pages wait before retrying.
+Blocked, capped or incomplete scans without a cursor require narrowing the
+scope or checking a known path, not replaying an identical request.
+An empty finished index can report
+`{"source":"provider_index","reason":"index_only","next_action":"narrow"}`:
+`coverage.index_freshness` is unknown (null outside indexed searches).
+Unknown unresolved counts stay null. An indexed miss never proves absence.
+
 Scoped results include reusable `items[].relative_path` values and `coverage`. Repeat the same account, root, folder, and search criteria with the opaque `continuation` if you need more results. A filtered page can be empty before the search ends. `scan_complete: true` in indexed modes means available index results were exhausted, not that every file was indexed. Partial coverage can remain even when there is no continuation.
 
 
