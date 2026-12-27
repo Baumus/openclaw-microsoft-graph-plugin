@@ -140,15 +140,20 @@ export async function catalogSearch(api: object, request: CatalogRequest) {
   // Capture the authenticated local projection, not a pre-paginated prefix.
   // Local-only cursors must never migrate to a different ordering.
   let local: LocalSnapshot | undefined;
-  const page = await searchPartition(api, request, false, snapshot => { local = snapshot; });
+  let expiredWindow = false;
+  const page = await searchPartition(api, request, false, snapshot => { local = snapshot; },
+    undefined, false, () => { expiredWindow = true; });
   if (page || !request.current()) return page;
   // Read the direct partition only after releasing the recursive reader lock.
   // Bind both generations even when only the local ordering is returned.
   let anchor: LocalSnapshot | undefined;
-  if (local?.window && request.root.agents_instructions === "trusted") {
+  if ((local?.window || expiredWindow) && request.root.agents_instructions === "trusted") {
     await searchPartition(api, { ...request, filters: { ...request.filters, directOnly: true } },
       false, snapshot => { anchor = snapshot; }, undefined, true);
-    if (anchor) {
+    // A rebuilding local walk may have no fresh preview. Only use the
+    // independently authorized direct snapshot, never the expired rows.
+    if (anchor && !local) local = anchor;
+    else if (anchor && local) {
       const base = local;
       const direct = anchor;
       local = { items: [...direct.items, ...base.items],
@@ -164,7 +169,7 @@ export async function catalogSearch(api: object, request: CatalogRequest) {
 }
 
 async function searchPartition(api: object, request: CatalogRequest, linked: boolean,
-  capture?: (snapshot: LocalSnapshot) => void, localSnapshot?: LocalSnapshot, captureOnly = false) {
+  capture?: (snapshot: LocalSnapshot) => void, localSnapshot?: LocalSnapshot, captureOnly = false, onPendingWindow?: () => void) {
   const { agent, account: routedAccount, sessionId, root, path, token, signal, cursor } = request;
   const started = performance.now();
   const host = hosts.get(api);
@@ -463,6 +468,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       return;
     }
     if (request.automatic && !direct && !dynamic && status !== "fresh") {
+      if (preview && !blocked && (status === "stale" || status === "rebuilding") && authorized()) onPendingWindow?.();
       if (!blocked) request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
       return;
     }
