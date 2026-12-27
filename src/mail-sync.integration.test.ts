@@ -201,6 +201,8 @@ async function fixture(fault = "", operations = grants) {
     const call = await prepare({ apply: true, binding });
     expect(call.gate, call.gate.blockReason).toMatchObject({ requireApproval: {
       severity: "critical", allowedDecisions: ["allow-once", "deny"] } });
+    expect(call.gate.requireApproval.description.length).toBeLessThanOrEqual(512);
+    expect(call.gate.requireApproval.description).toContain(binding);
     await call.gate.requireApproval.onResolution(decision);
     return call;
   };
