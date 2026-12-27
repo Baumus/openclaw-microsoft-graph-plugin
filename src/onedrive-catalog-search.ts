@@ -130,7 +130,7 @@ type CatalogRequest = {
   discovery?: boolean; limit: number; exhaustive: boolean; cursor?: CatalogCursor; token: string; signal: AbortSignal;
 };
 
-type LocalSnapshot = { items: CatalogSnapshot["items"]; generation: string; current: () => boolean };
+type LocalSnapshot = { window?: boolean; items: CatalogSnapshot["items"]; generation: string; current: () => boolean };
 
 export async function catalogSearch(api: object, request: CatalogRequest) {
   if (!request.automatic || request.probe || request.maintenance || !localCatalogRoot(request.root, request.account))
@@ -142,13 +142,29 @@ export async function catalogSearch(api: object, request: CatalogRequest) {
   let local: LocalSnapshot | undefined;
   const page = await searchPartition(api, request, false, snapshot => { local = snapshot; });
   if (page || !request.current()) return page;
+  // Read the direct partition only after releasing the recursive reader lock.
+  // Bind both generations even when only the local ordering is returned.
+  let anchor: LocalSnapshot | undefined;
+  if (local?.window && request.root.agents_instructions === "trusted") {
+    await searchPartition(api, { ...request, filters: { ...request.filters, directOnly: true } },
+      false, snapshot => { anchor = snapshot; }, undefined, true);
+    if (anchor) {
+      const base = local;
+      const direct = anchor;
+      local = { items: [...direct.items, ...base.items],
+        generation: digest(["joint-v1", direct.generation, base.generation]),
+        current: () => direct.current() && base.current() };
+      if (request.cursor?.generation === local.generation)
+        return searchPartition(api, request, false, undefined, direct);
+    }
+  }
   const combined = await searchPartition(api, request, true, undefined, local);
   if (combined || request.cursor || !local || !request.current()) return combined;
-  return searchPartition(api, request, false);
+  return searchPartition(api, request, false, undefined, anchor);
 }
 
 async function searchPartition(api: object, request: CatalogRequest, linked: boolean,
-  capture?: (snapshot: LocalSnapshot) => void, localSnapshot?: LocalSnapshot) {
+  capture?: (snapshot: LocalSnapshot) => void, localSnapshot?: LocalSnapshot, captureOnly = false) {
   const { agent, account: routedAccount, sessionId, root, path, token, signal, cursor } = request;
   const started = performance.now();
   const host = hosts.get(api);
@@ -285,7 +301,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       }
     }
     if (!folderRef) return;
-    const direct = managed && request.filters.directOnly && !!path;
+    const direct = managed && request.filters.directOnly && (!!path || localDriveRoot);
     const anchor = direct ? { drive: folderRef.drive, item: folderRef.id } : rootRef;
     const directAliases = new Set([path]);
     if (direct) {
@@ -424,6 +440,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
         lastSync:Math.min(...snapshot.targets.map(t=>t.observedAt))});
       return;
     }
+    let localWindow = false;
     let reader = catalogReadScope(scope, host.cached, true);
     const inspect = discovery && !cursor && !request.probe ? inspectDiscoveryWindow : inspectOneDriveCatalog;
     let inspection = inspect(reader);
@@ -431,6 +448,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       const candidate = catalogReadScope(preview, host.cached, true);
       const window = inspect(candidate);
       if (window.status === "fresh") {
+        localWindow = !linked;
         reader = candidate;
         inspection = window;
       }
@@ -478,11 +496,13 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     const matches = (snapshot?: CatalogSnapshot) => !!snapshot && !!fresh() && authorized() &&
       ((snapshot.items === data.items && snapshot.targets === data.targets) || generationOf(snapshot) === generation);
     const current = () => authorized() && matches(readOneDriveCatalog(reader));
-    if (capture && (!cursor || cursor.generation !== generation)) {
-      capture({items:data.items, generation, current});
+    // filenameIndex deduplicates identities across projections before paging.
+    const projected = localSnapshot ? [...localSnapshot.items, ...data.items] : data.items;
+    const pageGeneration = localSnapshot ? digest(["joint-v1",localSnapshot.generation,generation]) : generation;
+    if (capture && (captureOnly || !cursor || cursor.generation !== pageGeneration)) {
+      capture({window:localWindow, items:projected, generation:pageGeneration, current: () => current() && (!localSnapshot || localSnapshot.current())});
       return;
     }
-    const pageGeneration = localSnapshot ? digest(["joint-v1",localSnapshot.generation,generation]) : generation;
     if (cursor && cursor.generation !== pageGeneration) return;
     if (localSnapshot && !localSnapshot.current()) return;
     // Only reuse postings after the encrypted snapshot passed the entire
@@ -544,7 +564,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     const lookup = performance.now();
     timing("stage=prepare ms=%d", Math.round(lookup - started));
     // Keep the joint index request-local; neither partition owns the other.
-    const find = localSnapshot ? filenameIndex([...localSnapshot.items, ...data.items]) : host.cached.find;
+    const find = localSnapshot ? filenameIndex(projected) : host.cached.find;
     const hits = find(discovery ? "filename_ranked" : request.mode,
       request.query, path, request.filters, request.variants);
     timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
