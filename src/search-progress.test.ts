@@ -286,3 +286,15 @@ it("404: a verification timeout does not exhaust the catalog", () => {
     .toMatchObject({ coverage: { catalog_exhausted: false, inventory_complete: false,
       sources: [{ source: "catalog", reason: "incomplete", next_action: "narrow" }] } });
 });
+
+it.each(["verified_partial","excluded"])("440: finished partial shortcut scope is not a negative result: %s", shortcut_coverage => {
+  expect(lifecycleResult("onedrive_search", {ok:true, items:[], scan_complete:true, match_satisfied:false,
+    coverage:{exhausted:"enumeration",shortcut_coverage}})).toMatchObject({
+    noResults:false, next_action:"narrow", coverage:{inventory_complete:false}
+  });
+});
+it("440: report a scoped negative only after exhaustive enumeration",()=>{
+  expect(lifecycleResult("onedrive_search",{ok:true,items:[],scan_complete:true,match_satisfied:false,
+    coverage:{exhausted:"enumeration"}})).toMatchObject({noResults:true,next_action:"complete",
+      nextAction:expect.stringMatching(/enumerated scope/),coverage:{inventory_complete:true}});
+});

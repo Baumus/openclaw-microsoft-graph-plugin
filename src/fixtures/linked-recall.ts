@@ -129,5 +129,6 @@ export async function linkedRecall({ count = 2, reverse = false, account = "work
     return {rows,calls,page};
   }
   return {run,search,trace,parent,target,query,fetcher,revoke:()=>{revoked=true;},
+    change:()=>{for(const row of metadata.values()) Object.assign(row,{eTag:"v2"});},
     async close(){await service.stop();vi.useRealTimers();instructions.clear();rmSync(state,{recursive:true});}};
 }
