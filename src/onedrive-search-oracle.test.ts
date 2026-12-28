@@ -507,3 +507,38 @@ it.each(["filename_ranked","auto","filename_exact"])("439: full name across refr
     expect(rows.sort()).toEqual(mode==="filename_exact" ? exact : reference.sort());
   } finally {await f.close();}
 });
+
+it("439: never disclose a revoked linked target after concurrent refresh", async()=>{
+  const f=await linkedRecall({prime:false,reverse:true});
+  try {
+    const params={query:f.query+".pdf",limit:1};
+    const first=await f.run(params);
+    const second=await f.run({...params,continuation:first.continuation});
+    expect(second.continuation).toBeTruthy();
+    await f.search({});
+    f.revoke();
+    const last=await f.run({...params,continuation:second.continuation});
+    expect(JSON.stringify(last)).not.toMatch(/hit-work|notes.pdf/);
+    expect(last.coverage?.inventory_complete).not.toBe(true);
+    expect(last.noResults).not.toBe(true);
+  } finally {await f.close();}
+});
+
+it("439: repeated catalog churn terminates without a false negative", async()=>{
+  const f=await linkedRecall({prime:false,reverse:true});
+  try {
+    const params={query:f.query+".pdf",limit:1};
+    const first=await f.run(params);
+    const second=await f.run({...params,continuation:first.continuation});
+    await f.search({});
+    const third=await f.run({...params,continuation:second.continuation});
+    expect(third.continuation).toBeTruthy();
+    f.change();
+    await vi.advanceTimersByTimeAsync(301000);
+    await f.search({});
+    const last=await f.run({...params,continuation:third.continuation});
+    expect(last).toMatchObject({scan_complete:false,noResults:false,coverage:{inventory_complete:false,terminal_reason:"catalog_changed"}});
+    expect(last.continuation).toBeUndefined();
+    expect(last.nextAction).toMatch(/narrow|scope|folder/i);
+  } finally {await f.close();}
+});
