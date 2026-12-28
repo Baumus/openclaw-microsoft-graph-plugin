@@ -1,3 +1,5 @@
+import { calendarAttempt } from "./calendar-replay.js";
+import { organizerWarnings } from "./outlook-availability.js";
 import { draftReview } from "./draft-review.js";
 import { syncPlan, type SyncSet } from "./draft-sync.js";
 import { draftInventory, withoutDraftFile, verifyDraftInventory } from "./draft-inventory.js";
@@ -1048,7 +1050,7 @@ const TOOL_GUIDANCE: Readonly<Record<string, string>> = {
   onedrive_create_folder: "Create a folder below authorized rootLabel/parentRelativePath. Discover parent first. Native warning approval is required unless policy permits bypass; inspect returned path before further writes.",
   onedrive_delete: "Delete a file or, with folder=true, a folder including all descendants at one exact rootLabel/relativePath only when both root and caller-agent policy permit delete. Discover and inspect target first. Native critical allow-once approval is the default; timeoutMs should cover the 120-second prompt. Read back on uncertain outcome.",
   outlook_calendar_read: "For availability use find_slots; report gaps and tentative separately, not as free. A suggestion reserves nothing. Read own or policy-authorized calendar. Start with list_calendars for exact calendarId, then list_events or search_events, get_event, get_schedule, or attachments. Follow continuation; narrow date range if capped. Downloads return private media.",
-  outlook_calendar_write: "For an explicitly authorized booking use create with expectedOptionalConflicts from find_slots and identical calendars, guests, buffers and onsite requirements. Never bypass a changed result. Create/update/multiwrite/respond/attach/delete an event. Discover calendarId/eventId with calendar_read. Native approval is the default for critical respond/delete and normally warning mutations. Multiwrite is non-atomic; inspect per-operation outcomes and read back before retry. Include timeoutMs up to 600000 for approval and work.",
+  outlook_calendar_write: "Fixed time: check organizer overlap first, ask once in chat if overlapping, wait for yes then direct create without expectedOptionalConflicts. Guest availability is advisory. For a free-slot booking use create with expectedOptionalConflicts from find_slots and identical calendars, guests, buffers and onsite requirements. Never bypass a changed result. Create/update/multiwrite/respond/attach/delete an event. Discover calendarId/eventId with calendar_read. Native approval is the default for critical respond/delete and normally warning mutations. Multiwrite is non-atomic; inspect per-operation outcomes and read back before retry. Include timeoutMs up to 600000 for approval and work.",
   outlook_mail_read: "Read own mailbox. Start with list_folders to obtain folderId, list/search messages to obtain messageId, then get_message or attachments. export_message requires messageId and its current expectedChangeKey for private Graph MIME. delta_messages manually reads change metadata for one exact folder ID within the existing Outlook read scope; explicit Delta folder restrictions still apply. Follow continuation and narrow capped searches; attachment downloads return private media.",
   outlook_mail_write: "Wording only means no write. Use expectedChangeKey from get_message for reply/forward/revise/send. Respect Reply-To and inspect recipients, attachments and quoted history before forwarding via forward_draft with a confirmed destination. Edit existing Outlook drafts in place: use update_draft with the draft’s own messageId and bodyHtml or bodyText to replace its body. Do not delete, recreate, or send a draft to revise it. Also creates, replies, forwards, copies, moves, marks, attaches, sends or deletes own mail. To draft an answer to a specific email, resolve its messageId with mail_read and use reply_draft; use reply_all_draft only when all recipients are intended. Use create_draft only for a new, independent message. If the original email is ambiguous or cannot be found, ask the user instead of creating a standalone draft. Native critical allow-once approval is the default for send/delete; other writes normally need warning approval. Send acceptance is not delivery; inspect Sent Items before retry. Include timeoutMs up to 600000.",
   outlook_contacts_read: "Read only your own default Outlook contacts. list_contacts pages through the collection; search_contacts scans at most 500 records and reports incomplete results; get_contact requires an exact contactId. Includes all v1.0 contact properties: birthday, homePhones, all names, email slots, work/family details, notes, categories, addresses, and read-only metadata; also fixed native fax numbers. Photo and arbitrary extensions are separate relationships, not supported contact fields. Search or list before writing, and ask if a person is ambiguous.",
@@ -3006,7 +3008,7 @@ const plugin = defineToolPlugin({
         });
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "outlook_calendar_read", label: "Outlook Calendar Read", optional: true, description: "Bounded default or explicitly authorized calendar reads, selected stable event fields, event search, free/busy, attachment metadata, and direct file downloads.", parameters: calendarReadSchema, factory: ({ config, toolContext, api }) => concrete("outlook_calendar_read", calendarReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => calendarRead(config, toolContext.agentId, params, signal, toolContext)) }),
-      accountTool({ name: "outlook_calendar_write", label: "Outlook Calendar Write", optional: true, description: "Create, update, or non-atomically multiwrite stable Microsoft Graph v1.0 event settings, respond, attach private media up to 150 MB, or delete. Multiwrite is capped at 100 operations, ordered, and chunked into Graph batches of 20. Warning-level actions use configurable native approval; critical actions default to native allow-once approval.", parameters: calendarWriteSchema, factory: ({ config, toolContext, api }) => concrete("outlook_calendar_write", calendarWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => calendarWrite(config, toolContext.agentId, toolContext.workspaceDir, params, signal), undefined, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
+      accountTool({ name: "outlook_calendar_write", label: "Outlook Calendar Write", optional: true, description: "Create, update, or non-atomically multiwrite stable Microsoft Graph v1.0 event settings, respond, attach private media up to 150 MB, or delete. Multiwrite is capped at 100 operations, ordered, and chunked into Graph batches of 20. Warning-level actions use configurable native approval; critical actions default to native allow-once approval.", parameters: calendarWriteSchema, factory: ({ config, toolContext, api }) => concrete("outlook_calendar_write", calendarWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => calendarWrite(config, toolContext.agentId, toolContext.workspaceDir, params, signal, toolContext.sessionId), undefined, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "outlook_mail_read", label: "Outlook Mail Read", optional: true, description: "Bounded own-mailbox message reads, KQL/filter search, selected stable message fields, attachment metadata, and direct file downloads.", parameters: mailReadSchema, factory: ({ config, toolContext, api }) => concrete("outlook_mail_read", mailReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => mailRead(config, toolContext.agentId, params, signal, toolContext, (account, wasBound) => {
           toolContext.assertInvocationCurrent?.();
           const live = api.pluginConfig as RuntimeConfig;
@@ -3745,7 +3747,9 @@ async function checkAvailability(token: string, plan: AvailabilityPlan, signal: 
     for (const guest of plan.guests) sources.push(guestCoverage(rows, guest, plan.optional.includes(guest), plan.window));
   }
   const ranked = rankSlots(plan.window, sources, plan.onsite, plan.preferences);
-  return { ok: true, action: "find_slots", ...ranked, timeZone: plan.zone, options: ranked.options.map(slot => ({
+  const warnings = plan.window.until - plan.window.from === plan.window.duration * 60000
+    ? organizerWarnings(plan.window, sources.slice(0, plan.calendars.length)) : [];
+  return { ok: true, action: "find_slots", warnings, ...ranked, timeZone: plan.zone, options: ranked.options.map(slot => ({
     ...slot, localStart: dt(slot.startDateTime, plan.zone), localEnd: dt(slot.endDateTime, plan.zone),
   })) };
 }
@@ -4182,7 +4186,7 @@ function planCalendarWrite(p: any): CalendarWritePlan {
   return { id, eventPlan, operation };
 }
 
-async function calendarWrite(config: RuntimeConfig, agentId: string | undefined, workspaceDir: string | undefined, p: any, signal?: AbortSignal) {
+async function calendarWrite(config: RuntimeConfig, agentId: string | undefined, workspaceDir: string | undefined, p: any, signal?: AbortSignal, sessionId?: string) {
   const { multiwritePlans, eventPlan, operation } = planCalendarWrite(p);
   if (multiwritePlans) {
     const authorizations = [...new Map(multiwritePlans.map((plan) => [`${plan.kind}\u0000${plan.calendarId ?? "me"}`, { operation: plan.kind, resource: plan.calendarId ?? "me" }])).values()];
@@ -4193,14 +4197,70 @@ async function calendarWrite(config: RuntimeConfig, agentId: string | undefined,
   if (booking) authorizeAvailability(config, agentId, booking);
   return withService(config, agentId, "calendar", operation!, "calendar_write", signal, async (token, bounded) => {
     if (p.action === "create" || p.action === "update") {
-      if (booking) {
+      if (p.action === "update" || eventPlan?.recurrence) {
+        const item = await graphRequest(token, p.action === "create" ? calendarCollectionPath(p.calendarId) : calendarEventPath(p.calendarId, p.eventId), { method: p.action === "create" ? "POST" : "PATCH", body: eventPlan, signal: bounded });
+        return verifiedEventReceipt(p.action, eventPlan!, item);
+      }
+      const scope = [agentId, sessionId, accountContext.getStore(), p.calendarId ?? null];
+      // Reconcile first: the earlier POST may itself now occupy the slot.
+      if (booking && calendarAttempt(scope, eventPlan!, false).state === "absent") {
+        const stop = (error: string, reason: string, evidence = {}) => ({
+          ok: false, action: "create", error, reason, ...evidence, writeAttempted: false,
+          nextAction: "Not booked. Refresh find_slots; do not bypass the recheck.",
+        });
         let slot;
         try { [slot] = (await checkAvailability(token, booking, bounded)).options; }
-        catch { return { ok: false, action: p.action, error: "availability_changed", writeAttempted: false }; }
-        if (slot?.status !== "available" || slot.optionalConflicts !== p.expectedOptionalConflicts)
-          return { ok: false, action: p.action, error: "availability_changed", writeAttempted: false, nextAction: "Not booked. Refresh find_slots before choosing again." };
+        catch { return stop("availability_check_failed", "provider_failure"); }
+        if (!slot) return stop("availability_changed", "no_eligible_slot");
+        if (slot.status === "unchecked") return stop("availability_unknown", "incomplete_required_coverage");
+        if (slot.status !== "available") return stop("availability_tentative", "tentative_required_coverage");
+        if (slot.optionalConflicts !== p.expectedOptionalConflicts)
+          return stop("availability_changed", "optional_count_changed", {
+            expectedOptionalConflicts: p.expectedOptionalConflicts, observedOptionalConflicts: slot.optionalConflicts,
+          });
       }
-      const item = await graphRequest(token, p.action === "create" ? calendarCollectionPath(p.calendarId) : calendarEventPath(p.calendarId, p.eventId), { method: p.action === "create" ? "POST" : "PATCH", body: eventPlan, signal: bounded });
+      const replay = calendarAttempt(scope, eventPlan!);
+      if (replay.state === "absent") throw Error("invalid_event_payload");
+      if (replay.state === "capacity" || replay.state === "mismatch")
+        return { ok: false, action: "create", writeAttempted: false, error: "calendar_replay_" + replay.state };
+      const { attempt, key } = replay;
+      const unknown = { ok: false, action: "create", error: "mutation_outcome_unknown", operationRef: key,
+        nextAction: "Inspect the target calendar before retrying. Do not resubmit automatically." };
+      if (replay.state === "existing") {
+        if (attempt.pending) return unknown;
+        try {
+          authorizeOperation(validatePolicy(config.policy), agentId, "calendar", "read", p.calendarId ?? "me");
+          const headers = { Prefer: 'outlook.timezone="UTC"' };
+          let id = attempt.id;
+          if (!id) {
+            const start = calendarWindowDateTime(p.startDateTime, p.startTimeZone ?? p.timeZone ?? "UTC");
+            const end = calendarWindowDateTime(p.endDateTime, p.endTimeZone ?? p.timeZone ?? "UTC");
+            const query = calendarViewQuery(start, end, "UTC", MAX_RESULTS);
+            query.set("$select", "id,transactionId");
+            const page = await graphRequest(token, calendarViewPath(p.calendarId) + "?" + query, { signal: bounded, headers });
+            if (!Array.isArray(page?.value) || page["@odata.nextLink"]) return unknown;
+            const matches = page.value.filter((row: any) => row?.transactionId === (eventPlan!.transactionId ?? key));
+            if (matches.length !== 1 || typeof matches[0].id !== "string") return unknown;
+            id = matches[0].id;
+          }
+          if (!id) return unknown;
+          const saved = await graphRequest(token, calendarEventPath(p.calendarId, id), { signal: bounded, headers });
+          if (saved?.id !== id || saved.transactionId !== (eventPlan!.transactionId ?? key)) return unknown;
+          const expected = { ...eventPlan!,
+            start: dt(calendarWindowDateTime(p.startDateTime, p.startTimeZone ?? p.timeZone ?? "UTC"), "UTC"),
+            end: dt(calendarWindowDateTime(p.endDateTime, p.endTimeZone ?? p.timeZone ?? "UTC"), "UTC") };
+          const receipt = verifiedEventReceipt("create", expected, saved);
+          if (!receipt.verification.matched) return unknown;
+          attempt.id = id;
+          return { ...receipt, recovered: true, operationRef: key };
+        } catch { return unknown; }
+      }
+      let item;
+      try {
+        item = await graphRequest(token, calendarCollectionPath(p.calendarId), { method: "POST",
+          body: { ...eventPlan, transactionId: eventPlan!.transactionId ?? key }, signal: bounded });
+        if (typeof item?.id === "string") attempt.id = item.id;
+      } finally { attempt.pending = false; }
       if (booking) {
         try {
           if (!item?.id) throw Error("invalid_provider_response");
@@ -4211,7 +4271,7 @@ async function calendarWrite(config: RuntimeConfig, agentId: string | undefined,
           return { ...verifiedEventReceipt("create", eventPlan!, undefined), event: { id: item?.id }, warning: "booking_readback_failed" };
         }
       }
-      return verifiedEventReceipt(p.action, eventPlan!, item);
+      return { ...verifiedEventReceipt(p.action, eventPlan!, item), operationRef: key };
     }
     if (p.action === "respond") {
       await graphRequest(token, `${calendarEventPath(p.calendarId, p.eventId)}/${p.response}`, { method: "POST", body: { comment: p.comment ?? "", sendResponse: p.sendResponse !== false }, response: "none", signal: bounded });

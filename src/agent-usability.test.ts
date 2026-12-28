@@ -39,6 +39,133 @@ describe("agent-facing Microsoft Graph contracts", () => {
   const startDateTime = "2026-10-25T00:30:00Z", endDateTime = "2026-10-25T01:00:00Z";
   const busy = { start: { dateTime: "2026-10-25T00:30:00", timeZone: "UTC" }, end: { dateTime: "2026-10-25T01:00:00", timeZone: "UTC" }, showAs: "busy", subject: "private" };
   const page = (value: any) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
+  it("keeps unchanged required gaps distinct from drift and permits a separate fixed request", async () => {
+    const schedules = ["a", "b", "c", "d"].map(n => n + "@example.org");
+    const optionalSchedules = ["e@example.org"];
+    const window = { startDateTime, endDateTime, timeZone: "UTC" };
+    const guests = [...schedules.map(address => ({ address, type: "required" })), { address: optionalSchedules[0], type: "optional" }];
+    const fixed = { action: "create", subject: "Five", ...window, attendeeDetails: guests };
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (String(url).endsWith("/events"))
+        return page({ ...JSON.parse(String(init?.body)), id: "five", webLink: "https://outlook.office.com/calendar/item/five" });
+      return page({ value: [] });
+    });
+    try {
+      const result = (await runtime().tools.outlook_calendar_read.execute("five-find", {
+        action: "find_slots", ...window, schedules, optionalSchedules, durationMinutes: 30 })).details;
+      expect(result.options[0]).toMatchObject({ status: "unchecked", optionalConflicts: 1 });
+      expect(await approved({ ...fixed, expectedOptionalConflicts: 1 }, "five-guard"))
+        .toMatchObject({ error: "availability_unknown", writeAttempted: false });
+      expect(fetch).toHaveBeenCalledTimes(4);
+      const receipt = await approved(fixed, "five-fixed");
+      expect(receipt).toMatchObject({ ok: true, event: { id: "five", webLink: "https://outlook.office.com/calendar/item/five" } });
+      expect(fetch).toHaveBeenCalledTimes(5);
+    } finally { fetch.mockRestore(); }
+  });
+  it.each(["guarded", "shared", "endpoints"])("reconciles before checking its own busy event, zones=%s", async variant => {
+    const guarded = variant === "guarded";
+    const params = { action: "create", subject: "Retry " + variant,
+      ...(guarded ? { startDateTime, endDateTime, expectedOptionalConflicts: 0 } :
+        { startDateTime: "2027-01-05T10:00:00", endDateTime: "2027-01-05T10:30:00",
+          ...(variant === "shared" ? { timeZone: "Europe/Berlin" } : { startTimeZone: "Europe/Berlin", endTimeZone: "Europe/Berlin" }) }) };
+    let saved: any;
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (init?.method === "POST") {
+        saved = { ...JSON.parse(String(init.body)), id: "retry", showAs: "busy" };
+        if (!guarded) {
+          saved.start = { dateTime: "2027-01-05T09:00:00", timeZone: "UTC" };
+          saved.end = { dateTime: "2027-01-05T09:30:00", timeZone: "UTC" };
+        }
+        throw new DOMException("timeout", "TimeoutError");
+      }
+      if (!saved) return page({ value: [] });
+      if (!String(url).includes("calendarView")) return page(saved);
+      if (!guarded) expect(new URL(String(url)).searchParams.get("startDateTime")).toBe("2027-01-05T10:00:00+01:00");
+      return page({ value: [saved] });
+    });
+    try {
+      expect(await approved(params, "first-" + guarded)).toMatchObject({ ok: false });
+      expect(await approved(params, "second-" + guarded)).toMatchObject({ ok: true, recovered: true });
+      expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    } finally { fetch.mockRestore(); }
+  });
+  it("isolates concurrent requests, changed payloads and deliberate parallel events", async () => {
+    const params = { action: "create", subject: "Parallel", startDateTime, endDateTime, transactionId: "one" };
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      return page({ ...body, id: "created-" + body.transactionId });
+    });
+    try {
+      const results = await Promise.all([approved(params, "p1"), approved(params, "p2")]);
+      expect(results.filter(x => x.ok)).toHaveLength(1);
+      expect(results.some(x => x.error === "mutation_outcome_unknown")).toBe(true);
+      expect(await approved({ ...params, subject: "Changed" }, "p3")).toMatchObject({ error: "calendar_replay_mismatch" });
+      expect(await approved({ ...params, transactionId: "two" }, "p4")).toMatchObject({ ok: true });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally { fetch.mockRestore(); }
+  });
+
+  it.each([0, 1])("requires complete guest coverage and compares optional count %i", async expectedOptionalConflicts => {
+    const params = { action: "create", subject: "Guests", startDateTime, endDateTime, expectedOptionalConflicts,
+      attendeeDetails: [{ address: "guest@example.org", type: "optional" }] };
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(page({ value: [] })).mockResolvedValueOnce(page({ value: [] }))
+      .mockResolvedValueOnce(page({ id: "guests" })).mockResolvedValueOnce(page({ id: "guests", subject: "Guests", start: busy.start, end: busy.end,
+        attendees: [{ emailAddress: { address: "guest@example.org" }, type: "optional" }] }));
+    try {
+      const result = await approved(params, "guest-" + expectedOptionalConflicts);
+      expect(result).toMatchObject(expectedOptionalConflicts ? { ok: true } :
+        { error: "availability_changed", reason: "optional_count_changed", expectedOptionalConflicts, observedOptionalConflicts: 1 });
+      expect(fetch).toHaveBeenCalledTimes(expectedOptionalConflicts ? 4 : 2);
+    } finally { fetch.mockRestore(); }
+  });
+  async function approved(params: any, id: string) {
+    const { tools, hooks, context } = runtime();
+    const toolName = "outlook_calendar_write";
+    const gate = await hooks.before_tool_call({ toolName, toolCallId: id, params }, context);
+    await gate.requireApproval.onResolution("allow-once");
+    return (await tools[toolName].execute(id, params)).details;
+  }
+  it("reports organizer overlap without content and permits a confirmed fixed invitation", async () => {
+    const { tools } = runtime();
+    expect(tools.outlook_calendar_write.description).toContain("ask once");
+    const params = { action: "create", subject: "Fixed", startDateTime, endDateTime, attendees: ["guest@example.org"] };
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(page({ value: [busy] }))
+      .mockImplementationOnce(async (_, init) => page({ ...JSON.parse(String(init?.body)), id: "fixed" }));
+    try {
+      const result = (await tools.outlook_calendar_read.execute("overlap", { action: "find_slots", startDateTime, endDateTime, durationMinutes: 30, timeZone: "UTC" })).details;
+      expect(result.warnings).toEqual([{ role: "organizer", code: "calendar_overlap", start: new Date(startDateTime).toISOString(), end: new Date(endDateTime).toISOString() }]);
+      expect(JSON.stringify(result)).not.toContain("private");
+      expect(await approved(params, "fixed")).toMatchObject({ ok: true, event: { id: "fixed" } });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally { fetch.mockRestore(); }
+  });
+
+  it.each(["unknown", "tentative", "failure"] as const)("distinguishes guarded %s from drift", async kind => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(page(kind === "failure" ? {} : { value: [{ ...busy, showAs: kind }] }));
+    try {
+      expect(await approved({ action: "create", subject: "Guard", startDateTime, endDateTime, expectedOptionalConflicts: 0 }, kind))
+        .toMatchObject({ error: kind === "failure" ? "availability_check_failed" : "availability_" + kind, mutationApplied: false });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally { fetch.mockRestore(); }
+  });
+
+  it("reconciles a lost invitation response without a second POST", async () => {
+    const params = { action: "create", subject: "Lost", startDateTime, endDateTime, attendees: ["guest@example.org"] };
+    let saved: any;
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (init?.method === "POST") {
+        saved = { ...JSON.parse(String(init.body)), id: "lost-event" };
+        throw new DOMException("timeout", "TimeoutError");
+      }
+      return page(String(url).includes("calendarView") ? { value: [saved] } : saved);
+    });
+    try {
+      expect(await approved(params, "lost")).toMatchObject({ ok: false });
+      expect(await approved(params, "recover")).toMatchObject({ ok: true, recovered: true, event: { id: "lost-event" } });
+      expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    } finally { fetch.mockRestore(); }
+  });
   it("finds slots across expanded pages without exposing titles or writing", async () => {
     const { tools } = runtime();
     const fetch = vi.spyOn(globalThis, "fetch")
