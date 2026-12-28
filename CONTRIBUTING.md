@@ -96,6 +96,22 @@ Do not use real mailboxes, or conflate a fixture pass with a participant result.
 
 ## Pull requests
 
+In the existing review, compare the current diff with the
+[product contract](docs/ARCHITECTURE.md#purpose-and-boundary). Record one
+verdict and fill in each line. Recheck affected conclusions on revision.
+
+```text
+Scope compliant: YES / NO
+Reason: which outcome belongs here or elsewhere, and why
+Existing capability reuse: operation reused or why it is insufficient
+Security and permission impact: grants, data and trust boundaries affected
+Verification evidence: checks, results and remaining gaps
+```
+
+A missing, uncertain, stale or negative verdict blocks autonomous merge.
+A current YES grants no authority and replaces no tests, approvals or
+required security review. This adds no separate review stage or reviewer.
+
 - Explain the behavior and security boundary being changed.
 - Add focused regression coverage for changed behavior and failure ordering.
 - Keep package/manifest versions aligned.
