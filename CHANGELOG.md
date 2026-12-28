@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.12
+
+- Resume reliable ranked OneDrive searches across unfinished linked folder previews, including folder-only pages, without repeating verified matches (#424, #425, #426).
+
 ## 3.54.0-rc.7.11
 
 - Add scoped OneDrive coverage diagnostics and fast, reliable and exhaustive filename search, with bounded recovery and catalog repair during rebuilds (#413, #412).

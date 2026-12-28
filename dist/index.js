@@ -5485,7 +5485,7 @@ async function syncOneDriveCatalog(scope, options) {
         });
         const sync2 = { started: observedAt2, running: false, units };
         const { items: items2, work: work2 } = plan(preview, sync2);
-        if (!work2 && items2.some((item2) => item2.kind === "file"))
+        if (!work2 && (cumulative2 || items2.some((item2) => item2.kind === "file")))
           saveCatalogProgress(preview, { sync: sync2, items: items2, targets: sync2.units.map((u) => ({ identity: u.identity, observedAt: observedAt2, coverage: "partial" })) });
         return;
       }
@@ -5881,10 +5881,10 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     }
     const dynamic = linked && pins2.length > 0;
     const strict2 = { ...root3, shortcut_bindings: pins2 };
-    const resolve4 = (relative2, pending, valid2 = authorized, budget = signal) => resolveOneDriveShortcutPath(strict2, relative2, token2, budget, (url, init) => {
+    const resolve4 = (relative2, pending2, valid2 = authorized, budget = signal) => resolveOneDriveShortcutPath(strict2, relative2, token2, budget, (url, init) => {
       if (!valid2()) throw Error("access_denied");
       return fetch(url, init);
-    }, void 0, void 0, void 0, false, true, void 0, pending);
+    }, void 0, void 0, void 0, false, true, void 0, pending2);
     let folderRef;
     let preflightPassed = false;
     try {
@@ -6089,7 +6089,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     let reader = catalogReadScope(scope, host.cached, true);
     const inspect = discovery && !cursor2 && !request.probe ? inspectDiscoveryWindow : inspectOneDriveCatalog;
     let inspection = inspect(reader);
-    if (preview && (!dynamic || cursor2) && (inspection.status === "rebuilding" || inspection.status === "stale")) {
+    if (preview && (!dynamic || cursor2 && !cursor2.linked?.advance) && (inspection.status === "rebuilding" || inspection.status === "stale")) {
       const candidate = catalogReadScope(preview, host.cached, true);
       const window = inspect(candidate);
       if (window.status === "fresh") {
@@ -6112,7 +6112,17 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       return;
     }
     if (request.catalogOnly && status !== "fresh") return;
-    if (status !== "fresh" && !cursor2) {
+    const resumable = dynamic && !direct && !request.catalogOnly && request.mode === "filename_ranked";
+    const checkpoint = () => {
+      const progress = loadCatalogProgress(scope);
+      if (progress?.sync?.running && progress.sync.started <= Date.now() && Date.now() - progress.sync.started < catalogFreshMs)
+        return digest2([generationOf(progress), localSnapshot?.generation]);
+    };
+    const prior = dynamic && !direct ? cursor2?.linked : void 0;
+    if (prior && (!resumable || prior.checkpoint && prior.checkpoint !== checkpoint() || localSnapshot && !localSnapshot.current())) return;
+    const paging = prior?.advance ? void 0 : cursor2;
+    let pending = prior?.checkpoint;
+    if (status !== "fresh" && !paging) {
       const refreshed = await syncOneDriveCatalog(scope, { token: token2, signal, ...dynamic ? { preview, pages: 8 } : {}, recoverCheckpoint: mode2 === "managed" });
       if (refreshed.status === "throttled" || "denied" in refreshed && refreshed.denied) request.blockLiveFallback?.();
       if (refreshed.status !== "fresh") {
@@ -6120,6 +6130,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
         reader = catalogReadScope(preview, host.cached, true);
         if (inspect(reader).status !== "fresh") return;
       }
+      pending = resumable && refreshed.status === "rebuilding" ? checkpoint() : void 0;
     }
     const data = readOneDriveCatalog(reader);
     const fresh = () => data && data.targets.length && data.targets.every((t) => (installed || t.coverage === "complete") && t.observedAt <= Date.now() && Date.now() - t.observedAt < catalogFreshMs);
@@ -6145,7 +6156,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       capture({ window: localWindow, items: projected, generation: pageGeneration, current: () => current() && (!localSnapshot || localSnapshot.current()) });
       return;
     }
-    if (cursor2 && cursor2.generation !== pageGeneration) return;
+    if (paging && paging.generation !== pageGeneration) return;
     if (localSnapshot && !localSnapshot.current()) return;
     if (managed && !authorized()) return;
     if (host.cached?.generation !== generation2) {
@@ -6159,16 +6170,16 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       host.cached = { generation: generation2, context, items: data.items, targets: data.targets, find: find2, timer };
       rememberCatalogRead(reader, host.cached);
     }
-    const verifyOne = async (hit, pending, valid2, budget) => {
+    const verifyOne = async (hit, pending2, valid2, budget) => {
       if (!valid2()) return;
-      const { ref, metadata } = await resolve4(hit.path, pending, valid2, budget);
+      const { ref, metadata } = await resolve4(hit.path, pending2, valid2, budget);
       if (ref.drive !== hit.item.identity.drive || ref.id !== hit.item.identity.item || !metadata.file || metadata.folder || metadata.eTag !== hit.item.version || metadata.parentReference.id !== hit.item.parent?.item || metadata.name !== hit.item.name || Date.parse(metadata.lastModifiedDateTime) !== hit.item.modifiedAt) return;
       return valid2() ? metadata : void 0;
     };
     let timedOut = false;
     const boundedRanking = discovery || request.mode === "filename_ranked";
     const verifyWave = async (wave) => {
-      const pending = /* @__PURE__ */ new Map();
+      const pending2 = /* @__PURE__ */ new Map();
       let failed = false;
       const valid2 = () => !failed && authorized() && !!fresh();
       const budget = boundedRanking ? catalogVerificationSignal(signal) : signal;
@@ -6178,7 +6189,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       }
       const results = await Promise.all(wave.map(async (hit) => {
         try {
-          const metadata = await verifyOne(hit, pending, valid2, budget);
+          const metadata = await verifyOne(hit, pending2, valid2, budget);
           if (!metadata) failed = true;
           if (budget.aborted) {
             timedOut = true;
@@ -6208,13 +6219,15 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     const lookup = performance.now();
     timing("stage=prepare ms=%d", Math.round(lookup - started));
     const find = localSnapshot ? filenameIndex(projected) : host.cached.find;
-    const hits = find(
+    const seen = new Set(prior?.seen);
+    const candidates = find(
       discovery ? "filename_ranked" : request.mode,
       request.query,
       path,
       request.filters,
       request.variants
     );
+    const hits = seen.size ? candidates.filter((hit) => !seen.has(digest2(hit.key))) : candidates;
     timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
     if (!hits.length && (deterministic || !managed && (discovery || request.mode === "filename_ranked") || installed && discovery && !request.variants && request.mode === "filename_exact")) {
       if (!cursor2 && !direct && !path && deterministic && request.mode === "filename_exact" && !request.filters.directOnly && request.automatic && !localSnapshot && current())
@@ -6223,8 +6236,8 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       return;
     }
     const order = digest2(hits.map((hit) => [hit.key, hit.path, hit.score]));
-    if (cursor2 && cursor2.order !== order) return;
-    const offset = cursor2?.offset ?? 0;
+    if (paging && paging.order !== order) return;
+    const offset = paging?.offset ?? 0;
     const items = [];
     const page3 = hits.slice(offset, offset + request.limit + 1);
     if (managed && request.automatic && !direct) {
@@ -6277,7 +6290,15 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       return;
     }
     const next = offset + items.length;
-    const more = !timedOut && next < hits.length;
+    const advance = next === hits.length;
+    const slices = (prior?.slices ?? 1) + (prior?.advance ? 1 : 0);
+    const exhausted = pending && advance ? slices >= 32 ? "slice_limit" : seen.size + hits.length >= 5e3 ? "result_tracking_limit" : void 0 : void 0;
+    let linkedProgress;
+    if (!timedOut && !exhausted && (pending || !advance && prior)) {
+      if (advance) for (const hit of hits) seen.add(digest2(hit.key));
+      linkedProgress = { checkpoint: pending, seen: [...seen], slices, advance };
+    }
+    const more = !timedOut && (!advance || !!linkedProgress);
     const partial = timedOut || installed || discovery;
     const hasChildren = installed && data.targets.some(({ identity: identity2 }) => !capable(identity2.drive, identity2.item));
     return {
@@ -6285,7 +6306,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       verification: "live_metadata",
       scan_complete: !partial && !more,
       truncated: more,
-      match_satisfied: next > 0,
+      match_satisfied: next > 0 || seen.size > 0,
       ...discovery || request.mode === "filename_ranked" ? {
         ranking_available: true,
         match_basis: "filename_and_path",
@@ -6298,9 +6319,9 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
         ...localDriveRoot ? { shortcut_coverage: dynamic ? "verified_partial" : "excluded" } : {},
         status: partial || more ? "partial" : "complete",
         scope: "catalog_snapshot",
-        ...partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}
+        ...partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : exhausted ?? (hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery") } : {}
       },
-      ...more ? { continuationState: { catalog: { generation: pageGeneration, offset: next, order } } } : {}
+      ...more ? { continuationState: { catalog: { generation: pageGeneration, offset: next, order, linked: linkedProgress } } } : {}
     };
   } catch (error) {
     const delay = error?.retryAfterMs;

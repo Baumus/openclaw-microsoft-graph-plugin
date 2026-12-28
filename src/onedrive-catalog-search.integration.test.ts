@@ -6,6 +6,7 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { readFileSync, readdirSync, chmodSync, mkdirSync, symlinkSync, writeFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { linkedRecall } from "./fixtures/linked-recall.js";
 import { afterEach, expect, it, vi } from "vitest";
 import entry, { bindOneDriveCatalogSearch, manageOneDriveCatalog, manageOneDriveSearchStorage as storage } from "./index.js";
 import { tokenForAuthorizedOperation } from "./credential.js";
@@ -3050,3 +3051,56 @@ it("411: unchanged files stay searchable while a second children page is throttl
     }
   } finally { await f.service().stop(); vi.useRealTimers(); }
 });
+
+it.each([true, undefined, false].flatMap(first => [undefined, "reliable"].map(search_strategy =>
+  ({ first, search_strategy }))))("424: later parent page with directOnly=$first, strategy=$search_strategy", async ({ first, search_strategy }) => {
+  const f = await linkedRecall();
+  try {
+    for (const directOnly of [first, false, true, undefined]) {
+      const { rows, calls } = await f.search({ relativePath: f.parent, directOnly, search_strategy });
+      console.info({ directOnly, calls });
+      expect(rows).toEqual([["hit-work", "B/Parent/Review-47.pdf"],
+        ...(!directOnly ? [["inner", "B/Parent/Nested/Review-47 notes.pdf"]] : [])]);
+    }
+  } finally { await f.close(); }
+});
+
+it.each(["empty","blocked","throttle","sibling","revoked","changed","accounts","fast"])(
+  "424: linked checkpoint boundary %s", async fault => {
+    const f = await linkedRecall({ fault });
+    try {
+      const params = { relativePath: f.parent };
+      if (fault === "fast") {
+        expect((await f.search({ ...params, search_strategy: "fast" })).rows).toEqual([]);
+        expect(f.trace.some(path => path.includes("/p4/children"))).toBe(false);
+      } else if (fault === "accounts") {
+        for (const accountId of ["work", "other", "work"]) {
+          const { rows } = await f.search({ ...params, accountId });
+          expect(rows.map(row => row[0])).toEqual(["hit-" + accountId, "inner"]);
+        }
+      } else if (fault === "empty") {
+        expect((await f.search(params)).rows.map(row => row[0])).toEqual(["hit-work", "inner"]);
+      } else if (fault === "sibling" || fault === "throttle") {
+        const { rows, page } = await f.search({});
+        expect(rows.map(row => row[0])).toContain("local");
+        expect(page.next_action).toBe("narrow");
+        if (fault === "sibling") expect(rows.map(row => row[0])).toContain("hit-work");
+        else expect(f.trace.filter(p => p.endsWith("/p4/children#1"))).toHaveLength(1);
+      } else {
+        const first = await f.run(params);
+        expect(first).toMatchObject({ items: [], continuation: expect.any(String),
+          coverage: { shortcut_coverage: "verified_partial", inventory_complete: false } });
+        const { continuation } = first;
+        const before = f.trace.length;
+        expect(await f.run({ relativePath: f.target, continuation })).toMatchObject({ ok: false });
+        expect(f.trace).toHaveLength(before);
+        if (fault === "revoked") f.revoke();
+        if (fault === "changed") await f.search(params);
+        const resumed = await f.run({ ...params, continuation });
+        expect(resumed.items ?? []).toEqual([]);
+        expect(JSON.stringify(resumed)).not.toMatch(/hit-work|notes.pdf/);
+        if (fault === "blocked") expect(f.trace.some(p => p.includes("/n3/children"))).toBe(false);
+        if (fault === "changed") expect(resumed.coverage.terminal_reason).toBe("catalog_changed");
+      }
+    } finally { await f.close(); }
+  });

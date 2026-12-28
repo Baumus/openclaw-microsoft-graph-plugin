@@ -337,7 +337,8 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
         });
         const sync: State = { started: observedAt, running: false, units };
         const {items, work} = plan(preview, sync);
-        if (!work && items.some(item => item.kind === "file"))
+        // A folder-only linked slice can still have later children pages.
+        if (!work && (cumulative || items.some(item => item.kind === "file")))
           saveCatalogProgress(preview, { sync, items, targets: sync.units.map(u => ({identity: u.identity, observedAt, coverage: "partial"})) });
         return;
       }
