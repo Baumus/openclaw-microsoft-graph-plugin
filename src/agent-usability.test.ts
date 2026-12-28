@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
 
@@ -594,4 +596,26 @@ it("409: exposes the three filename strategies on the registered tool", () => {
     anyOf: ["fast", "reliable", "exhaustive"].map(value => ({ const: value })),
   } } });
   expect(search.description).toMatch(/search_strategy.*fast.*reliable.*exhaustive/);
+});
+
+it("validates the shipped filing and Office replay against registered schemas", () => {
+  const { tools } = runtime();
+  const guide = readFileSync("skills/graph-onedrive-search/references/filing-and-office.md", "utf8");
+  const calls = [...guide.matchAll(/```json\n([^\n]+)\n```/g)];
+  expect(calls.map(([, json]) => {
+    const [tool, args] = Object.entries(JSON.parse(json!))[0] as [string, any];
+    return args.routine?.intent.action ?? args.action ?? tool;
+  })).toEqual([
+    "microsoft_graph_capabilities", "list_folders", "list_messages", "get_message", "export_message",
+    "onedrive_upload", "onedrive_read", "onedrive_download", "replace_text", "collect",
+    "onedrive_upload", "onedrive_read", "onedrive_download", "onedrive_download", "compare_xlsx",
+    "set_values", "onedrive_update", "onedrive_download", "read_range",
+  ]);
+  for (const [, json] of calls) {
+    const entries = Object.entries(JSON.parse(json!));
+    expect(entries).toHaveLength(1);
+    for (const [name, params] of entries) {
+      expect([...Value.Errors(tools[name].parameters, params)], json).toEqual([]);
+    }
+  }
 });
