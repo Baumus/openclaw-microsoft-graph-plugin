@@ -26,6 +26,37 @@ const expected = [
   ...files("deep", "Shared/Nested"), ...files("deep", "Mirror/Nested"),
   ...files("hidden", "Hidden", 1), ...files("facet", "Facet", 1), ...files("filtered", "Filtered", 1),
 ];
+type PhysicalRow = Row & { drive: string };
+
+// The public projection omits drive IDs. Decode only fixture-specific, unique
+// IDs, independently of the returned path and of the expected scope.
+function expectRecall(wanted: PhysicalRow[], actual: Row[], driveOf: (id: string) => string) {
+  const identity = ({ drive, id }: PhysicalRow) => JSON.stringify([drive, id]);
+  const observed = actual.map(row => ({ ...row, drive: driveOf(row.id) }));
+  // Sort copies, not sets: an extra repeat must fail even across page boundaries.
+  expect(observed.map(identity).sort()).toEqual(wanted.map(identity).sort());
+  expect(actual.map(key).sort()).toEqual(wanted.map(key).sort());
+}
+
+function expectAtlas(wanted: Row[], actual: Row[]) {
+  const manifest = wanted.map(row => ({
+    ...row, drive: row.path.includes("/Nested/") ? "deep"
+      : /^(Shared|Mirror)\//.test(row.path) ? "site"
+      : row.path.startsWith("Local/") ? "home" : row.path.split("/")[0]!.toLowerCase(),
+  }));
+  expectRecall(manifest, actual, id => id.split("-")[0]!);
+}
+
+it("447: ignores rank but rejects a dropped page, repeated hit or same-name substitution", () => {
+  const first = files("home", "Local", 1);
+  const last = files("site", "Shared", 1);
+  const wanted = [...first, ...last];
+  expectAtlas(wanted, [...last, ...first]);
+  expect(() => expectAtlas(wanted, first)).toThrow();
+  expect(() => expectAtlas(wanted, [...wanted, ...last])).toThrow();
+  expect(() => expectAtlas(wanted, [...first, { ...last[0]!, id: "deep-0" }])).toThrow();
+});
+
 function compare(wanted: Row[], actual: Row[]) {
   const valid = new Set(wanted.map(key));
   const ids = new Set(wanted.map(r => r.id));
@@ -286,6 +317,7 @@ it("measures discovery, path lookup and search through the registered read tools
         graph: graph.traffic.length - offset, ms: +(performance.now() - start).toFixed(2),
         more: !!continuation, complete: details.scan_complete, matched: details.match_satisfied });
     } while (continuation);
+    if (toolName === "onedrive_search") expectAtlas(label === "delayed" ? [] : wanted, rows);
     const first = snapshots[0]!, last = snapshots.at(-1)!;
     console.log(JSON.stringify({ seed, label, first, last }));
     return { first, last, rows, snapshots };
@@ -384,7 +416,7 @@ it("411: exact scoped recall through every eligible ancestor within transport ca
         if (continuation) expect(details.scan_complete).toBe(false);
         if (details.scan_complete) expect(compare(wanted,rows).missingIds).toBe(0);
       } while (continuation);
-      expect(rows.map(key).sort()).toEqual(wanted.map(key).sort());
+      expectAtlas(wanted, rows);
       found.push(...rows);
       maxGraph = Math.max(maxGraph,graph.traffic.length-start);
       expect(maxGraph).toBeLessThanOrEqual(256);
@@ -395,7 +427,7 @@ it("411: exact scoped recall through every eligible ancestor within transport ca
 }, 30000);
 
 async function inventory(f: Awaited<ReturnType<typeof linkedRecall>>) {
-  const rows: string[][] = [];
+  const rows: PhysicalRow[] = [];
   let pages = 0;
   async function walk(drive: string, id: string, prefix: string) {
     let next = "https://graph.microsoft.com/v1.0/drives/" + drive + "/items/" + id + "/children";
@@ -406,13 +438,22 @@ async function inventory(f: Awaited<ReturnType<typeof linkedRecall>>) {
         const path = prefix + item.name;
         const target = item.remoteItem ?? item;
         if (target.folder) await walk(target.parentReference.driveId, target.id, path + "/");
-        else if (item.name.startsWith(f.query)) rows.push([item.id, path]);
+        else if (item.name.startsWith(f.query)) rows.push({ drive: target.parentReference.driveId, id: target.id, path });
       }
       next = page["@odata.nextLink"];
     }
   }
   await walk("h39", "r27", "");
   return rows;
+}
+
+function expectLinked(wanted: PhysicalRow[], rows: string[][]) {
+  expectRecall(wanted, rows.map(([id, path]) => ({ id: id!, path: path! })), id => {
+    if (id === "local") return "h39";
+    if (id === "inner" || id.startsWith("hit-")) return "u8";
+    if (id.startsWith("decoy-")) return id.slice("decoy-".length);
+    throw new Error("Unmapped synthetic linked item");
+  });
 }
 
 it.each([undefined, "B", "B/Parent", "A"].flatMap(relativePath =>
@@ -423,12 +464,12 @@ it.each([undefined, "B", "B/Parent", "A"].flatMap(relativePath =>
     const f = await linkedRecall(options);
     try {
       const { relativePath } = options;
-      const expected = (await inventory(f)).filter(([, path]) => !relativePath || path.startsWith(relativePath + "/"));
+      const expected = (await inventory(f)).filter(({ path }) => !relativePath || path.startsWith(relativePath + "/"));
       expect(expected.length).toBeGreaterThan(0);
       for (const search_strategy of options.reverse ? ["reliable", undefined] : [undefined, "reliable"]) {
         const { rows, calls } = await f.search({ relativePath, search_strategy });
         console.info({ relativePath, calls });
-        expect(rows.sort()).toEqual(expected.sort());
+        expectLinked(expected, rows);
       }
     } finally { await f.close(); }
   });
@@ -441,8 +482,9 @@ it.each([undefined, "A", "B", "B/Parent", "direct"].flatMap(scope =>
       const directOnly = scope === "direct";
       const relativePath = directOnly ? f.parent : scope;
       const prefix = relativePath ? relativePath + "/" : "";
-      const expected = (await inventory(f)).filter(([, path]) =>
-        path.startsWith(prefix) && (!directOnly || !path.slice(prefix.length).includes("/"))).sort();
+      const expected = (await inventory(f)).filter(({ path }) =>
+        path.startsWith(prefix) && (!directOnly || !path.slice(prefix.length).includes("/")));
+      expect(expected.length).toBeGreaterThan(0);
       for (const [phase, search_strategy] of [["cold", undefined], ["warm", undefined], ["catalog", "fast"], ["enumerate", "exhaustive"]] as const) {
         const params = { ...(search_strategy === "exhaustive" ? {mode:"filename_contains", findAll:true} : {}), relativePath, directOnly, search_strategy, limit: reverse ? 2 : 1 };
         const start = f.trace.length;
@@ -465,7 +507,7 @@ it.each([undefined, "A", "B", "B/Parent", "direct"].flatMap(scope =>
         expect(page.scan_complete).toBe(complete);
         expect(page.coverage.inventory_complete).toBe(complete);
         if (!complete) expect(page.coverage.terminal_reason).toBeTruthy();
-        expect(rows.sort()).toEqual(expected);
+        expectLinked(expected, rows);
         expect(calls).toBeLessThanOrEqual(256);
       }
     } finally { await f.close(); }
@@ -500,11 +542,11 @@ it.each(["filename_ranked","auto","filename_exact"])("439: full name across refr
     expect(continuation).toBeUndefined();
     expect(f.trace.length).toBeLessThanOrEqual(256);
     const reference=await inventory(f);
-    const exact=reference.filter(([,path])=>path.split("/").at(-1)===params.query);
+    const exact=reference.filter(({path})=>path.split("/").at(-1)===params.query);
     expect(exact).toHaveLength(3);
-    expect(rows.filter(([,path])=>path.split("/").at(-1)===params.query).sort()).toEqual(exact.sort());
+    expectLinked(exact, rows.filter(([,path])=>path.split("/").at(-1)===params.query));
     // Discovery also matches the token-equivalent notes file.
-    expect(rows.sort()).toEqual(mode==="filename_exact" ? exact : reference.sort());
+    expectLinked(mode === "filename_exact" ? exact : reference, rows);
   } finally {await f.close();}
 });
 
