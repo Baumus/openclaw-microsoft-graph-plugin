@@ -63,10 +63,10 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
     for (const entry of j.repairs.values()) if (entry.hint) due = Math.min(due, entry.due);
     return Math.max(due, j.health.retryAt ?? 0);
   }
-  async function tick() {
+  async function tick(initial?: SearchScope) {
     if (!safeReconcile()) return;
-    const job = [...jobs.values()].filter(j => eligible(j) <= Date.now()).sort((a,b)=>eligible(a)-eligible(b))[0];
-    if (!job) return;
+    const job = initial ? jobs.get(slot(initial)) : [...jobs.values()].filter(j => eligible(j) <= Date.now()).sort((a,b)=>eligible(a)-eligible(b))[0];
+    if (!job || (initial && (job.health.state !== "queued" || job.lastAttempt !== undefined || eligible(job) > Date.now()))) return;
     const {scope, controller} = job;
     const current = () => {
       try { return running && !controller.signal.aborted && revision(scope) === job.revision &&
@@ -142,6 +142,12 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
       clearTimeout(timer);
       timer = undefined;
       schedule();
+    },
+    // Let an initial lookup use the existing single worker before its first timer tick.
+    async startQueued(scope: SearchScope) {
+      if (!running || active || jobs.get(slot(scope))?.lastAttempt !== undefined) return;
+      active = tick(scope).finally(() => { active = undefined; });
+      await active;
     },
     signalRepair(scope: SearchScope, expected: string, hint: RepairHint) {
       const job = jobs.get(slot(scope));

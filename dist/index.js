@@ -4375,10 +4375,10 @@ function catalogWorker(list, revision, build2, authority, repair) {
     for (const entry of j.repairs.values()) if (entry.hint) due = Math.min(due, entry.due);
     return Math.max(due, j.health.retryAt ?? 0);
   }
-  async function tick() {
+  async function tick(initial) {
     if (!safeReconcile()) return;
-    const job = [...jobs2.values()].filter((j) => eligible2(j) <= Date.now()).sort((a, b) => eligible2(a) - eligible2(b))[0];
-    if (!job) return;
+    const job = initial ? jobs2.get(slot(initial)) : [...jobs2.values()].filter((j) => eligible2(j) <= Date.now()).sort((a, b) => eligible2(a) - eligible2(b))[0];
+    if (!job || initial && (job.health.state !== "queued" || job.lastAttempt !== void 0 || eligible2(job) > Date.now())) return;
     const { scope, controller } = job;
     const current = () => {
       try {
@@ -4472,6 +4472,14 @@ function catalogWorker(list, revision, build2, authority, repair) {
       clearTimeout(timer);
       timer = void 0;
       schedule();
+    },
+    // Let an initial lookup use the existing single worker before its first timer tick.
+    async startQueued(scope) {
+      if (!running || active || jobs2.get(slot(scope))?.lastAttempt !== void 0) return;
+      active = tick(scope).finally(() => {
+        active = void 0;
+      });
+      await active;
     },
     signalRepair(scope, expected, hint) {
       const job = jobs2.get(slot(scope));
@@ -14196,6 +14204,21 @@ var plugin = defineToolPlugin({
           };
           if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog)) {
             const rootPin = root3.agents_instructions === "trusted" ? instructionRootPin(root3) : void 0;
+            if (ranked && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey && toolContext.sessionId && (searchMode2 === "managed" || searchMode2 === "legacy") && localCatalogRoot(root3, account) && rootPin && !bounded2.aborted && oneDriveAgentsSessionCache.cachedAcknowledgement({
+              sessionId: toolContext.sessionId,
+              agentId: agent,
+              rootPin,
+              relativeDirectories: ["", path]
+            }) === "ready") {
+              await catalogWorkers.get(api)?.startQueued({
+                stateDir: getResolvePluginStateDir()(),
+                account: account ?? "@legacy",
+                agent,
+                root: rootLabel2
+              });
+              bounded2.throwIfAborted();
+              if (!current()) throw Error("access_denied");
+            }
             const cached = await catalogSearch(api, {
               account,
               agent,

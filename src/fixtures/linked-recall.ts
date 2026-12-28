@@ -8,7 +8,7 @@ import { graphPolicyFixture } from "./graph-access-policy.js";
 
 // The provider and independent oracle share only the synthetic Graph boundary.
 export async function linkedRecall({ count = 2, reverse = false, account = "work", query = "Review-47",
-  fault = "" } = {}) {
+  fault = "", prime = true } = {}) {
   const policy = graphPolicyFixture();
   const root = policy.services.onedrive.allowed_roots[0];
   for (const service of ["calendar", "mail", "todo"] as const) policy.services[service].agents = {};
@@ -100,7 +100,8 @@ export async function linkedRecall({ count = 2, reverse = false, account = "work
   }
   vi.useFakeTimers();
   service.start();
-  await vi.advanceTimersByTimeAsync(3000);
+  if (prime) await vi.advanceTimersByTimeAsync(3000);
+  else expect(trace).toEqual([]);
   trace.length=0;
   const run=async(extra:object)=>{
     active=(extra as {accountId?:string}).accountId ?? account;

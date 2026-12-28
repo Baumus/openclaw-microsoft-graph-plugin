@@ -436,7 +436,7 @@ it.each([undefined, "B", "B/Parent", "A"].flatMap(relativePath =>
 it.each([undefined, "A", "B", "B/Parent", "direct"].flatMap(scope =>
   [false, true].map(reverse => ({ scope, reverse }))))(
   "431: one chain per strategy at $scope reverse=$reverse", async ({scope, reverse}) => {
-    const f = await linkedRecall({ reverse });
+    const f = await linkedRecall({ reverse, prime: false });
     try {
       const directOnly = scope === "direct";
       const relativePath = directOnly ? f.parent : scope;
@@ -460,7 +460,7 @@ it.each([undefined, "A", "B", "B/Parent", "direct"].flatMap(scope =>
           page = await f.run({...params, continuation:page.continuation});
         }
         const calls = f.trace.length - start;
-        console.info(JSON.stringify({scope, reverse, phase, first, continuations, calls, reason:page.coverage.terminal_reason}));
+        console.info(JSON.stringify({scope, reverse, phase, first, continuations, calls, reason:page.coverage.terminal_reason, detail:page.coverage.catalog_reason}));
         const complete = phase === "enumerate";
         expect(page.scan_complete).toBe(complete);
         expect(page.coverage.inventory_complete).toBe(complete);

@@ -2555,6 +2555,18 @@ const plugin = defineToolPlugin({
           };
           if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog)) {
             const rootPin = root.agents_instructions === "trusted" ? instructionRootPin(root) : undefined;
+            if (ranked && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey &&
+                toolContext.sessionId && (searchMode === "managed" || searchMode === "legacy") &&
+                localCatalogRoot(root, account) && rootPin && !bounded.aborted &&
+                oneDriveAgentsSessionCache.cachedAcknowledgement({
+                  sessionId: toolContext.sessionId, agentId: agent, rootPin, relativeDirectories: ["", path],
+                }) === "ready") {
+              await catalogWorkers.get(api)?.startQueued({
+                stateDir: getResolvePluginStateDir()!(), account: account ?? "@legacy", agent, root: rootLabel,
+              });
+              bounded.throwIfAborted();
+              if (!current()) throw Error("access_denied");
+            }
             const cached = await catalogSearch(api, {
               account, agent, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey,
               root, token, signal: bounded, path, query: search.query, variants, mode: ranked ? mode : search.mode,

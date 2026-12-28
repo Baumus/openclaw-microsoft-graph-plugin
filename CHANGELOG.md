@@ -2,7 +2,7 @@
 
 ## 3.54.0-rc.7.13
 
-- Clarify OneDrive continuation and exhaustive literal lookup; verify cold and warm linked-folder results against independent enumeration (#429, #430). No change to grants or catalog completeness flags.
+- Start queued trusted-root catalog work on the first authorized ranked lookup. Clarify OneDrive continuation and exhaustive literal lookup; verify cold and warm linked-folder results against independent enumeration (#429, #430). No change to grants or catalog completeness flags.
 
 ## 3.54.0-rc.7.12
 
