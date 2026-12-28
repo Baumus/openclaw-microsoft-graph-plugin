@@ -4,6 +4,16 @@ Start at the repository root. Read [setup](CONTRIBUTING.md#development-setup)
 and the [trust boundaries](docs/ARCHITECTURE.md#trust-boundaries) before editing.
 This file guides contributors; OneDrive folder instructions are runtime data.
 
+## Check scope
+
+Before planning, before implementation and as the patch evolves, check the
+[product contract](docs/ARCHITECTURE.md#purpose-and-boundary). Does the outcome
+belong here? Can an existing operation serve it? Does the change move domain
+decisions into Graph or alter permissions, data access or trust boundaries?
+On conflict or uncertainty, pause the affected part and propose a bounded
+alternative or handoff to the responsible owner. Never redefine the contract
+to fit a patch. Apply the [same check in review](CONTRIBUTING.md#pull-requests).
+
 ## Pick the narrowest regression
 
 Run `npm test -- src/policy.test.ts` with the relevant path below substituted.

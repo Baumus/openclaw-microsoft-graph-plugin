@@ -2,9 +2,37 @@
 
 ## Purpose and boundary
 
+**Product contract.** The Microsoft Graph plugin provides safe, reliable,
+policy-controlled Microsoft 365 capabilities for OpenClaw. It executes
+authorized operations. It does not own business decisions, domain workflows
+or user intent.
+
 The plugin is one Gateway-owned boundary between optional OpenClaw tools and Microsoft Graph v1.0. It owns policy evaluation, credential retrieval, delegated token exchange, request construction, provider-response validation, bounded output, private-media transfer, and approval gates.
 
 The plugin does not own user intent, business policy, data-retention decisions, Microsoft tenant administration, consent administration, or OpenClaw host security. It does not provide a generic Microsoft Graph proxy.
+
+### Who decides?
+
+- Agents interpret intent and compose replies; Graph can create a draft from
+  supplied text. Skills explain how to combine operations, not grant access.
+- Domain plugins (for example, Correspondence) track unresolved conversations
+  and follow-ups. A planner chooses priorities; Graph can find free slots
+  under supplied constraints and manage authorized events.
+- Graph can search and transfer OneDrive files and process documents safely;
+  a domain specialist judges their contents. OpenClaw Core owns general agent
+  orchestration and the host approval mechanism.
+
+### Admission rule
+
+Accept a capability only if it solves a reusable Microsoft 365 integration
+need, leaves domain choices to the caller and can enforce least privilege
+with testable failure behavior. Prefer extending an existing operation over
+duplicating it. A helper may span multiple API calls. An unsupported operation
+is not necessarily a non-goal; a provider endpoint alone is not justification.
+
+Changing this contract requires explicit repository owner approval. Explain
+the ownership change, alternatives and security implications here before
+relying on a wider boundary.
 
 ## Call flow
 
