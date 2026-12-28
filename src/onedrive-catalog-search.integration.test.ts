@@ -3071,7 +3071,9 @@ it.each(["empty","blocked","throttle","sibling","revoked","changed","accounts","
     try {
       const params = { relativePath: f.parent };
       if (fault === "fast") {
-        expect((await f.search({ ...params, search_strategy: "fast" })).rows).toEqual([]);
+        const { rows, page } = await f.search({ ...params, search_strategy: "fast" });
+        expect(rows).toEqual([]);
+        expect(page.nextAction).toContain("does not prove absence");
         expect(f.trace.some(path => path.includes("/p4/children"))).toBe(false);
       } else if (fault === "accounts") {
         for (const accountId of ["work", "other", "work"]) {
@@ -3084,6 +3086,7 @@ it.each(["empty","blocked","throttle","sibling","revoked","changed","accounts","
         const { rows, page } = await f.search({});
         expect(rows.map(row => row[0])).toContain("local");
         expect(page.next_action).toBe("narrow");
+        expect(page.nextAction).toContain("Stop if a verified match answers the request");
         if (fault === "sibling") expect(rows.map(row => row[0])).toContain("hit-work");
         else expect(f.trace.filter(p => p.endsWith("/p4/children#1"))).toHaveLength(1);
       } else {
