@@ -298,3 +298,10 @@ it("440: report a scoped negative only after exhaustive enumeration",()=>{
     coverage:{exhausted:"enumeration"}})).toMatchObject({noResults:true,next_action:"complete",
       nextAction:expect.stringMatching(/enumerated scope/),coverage:{inventory_complete:true}});
 });
+
+it.each(["stale", "unavailable"])("446: reports an inconclusive %s catalog without implying enumeration", catalog_status => {
+  expect(lifecycleResult("onedrive_search", { ok: true, scan_complete: false, match_satisfied: false,
+    items: [], coverage: { status: "partial", terminal_reason: "catalog_inconclusive", catalog_status } }))
+    .toMatchObject({ noResults: false, coverage: { sources: [{ source: "catalog", reason: "blocked" }],
+      catalog_freshness: catalog_status, enumeration_exhausted: null, inventory_complete: false } });
+});

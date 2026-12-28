@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.18
+
+- Report inconclusive catalog searches as catalog evidence, not live enumeration (#446).
+
 ## 3.54.0-rc.7.17
 
 - Date deterministic OneDrive filename misses only for synchronized scopes with complete checkpoints. Keep uncertain linked coverage partial and verify hits live (#446).
