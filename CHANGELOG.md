@@ -1,5 +1,61 @@
 # Changelog
 
+## 3.54.0-rc.7.12
+
+- Resume reliable ranked OneDrive searches across unfinished linked folder previews, including folder-only pages, without repeating verified matches (#424, #425, #426).
+
+## 3.54.0-rc.7.11
+
+- Add scoped OneDrive coverage diagnostics and fast, reliable and exhaustive filename search, with bounded recovery and catalog repair during rebuilds (#413, #412).
+- Report Outlook attachment sync previews as read-only (#402).
+
+## 3.54.0-rc.7.10
+
+- Keep Outlook draft attachment approval descriptions within the native 512-character limit (#400).
+
+## 3.54.0-rc.7.9
+
+- Fix HTTP 400 during Outlook draft attachment removal and replacement preflight by qualifying derived attachment metadata (#398).
+
+## 3.54.0-rc.7.8
+
+- Use fresh, independently authorized direct OneDrive results when a recursive preview expires. Never reuse expired rows.
+- Guard Outlook draft attachment removal, replacement and reconciliation (#390).
+
+## 3.54.0-rc.7.7
+
+- Include regular drive-root files in direct searches and partial recursive previews while preserving live verification and instruction checks.
+
+## 3.54.0-rc.7.6
+
+- Preserve earlier local files across partial maintenance rounds only within the original freshness window. Continue live verification and partial coverage.
+
+## 3.54.0-rc.7.5
+
+- Wait briefly for active catalog maintenance before attempting an interactive search. Retain the existing lock, request cancellation and live verification.
+
+## 3.54.0-rc.7.4
+
+- Retain earlier linked file matches across partial search refreshes within the same fresh traversal. Preserve live verification and partial coverage.
+
+## 3.54.0-rc.7.3
+
+- Check new linked subfolders before recursive listing and rank prepared folder links alongside local results. Keep partial coverage and existing access checks.
+
+## 3.54.0-rc.7.2
+
+- Search live-verified dynamic folder links on named trusted drives in a separate, partial children catalog. Keep existing grants and instruction identities unchanged.
+
+## 3.54.0-rc.7.1
+
+- Index local children for named trusted drive roots without explicit shortcut bindings. Report excluded shortcut coverage and distinguish rejected scope checks from queued work.
+
+## 3.54.0-rc.7
+
+- Improve OneDrive selector handling, catalog diagnostics, bounded search recovery and trusted instruction retries.
+- Export Outlook messages as private EML and verify approved create-only filing. Report workflow support separately from live readiness.
+- Read Word sections, find typed Excel rows, compare two version-bound Office inputs and identify guarded edit previews. No new grants.
+
 ## 3.54.0-rc.6
 
 - Guide agents through native document execution, report missed collection separately and close idle authenticated runners before their transport timeout.

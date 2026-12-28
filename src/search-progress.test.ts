@@ -258,3 +258,31 @@ it("does not contact Graph during Retry-After or after caller cancellation", asy
   await expect(run(fetchFn, undefined, AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
   expect(fetchFn).toHaveBeenCalledTimes(2);
 });
+
+it.each([
+  [{ scan_complete: false, continuation: "cursor" }, "enumeration", "pending", "resume"],
+  [{ scan_complete: false, continuation: "cursor", continuation_reason: "provider_throttled" }, "enumeration", "throttled", "retry"],
+  [{ scan_complete: false, coverage: { terminal_reason: "slice_limit" } }, "enumeration", "capped", "narrow"],
+  [{ scan_complete: false, match_satisfied: true, coverage: { terminal_reason: "coverage_gap" } }, "enumeration", "incomplete", "narrow"],
+  [{ scan_complete: true, coverage: { exhausted: "provider_index" } }, "provider_index", "index_only", "narrow"],
+  [{ scan_complete: true, coverage: { exhausted: "enumeration" } }, "enumeration", "exhausted", "complete"],
+  [{ scan_complete: false, coverage: { terminal_reason: "catalog_unavailable" } }, "catalog", "blocked", "narrow"],
+] as const)("404: projects bounded source evidence for %j", (input, source, reason, next_action) => {
+  const page = lifecycleResult("onedrive_search", { ok: true, items: [], match_satisfied: false, ...input });
+  expect(page).toMatchObject({ coverage: { sources: [{ source, reason, next_action }] } });
+});
+
+it.each(["path_limit", "depth_limit", "queue_limit", "result_tracking_limit", "fallback_step_limit"])(
+  "404: reports %s as capped without a resume action", terminal_reason => {
+    expect(lifecycleResult("onedrive_search", { ok: true, items: [], scan_complete: false,
+      coverage: { terminal_reason } })).toMatchObject({
+      coverage: { sources: [{ source: "enumeration", reason: "capped", next_action: "narrow" }] },
+    });
+  });
+
+it("404: a verification timeout does not exhaust the catalog", () => {
+  expect(lifecycleResult("onedrive_search", { ok: true, items: [], scan_complete: false,
+    truncated: false, freshness: "catalog_snapshot", coverage: { terminal_reason: "verification_timeout" } }))
+    .toMatchObject({ coverage: { catalog_exhausted: false, inventory_complete: false,
+      sources: [{ source: "catalog", reason: "incomplete", next_action: "narrow" }] } });
+});

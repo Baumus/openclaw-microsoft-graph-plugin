@@ -33,6 +33,13 @@ Contacts grants are optional in version-2 policies and deny access when absent. 
 
 The policy is an operator-controlled object at `plugins.entries["microsoft-graph"].config.policy`. OpenClaw may compose that host config with `$include`; the plugin receives only the resolved object, validates it for every tool call, and requires `rules.default: deny`. OneDrive roots bind a display label to immutable `drive_id` and `item_id` values; service grants bind agent IDs to closed operation sets and optional resource IDs.
 
+### Selective draft attachment removal
+
+Mail requires both explicit agent operations `read` and `remove_attachment` on the selected account. Neither draft editing nor message deletion grants removal. The critical native decision is single-use, independent of service-level approval switches. A bounded snapshot binds the reviewed version, draft fields and attachment inventory. Revalidation narrows but cannot eliminate the race between reading the draft and [deleting the attachment](https://learn.microsoft.com/graph/api/attachment-delete?view=graph-rest-1.0); Graph does not promise a transaction here. A successful response alone is insufficient. Verify the refreshed version, preserved fields and remaining files; reconcile an uncertain outcome rather than replaying the DELETE.
+
+Replacement (`replace_attachment`) requires explicit read, update, remove_attachment and replace_attachment on the same mail account. Native critical allow-once covers the draft, version, original ID and staged upload fingerprint together. The same size and integrity limits as add_attachment apply. Recheck before writing; require exactly one addition, refreshed changeKey, unchanged message and survivors, and matching downloaded SHA-256 before guarded removal. Graph does not make these steps atomic: concurrent edits can race the last read. A timeout requires readback, not replay. If removal fails after upload, inspect both IDs and reconcile manually; never clean up automatically.
+
+
 ### Credentials
 
 Policy version 2 is credential-free. One static SecretRef supplies the AES-256-GCM key for the OAuth credential records (one per connection) below `<state>/plugin-data/microsoft-graph/credentials`. The vault is reached only after policy authorization. Access tokens stay process-local; refresh tokens are never returned or intentionally logged. There is no provider-side read/write isolation: the shared credential carries the union of consented scopes, while policy and approval gates govern ordinary plugin operations.
@@ -316,12 +323,32 @@ The registered tool derives the anchor and permitted shortcut edges from
 the current selected policy after routing, instruction preflight and credential
 authorization. It verifies the root, requested folder and pins live, uses only
 scoped children or explicitly confirmed item feeds, and re-resolves returned paths plus any continuation lookahead
-against live Graph metadata. No broad root Delta probes. Dynamic unpinned
-drive-root shortcuts and nonrecursive grants remain outside the catalog.
+against live Graph metadata. No broad root Delta probes. Nonrecursive grants remain outside the catalog.
+For named trusted dynamic drive roots, automatic local snapshots stay local.
+On a scoped lookup or recursive root search, a separate children partition handles
+direct folder links. Inventory and revalidate the alias and target identities
+without writing grants. Scoped requests include equivalent mounts only.
+Linked results are partial; nested links and remote files are not followed.
+Root searches skip unprepared alias groups before remote resolution. Rank
+available local and linked projections together before pagination and bind
+continuations to both generations. A local-only fallback excludes links.
+Discover new linked directories across equivalent mounts in bounded batches
+before listing children. Never acknowledge instructions during search.
+Source checkpoints (#406) use optional fields inside the existing encrypted
+scope. Each physical target keeps its own attempt order, timestamps and
+throttling deadline alongside its page cursor. Older compatible rounds
+honor any outstanding global deadline before adopting per-target scheduling.
+During throttling, automatic searches can read a separate partial projection
+of finished sources, never the running checkpoint. The original freshness
+window and live verification still apply. Incompatible snapshots fail closed.
+For rollback, stop consumers, restore the prior package and its matching
+pre-upgrade catalog backup or rebuild under the original grants. Never
+copy checkpoints between scopes or manually edit the encrypted payload.
+
 Installed trusted catalogs support named roots with explicit bindings and
 separately provisioned policy-only recursive subfolders without bindings.
 The latter keep their original drive/item instruction pin and authorize no
-shortcuts; unbound drive roots remain excluded. Both use children only:
+shortcuts; legacy unnamed drive roots remain excluded. Both use children only:
 Delta cannot preflight arbitrary descendants. Execution checks the requested
 chain outside the drive slot. Inside it, require current session/agent/root-pin
 cache readiness for every logical directory, including each alias of a shared
@@ -432,3 +459,9 @@ The intent is not a generalized workflow queue or permission reconciler: one ope
 Activation CAS revisions use the request-context Gateway config revision projector when available (2026.10.8+), with raw SDK revisions only on older hosts. The journal never returns a raw snapshot hash on hosts that project public revisions. Native `config.patch` independently checks the returned revision before writing.
 
 If a fresh page opens while plugin RPCs are unavailable during native drain, intent discovery remains pending and is retried after generation recovery. Unavailability is never interpreted as an absent journal; saved-policy validation is refreshed before reconstructing the exact continuation. Dirty drafts, revoked administration and stale view epochs are never replaced by late discovery replies.
+
+### Draft attachment reconciliation
+
+The sync_attachments operation requires explicit read, update, remove_attachment, replace_attachment and sync_attachments grants on the selected mail account. Preview uses read access and cannot mutate. A plan hash binds the account, draft ID, version, content, inventory, directives and staged fingerprints; it is not permission. Apply requires a fresh matching preview binding and native critical allow-once, even with general prompts disabled. Revalidate before execution and between writes. Verify all uploads by identity and downloaded digest before removing any originals. Graph does not provide atomicity across these requests; edits can race the last check. On drift or uncertainty stop, compare receipts against a fresh inventory and never roll back destructively.
+
+Native draft attachment prompts fit the 512-character host limit. Long or unsafe labels show a sanitized prefix and suffix with # and the first 16 hex digits of SHA-256 over the original UTF-8 value. Compare sync counts and the complete binding with the read-only preview before approving; deny if the target or plan cannot be identified. Display references never replace full execution inputs.

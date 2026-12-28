@@ -5,11 +5,18 @@ import { createHash, createHmac } from "node:crypto";
 import { installedStorage, protectedBytes } from "./onedrive-search-storage.js";
 import { searchMode, type CatalogHealth, type SearchScope } from "./onedrive-search-setup.js";
 import { catalogVerificationSignal, safeDriveItem } from "./graph.js";
-import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
-import { catalogReadScope, rememberCatalogRead, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
-import { checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, inspectDiscoveryWindow } from "./onedrive-sync.js";
+import { catalogMounts, resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
+import { catalogReadScope, rememberCatalogRead, loadCatalogProgress, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
+import { repairCatalogFile, checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, inspectDiscoveryWindow } from "./onedrive-sync.js";
 import { filenameIndex, discoveryEvidence } from "./onedrive-filename-index.js";
 import type { AllowedRoot } from "./policy.js";
+
+// Only named trusted drive roots have the account-bound instruction pin
+// required here. Never synthesize shortcut grants or change the policy root.
+export function localCatalogRoot(root: AllowedRoot, account?: string) {
+  return !!account && root.path === "/" && root.agents_instructions === "trusted" &&
+    root.shortcut_bindings === undefined;
+}
 
 type Binding = Pick<SyncAccess, "directory" | "key" | "account" | "root" | "agent" | "principal" | "sessionGrant"> & {
   sessionId?: string;
@@ -21,6 +28,7 @@ type Host = {
   stateDir?: () => string;
   bindings: Binding[];
   busy: Set<string>;
+  maintenanceWaiters?: Map<string, Set<() => void>>;
   sessions?: Map<string, { sessionKey: string; sessionId: string }>;
   cached?: { generation: string; context: string; items: CatalogSnapshot["items"]; targets: CatalogSnapshot["targets"]; find: ReturnType<typeof filenameIndex>; timer: NodeJS.Timeout };
 };
@@ -69,7 +77,8 @@ export function catalogMode(api: object, account: string | undefined, agent: str
   return stateDir && agent ? searchMode({ stateDir, account: account ?? "@legacy", agent, root }) : "legacy";
 }
 
-export type CatalogCursor = { generation: string; offset: number; order?: string };
+type LinkedProgress = { checkpoint?: string; seen: string[]; slices: number; advance: boolean };
+export type CatalogCursor = { generation: string; offset: number; order?: string; linked?: LinkedProgress };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 // Only policy supplies identities. An offline confirmation cannot name a new route.
@@ -106,13 +115,17 @@ function localBinding(host: Host, account: string, root: AllowedRoot, agent: str
 
 const timing = debuglog("openclaw-onedrive-catalog");
 
-export async function catalogSearch(api: object, request: {
+type CatalogRequest = {
   agent?: string; account?: string; sessionId?: string; sessionKey?: string;
   policyDigest: string; current: () => boolean;
   yieldAt?: number;
+  omission?: (generation: string, oldest: number) => void;
+  repair?: { hint: import("./catalog-worker.js").RepairHint; repaired: boolean; retryAt?: number };
   maintenance?: (health: CatalogHealth) => void;
   automatic?: boolean;
   probe?: (health: CatalogHealth) => void;
+  catalogOnly?: boolean;
+  snapshotMiss?: () => void;
   blockLiveFallback?: () => void;
   unavailable?: (reason: "busy" | "session_required" | "policy-blocked" | "preflight_failed" |
     "snapshot_missing" | "rebuilding" | "stale" | "verification_failed" | "snapshot_changed") => void;
@@ -120,7 +133,48 @@ export async function catalogSearch(api: object, request: {
   instructionReady?: (directory: string) => boolean;
   root: AllowedRoot; path: string; query: string; variants?: string[]; mode: string; filters: Parameters<ReturnType<typeof filenameIndex>>[3];
   discovery?: boolean; limit: number; exhaustive: boolean; cursor?: CatalogCursor; token: string; signal: AbortSignal;
-}) {
+};
+
+type LocalSnapshot = { window?: boolean; items: CatalogSnapshot["items"]; generation: string; current: () => boolean };
+
+export async function catalogSearch(api: object, request: CatalogRequest) {
+  if (!request.automatic || request.probe || request.maintenance || !localCatalogRoot(request.root, request.account))
+    return searchPartition(api, request, false);
+  if (request.path) return searchPartition(api, request, true);
+  if (request.filters.directOnly) return searchPartition(api, request, false);
+  // Capture the authenticated local projection, not a pre-paginated prefix.
+  // Local-only cursors must never migrate to a different ordering.
+  let local: LocalSnapshot | undefined;
+  let expiredWindow = false;
+  const page = await searchPartition(api, request, false, snapshot => { local = snapshot; },
+    undefined, false, () => { expiredWindow = true; });
+  if (page || !request.current()) return page;
+  // Read the direct partition only after releasing the recursive reader lock.
+  // Bind both generations even when only the local ordering is returned.
+  let anchor: LocalSnapshot | undefined;
+  if ((local?.window || expiredWindow) && request.root.agents_instructions === "trusted") {
+    await searchPartition(api, { ...request, filters: { ...request.filters, directOnly: true } },
+      false, snapshot => { anchor = snapshot; }, undefined, true);
+    // A rebuilding local walk may have no fresh preview. Only use the
+    // independently authorized direct snapshot, never the expired rows.
+    if (anchor && !local) local = anchor;
+    else if (anchor && local) {
+      const base = local;
+      const direct = anchor;
+      local = { items: [...direct.items, ...base.items],
+        generation: digest(["joint-v1", direct.generation, base.generation]),
+        current: () => direct.current() && base.current() };
+      if (request.cursor?.generation === local.generation)
+        return searchPartition(api, request, false, undefined, direct);
+    }
+  }
+  const combined = await searchPartition(api, request, true, undefined, local);
+  if (combined || request.cursor || !local || !request.current()) return combined;
+  return searchPartition(api, request, false, undefined, anchor);
+}
+
+async function searchPartition(api: object, request: CatalogRequest, linked: boolean,
+  capture?: (snapshot: LocalSnapshot) => void, localSnapshot?: LocalSnapshot, captureOnly = false, onPendingWindow?: () => void) {
   const { agent, account: routedAccount, sessionId, root, path, token, signal, cursor } = request;
   const started = performance.now();
   const host = hosts.get(api);
@@ -128,8 +182,9 @@ export async function catalogSearch(api: object, request: {
   if (collect && (!host?.stateDir || !request.automatic || path || cursor || request.filters.directOnly)) return;
   if (!collect && (!sessionId || (host?.stateDir && !request.sessionKey?.trim())))
     request.unavailable?.("session_required");
+  const localDriveRoot = !!host?.stateDir && localCatalogRoot(root, routedAccount);
   if (!host || !agent || (!sessionId && !collect) || !root.include_descendants ||
-      (root.path === "/" && !root.shortcut_bindings)) return;
+      (root.path === "/" && !root.shortcut_bindings && !localDriveRoot)) return;
   const installed = !!host.stateDir;
   if (!installed && routedAccount === undefined) return;
   const managed = root.agents_instructions === "trusted";
@@ -137,7 +192,7 @@ export async function catalogSearch(api: object, request: {
   // Never synthesize bindings for readiness or enable legacy shortcut routes.
   const legacyFolder = routedAccount === undefined && root.shortcut_bindings === undefined && root.path !== "/";
   if (managed && (!installed || (!collect && !request.instructionReady) ||
-      (!legacyFolder && (!routedAccount || !root.shortcut_bindings)))) return;
+      (!legacyFolder && !localDriveRoot && (!routedAccount || !root.shortcut_bindings)))) return;
   // This storage-only namespace is outside the named account ID grammar.
   const account = routedAccount ?? "@legacy";
   const mode = catalogMode(api, account, agent, root.label);
@@ -158,6 +213,23 @@ export async function catalogSearch(api: object, request: {
       === digest(binding.subtreeFeeds);
   };
   const lock = JSON.stringify([account, root.label]);
+  // Only yield to a maintenance owner, never queue behind other interactive reads.
+  const readers = host.maintenanceWaiters?.get(lock);
+  if (readers && !collect && !request.probe && !signal.aborted && readers.size < 16) {
+    await new Promise<void>(resolve => {
+      const wake = () => {
+        readers.delete(wake);
+        clearTimeout(timer);
+        signal.removeEventListener("abort", wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, 16_000);
+      readers.add(wake);
+      signal.addEventListener("abort", wake, {once:true});
+    });
+    signal.throwIfAborted();
+    if (!request.current() || !currentBinding()) throw Error("access_denied");
+  }
   if (host.busy.has(lock)) {
     timing("stage=lock outcome=busy");
     request.unavailable?.("busy");
@@ -166,6 +238,7 @@ export async function catalogSearch(api: object, request: {
     return;
   }
   host.busy.add(lock);
+  if (collect) (host.maintenanceWaiters ??= new Map()).set(lock, new Set());
   try {
     const rootRef = { drive: root.drive_id, item: root.item_id };
     const pins = root.shortcut_bindings ?? [];
@@ -198,6 +271,19 @@ export async function catalogSearch(api: object, request: {
       sessions.set(slot, { sessionId, sessionKey: request.sessionKey });
     }
     if (!authorized()) return;
+    // A request-local observation, never a policy write. Only existing dynamic
+    // read scopes qualify. Re-resolve every observed edge under strict rules.
+    if (linked) {
+      if (!localDriveRoot || !request.automatic || !authorized()) return;
+      const observed = await catalogMounts(root, token, signal, (url, init) => {
+        if (!authorized()) throw Error("access_denied");
+        return fetch(url, init);
+      }, path, name => request.instructionReady?.(name) === true);
+      if (!authorized() || (!path && !observed.every(pin => ready(pin.path)))) return;
+      if (!observed.length && !path) return;
+      pins.push(...observed);
+    }
+    const dynamic = linked && pins.length > 0;
     // Force strict segment names and reject any unbound shortcut at every depth.
     const strict = { ...root, shortcut_bindings: pins };
     // Recheck before each segment and every transport retry. Preserve
@@ -225,7 +311,7 @@ export async function catalogSearch(api: object, request: {
       }
     }
     if (!folderRef) return;
-    const direct = managed && request.filters.directOnly && !!path;
+    const direct = managed && request.filters.directOnly && (!!path || localDriveRoot);
     const anchor = direct ? { drive: folderRef.drive, item: folderRef.id } : rootRef;
     const directAliases = new Set([path]);
     if (direct) {
@@ -258,9 +344,11 @@ export async function catalogSearch(api: object, request: {
         proof ? ["verified-v1", proof] : token])).digest("hex"),
       policyRevision: request.policyDigest,
       directPath: direct ? path : undefined,
-      sessionGrant: request.automatic && !direct ? digest([binding.sessionGrant,"metadata-v1",account,agent,root.label]) : digest([binding.sessionGrant, sessionId, request.sessionKey,
+      linkedChildrenOnly: dynamic && !direct,
+      sessionGrant: dynamic && !direct ? digest([binding.sessionGrant, "linked-children-v1", account, agent, root.label, pins.map(pin => pin.path)]) : request.automatic && !direct ? digest([binding.sessionGrant,"metadata-v1",account,agent,root.label]) : digest([binding.sessionGrant, sessionId, request.sessionKey,
         ...(direct ? ["direct-v1", anchor, path] : [])]),
       bindingRevision: digest(["coverage-v2", root, binding.subtreeFeeds,
+        ...(dynamic ? ["observed-v1", pins] : []),
         ...(direct ? ["direct-v1", anchor, path] : [])]),
       authorized(snapshot?: CatalogSnapshot) {
         if (!authorized()) return false;
@@ -297,8 +385,26 @@ export async function catalogSearch(api: object, request: {
         if (validTree && Object.isFrozen(snapshot)) checkedTrees.add(snapshot);
         return validTree;
       },
-      async contains(_route, folder, relative) {
-        if (!installed || !authorized() || (managed && !collect && !ready(relative))) return false;
+      async contains(route, folder, relative) {
+        if (!installed || !authorized()) return false;
+        // A linked children walk reaches new directories before hit preparation.
+        // Discover instructions across equivalent aliases, never acknowledge them.
+        if (managed && dynamic && !direct && route.source) {
+          const suffix = relative.slice(route.path.length);
+          const aliases = pins.filter(pin => pin.drive_id === route.target.drive && pin.item_id === route.target.item)
+            .map(pin => pin.path + suffix);
+          if (!aliases.includes(relative)) return false;
+          const unseen = aliases.filter(alias => !directories.has(alias));
+          for (let i=0; i<unseen.length; i+=batchSize) {
+            if (!authorized()) return false;
+            const batch = unseen.slice(i,i+batchSize);
+            try { await request.prepareDirectories?.(batch); }
+            catch { request.unavailable?.("policy-blocked"); return false; }
+            if (!batch.every(ready) || !authorized()) return false;
+          }
+          if (!aliases.every(ready) || !authorized()) return false;
+        }
+        if (managed && !collect && !ready(relative)) return false;
         const { ref, metadata } = await resolve(relative);
         return authorized() && !!metadata.folder && ref.drive === folder.drive && ref.id === folder.item;
       },
@@ -311,9 +417,25 @@ export async function catalogSearch(api: object, request: {
             p.drive_id === target.drive && p.item_id === target.item)) return feed;
       },
     };
-    const preview = request.automatic && !direct && !pins.length && !capable(anchor.drive, anchor.item)
-      ? { ...scope, sessionGrant: digest([scope.sessionGrant, "partial-children-v1"]) } : undefined;
+    const preview = request.automatic && !direct && (pins.length || dynamic || !capable(anchor.drive, anchor.item))
+      ? { ...scope, sessionGrant: digest([scope.sessionGrant, pins.length && !dynamic ? "partial-pins-v1" : "partial-children-v1"]) } : undefined;
     // Metadata only: never enter the result/index/cache or session acknowledgement paths.
+    const generationOf = (snapshot: CatalogSnapshot) => digest([account, agent, scope.sessionGrant, scope.bindingRevision,
+      scope.policyRevision, scope.principal, snapshot]);
+    if (request.repair && collect) {
+      const repair = request.repair;
+      const snapshot = readOneDriveCatalog(scope);
+      if (!snapshot || generationOf(snapshot) !== repair.hint.generation || !authorized()) return;
+      try {
+        const {metadata, ref} = await resolve(repair.hint.path);
+        if (authorized() && ref.drive === repair.hint.drive && ref.id === repair.hint.item)
+          repair.repaired = repairCatalogFile(scope, repair.hint, generationOf, metadata);
+      } catch (error) {
+        const delay = (error as {retryAfterMs?:number})?.retryAfterMs;
+        if (delay && delay > 0) repair.retryAt = Date.now() + delay;
+      }
+      return;
+    }
     if (request.maintenance) {
       const result = await syncOneDriveCatalog(scope, { token, signal, pages: 16, preview, yieldAt: request.yieldAt,
         recoverCheckpoint: true, maintenance: true, allowMaintenance: true });
@@ -344,13 +466,15 @@ export async function catalogSearch(api: object, request: {
         lastSync:Math.min(...snapshot.targets.map(t=>t.observedAt))});
       return;
     }
+    let localWindow = false;
     let reader = catalogReadScope(scope, host.cached, true);
     const inspect = discovery && !cursor && !request.probe ? inspectDiscoveryWindow : inspectOneDriveCatalog;
     let inspection = inspect(reader);
-    if (preview && (inspection.status === "rebuilding" || inspection.status === "stale")) {
+    if (preview && (!dynamic || (cursor && !cursor.linked?.advance)) && (inspection.status === "rebuilding" || inspection.status === "stale")) {
       const candidate = catalogReadScope(preview, host.cached, true);
       const window = inspect(candidate);
       if (window.status === "fresh") {
+        localWindow = !linked;
         reader = candidate;
         inspection = window;
       }
@@ -364,14 +488,35 @@ export async function catalogSearch(api: object, request: {
       else if (status === "rebuilding") request.probe({ state: "incomplete" });
       return;
     }
-    if (request.automatic && !direct && status !== "fresh") {
+    if (request.automatic && !direct && !dynamic && status !== "fresh") {
+      if (preview && !blocked && (status === "stale" || status === "rebuilding") && authorized()) onPendingWindow?.();
       if (!blocked) request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
       return;
     }
-    if (status !== "fresh" && !cursor) {
-      const refreshed = await syncOneDriveCatalog(scope, { token, signal, recoverCheckpoint: mode === "managed" });
+    if (request.catalogOnly && status !== "fresh") return;
+    // A linked preview is only one bounded slice. Finish paging that immutable
+    // ranking before advancing its authenticated checkpoint. Bind both the
+    // local projection and the exact recursive state, not just the mount list.
+    const resumable = dynamic && !direct && !request.catalogOnly && request.mode === "filename_ranked";
+    const checkpoint = () => {
+      const progress = loadCatalogProgress(scope);
+      if (progress?.sync?.running && progress.sync.started <= Date.now() &&
+          Date.now() - progress.sync.started < catalogFreshMs)
+        return digest([generationOf(progress), localSnapshot?.generation]);
+    };
+    const prior = dynamic && !direct ? cursor?.linked : undefined;
+    if (prior && (!resumable || (prior.checkpoint && prior.checkpoint !== checkpoint()) || (localSnapshot && !localSnapshot.current()))) return;
+    const paging = prior?.advance ? undefined : cursor;
+    let pending = prior?.checkpoint;
+    if (status !== "fresh" && !paging) {
+      const refreshed = await syncOneDriveCatalog(scope, { token, signal, ...(dynamic ? { preview, pages: 8 } : {}), recoverCheckpoint: mode === "managed" });
       if (refreshed.status === "throttled" || ("denied" in refreshed && refreshed.denied)) request.blockLiveFallback?.();
-      if (refreshed.status !== "fresh") return;
+      if (refreshed.status !== "fresh") {
+        if (!dynamic || !preview || (refreshed.status !== "rebuilding" && refreshed.status !== "stale" && refreshed.status !== "throttled")) return;
+        reader = catalogReadScope(preview, host.cached, true);
+        if (inspect(reader).status !== "fresh") return;
+      }
+      pending = resumable && refreshed.status === "rebuilding" ? checkpoint() : undefined;
     }
     const data = readOneDriveCatalog(reader);
     const fresh = () => data && data.targets.length && data.targets.every(t =>
@@ -383,8 +528,6 @@ export async function catalogSearch(api: object, request: {
     if (!direct && path && !pins.some(pin => pin.path === path) && !data.items.some(item =>
       item.kind === "folder" && item.aliases.includes(path) &&
       item.identity.drive === folderRef?.drive && item.identity.item === folderRef.id)) return;
-    const generationOf = (snapshot: CatalogSnapshot) => digest([account, agent, scope.sessionGrant, scope.bindingRevision,
-      scope.policyRevision, scope.principal, snapshot]);
     // Only the authenticated, deep-frozen projection can be identical across
     // calls. A policy, principal or session change must still invalidate it.
     const context = digest([account, agent, scope.sessionGrant, scope.bindingRevision,
@@ -394,7 +537,15 @@ export async function catalogSearch(api: object, request: {
     const matches = (snapshot?: CatalogSnapshot) => !!snapshot && !!fresh() && authorized() &&
       ((snapshot.items === data.items && snapshot.targets === data.targets) || generationOf(snapshot) === generation);
     const current = () => authorized() && matches(readOneDriveCatalog(reader));
-    if (cursor && cursor.generation !== generation) return;
+    // filenameIndex deduplicates identities across projections before paging.
+    const projected = localSnapshot ? [...localSnapshot.items, ...data.items] : data.items;
+    const pageGeneration = localSnapshot ? digest(["joint-v1",localSnapshot.generation,generation]) : generation;
+    if (capture && (captureOnly || !cursor || cursor.generation !== pageGeneration)) {
+      capture({window:localWindow, items:projected, generation:pageGeneration, current: () => current() && (!localSnapshot || localSnapshot.current())});
+      return;
+    }
+    if (paging && paging.generation !== pageGeneration) return;
+    if (localSnapshot && !localSnapshot.current()) return;
     // Only reuse postings after the encrypted snapshot passed the entire
     // current scope check. Never retain queries, tokens or live hit metadata.
     if (managed && !authorized()) return;
@@ -453,16 +604,26 @@ export async function catalogSearch(api: object, request: {
     }
     const lookup = performance.now();
     timing("stage=prepare ms=%d", Math.round(lookup - started));
-    const hits = host.cached.find(discovery ? "filename_ranked" : request.mode,
+    // Keep the joint index request-local; neither partition owns the other.
+    const find = localSnapshot ? filenameIndex(projected) : host.cached.find;
+    const seen = new Set(prior?.seen);
+    const candidates = find(discovery ? "filename_ranked" : request.mode,
       request.query, path, request.filters, request.variants);
+    const hits = seen.size ? candidates.filter(hit => !seen.has(digest(hit.key))) : candidates;
     timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
     // A snapshot miss is not proof of absence. Only a new request can
     // switch to live traversal; never mix a cursor with another ordering.
     if (!hits.length && (deterministic || (!managed && (discovery || request.mode === "filename_ranked")) ||
-        (installed && discovery && !request.variants && request.mode === "filename_exact"))) return;
+        (installed && discovery && !request.variants && request.mode === "filename_exact"))) {
+      if (!cursor && !direct && !path && deterministic && request.mode === "filename_exact" &&
+          !request.filters.directOnly && request.automatic && !localSnapshot && current())
+        request.omission?.(generation, Math.min(...data.targets.map(t => t.observedAt)));
+      if (!cursor && !managed) request.snapshotMiss?.();
+      return;
+    }
     const order = digest(hits.map(hit => [hit.key, hit.path, hit.score]));
-    if (cursor && cursor.order !== order) return;
-    const offset = cursor?.offset ?? 0;
+    if (paging && paging.order !== order) return;
+    const offset = paging?.offset ?? 0;
     const items = [];
     // A continuation itself discloses another match. Verify the lookahead too.
     const page = hits.slice(offset, offset + request.limit + 1);
@@ -501,29 +662,54 @@ export async function catalogSearch(api: object, request: {
       }
       if (timedOut) break;
     }
-    if (!current()) {
+    if (!current() || (localSnapshot && !localSnapshot.current())) {
       if (!blocked) request.unavailable?.("snapshot_changed");
       return;
     }
     const next = offset + items.length;
-    const more = !timedOut && next < hits.length;
+    const advance = next === hits.length;
+    // At most 32 linked slices of eight provider pages, with the same
+    // identity tracking ceiling as live shortcut enumeration.
+    const slices = (prior?.slices ?? 1) + (prior?.advance ? 1 : 0);
+    const exhausted = pending && advance ? slices >= 32 ? "slice_limit"
+      : seen.size + hits.length >= 5000 ? "result_tracking_limit" : undefined : undefined;
+    // Keep only opaque physical identities across slices. New matches may
+    // rank ahead of prior results, so an offset alone would skip or repeat.
+    let linkedProgress: LinkedProgress | undefined;
+    if (!timedOut && !exhausted && (pending || (!advance && prior))) {
+      if (advance) for (const hit of hits) seen.add(digest(hit.key));
+      linkedProgress = { checkpoint: pending, seen: [...seen], slices, advance };
+    }
+    const more = !timedOut && (!advance || !!linkedProgress);
     const partial = timedOut || installed || discovery;
     const hasChildren = installed && data.targets.some(({ identity }) => !capable(identity.drive, identity.item));
     return {
-      items, verification: "live_metadata", scan_complete: !partial && !more, truncated: more, match_satisfied: next > 0,
+      items, verification: "live_metadata", scan_complete: !partial && !more, truncated: more, match_satisfied: next > 0 || seen.size > 0,
       ...(discovery || request.mode === "filename_ranked" ? { ranking_available: true,
         match_basis: "filename_and_path", match_rule: "filename_ranked" }
         : { match_basis: "filename", match_rule: request.mode }), freshness: "catalog_snapshot",
       coverage: { relative_path: path, includes_descendants: !request.filters.directOnly,
+        ...(localDriveRoot ? { shortcut_coverage: dynamic ? "verified_partial" : "excluded" } : {}),
         status: partial || more ? "partial" : "complete", scope: "catalog_snapshot",
-        ...(partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}) },
-      ...(more ? { continuationState: { catalog: { generation, offset: next, order } } } : {}),
+        ...(partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : exhausted ?? (hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery") } : {}) },
+      ...(more ? { continuationState: { catalog: { generation: pageGeneration, offset: next, order, linked: linkedProgress } } } : {}),
     };
-  } catch {
+  } catch (error) {
+    const delay = (error as {retryAfterMs?:number})?.retryAfterMs;
+    if (delay && delay > 0) {
+      const retryAt = Date.now() + delay;
+      if (request.repair) request.repair.retryAt = retryAt;
+      else request.maintenance?.({state:"building", retryAt});
+    }
     signal.throwIfAborted();
     return;
   } finally {
     host.busy.delete(lock);
+    if (collect) {
+      const waiting = host.maintenanceWaiters?.get(lock);
+      host.maintenanceWaiters?.delete(lock);
+      waiting?.forEach(wake => wake());
+    }
     if (!request.current()) throw Error("access_denied");
   }
 }

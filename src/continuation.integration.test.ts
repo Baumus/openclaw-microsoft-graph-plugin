@@ -376,7 +376,7 @@ describe("opaque continuation tool integration", () => {
     }
 
     const oneDriveSchemas = {
-      onedrive_search: ["rootLabel", "location", "findAll", "agentsInstructionAck", "relativePath", "directOnly", "fileName", "fileExtensions", "sortBy", "strategy", "includeRecentUnmatched", "fileExtension", "modifiedAfter", "modifiedBefore", "query", "variants", "mode", "exhaustive", "limit", "continuation"],
+      onedrive_search: ["rootLabel", "location", "search_strategy", "findAll", "agentsInstructionAck", "relativePath", "directOnly", "fileName", "fileExtensions", "sortBy", "strategy", "includeRecentUnmatched", "fileExtension", "modifiedAfter", "modifiedBefore", "query", "variants", "mode", "exhaustive", "limit", "continuation"],
       onedrive_list: ["rootLabel", "relativePath", "agentsInstructionAck", "limit", "continuation"],
       onedrive_read: ["rootLabel", "relativePath", "agentsInstructionAck", "mode"],
       onedrive_download: ["rootLabel", "relativePath", "agentsInstructionAck", "bindVersion", "sandboxCopy"],
@@ -390,6 +390,8 @@ describe("opaque continuation tool integration", () => {
     expect(searchSchema.required ?? []).not.toContain("rootLabel");
     expect(searchSchema.properties.location).toMatchObject({ type: "string", minLength: 1 });
     expect(searchSchema.properties.findAll.type).toBe("boolean");
+    expect(searchSchema.required ?? []).not.toContain("search_strategy");
+    expect(searchSchema.properties.search_strategy.anyOf.map((entry: any) => entry.const)).toEqual(["fast", "reliable", "exhaustive"]);
     expect(searchTool.description).toContain("location + query");
     expect(searchSchema.properties.mode.anyOf.map((entry: any) => entry.const)).toEqual(["provider", "full_text", "filename_exact", "filename_stem", "filename_contains", "auto", "filename_ranked"]);
     expect(searchSchema.properties.exhaustive).toMatchObject({ type: "boolean", default: false, description: expect.stringContaining("Filename modes only") });

@@ -161,6 +161,30 @@ logical paths only. No library fan-out or provider paging is needed.
 
 See [OneDrive search operations](https://github.com/Baumus/openclaw-microsoft-graph-plugin/blob/main/docs/SEARCH_OPERATIONS.md) for setup, freshness, fallback and purging stored metadata.
 
+For a trusted descendant challenge, read the chain and explicitly accept it
+using the returned `retry.prerequisite` tool and arguments. Repeat the original
+search with `retry.patch`: on resume this replaces the consumed continuation
+without repeating previously delivered pages. Never apply a descendant receipt
+to the starting directory.
+
+Optional `search_strategy` controls filename discovery, separately from
+`strategy: latest_candidates`. Omit it to preserve existing routing (reliable
+recovery for supported filename discovery, including scoped auto). Explicit
+`provider` and `full_text` modes do not accept a filename strategy.
+`fast` verifies catalog candidates live but never starts a crawl on a miss;
+`reliable` permits bounded recovery. Neither accepts `findAll: true` or
+`exhaustive: true`. Use `exhaustive` for deterministic filename searches
+(including auto without ranking options); it implies all matches and rejects
+explicit false flags, ranked mode and variants. `directOnly` still limits
+the search to immediate children. Follow cursors with the same strategy;
+denied branches and exhausted budgets can leave coverage partial.
+
+```json
+{"location":"Example Workspace","query":"launch.pdf","mode":"filename_exact","search_strategy":"fast"}
+{"location":"Example Workspace","query":"launch","mode":"auto","search_strategy":"reliable"}
+{"location":"Example Workspace","query":"launch.pdf","mode":"filename_exact","search_strategy":"exhaustive","limit":10}
+```
+
 Keep all pages for `findAll`; repeat identical criteria with the newest opaque
 `continuation` while available. A bounded call may return a partial empty page;
 follow `nextAction`, never infer absence from it. Check `match_basis`, `match_rule`,
@@ -189,6 +213,20 @@ Search continuations are single-use, session-, caller-, account- and policy-boun
 - `match_satisfied` includes earlier pages. A non-exhaustive filename lookup can stop at `first_match`; this is not evidence of uniqueness. `coverage.exhausted` distinguishes `enumeration` from `provider_index`.
 - A continuation can mean a result limit, bounded work, a deadline or throttling. On `provider_throttled`, wait at least `retry_after_ms` before using the latest handle. A retry can reread the last uncommitted batch. Repeated stalls end with `throttle_limit` or `deadline_limit`; do not retry indefinitely.
 - Without a continuation, an incomplete scan has a `coverage.terminal_reason`. For example, `coverage_gap` can include denied or unavailable branches; `queue_limit`, `depth_limit`, `provider_page_loop` and state or step limits mean the scan could not finish. Narrow the scope instead of inferring absence.
+
+Read `match_satisfied` independently of `scan_complete`. Only
+`coverage.inventory_complete` confirms inventory coverage in scope.
+`coverage.sources` groups evidence by public source class, not by mount.
+For example, a hit with more pages can have
+`{"source":"catalog","reason":"pending","next_action":"resume"}`
+alongside `{"source":"shortcuts","reason":"verified_partial","next_action":"narrow"}`.
+Resume only with a returned cursor; for throttled pages wait before retrying.
+Blocked, capped or incomplete scans without a cursor require narrowing the
+scope or checking a known path, not replaying an identical request.
+An empty finished index can report
+`{"source":"provider_index","reason":"index_only","next_action":"narrow"}`:
+`coverage.index_freshness` is unknown (null outside indexed searches).
+Unknown unresolved counts stay null. An indexed miss never proves absence.
 
 Scoped results include reusable `items[].relative_path` values and `coverage`. Repeat the same account, root, folder, and search criteria with the opaque `continuation` if you need more results. A filtered page can be empty before the search ends. `scan_complete: true` in indexed modes means available index results were exhausted, not that every file was indexed. Partial coverage can remain even when there is no continuation.
 
@@ -595,18 +633,10 @@ When new delegated scopes are required, the page warns before saving. After the 
 
 ## Development
 
-```bash
-npm ci
-npm test
-npm run typecheck
-npm run build
-npm run plugin:build:check
-npm run plugin:validate
-npm run package:check
-npx --no-install clawhub package validate .
-```
-
-Tests use synthetic fixtures and mocked provider boundaries. They must not use real credentials or call Microsoft Graph.
+Start with [development setup](CONTRIBUTING.md#development-setup) and follow
+[required checks](CONTRIBUTING.md#required-checks) from the repository root.
+Use synthetic fixtures only; never use real credentials or call Microsoft Graph in tests.
+See [AGENTS.md](AGENTS.md) for focused test paths and stop conditions.
 
 ## License
 
@@ -779,6 +809,11 @@ ancestors can leave partial results. A binding is not a fallback result.
 Continue with unchanged arguments while a cursor is present, even after an
 empty page. A partial response without a cursor does not prove absence.
 
+For named trusted whole-drive grants without explicit bindings, the installed
+catalog indexes local children only. Snapshot coverage remains partial
+(`shortcut_coverage: excluded`); a miss cannot rule out a shared target.
+Direct access and instruction checks are unchanged.
+
 An empty explicit list authorizes no shortcuts. A legacy whole-drive grant
 has no independent inventory: Microsoft may omit unknown aliases. Root
 listing and search report partial discovery even when the available pages
@@ -858,3 +893,42 @@ attachments, not necessarily the original SMTP wire representation. The tool
 returns a media handle, byte count and SHA-256, not raw content. The attachment
 download cap applies (at most 150 MiB). Temporary inbound downloads are eligible
 for cleanup after 24 hours; do not treat a handle as permanent storage.
+
+### File a message in OneDrive
+
+After the version-checked export, use the same agent, session and account
+within ten minutes. For example, with an authorized direct destination,
+call `onedrive_upload` with `rootLabel: "Archive"`, `relativePath: "case-42.eml"`,
+`sourceMediaUri: exportResult.artifact.uri`, `sourceSha256: exportResult.sourceSha256`
+and `sourceByteSize: exportResult.sourceByteSize`. Follow folder instructions
+and the native approval prompt. Use a new exact path, not a shortcut.
+The filing receipt is in memory only, single-use and lost on restart.
+A conflict does not authorize another name or an overwrite.
+
+Check both `writeStatus` and `integrity`. Only an accepted write with verified
+integrity confirms the round trip. Without read authorization, integrity stays
+unverified. A lost response remains uncertain even when the expected bytes
+are found. Reconcile by authorized readback; never blindly repeat a write.
+The temporary media cleanup policy above still applies. No mailbox cleanup
+or deletion of the destination is performed.
+
+### Document processing readiness
+
+For each authorized connection, `microsoft_graph_capabilities({})` returns
+`workflows`. Implementation and policy are not proof of tool availability,
+approval, runtime health or live access. Check `requires` and repeat the named
+account on each call. If selectors collide across visible connections, ask
+for clarification; an account ID cannot make an ambiguous auto selector unique.
+For example, after a queued search, retry `onedrive_search` with
+`mode: "filename_contains"`, the exact root label and one literal fragment.
+For filing, use `outlook_mail_read` with `get_message` before `export_message`;
+pass the returned private media URI to `onedrive_upload` only for an authorized
+new destination. Recheck permissions at execution. Keep this map and its tests
+in sync whenever adding a workflow or fixed routine.
+
+For an authorized account, inspect `documentReadiness` in
+`microsoft_graph_capabilities` (on the account entry for named connections).
+`configured` reflects runtime configuration; `eligible` checks local admission
+for this invocation. Follow `reason` and `nextAction` if denied. Runtime health
+remains `unknown`: discovery never contacts Graph, registers a file or starts a
+worker. Execution checks permissions and the current invocation again.

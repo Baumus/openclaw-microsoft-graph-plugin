@@ -1,0 +1,925 @@
+{
+ "version": 1,
+ "source": "synthetic",
+ "scope": "Offline registered tools, not live reliability. 8 local, 8 linked, 8 nested; alternating new/old. Restart via registration at 51; expiry at 7. Metadata anomalies excluded, no absence inferred.",
+ "durationMs": 20515,
+ "hits": 2394,
+ "eligible": 2396,
+ "regressions": 2,
+ "rounds": [
+  {
+   "round": 1,
+   "seconds": 0,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 2,
+   "seconds": 61,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 3,
+   "seconds": 122,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 4,
+   "seconds": 183,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 5,
+   "seconds": 244,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 6,
+   "seconds": 305,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 7,
+   "seconds": 366,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [
+    "unexpected-expiry-behavior"
+   ],
+   "outcome": "non-pass"
+  },
+  {
+   "round": 8,
+   "seconds": 427,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 9,
+   "seconds": 488,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 10,
+   "seconds": 549,
+   "hits": 23,
+   "eligible": 23,
+   "regressions": 0,
+   "reasons": [
+    "moved"
+   ],
+   "outcome": "non-pass"
+  },
+  {
+   "round": 11,
+   "seconds": 610,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 12,
+   "seconds": 671,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 13,
+   "seconds": 732,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 14,
+   "seconds": 793,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 15,
+   "seconds": 854,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 16,
+   "seconds": 915,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 17,
+   "seconds": 976,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 18,
+   "seconds": 1037,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 19,
+   "seconds": 1098,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 20,
+   "seconds": 1159,
+   "hits": 23,
+   "eligible": 23,
+   "regressions": 0,
+   "reasons": [
+    "removed"
+   ],
+   "outcome": "non-pass"
+  },
+  {
+   "round": 21,
+   "seconds": 1220,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 22,
+   "seconds": 1281,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 23,
+   "seconds": 1342,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 24,
+   "seconds": 1403,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 25,
+   "seconds": 1464,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 26,
+   "seconds": 1525,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 27,
+   "seconds": 1586,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 28,
+   "seconds": 1647,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 29,
+   "seconds": 1708,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 30,
+   "seconds": 1769,
+   "hits": 23,
+   "eligible": 23,
+   "regressions": 0,
+   "reasons": [
+    "denied"
+   ],
+   "outcome": "non-pass"
+  },
+  {
+   "round": 31,
+   "seconds": 1830,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 32,
+   "seconds": 1891,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 33,
+   "seconds": 1952,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 34,
+   "seconds": 2013,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 35,
+   "seconds": 2074,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 36,
+   "seconds": 2135,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 37,
+   "seconds": 2196,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 38,
+   "seconds": 2257,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 39,
+   "seconds": 2318,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 40,
+   "seconds": 2379,
+   "hits": 23,
+   "eligible": 23,
+   "regressions": 0,
+   "reasons": [
+    "unknown"
+   ],
+   "outcome": "non-pass"
+  },
+  {
+   "round": 41,
+   "seconds": 2440,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 42,
+   "seconds": 2501,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 43,
+   "seconds": 2562,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 44,
+   "seconds": 2623,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 45,
+   "seconds": 2684,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 46,
+   "seconds": 2745,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 47,
+   "seconds": 2806,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 48,
+   "seconds": 2867,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 49,
+   "seconds": 2928,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 50,
+   "seconds": 2989,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 51,
+   "seconds": 3050,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 52,
+   "seconds": 3111,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 53,
+   "seconds": 3172,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 54,
+   "seconds": 3233,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 55,
+   "seconds": 3294,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 56,
+   "seconds": 3355,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 57,
+   "seconds": 3416,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 58,
+   "seconds": 3477,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 59,
+   "seconds": 3538,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 60,
+   "seconds": 3599,
+   "hits": 23,
+   "eligible": 24,
+   "regressions": 1,
+   "reasons": [
+    "interrupted"
+   ],
+   "outcome": "non-pass"
+  },
+  {
+   "round": 61,
+   "seconds": 3660,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 62,
+   "seconds": 3721,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 63,
+   "seconds": 3782,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 64,
+   "seconds": 3843,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 65,
+   "seconds": 3904,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 66,
+   "seconds": 3965,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 67,
+   "seconds": 4026,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 68,
+   "seconds": 4087,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 69,
+   "seconds": 4148,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 70,
+   "seconds": 4209,
+   "hits": 23,
+   "eligible": 24,
+   "regressions": 1,
+   "reasons": [
+    "incomplete-index"
+   ],
+   "outcome": "non-pass"
+  },
+  {
+   "round": 71,
+   "seconds": 4270,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 72,
+   "seconds": 4331,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 73,
+   "seconds": 4392,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 74,
+   "seconds": 4453,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 75,
+   "seconds": 4514,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 76,
+   "seconds": 4575,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 77,
+   "seconds": 4636,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 78,
+   "seconds": 4697,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 79,
+   "seconds": 4758,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 80,
+   "seconds": 4819,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 81,
+   "seconds": 4880,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 82,
+   "seconds": 4941,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 83,
+   "seconds": 5002,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 84,
+   "seconds": 5063,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 85,
+   "seconds": 5124,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 86,
+   "seconds": 5185,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 87,
+   "seconds": 5246,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 88,
+   "seconds": 5307,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 89,
+   "seconds": 5368,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 90,
+   "seconds": 5429,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 91,
+   "seconds": 5490,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 92,
+   "seconds": 5551,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 93,
+   "seconds": 5612,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 94,
+   "seconds": 5673,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 95,
+   "seconds": 5734,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 96,
+   "seconds": 5795,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 97,
+   "seconds": 5856,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 98,
+   "seconds": 5917,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 99,
+   "seconds": 5978,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  },
+  {
+   "round": 100,
+   "seconds": 6039,
+   "hits": 24,
+   "eligible": 24,
+   "regressions": 0,
+   "reasons": [],
+   "outcome": "pass"
+  }
+ ]
+}

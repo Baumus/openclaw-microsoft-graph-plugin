@@ -1,9 +1,17 @@
+import { comparisonProgram } from "./office-compare.js";
 import { Type as T, type TProperties } from "typebox";
 import { gzipSync } from "node:zlib";
 import { readFile } from "node:fs/promises";
 import { compileToolParameterCheck } from "./tool-parameter-validation.js";
 
 const guidance: Record<string,string> = {
+  pairVersion:"For continuation only: return the original result.pairVersion with both original inputs in order.",
+  position: "Heading position from outline on this same documentId, not the page index.",
+  criteria:"All conditions must match the same row. The range starts with unique text headers.",
+  equals:"Exact typed value, including ISO date; formulas use only cached results.",
+  contains:"Case-sensitive literal substring of a text cell.", blank:"Match absent or empty cells only.",
+  offset:"Zero-based scan position. Resume at nextOffset on the same documentId and unchanged criteria.",
+  limit:"Maximum items per page; a scan can stop before this limit.",
   intent: "Choose exactly one fixed document operation.",
   replaceOriginal: "Only for explicitly requested in-place XLSX edits. Requires one-time update approval; never combine with copy.",
   copy: "Explicit create-only destination. Omit for read or preview.",
@@ -44,10 +52,26 @@ const targets:TProperties[]=[
 const page=T.Integer({minimum:1,maximum:1000000});
 const pages={minItems:1,maxItems:32};
 const source=T.Integer({minimum:1,maximum:11});
+const lookupPage={offset:T.Optional(T.Integer({minimum:0,maximum:1048576})),limit:T.Optional(T.Integer({minimum:1,maximum:100}))};
+const criteria=T.Array(T.Union([
+  object({column:name,equals:scalar}),object({column:name,contains:name}),object({column:name,blank:T.Literal(true)})
+]),{minItems:1,maxItems:16});
+const wordPage={
+  limit:T.Optional(T.Integer({minimum:1,maximum:100})),
+  offset:T.Optional(T.Integer({minimum:0,maximum:120000})),
+};
+export const wordReadActions=["read_body","outline","read_section"];
 export const routineSchema=object({
   intent:T.Union([
+    ...(["compare_docx","compare_xlsx"] as const).map(action=>object({action:T.Literal(action),...lookupPage,pairVersion:T.Optional(T.String({pattern:"^[a-f0-9]{64}$"}))})),
+    object({action:T.Literal("read_body"),...wordPage}),
+    object({action:T.Literal("outline"),...wordPage}),
+    object({action:T.Literal("read_section"),position:T.Integer({minimum:1,maximum:120000}),...wordPage}),
+    object({action:T.Literal("discover_workbook"),...lookupPage}),
+    object({action:T.Literal("find_rows"),table:name,criteria,...lookupPage}),
+    object({action:T.Literal("find_rows"),...targets[0],criteria,...lookupPage}),
     ...targets.flatMap(target=>[
-      object({action:T.Literal("read_range"),...target}),
+      object({action:T.Literal("read_range"),...target,...lookupPage}),
       object({action:T.Literal("set_values"),...target,values:matrix,expected:T.Optional(matrix)}),
     ]),
     object({action:T.Literal("append_rows"),table:name,columns,rows:matrix,uniqueKey:T.Optional(name)}),
@@ -68,8 +92,12 @@ function requireValid(value:unknown):asserts value {
 export function checkRoutine(request:any,count:number){
   requireValid(!invalid(request));
   const {intent:i,copy}=request;
-  const extension=i.action.endsWith("_pdf")?"pdf":i.action==="replace_text"?"docx":"xlsx";
-  const write=i.action!=="read_range" && i.action!=="extract_pdf" && !(i.action==="replace_text" && i.expectedCount===undefined);
+  if (i.action==="compare_docx" || i.action==="compare_xlsx") {
+    requireValid(count===2 && !copy && !request.replaceOriginal && (!i.offset || i.pairVersion));
+    return {extension:i.action.slice(8),write:false};
+  }
+  const extension=i.action.endsWith("_pdf")?"pdf":(wordReadActions.includes(i.action)||i.action==="replace_text")?"docx":"xlsx";
+  const write=!wordReadActions.includes(i.action) && !["read_range","discover_workbook","find_rows"].includes(i.action) && i.action!=="extract_pdf" && !(i.action==="replace_text" && i.expectedCount===undefined);
   requireValid(!request.replaceOriginal || (!copy && write && extension==="xlsx"));
   requireValid(!copy || (write && copy.relativePath.endsWith("."+extension)));
   requireValid(i.action==="merge_pdf"?count>=1 && count<=11 && new Set(i.parts.map((p:any)=>p.source)).size===count && i.parts.every((p:any)=>p.source<=count):count===1);
@@ -182,7 +210,11 @@ except ValueError as exc:
 }
 
 export async function routineProgram(intent:any,verify:boolean){
-  const filename=intent.action.endsWith("_pdf")?"pdf":intent.action==="replace_text"?"word":"excel";
+  if (intent.action==="compare_docx" || intent.action==="compare_xlsx") {
+    requireValid(!verify);
+    return "import json,base64\nintent=json.loads(base64.b64decode('"+Buffer.from(JSON.stringify(intent)).toString("base64")+"'))\n"+comparisonProgram;
+  }
+  const filename=intent.action.endsWith("_pdf")?"pdf":(wordReadActions.includes(intent.action)||intent.action==="replace_text")?"word":"excel";
   const script=await readFile(new URL("../documents/"+filename+".py",import.meta.url),"utf8");
   // Keep the worker's module prologue intact (including possible future imports).
   const payload=Buffer.from(JSON.stringify(intent)).toString("base64");

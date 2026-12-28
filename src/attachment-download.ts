@@ -308,7 +308,9 @@ export async function exportMessageMime(options: Omit<DownloadOutlookAttachmentO
     const name = "message.eml", mimeType = "message/rfc822";
     try {
       if (response.status !== 200 || response.redirected || response.headers.has("content-range")) fail("invalid_provider_response");
-      const saved = await save(source(), mimeType, "inbound", maxBytes, name, name);
+      // Reserve a storage namespace so expired/consumed exports never fall back to ordinary uploads.
+      const storageName = "graphmimeexport.eml";
+      const saved = await save(source(), mimeType, "inbound", maxBytes, storageName, storageName);
       guard();
       if (!complete || !bytes || saved.size !== bytes) fail("invalid_provider_response");
       return { sourceByteSize: bytes, sourceSha256: hash.digest("hex"),

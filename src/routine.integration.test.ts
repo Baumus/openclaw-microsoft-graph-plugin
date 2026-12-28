@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createVaultCredential } from "./credential-vault.js";
+import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { connect, Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -57,8 +58,13 @@ afterEach(async () => {
 });
 
 async function host({
-  linkedRead = false, original = false, append = false, value = 2, writable = true, preview = false, oversizedRead = false, mixedPdf = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
+  compareMode = "", lookup = false, compare = false, pageExcel = false, wordRead = false, linkedRead = false, original = false, append = false, value = 2, writable = true, preview = false, oversizedRead = false, mixedPdf = false, abortDuringCheck = false, stall, format = "xlsx", alias = "source." + format,
 }: {
+  compareMode?: string;
+  lookup?: boolean;
+  compare?: boolean;
+  wordRead?: boolean;
+  pageExcel?: boolean;
   linkedRead?: boolean;
   original?: boolean;
   append?: boolean;
@@ -74,6 +80,9 @@ async function host({
 } = {}) {
   dir = await fs.mkdtemp(join(tmpdir(), "routine-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+  const installed = process.env.GRAPH_OFFICE_ENTRY;
+  const key = randomBytes(32).toString("base64url");
+  if (installed) await createVaultCredential(dir,{tenant:"common",clientId:"test",refreshToken:"fixture-only-token",scopes:["Files.ReadWrite","Files.Read","Mail.Read","offline_access"]},key);
   const policy = graphPolicyFixture();
   if (original && append) Object.assign(policy.rules,{warningApprovalsByService:{onedrive:false}});
   const root = policy.services.onedrive.allowed_roots[0];
@@ -86,7 +95,7 @@ async function host({
   const copyName = "copy." + format;
   function fixture(label: string) {
     if (format === "xlsx") {
-      if (append) return execFileSync("python3", ["-IB", "-c", `
+      if (append || lookup) return execFileSync("python3", ["-IB", "-c", `
 import pathlib, runpy, sys
 helpers = runpy.run_path("scripts/test_excel.py")
 path = pathlib.Path(sys.argv[1]) / "orders.xlsx"
@@ -101,22 +110,28 @@ sys.stdout.buffer.write(path.read_bytes())
     }
     return execFileSync("python3", ["-IB", "-c", `
 import pathlib, runpy, sys
-kind, folder, label, mixed = sys.argv[1:]
+kind, folder, label, mixed = sys.argv[1:5]
 path = pathlib.Path(folder) / (label + "." + kind)
 if kind == "docx":
-    runpy.run_path("scripts/test_word.py")["fixture"](path)
+    helpers=runpy.run_path("scripts/test_word.py")
+    body=helpers["BODY"]
+    if sys.argv[5]=="true":
+        body=body.replace("<w:p>",'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>')
+    if sys.argv[6] and label=="Bravo":
+        body=body.replace("prefix","changed") + "<w:p><w:r><w:t>added</w:t></w:r></w:p>"
+    helpers["fixture"](path,body)
 elif mixed == "true":
     runpy.run_path("scripts/test_pdf.py")["mixed_fixture"](path)
 else:
     text = b"BT /F 12 Tf 10 260 Td (" + label.encode() + b") Tj ET"
     runpy.run_path("scripts/test_pdf.py")["fixture"](path, [(text, 0)])
 sys.stdout.buffer.write(path.read_bytes())
-`, format, dir, label, String(mixedPdf)]);
+`, format, dir, label, String(mixedPdf), String(lookup), compareMode]);
   }
   const source = fixture("Alpha");
-  const second = format === "pdf" && !mixedPdf ? fixture("Bravo") : undefined;
+  const second = compare ? fixture("Bravo") : format === "pdf" && !mixedPdf ? fixture("Bravo") : undefined;
   const writes: Buffer[] = [];
-  const state = {applyBeforeLoss:false, persisted:[] as Buffer[], denySecond:false, revision:"revision", sourceId:"source", readback: "normal", mismatch:false, status:original ? 200 : 201};
+  const state = {applyBeforeLoss:false, persisted:[] as Buffer[], denySecond:false, driftSecond:false, revision:"revision", sourceId:"source", readback: "normal", mismatch:false, status:original ? 200 : 201};
   const controller = new AbortController();
   let checking = false;
   let entered!: () => void, release!: () => void;
@@ -125,6 +140,7 @@ sys.stdout.buffer.write(path.read_bytes())
   let contentRead = false;
   const graph = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const path = String(url);
+      if(installed && new URL(path).hostname==="login.microsoftonline.com") return Response.json({access_token:"fixture-only-access",expires_in:3600,scope:"Files.ReadWrite Files.Read Mail.Read",client_info:Buffer.from(JSON.stringify({uid:"11111111-1111-4111-8111-111111111111",utid:"22222222-2222-4222-8222-222222222222"})).toString("base64url")});
     if (checking && stall === "recheck") {
       entered();
       await held;
@@ -138,8 +154,8 @@ sys.stdout.buffer.write(path.read_bytes())
       if (path.endsWith("/content")) expect(path).toMatch(/\/drives\/other-drive\/items\/source\/content$/);
     }
     const copy = path.includes(copyName) || path.endsWith("/items/copy/content");
-    const other = path.includes("second.pdf") || path.endsWith("/items/second/content");
-    if (original && state.readback==="revoked") return new Response(null,{status:403});
+    const other = path.includes(("second."+format)) || path.endsWith("/items/second/content");
+    if ((original || wordRead) && state.readback==="revoked") return new Response(null,{status:403});
     if (other && state.denySecond) return new Response(null, {status:403});
     if (init?.method === "PUT") {
       writes.push(Buffer.from(init.body as Uint8Array));
@@ -205,9 +221,9 @@ sys.stdout.buffer.write(out.getvalue())
     const advanced = readingCopy && contentRead && state.readback === "advanced";
     return Response.json({
       id: copy ? (replaced ? "other" : "copy") : other ? "second" : state.sourceId,
-      name: copy ? copyName : other ? "second.pdf" : sourceName,
+      name: copy ? copyName : other ? ("second."+format) : sourceName,
       size: data.length + (copy && state.readback === "normalized" ? 1 : 0),
-      file: {}, eTag: copy ? (advanced || readingCopy && state.readback === "later" ? "B" : "revision") : state.revision, parentReference: linkedRead ? {driveId:"other-drive",id:"folder"} : {driveId: root.drive_id},
+      file: {}, eTag: copy ? (advanced || readingCopy && state.readback === "later" ? "B" : "revision") : other && state.driftSecond ? "later" : state.revision, parentReference: linkedRead ? {driveId:"other-drive",id:"folder"} : {driveId: root.drive_id},
     }, {status: init?.method === "PUT" ? 201 : 200});
   });
 
@@ -222,8 +238,9 @@ sys.stdout.buffer.write(out.getvalue())
   } as typeof listen);
   const factories: Record<string, any> = {};
   const hooks: Record<string, any> = {};
-  entry.register({
-    pluginConfig: { enabled: true, policy, documentRuntime: {
+  const plugin=installed ? (await import(installed)).default : entry;
+  plugin.register({
+    pluginConfig: { enabled: true, policy, ...(installed?{credentialVaultKey:key}:{}), documentRuntime: {
       agents: ["main"], image: "a".repeat(64), trustedDedicatedHost: true,
     }},
     runtime: { state: {resolveStateDir: () => dir}, agent: { session: {
@@ -254,13 +271,14 @@ sys.stdout.buffer.write(out.getvalue())
     expect(result).toMatchObject({ok:true});
     return result;
   }
-  const intent = append ? {
+  const intent = lookup ? (format==="docx" ? {action:"read_section",position:1} :
+    {action:"find_rows",table:"Orders",criteria:[{column:"ID",equals:{type:"text",value:"0017"}}]}) : compare ? {action:"compare_"+format,limit:1} : wordRead ? {action:"read_body",limit:1} : append ? {
     action:"append_rows", table:"Orders", columns:["ID","Status"], uniqueKey:"ID",
     rows:[
       [{type:"text",value:"0019"}, {type:"text",value:"New"}],
       [{type:"text",value:"0020"}, {type:"text",value:"Done"}],
     ],
-  } : oversizedRead || linkedRead ? {action:"read_range", sheet:"Orders", range:"A1"}
+  } : oversizedRead || linkedRead ? {action:"read_range", sheet:"Orders", range:pageExcel?"A1:B1":"A1"}
     : mixedPdf ? {action:"extract_pdf"}
     : format === "docx"
     ? {action:"replace_text", scope:"body", find:"{{x}}", replacement:"A & B", expectedCount:1}
@@ -275,15 +293,15 @@ sys.stdout.buffer.write(out.getvalue())
   expect(file.documentId).toMatch(/^[a-f0-9]{64}$/);
   const inputs = [{name:alias, documentId:file.documentId}];
   if (second) {
-    const next = await offline(download, {rootLabel:root.label, relativePath:"second.pdf", bindVersion:true});
-    inputs.push({name:"second.pdf", documentId:next.documentId});
+    const next = await offline(download, {rootLabel:root.label, relativePath:("second."+format), bindVersion:true});
+    inputs.push({name:("second."+format), documentId:next.documentId});
   }
   // Keep the registered hooks and Unix socket real; advance only the job deadline.
   if (stall) vi.useFakeTimers({toFake:["Date", "setTimeout", "clearTimeout"]});
   const prepared = await offline(documentTool, {
-    action:"prepare", inputs, routine:linkedRead || preview || oversizedRead || mixedPdf ? {intent} : original ? {intent,replaceOriginal:true} : {intent,copy},
+    action:"prepare", inputs, routine:lookup || compare || wordRead || linkedRead || preview || oversizedRead || mixedPdf ? {intent} : original ? {intent,replaceOriginal:true} : {intent,copy},
   });
-  async function collect({jobId,command,expires}: any, verify: boolean) {
+  async function collect({jobId,command,expires}: any, verify: boolean, selection:object=intent, revoked=false) {
     expect(command).toBe("/usr/local/bin/graph-document-run " + jobId);
     // The server stops listening as soon as the launch ticket is authenticated.
     const close = Server.prototype.close;
@@ -297,6 +315,17 @@ sys.stdout.buffer.write(out.getvalue())
     socket.write(Buffer.from(jobId, "hex"));
     await authenticated;
     spy.mockRestore();
+    if (revoked) {
+      state.readback="revoked";
+      let received=0;
+      const closed=new Promise<void>(resolve=>socket.once("close",()=>resolve()));
+      socket.on("data",chunk=>{received+=Buffer.byteLength(chunk)});
+      const {execute}=await call(documentTool,{action:"collect",jobId});
+      const failure=await execute();
+      await closed;
+      expect(received).toBe(0);
+      return failure;
+    }
     if (abortDuringCheck || stall === "recheck") {
       checking = true;
       let received = 0;
@@ -330,7 +359,7 @@ sys.stdout.buffer.write(out.getvalue())
         raw += chunk;
         if (!raw.endsWith("\n")) continue;
         const { job } = JSON.parse(raw);
-        expect(job.code).toBe(await routineProgram(intent, verify));
+        expect(job.code).toBe(await routineProgram(selection, verify));
         if (stalled) {
           // The authenticated worker has received the entire job but never replies.
           const closed = new Promise<void>(resolve => socket.once("close", () => resolve()));
@@ -340,7 +369,9 @@ sys.stdout.buffer.write(out.getvalue())
           await closed;
           return;
         }
-        socket.end(execFileSync("python3", ["-I", "-c", worker], {cwd:dir, input:JSON.stringify(job)}));
+        const response=execFileSync("python3", ["-I", "-c", worker], {cwd:dir, input:JSON.stringify(job)});
+        if(compareMode==="late") state.denySecond=true;
+        socket.end(response);
         return;
       }
     };
@@ -354,12 +385,33 @@ sys.stdout.buffer.write(out.getvalue())
       expect(graph.mock.calls.length).toBe(requestsAtDelivery);
       return failure;
     }
+    if(compareMode==="late"){
+      const {execute}=await call(documentTool,{action:"collect",jobId});
+      return (await Promise.all([execute(),reply()]))[0];
+    }
     const [result] = await Promise.all([offline(documentTool, {action:"collect",jobId}), reply()]);
     return result;
   }
   const first = await collect(prepared, false);
-  const result = stall === "edit" || first.noOp || linkedRead || oversizedRead || mixedPdf ? first : await collect(first, true);
-  return {result, graph, writes, state, approve: (params = result.params, tool = upload) => call(tool, params)};
+  const result = stall === "edit" || lookup || compare || wordRead || first.noOp || linkedRead || oversizedRead || mixedPdf ? first : await collect(first, true);
+  return {result, graph, writes, state, resumeComparison:async(reverse=false,offset=1)=>{
+    const selection={...intent,offset,pairVersion:result.result.pairVersion};
+    const request=await call(documentTool,{action:"prepare",inputs:reverse?[...inputs].reverse():inputs,routine:{intent:selection}});
+    const page=await request.execute();
+    return compareMode==="pages" ? collect(page,false,selection) : page;
+  }, continueWord: async (mode?:"collect"|"revoke") => {
+    const selection={action:"read_body",limit:1,offset:result.result.nextOffset};
+    const next = await call(documentTool,{action:"prepare",inputs,
+      routine:{intent:selection}});
+    const page=await next.execute();
+    if (!mode) return page;
+    expect(page.ok).toBe(true);
+    return collect(page,false,selection,mode==="revoke");
+  }, nextExcel:async()=>{
+    const selection={...intent,offset:result.result.nextOffset};
+    const next=await offline(documentTool,{action:"prepare",inputs,routine:{intent:selection}});
+    return collect(next,false,selection);
+  }, approve: (params = result.params, tool = upload) => call(tool, params)};
 }
 
 const linuxTest = it.runIf(process.platform === "linux" && !!process.getuid?.());
@@ -791,4 +843,95 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
 `], {input:state.persisted[0]});
     expect(JSON.parse(row.toString())).toEqual([["A5","0019"],["B5","New"],["A6","0020"],["B6","Done"]]);
   }
+});
+
+linuxTest.each(["xlsx","docx"] as const)("identifies the previewed %s version without a save ticket",async format=>{
+  const {result,writes}=await host({format,preview:true,writable:false});
+  expect(result).toMatchObject({preview:true,sourceVersion:expect.stringMatching(/^[a-f0-9]{64}$/),
+    preservation:expect.stringContaining("guarantee"),mutationApplied:false,validation:"verified_locally"});
+  if(format==="docx") expect(result.requestedText).toEqual({before:"{{x}}",after:"A & B"});
+  else expect(result.result.differences[0]).toMatchObject({before:{address:"A1",value:1},after:{value:2}});
+  expect(result.params).toBeUndefined();
+  expect(writes).toEqual([]);
+});
+
+linuxTest.each([false,true])("returns a pinned DOCX page with continuation guidance (linked %s)",async linkedRead=>{
+  const {result,writes}=await host({format:"docx",wordRead:true,linkedRead,writable:false});
+  expect(result).toMatchObject({ok:true,phase:"partial",completeness:"partial",
+    sources:[{rootLabel:expect.any(String),relativePath:expect.stringMatching(/docx$/),documentId:expect.any(String)}],
+    result:{nextOffset:1,truncated:true},nextAction:expect.stringContaining("result.nextOffset")});
+  expect(writes).toEqual([]);
+});
+
+linuxTest.each(["changed","revoked"])("refuses DOCX continuation after %s",async mode=>{
+  const {state,continueWord,writes}=await host({format:"docx",wordRead:true,linkedRead:true,writable:false});
+  if(mode==="changed") state.revision="new-version";
+  else state.readback="revoked";
+  const refused=await continueWord();
+  expect(refused).toMatchObject({ok:false});
+  expect(refused).not.toHaveProperty("jobId");
+  expect(refused).not.toHaveProperty("result");
+  expect(writes).toEqual([]);
+});
+
+linuxTest("collects the next DOCX block with the original receipt",async()=>{
+  const {result,continueWord,writes}=await host({format:"docx",wordRead:true,writable:false});
+  const page=await continueWord("collect");
+  expect(page).toMatchObject({ok:true,sources:result.sources,result:{blocks:[{position:2}]}});
+  expect(writes).toEqual([]);
+});
+linuxTest("withholds the DOCX job after revocation between prepare and collect",async()=>{
+  const {continueWord,writes}=await host({format:"docx",wordRead:true,linkedRead:true,writable:false});
+  const page=await continueWord("revoke");
+  expect(page).toMatchObject({ok:false});
+  expect(page).not.toHaveProperty("result");
+  expect(writes).toEqual([]);
+});
+
+linuxTest("resumes after an oversized Excel cell on the same bound input",async()=>{
+  const {result,nextExcel,writes}=await host({pageExcel:true,oversizedRead:true,writable:false});
+  expect(result).toMatchObject({phase:"partial",nextAction:expect.stringContaining("nextOffset"),
+    result:{incomplete:true,nextAddress:"A1",nextOffset:1,cells:[]}});
+  expect(await nextExcel()).toMatchObject({ok:true,result:{complete:true,cells:[{address:"B1",type:"empty"}]}});
+  expect(writes).toEqual([]);
+});
+
+linuxTest.each(["xlsx","docx"] as const)("compares two pinned %s inputs with no writes",async format=>{
+  const {result,writes}=await host({format,compare:true,writable:false});
+  expect(result).toMatchObject({ok:true,result:{changes:[],complete:true,pairVersion:expect.stringMatching(/^[a-f0-9]{64}$/)}});
+  expect(result.sources).toHaveLength(2);
+  expect(writes).toEqual([]);
+});
+linuxTest.each(["revoked","drift","reversed"])("withholds comparison on %s second input",async mode=>{
+  const {state,resumeComparison,writes}=await host({format:"docx",compare:true,writable:false});
+  state.denySecond=mode==="revoked";
+  state.driftSecond=mode==="drift";
+  const response=await resumeComparison(mode==="reversed");
+  expect(response.ok).toBe(false);
+  expect(response).not.toHaveProperty("result");
+  expect(response).not.toHaveProperty("jobId");
+  expect(writes).toEqual([]);
+});
+linuxTest.each(["xlsx","docx"] as const)("reads selected Office content from %s",async format=>{
+  const {result,writes}=await host({format,lookup:true,writable:false});
+  expect(result.ok).toBe(true);
+  expect(result.sources).toHaveLength(1);
+  if(format==="xlsx") expect(result.result.items).toMatchObject([{row:2,cells:expect.arrayContaining([expect.objectContaining({address:"A2"})])}]);
+  else expect(result.result.blocks[0]).toMatchObject({position:1});
+  expect(writes).toEqual([]);
+});
+linuxTest("compares two pinned pages in order", async()=>{
+  const {result,resumeComparison,writes}=await host({format:"docx",compare:true,compareMode:"pages",writable:false});
+  expect(result.result).toMatchObject({nextOffset:1,complete:false,changes:[{change:"deleted"}]});
+  const page=await resumeComparison();
+  expect(page).toMatchObject({ok:true,sources:result.sources,result:{pairVersion:result.result.pairVersion,changes:[{change:"added"}]}});
+  const last=await resumeComparison(false,page.result.nextOffset);
+  expect(last).toMatchObject({ok:true,sources:result.sources,result:{complete:true,totalChanges:3,changes:[{change:"added",after:{text:"added"}}]}});
+  expect(writes).toEqual([]);
+});
+linuxTest("withholds comparison after late second-source revocation",async()=>{
+  const {result,writes}=await host({format:"docx",compare:true,compareMode:"late",writable:false});
+  expect(result.ok).toBe(false);
+  expect(result).not.toHaveProperty("result");
+  expect(writes).toEqual([]);
 });

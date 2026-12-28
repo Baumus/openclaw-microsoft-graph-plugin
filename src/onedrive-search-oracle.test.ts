@@ -1,3 +1,4 @@
+import { linkedRecall } from "./fixtures/linked-recall.js";
 import { afterEach, expect, it, vi } from "vitest";
 import entry from "./index.js";
 import { tokenForAuthorizedOperation } from "./credential.js";
@@ -138,7 +139,7 @@ it("rejects foreign transport, unknown routes, content and writes", async () => 
     fetcher(url + "/content"), fetcher(url, { method: "POST" })]) await expect(request).rejects.toThrow();
 });
 
-function registered(named = false, duplicate = false, bound = false, pinned = true) {
+function registered(named = false, duplicate = false, bound = false, pinned = true, plugin = entry) {
   const graph = provider();
   vi.stubGlobal("fetch", graph.fetcher);
   const policy = graphPolicyFixture();
@@ -149,7 +150,7 @@ function registered(named = false, duplicate = false, bound = false, pinned = tr
   const context = { agentId: "fixture-reader", sessionId: "synthetic-search-oracle", sessionKey: "synthetic-key" };
   const registry = new Map<string, any>();
   let before: any;
-  entry.register({
+  plugin.register({
     pluginConfig: { enabled: true, ...(named ? {
       accounts: { work: policy, ...(duplicate ? { other: policy } : {}) },
       ...(bound ? { sessionAccounts: [{ agentId: context.agentId, sessionKey: context.sessionKey, accountId: "work" }] } : {}),
@@ -336,3 +337,98 @@ it("measures discovery, path lookup and search through the registered read tools
   graph.refresh();
   expect((await measure("refreshed", indexed, one)).last.missingIds).toBe(0);
 });
+
+it("issues a search cursor, rejects it after expiry before transport and recovers on fresh lookup", async () => {
+  // The module-level store captures Date.now at construction.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.resetModules();
+  try {
+    const plugin = (await import("./index.js")).default;
+    const { registry, graph, root } = registered(false, false, false, true, plugin);
+    const search = registry.get("onedrive_search");
+    const params = { rootLabel: root.label, query: "Atlas", mode: "filename_contains", exhaustive: true, limit: 10 };
+    const first = (await search.execute("issue", params)).details;
+    expect(first.continuation).toEqual(expect.any(String));
+    const calls = graph.traffic.length;
+    vi.setSystemTime(Date.now() + 366000);
+    const expired = await search.execute("expire", { ...params, continuation: first.continuation });
+    expect(expired.details).toMatchObject({ ok: false, error: "invalid_continuation" });
+    expect(graph.traffic).toHaveLength(calls);
+    expect((await search.execute("recover", params)).details.items).toHaveLength(10);
+  } finally { vi.useRealTimers(); vi.resetModules(); }
+});
+
+it("411: exact scoped recall through every eligible ancestor within transport caps", async () => {
+  const { registry, graph, context, before, root } = registered();
+  let calls = 0, maxGraph = 0;
+  for (const relativePath of ["", "Local", "Shared", "Shared/Nested", "Mirror", "Mirror/Nested", "Hidden", "Facet", "Filtered"]) {
+    const scope = expected.filter(row => relativePath ? row.path.startsWith(relativePath + "/") : !row.path.startsWith("Mirror/"));
+    const found: Row[] = [];
+    for (const query of new Set(scope.map(row => row.path.split("/").at(-1)!))) {
+      const wanted = scope.filter(row => row.path.endsWith("/" + query));
+      const rows: Row[] = [];
+      const start = graph.traffic.length;
+      let continuation: string | undefined, pages = 0;
+      do {
+        expect(++pages).toBeLessThanOrEqual(32);
+        const toolName = "onedrive_search", toolCallId = "recall-" + ++calls;
+        const params = {rootLabel:root.label, mode:"filename_exact", query, limit:2, search_strategy:"exhaustive",
+          ...(relativePath && {relativePath}), ...(continuation && {continuation})};
+        const gate = await before({toolName,toolCallId,params},context);
+        expect(gate?.block || gate?.requireApproval).toBeFalsy();
+        const {details} = await registry.get(toolName).execute(toolCallId,gate?.params ?? params);
+        expect(details.ok).toBe(true);
+        expect(JSON.stringify(details)).not.toMatch(/Sibling|outside-/);
+        for (const item of details.items) rows.push({id:item.id,path:item.relative_path});
+        continuation = details.continuation;
+        if (continuation) expect(details.scan_complete).toBe(false);
+        if (details.scan_complete) expect(compare(wanted,rows).missingIds).toBe(0);
+      } while (continuation);
+      expect(rows.map(key).sort()).toEqual(wanted.map(key).sort());
+      found.push(...rows);
+      maxGraph = Math.max(maxGraph,graph.traffic.length-start);
+      expect(maxGraph).toBeLessThanOrEqual(256);
+    }
+    console.info({scope:relativePath || "root",hits:found.length,eligible:scope.length,maxGraph});
+  }
+  expect(graph.rejected).toEqual([]);
+}, 30000);
+
+async function inventory(f: Awaited<ReturnType<typeof linkedRecall>>) {
+  const rows: string[][] = [];
+  let pages = 0;
+  async function walk(drive: string, id: string, prefix: string) {
+    let next = "https://graph.microsoft.com/v1.0/drives/" + drive + "/items/" + id + "/children";
+    while (next) {
+      expect(++pages).toBeLessThan(32);
+      const page = await (await f.fetcher(next)).json();
+      for (const item of page.value) {
+        const path = prefix + item.name;
+        const target = item.remoteItem ?? item;
+        if (target.folder) await walk(target.parentReference.driveId, target.id, path + "/");
+        else if (item.name.startsWith(f.query)) rows.push([item.id, path]);
+      }
+      next = page["@odata.nextLink"];
+    }
+  }
+  await walk("h39", "r27", "");
+  return rows;
+}
+
+it.each([undefined, "B", "B/Parent", "A"].flatMap(relativePath =>
+  [false, true].map(reverse => ({ relativePath, reverse, count: 2, account: "work", query: "Review-47" }))
+).concat([1, 3].map(count => ({ relativePath: undefined, reverse: true, count,
+  account: "archive", query: "Protokoll-93" }))))(
+  "425: independent recall at $relativePath with $count sources (reverse=$reverse)", async options => {
+    const f = await linkedRecall(options);
+    try {
+      const { relativePath } = options;
+      const expected = (await inventory(f)).filter(([, path]) => !relativePath || path.startsWith(relativePath + "/"));
+      expect(expected.length).toBeGreaterThan(0);
+      for (const search_strategy of options.reverse ? ["reliable", undefined] : [undefined, "reliable"]) {
+        const { rows, calls } = await f.search({ relativePath, search_strategy });
+        console.info({ relativePath, calls });
+        expect(rows.sort()).toEqual(expected.sort());
+      }
+    } finally { await f.close(); }
+  });

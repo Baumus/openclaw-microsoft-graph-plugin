@@ -128,6 +128,7 @@ function plan(access: SyncAccess, state: State) {
   const live = new Set<CatalogUnit>();
   const incomplete = new Set<CatalogUnit>();
   let work: { unit: CatalogUnit; route: Route } | undefined;
+  const plannedAt = Date.now();
   let visits = 0;
   function visit(route: Route, ancestors: Set<string>, parentUnit?: CatalogUnit) {
     const id = key(route.target);
@@ -148,7 +149,11 @@ function plan(access: SyncAccess, state: State) {
     unit.routes.push({ path: route.path, source: route.source });
     live.add(unit);
     if (unit.phase !== "done") {
-      work ??= { unit, route };
+      // Prefer runnable sources, then the earliest deadline or oldest attempt.
+      const due = (u: CatalogUnit) => Math.max(plannedAt, u.retryAt ?? 0);
+      if (!work || due(unit) < due(work.unit) ||
+          (due(unit) === due(work.unit) && (unit.attemptOrder ?? 0) < (work.unit.attemptOrder ?? 0)))
+        work = { unit, route };
       return;
     }
     const children = new Map<string, Row[]>();
@@ -284,12 +289,66 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
     // Publish only rows observed in this slice plus their verified folder chain.
     // Keep the encrypted recursive checkpoint independent and untouched.
     const recent = new Set<string>();
+    const linkedRecent = new Map<CatalogUnit, Set<string>>();
     const publish = () => {
       stage = "preview";
       const preview = options.preview;
       const unit = state.units[0];
+      // Never publish unfinished rows or continuation tokens. Keep the
+      // original round timestamp, even when resuming after throttling.
+      if (preview && unit?.phase === "done" && state.units.some(u => u.retryAt) &&
+          state.started <= Date.now() && Date.now() - state.started < catalogFreshMs) {
+        const sync = structuredClone(state);
+        const { items } = plan(preview, sync);
+        sync.running = false;
+        for (const source of sync.units) {
+          if (source.phase !== "done") source.rows = [];
+          delete source.next;
+          delete source.delta;
+          delete source.trail;
+        }
+        if (items.some(item => item.kind === "file") && saveCatalogProgress(preview, {
+          sync, items, targets: sync.units.map(source => ({
+            identity: source.identity, observedAt: sync.started, coverage: "partial",
+          })),
+        })) return;
+      }
+      if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now()-now < catalogFreshMs) {
+        // Children units clear their rows on entry. Only reuse visited units
+        // inside this traversal's original freshness window.
+        const cumulative = state.started <= now && Date.now() - state.started < catalogFreshMs;
+        const observedAt = cumulative ? state.started : now;
+        const units = state.units.map(source => {
+          const ids = linkedRecent.get(source) ?? new Set<string>();
+          if (cumulative && source !== unit && source.phase !== "pending" && source.mode === "children")
+            for (const row of source.rows) if (!row.remote) ids.add(row.item);
+          const rows = new Map(source.rows.map(row => [row.item, row]));
+          for (const id of ids) {
+            let row = rows.get(id);
+            for (let depth = 0; row && row.parent !== source.identity.item; depth++) {
+              check(depth < 48);
+              row = rows.get(row.parent);
+              check(row?.folder && !row.remote);
+              ids.add(row.item);
+            }
+          }
+          return { identity: source.identity, observedAt, phase: "done", mode: "children",
+            folders: [], routes: [], rows: source === unit ? source.rows : source.rows.filter(row => ids.has(row.item) && !row.remote) } satisfies CatalogUnit;
+        });
+        const sync: State = { started: observedAt, running: false, units };
+        const {items, work} = plan(preview, sync);
+        // A folder-only linked slice can still have later children pages.
+        if (!work && (cumulative || items.some(item => item.kind === "file")))
+          saveCatalogProgress(preview, { sync, items, targets: sync.units.map(u => ({identity: u.identity, observedAt, coverage: "partial"})) });
+        return;
+      }
       if (!preview || !options.maintenance || state.units.length !== 1 || unit.mode !== "children" ||
           !recent.size || Date.now() < now || Date.now() - now >= catalogFreshMs) return;
+      // Keep earlier children only within this traversal's original freshness
+      // window. Never renew their observation time on a later page.
+      const cumulative = state.started <= now && Date.now() - state.started < catalogFreshMs;
+      const observedAt = cumulative ? state.started : now;
+      if (cumulative) for (const row of unit.rows) if (!row.remote) recent.add(row.item);
       const rows = new Map(unit.rows.map(row => [row.item, row]));
       for (const id of [...recent]) {
         let row = rows.get(id);
@@ -300,12 +359,12 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
           recent.add(row.item);
         }
       }
-      const copy: CatalogUnit = { identity: unit.identity, observedAt: now, phase: "done", mode: "children",
+      const copy: CatalogUnit = { identity: unit.identity, observedAt, phase: "done", mode: "children",
         folders: [], routes: [], rows: unit.rows.filter(row => recent.has(row.item) && !row.remote) };
-      const sync = { started: now, running: false, units: [copy] };
+      const sync = { started: observedAt, running: false, units: [copy] };
       const {items, work} = plan(preview, sync);
       if (!work && items.some(item => item.kind === "file"))
-        saveCatalogProgress(preview, { sync, items, targets: [{identity: unit.identity, observedAt: now, coverage: "partial"}] });
+        saveCatalogProgress(preview, { sync, items, targets: [{identity: unit.identity, observedAt, coverage: "partial"}] });
     };
     let recoverCheckpoint = options.recoverCheckpoint === true;
     for (let page = 0; page < budget; page++) {
@@ -313,6 +372,14 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       const { work } = plan(scope, state);
       check(work);
       const { unit, route } = work;
+      if (unit.retryAt && unit.retryAt > Date.now()) {
+        publish();
+        return { status: "throttled", retryAt: unit.retryAt };
+      }
+      delete unit.retryAt;
+      delete unit.error;
+      unit.lastAttempt = Date.now();
+      unit.attemptOrder = 1 + Math.max(0, ...state.units.map(u => u.attemptOrder ?? 0));
       if (unit.phase === "pending") {
         unit.phase = "running";
         unit.observedAt = Date.now();
@@ -333,16 +400,22 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       try {
         stage = "request";
         payload = await graphRequest(options.token, path + query, {
-          redirect: "error", readRetries: 0, signal: options.signal, requestTimeoutMs: 15_000, maxBytes: 4_194_304,
+          redirect: "error", readRetries: 0, signal: options.signal, ...(scope.linkedChildrenOnly && !route.source ? { headers: { Prefer: "Include-Feature=AddToOneDrive" } } : {}), requestTimeoutMs: 15_000, maxBytes: 4_194_304,
         }, options.fetchFn);
       } catch (error) {
         const code = graphHttpErrorStatus(error);
         const retryAfter = (error as { retryAfterMs?: number } | null)?.retryAfterMs;
         if (code === 429 || (code !== undefined && code !== null && code >= 500 && code < 600 && retryAfter !== undefined)) {
           stage = "checkpoint";
-          state.retryAt = Date.now() + Math.max(1000, retryAfter ?? 1000 + Math.floor(Math.random() * 1000));
+          unit.error = "throttled";
+          unit.retryAt = Date.now() + Math.max(1000, retryAfter ?? 1000 + Math.floor(Math.random() * 1000));
           persist();
-          return { status: "throttled", retryAt: state.retryAt };
+          const next = plan(scope, state).work?.unit;
+          if (next?.retryAt && next.retryAt > Date.now()) {
+            publish();
+            return { status: "throttled", retryAt: next.retryAt };
+          }
+          continue;
         }
         if (code === 410) {
           stage = "checkpoint";
@@ -366,7 +439,19 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
       check(await permitted());
       stage = "page";
       applyPage(unit, payload, path, scope.directPath !== undefined);
-      if (options.preview) for (const row of payload.value) recent.add(row.id);
+      // Keep the separately refreshed local inventory out of the linked
+      // partition. Its anchor contributes only direct folder edges.
+      if (scope.linkedChildrenOnly && !route.source) {
+        unit.rows = unit.rows.filter(row => row.folder && row.remote);
+        unit.folders = unit.folders.filter(id => id === scope.anchor.item);
+        if (!unit.folders.length) unit.phase = "done";
+      }
+      if (options.preview && scope.linkedChildrenOnly && route.source) {
+        const ids = linkedRecent.get(unit) ?? new Set<string>();
+        for (const row of payload.value) ids.add(row.id);
+        linkedRecent.set(unit, ids);
+      } else if (options.preview) for (const row of payload.value) recent.add(row.id);
+      if (unit.phase === "done") unit.lastSuccess = Date.now();
       const result = plan(scope, state);
       state.running = !!result.work;
       stage = "checkpoint";
@@ -381,4 +466,34 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
     if (options.maintenance && Date.now() - state.started >= catalogFreshMs) return { status: "stale" };
     return { status: "rebuilding" };
   } catch { return options.maintenance ? { status: "unavailable", stage } : { status: "unavailable" }; }
+}
+
+// Insert only a re-resolved file under an already represented physical parent.
+// Preserve source clocks, coverage, delta tokens and unrelated projections.
+export function repairCatalogFile(scope: SyncAccess, hint: import("./catalog-worker.js").RepairHint,
+  generationOf: (snapshot: CatalogSnapshot) => string, metadata: any) {
+  const snapshot = loadCatalogProgress(scope);
+  if (!snapshot?.sync || snapshot.sync.running || !scope.authorized(snapshot) ||
+      generationOf({ items:snapshot.items, targets:snapshot.targets }) !== hint.generation) return false;
+  const { drive, parent, item, path, version } = hint;
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const modifiedAt = Date.parse(metadata?.lastModifiedDateTime);
+  if (!metadata?.file || metadata.remoteItem || metadata.folder || metadata.deleted ||
+      metadata.name !== name || metadata.id !== item || metadata.eTag !== version ||
+      metadata.parentReference?.driveId !== drive || metadata.parentReference.id !== parent ||
+      !Number.isSafeInteger(modifiedAt) || modifiedAt < 0 ||
+      snapshot.items.some(i => (i.identity.drive === drive && i.identity.item === item) || i.aliases.includes(path))) return false;
+  const state = structuredClone(snapshot.sync);
+  const owners = state.units.filter(u => u.identity.drive === drive &&
+    (u.identity.item === parent || u.rows.some(r => r.item === parent && r.folder && !r.remote)));
+  const unit = owners[0];
+  if (owners.length !== 1 || unit.phase !== "done" || unit.retryAt || modifiedAt > unit.observedAt ||
+      unit.observedAt > hint.observedAt || Date.now() - unit.observedAt >= catalogFreshMs ||
+      unit.rows.some(r => r.item === item || (r.parent === parent && r.name.toLowerCase() === name.toLowerCase()))) return false;
+  unit.rows.push({item,parent,name,folder:false,version,modifiedAt});
+  const result = plan(scope,state);
+  const added = result.items.find(i => i.identity.drive === drive && i.identity.item === item);
+  if (result.work || !added?.aliases.includes(path) || result.items.length !== snapshot.items.length + 1 ||
+      state.units.length !== snapshot.sync.units.length || !scope.authorized()) return false;
+  return saveCatalogProgress(scope, {sync:state, items:[...snapshot.items, added], targets:snapshot.targets}, snapshot);
 }

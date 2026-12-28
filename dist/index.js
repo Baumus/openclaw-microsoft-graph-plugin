@@ -1,10 +1,102 @@
+// src/draft-review.ts
+import { createHash } from "node:crypto";
+function label(value, limit2 = 36) {
+  const raw = String(value);
+  const safe = raw.replace(/[^a-zA-Z0-9._+/@=-]/g, "_");
+  if (safe === raw && raw.length <= limit2) return raw;
+  const ref = createHash("sha256").update(raw).digest("hex").slice(0, 16);
+  return safe.slice(0, limit2 - 26) + "~" + safe.slice(-8) + "#" + ref;
+}
+function draftReview(account, p, identity2, plan2) {
+  const target = "Account " + label(account) + "; draft " + label(p.messageId) + "; version " + label(p.expectedChangeKey);
+  if (plan2) return target + "; keep " + plan2.keep.length + ", add " + plan2.add.length + ", replace " + plan2.replace.length + ", remove " + plan2.remove.length + ". Check full preview binding: " + identity2 + ". Verify uploads before permanent removal. Partial changes may remain.";
+  const removal = target + "; permanently remove attachment " + label(p.attachmentId) + "; snapshot " + identity2.slice(0, 16);
+  if (p.action === "remove_attachment") return removal;
+  return removal + "; first upload and verify " + label(p.attachmentName, 48) + " (" + label(p.attachmentContentType) + ", " + p.sourceByteSize + " bytes), SHA-256 " + p.sourceSha256 + ". Both files may remain if removal fails.";
+}
+
+// src/draft-sync.ts
+import { createHash as createHash2 } from "node:crypto";
+
+// src/draft-inventory.ts
+import { isDeepStrictEqual } from "node:util";
+function draftInventory(rows) {
+  const inventory = /* @__PURE__ */ new Map();
+  for (const row of rows) {
+    const item2 = row;
+    if (!item2 || typeof item2.id !== "string" || !item2.id.trim() || inventory.has(item2.id))
+      throw new Error("invalid_provider_response");
+    inventory.set(item2.id, item2);
+  }
+  return inventory;
+}
+function withoutDraftFile(inventory, id4) {
+  const target = inventory.get(id4);
+  if (!target) throw new Error("attachment_not_found");
+  if (target["@odata.type"] !== "#microsoft.graph.fileAttachment" || target.isInline !== false || target.contentId || target.contentLocation)
+    throw new Error("protected_attachment");
+  const remaining = new Map(inventory);
+  remaining.delete(id4);
+  return remaining;
+}
+function verifyDraftInventory(expected, actual) {
+  if (!isDeepStrictEqual(expected, actual)) throw new Error("attachment_inventory_changed");
+}
+
+// src/draft-sync.ts
+function syncPlan(inventory, snapshot2, account, messageId, desired) {
+  const { keep, remove, uploads } = desired;
+  if (!Array.isArray(keep) || !Array.isArray(remove) || !Array.isArray(uploads) || keep.length > 512 || remove.length + uploads.length > 10 || inventory.size + uploads.length > 512)
+    throw Error("invalid_attachment_set");
+  const targets2 = /* @__PURE__ */ new Set();
+  const classify = (id4, destructive) => {
+    if (typeof id4 !== "string" || !inventory.has(id4) || targets2.has(id4)) throw Error("invalid_attachment_set");
+    if (destructive) {
+      if (id4 === "." || id4 === "..") throw Error("invalid_attachment_set");
+      withoutDraftFile(inventory, id4);
+    }
+    targets2.add(id4);
+  };
+  keep.forEach((id4) => classify(id4, false));
+  remove.forEach((id4) => classify(id4, true));
+  const keys = /* @__PURE__ */ new Set(), files = /* @__PURE__ */ new Set();
+  const ordered = [...uploads].map((u) => {
+    if (!u || typeof u.clientKey !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(u.clientKey) || keys.has(u.clientKey) || typeof u.sourceSha256 !== "string" || !/^[0-9a-f]{64}$/.test(u.sourceSha256) || !Number.isSafeInteger(u.sourceByteSize) || u.sourceByteSize < 1 || typeof u.attachmentName !== "string" || !u.attachmentName.trim() || typeof u.attachmentContentType !== "string" || !u.attachmentContentType.trim() || typeof u.attachmentMediaUri !== "string" || !u.attachmentMediaUri.startsWith("media://inbound/"))
+      throw Error("invalid_attachment_set");
+    const file = JSON.stringify([u.attachmentName, u.sourceSha256]);
+    if (files.has(file)) throw Error("invalid_attachment_set");
+    files.add(file);
+    keys.add(u.clientKey);
+    if (u.replaceId !== void 0) classify(u.replaceId, true);
+    return {
+      clientKey: u.clientKey,
+      replaceId: u.replaceId,
+      attachmentName: u.attachmentName,
+      attachmentContentType: u.attachmentContentType,
+      sourceSha256: u.sourceSha256,
+      sourceByteSize: u.sourceByteSize,
+      attachmentMediaUri: u.attachmentMediaUri
+    };
+  }).sort((a, b) => a.clientKey < b.clientKey ? -1 : 1);
+  if (targets2.size !== inventory.size) throw Error("invalid_attachment_set");
+  const publicUploads = ordered.map(({ attachmentMediaUri: _, ...info }) => info);
+  const plan2 = {
+    keep: [...keep].sort(),
+    remove: [...remove].sort(),
+    add: publicUploads.filter((u) => u.replaceId === void 0),
+    replace: publicUploads.filter((u) => u.replaceId !== void 0)
+  };
+  const binding = createHash2("sha256").update(JSON.stringify(["sync-v1", account, messageId, snapshot2, plan2, ordered])).digest("hex");
+  return { plan: plan2, binding, ordered };
+}
+
 // src/shortcut-upgrade.ts
-import { createHash as createHash2, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, hkdfSync, randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash4, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, hkdfSync, randomBytes as randomBytes2 } from "node:crypto";
 import { readFileSync, writeFileSync, lstatSync } from "node:fs";
 import { join as join2 } from "node:path";
 
 // src/credential-vault.ts
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash as createHash3, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
@@ -46,7 +138,7 @@ function decodeVaultKey(value) {
 }
 function vaultKeyId(key3) {
   if (key3.byteLength !== 32) throw unavailable();
-  return createHash("sha256").update(key3).digest().subarray(0, 16).toString("base64url");
+  return createHash3("sha256").update(key3).digest().subarray(0, 16).toString("base64url");
 }
 function vaultCredentialDirectory(stateDir) {
   if (typeof stateDir !== "string" || !stateDir) throw unavailable();
@@ -62,11 +154,11 @@ function sentinelPath(stateDir) {
   return join(vaultCredentialDirectory(stateDir), ".initialized");
 }
 function digest(raw) {
-  return createHash("sha256").update(raw).digest("base64url");
+  return createHash3("sha256").update(raw).digest("base64url");
 }
 function vaultRecordBinding(record4) {
   const { generation: generation2, keyId } = record4.envelope;
-  const binding = createHash("sha256").update(JSON.stringify({ generation: generation2, keyId, digest: record4.digest })).digest("base64url");
+  const binding = createHash3("sha256").update(JSON.stringify({ generation: generation2, keyId, digest: record4.digest })).digest("base64url");
   return { generation: generation2, keyId, digest: record4.digest, binding };
 }
 function scanStringEnd(raw, start2) {
@@ -538,11 +630,11 @@ var LABEL = /^[a-z0-9][a-z0-9_-]{0,159}$/;
 var OPERATIONS = {
   onedrive: /* @__PURE__ */ new Set(["read", "write", "delete"]),
   calendar: /* @__PURE__ */ new Set(["read", "create", "update", "respond", "attach", "delete"]),
-  mail: /* @__PURE__ */ new Set(["read", "delta_messages", "draft", "update", "move", "mark", "send", "delete"]),
+  mail: /* @__PURE__ */ new Set(["read", "delta_messages", "remove_attachment", "replace_attachment", "sync_attachments", "draft", "update", "move", "mark", "send", "delete"]),
   contacts: /* @__PURE__ */ new Set(["read", "create", "update", "delete"]),
   todo: /* @__PURE__ */ new Set(["read", "create", "update", "delete"])
 };
-var AgentId = Type.String({ minLength: 1 });
+var AgentId = Type.String({ minLength: 1, pattern: "^.*$" });
 var Resource = Type.String({ minLength: 1 });
 var agentGrant = (operations) => Type.Object({
   operations: Type.Array(Type.String({ enum: [...operations] }), { minItems: 1 }),
@@ -578,7 +670,7 @@ var GraphPolicyServicesSchema = Type.Object({
     }, { additionalProperties: false }))
   }, { additionalProperties: false }),
   calendar: Type.Object({ agents: agents(["read", "create", "update", "respond", "attach", "delete"]) }, { additionalProperties: false }),
-  mail: Type.Object({ agents: agents(["read", "delta_messages", "draft", "update", "move", "mark", "send", "delete"]) }, { additionalProperties: false }),
+  mail: Type.Object({ agents: agents(["read", "delta_messages", "remove_attachment", "replace_attachment", "sync_attachments", "draft", "update", "move", "mark", "send", "delete"]) }, { additionalProperties: false }),
   contacts: Type.Optional(Type.Object({ agents: agents(["read", "create", "update", "delete"]) }, { additionalProperties: false })),
   todo: Type.Object({ agents: agents(["read", "create", "update", "delete"]) }, { additionalProperties: false })
 }, { additionalProperties: false });
@@ -673,7 +765,7 @@ function eligible(root3) {
   return root3.include_descendants && root3.shortcut_bindings === void 0 && root3.permissions.read && (root3.permissions.write || root3.permissions.delete);
 }
 function store(dir, secret, root3, revision = "") {
-  const scope = createHash2("sha256").update(JSON.stringify([dir, root3.label, root3.drive_id, root3.item_id])).digest("hex");
+  const scope = createHash4("sha256").update(JSON.stringify([dir, root3.label, root3.drive_id, root3.item_id])).digest("hex");
   const file = join2(vaultCredentialDirectory(dir), "links-" + scope + revision);
   const key3 = hkdfSync("sha256", decodeVaultKey(secret), scope, "graph-links-v1" + revision, 32);
   return { file, key: key3 };
@@ -692,7 +784,7 @@ function recordLinks(dir, secret, root3, pins2, revision = "", inventoryVersion 
   }
 }
 function successor(bytes) {
-  return ".direct-" + createHash2("sha256").update(bytes).digest("hex");
+  return ".direct-" + createHash4("sha256").update(bytes).digest("hex");
 }
 function extendsLinks(previous2, pins2) {
   for (const old of previous2) {
@@ -702,10 +794,10 @@ function extendsLinks(previous2, pins2) {
   }
   return pins2.length > previous2.length;
 }
-function effectiveLinks(config, dir, label, legacyEmpty, revision = "", prior) {
+function effectiveLinks(config, dir, label2, legacyEmpty, revision = "", prior) {
   if (!dir || !config.policy || !config.credentialVaultKey) return config;
   const policy = validatePolicy(config.policy);
-  const root3 = policy.services.onedrive.allowed_roots.find((r) => r.label === label);
+  const root3 = policy.services.onedrive.allowed_roots.find((r) => r.label === label2);
   if (!root3 || !eligible(root3)) return config;
   const { file, key: key3 } = store(dir, config.credentialVaultKey, root3, revision);
   let bytes;
@@ -731,7 +823,7 @@ function effectiveLinks(config, dir, label, legacyEmpty, revision = "", prior) {
   const pins2 = payload?.version === 2 ? payload.pins : payload;
   if (!Array.isArray(pins2)) throw Error("access_denied");
   const copy = structuredClone(policy);
-  copy.services.onedrive.allowed_roots.find((r) => r.label === label).shortcut_bindings = pins2;
+  copy.services.onedrive.allowed_roots.find((r) => r.label === label2).shortcut_bindings = pins2;
   const result2 = { ...config, policy: validatePolicy(copy) };
   if (prior && !extendsLinks(prior.pins, pins2)) {
     if (prior.pins.length === 0 && pins2.length === 0 && payload.version === 2 && !Object.hasOwn(payload, "retryBefore") && Object.keys(payload).length === 2) return result2;
@@ -744,7 +836,7 @@ function effectiveLinks(config, dir, label, legacyEmpty, revision = "", prior) {
     before = Math.min(prior.before, payload.retryBefore);
   } else return result2;
   const next = successor(bytes);
-  const restored = effectiveLinks(config, dir, label, legacyEmpty, next, { before, pins: pins2 });
+  const restored = effectiveLinks(config, dir, label2, legacyEmpty, next, { before, pins: pins2 });
   if (restored !== config) return restored;
   legacyEmpty?.(next, before);
   return result2;
@@ -1009,10 +1101,10 @@ function discoveryEvidence(score, source2, filters) {
 }
 
 // src/search-page-trail.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 function advanceLink(lane, next) {
   if (!next) return;
-  const key3 = createHash3("sha256").update(next).digest("base64url");
+  const key3 = createHash5("sha256").update(next).digest("base64url");
   const trail = lane.trail ??= [];
   if (trail.includes(key3)) throw new Error("provider_page_loop");
   if (trail.length >= 512) throw new Error("provider_page_limit");
@@ -1020,11 +1112,11 @@ function advanceLink(lane, next) {
 }
 
 // src/onedrive-shortcuts.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { debuglog } from "node:util";
 
 // src/graph.ts
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 var GRAPH = "https://graph.microsoft.com/v1.0";
 var MAX_JSON_BYTES = 512 * 1024;
 var DEFAULT_GRAPH_REQUEST_TIMEOUT_MS = 3e4;
@@ -1231,7 +1323,7 @@ async function readBytes(response, maximum) {
 async function readDigest(response, maximum) {
   const length = Number(response.headers.get("content-length"));
   if (Number.isFinite(length) && length > maximum) throw new Error("provider_response_too_large");
-  const hash = createHash4("sha256");
+  const hash = createHash6("sha256");
   if (!response.body) return { bytes: 0, sha256: hash.digest("hex") };
   const reader = response.body.getReader();
   let total = 0;
@@ -2062,17 +2154,17 @@ function metadataItem(root3, path, item2, resolved) {
   validateMetadataIdentity(item2);
   if (item2.remoteItem != null || !resolved && item2.parentReference?.driveId != null && item2.parentReference.driveId !== root3.drive_id || !resolved && !path.includes("/") && item2.parentReference?.id != null && item2.parentReference.id !== root3.item_id)
     throw new Error("invalid_provider_response");
-  const count = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const count2 = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
   return {
     root_label: root3.label,
     relative_path: path,
     id: item2.id,
     name: item2.name,
     is_folder: item2.folder != null,
-    size: item2.file ? count(item2.size) : null,
+    size: item2.file ? count2(item2.size) : null,
     mime_type: validTransferContentType(item2.file?.mimeType) ? item2.file.mimeType : null,
     last_modified: isStrictDateTimeOffset(item2.lastModifiedDateTime) ? item2.lastModifiedDateTime : null,
-    child_count: count(item2.folder?.childCount),
+    child_count: count2(item2.folder?.childCount),
     etag: typeof item2.eTag === "string" && item2.eTag.trim() && item2.eTag.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(item2.eTag) ? item2.eTag : null
   };
 }
@@ -2173,7 +2265,7 @@ async function driveWriteSource(root3, relativePath, token2, source2, contentTyp
     const sourceFailure = {};
     let streamCompleted = source2.size === 0;
     async function* bodyChunks() {
-      const hash2 = createHash4("sha256");
+      const hash2 = createHash6("sha256");
       try {
         for (let offset = 0; offset < source2.size; ) {
           const chunk = await source2.readChunk(offset, Math.min(uploadChunkBytes, source2.size - offset));
@@ -2220,7 +2312,7 @@ async function driveWriteSource(root3, relativePath, token2, source2, contentTyp
     signal
   }, fetchFn);
   const uploadUrl = canonicalDriveUploadUrl(session?.uploadUrl);
-  const hash = createHash4("sha256");
+  const hash = createHash6("sha256");
   let chunks = 0;
   try {
     for (let offset = 0; offset < source2.size; ) {
@@ -2327,7 +2419,7 @@ function itemPath(ref) {
   return `/drives/${id(ref.drive)}/items/${id(ref.id)}`;
 }
 function routeKey(seen) {
-  return createHash5("sha256").update(JSON.stringify([...seen])).digest("base64url");
+  return createHash7("sha256").update(JSON.stringify([...seen])).digest("base64url");
 }
 function segment(name3) {
   return typeof name3 === "string" && name3.length <= 255 && !!name3 && !name3.includes("/") && name3 !== "." && normalizeSegment(name3);
@@ -2488,6 +2580,34 @@ async function children(root3, cursor2, token2, limit2, signal, fetchFn = fetch,
   const values = parsed.map((item2) => item2?.parentReference?.id === target.ref.id && item2.parentReference.driveId === target.ref.drive ? item2 : null);
   const receivedRemoteItemFacets = !cursor2.path && debug.enabled ? parsed.filter((item2) => item2?.remoteItem != null).length : 0;
   return { values, parsed, target, receivedRemoteItemFacets, prefix, next: next === void 0 ? void 0 : canonicalProviderContinuation(next, prefix, "invalid_provider_response") };
+}
+async function catalogMounts(root3, token2, signal, fetchFn, path, ready) {
+  const edges = /* @__PURE__ */ new Map();
+  const candidate = { ...root3, shortcut_bindings: [] };
+  let cursor2 = { path: "" };
+  for (let pageNumber = 0; ; pageNumber++) {
+    if (pageNumber >= 128) throw Error("shortcut_preview_limit");
+    const page3 = await children(candidate, cursor2, token2, 100, signal, fetchFn, void 0, void 0, true);
+    for (const row of page3.values) {
+      if (!row) throw Error("invalid_provider_response");
+      if (!row.remoteItem?.folder) continue;
+      if (!segment(row.name) || edges.has(row.name) || edges.size >= 64) throw Error("invalid_provider_response");
+      edges.set(row.name, { id: row.id, remote: itemPath({ drive: row.remoteItem.parentReference?.driveId, id: row.remoteItem.id }) });
+    }
+    if (!page3.next) break;
+    cursor2 = { path: "", next: page3.next, parent: page3.prefix };
+  }
+  const excluded = /* @__PURE__ */ new Set();
+  if (!path && ready) {
+    for (const [name3, edge] of edges) if (!ready(name3)) excluded.add(edge.remote);
+  }
+  const selected = edges.get(path.split("/")[0]);
+  const pins2 = [];
+  for (const [name3, edge] of edges) {
+    if (excluded.has(edge.remote) || path && edge.remote !== selected?.remote) continue;
+    await resolveOneDriveShortcutPath(candidate, name3, token2, signal, fetchFn, edge, void 0, (pin) => pins2.push(pin));
+  }
+  return pins2.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
 async function previewOneDriveShortcutTree(root3, token2, signal, fetchFn = fetch, scope = "tree", before, onPartial) {
   let skipped = 0;
@@ -3176,12 +3296,13 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
         if (filters.modifiedAfter && ms < Date.parse(filters.modifiedAfter) || filters.modifiedBefore && ms >= Date.parse(filters.modifiedBefore)) return;
       }
       seen.add(key3);
+      filters.onFile?.(item2, relativePath);
       items.push({
         ...describe(root3, item2, relativePath),
         ...score === void 0 ? {} : discoveryEvidence(score, "live", filters)
       });
     };
-    const indexPage = async (scope, scopePath, phase, next) => {
+    const indexPage = async (scope, scopePath, phase, next, onHint) => {
       const prefix = driveSearchPath({ ...narrowed, drive_id: scope.ref.drive, item_id: scope.ref.id }, search.query);
       const top = Math.min(limit2, 20);
       const payload = await shortcutRequest("target_index", token2, next ? canonicalProviderContinuation(next, prefix) : `${prefix}?$top=${top}&$select=${SELECT}`, signal, measured(phase));
@@ -3191,6 +3312,7 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
       for (const hit of payload.value) {
         signal?.throwIfAborted();
         if (filters.directOnly && hit?.parentReference?.id !== scope.ref.id) continue;
+        if (onHint && !filters.liveRank && (!segment(hit?.name) || !matches2(hit.name, { ...search, mode: "filename_exact" }))) continue;
         let verified;
         try {
           verified = await verifyTargetHit(scope, hit, scopePath, token2, signal, measured("hit_verify"));
@@ -3214,7 +3336,10 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
             continue;
           }
         }
-        hits.push(verified);
+        if (onHint) {
+          onHint(verified);
+          if (items.length) return { hits, incomplete, next: void 0 };
+        } else hits.push(verified);
       }
       return { hits, incomplete, next: payload["@odata.nextLink"] === void 0 ? void 0 : canonicalProviderContinuation(payload["@odata.nextLink"], prefix, "invalid_provider_response") };
     };
@@ -3333,11 +3458,40 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
         current.childTurns = (current.childTurns ?? 0) + 1;
       }
     } else {
-      for (let pages2 = 0; pages2 < 8 && current.queue.length && items.length < limit2; pages2++) {
+      const probe2 = filters.probeIndex && !saved;
+      if (probe2) {
+        try {
+          await indexPage(target, path, "parent_index", void 0, (hit) => {
+            if (!filters.liveRank && !matches2(hit.metadata.name, { ...search, mode: "filename_exact" })) return;
+            let score;
+            if (filters.liveRank) {
+              const item2 = hit.metadata;
+              const [ranked] = filenameIndex([{
+                identity: { drive: target.ref.drive, item: item2.id },
+                parent: { drive: target.ref.drive, item: item2.parentReference.id },
+                kind: "file",
+                aliases: [hit.relativePath],
+                name: item2.name,
+                modifiedAt: Date.parse(item2.lastModifiedDateTime),
+                version: ""
+              }])("filename_ranked", search.query, path, filters, filters.liveRank.variants);
+              if (!ranked) return;
+              score = ranked.score;
+            }
+            accept(hit.metadata, hit.relativePath, hit.key, score);
+          });
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          if (graphHttpErrorStatus(error) === 429) throttle(error);
+          else if (!unavailableBranch(error) && !(error instanceof Error && error.message === "provider_unavailable")) throw error;
+        }
+      }
+      for (let pages2 = probe2 ? 1 : 0; !retryAfterMs && !(probe2 && items.length) && pages2 < 8 && current.queue.length && items.length < limit2; pages2++) {
         if (filters.liveRank && items.length) break;
         signal?.throwIfAborted();
         const cursor2 = current.queue.shift();
         let page3;
+        if (cursor2.path) await filters.beforeListing?.(qualify(cursor2.path));
         try {
           page3 = await children(walkRoot, walkCursor(cursor2), token2, 50, signal, measured("filename"), void 0, prefixIdentities);
         } catch (error) {
@@ -3374,7 +3528,7 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
             }];
           });
           const hits = filenameIndex(candidates)("filename_ranked", search.query, path, filters, ranking.variants);
-          const order = createHash5("sha256").update(JSON.stringify([
+          const order = createHash7("sha256").update(JSON.stringify([
             values.map((item2) => [item2.id, item2.name]),
             hits.map((hit) => [hit.path, hit.key, hit.score, hit.item.modifiedAt])
           ])).digest("base64url");
@@ -3457,7 +3611,7 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
         ...terminalReason ? { terminal_reason: terminalReason } : {}
       },
       ...retryAfterMs !== void 0 ? { retry_after_ms: retryAfterMs } : {},
-      ...resumable ? { continuationState: current, ...indexed ? { continuation_reason: stopReason } : {} } : {}
+      ...resumable ? { continuationState: current, ...indexed || retryAfterMs !== void 0 ? { continuation_reason: stopReason } : {} } : {}
     };
   }
 }
@@ -3509,7 +3663,7 @@ async function inspectDelete(root3, path, folder, token2, signal) {
   for (const parent of queue) {
     const prefix = itemPath({ drive: target.ref.drive, id: parent.id }) + "/children";
     let next = prefix + "?$top=200&$select=" + ITEM_METADATA_SELECT;
-    let count = 0;
+    let count2 = 0;
     const pages2 = /* @__PURE__ */ new Set();
     while (next) {
       if (pages2.has(next) || pages2.size >= 100) throw Error("invalid_provider_response");
@@ -3523,28 +3677,49 @@ async function inspectDelete(root3, path, folder, token2, signal) {
         seen.add(identity2);
         rows.push(JSON.stringify([parent.id, child.id, child.name, !!child.folder, version3(child.eTag)]));
         if (child.folder) queue.push(child);
-        count++;
+        count2++;
       }
       next = page3["@odata.nextLink"] == null ? "" : canonicalProviderContinuation(page3["@odata.nextLink"], prefix);
     }
-    if (parent.folder.childCount !== count) throw Error("invalid_provider_response");
+    if (parent.folder.childCount !== count2) throw Error("invalid_provider_response");
   }
   return {
     pathname: target.pathname,
     route: target.route,
     eTag,
     descendants: rows.length,
-    digest: createHash5("sha256").update(JSON.stringify(rows.sort())).digest("hex")
+    digest: createHash7("sha256").update(JSON.stringify(rows.sort())).digest("hex")
+  };
+}
+
+// src/catalog-summary.ts
+var count = (n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+function sample(input, now) {
+  if (input === void 0) return { status: "absent" };
+  const { version: version3, source: source2, sampledAt, hits, eligible: eligible2, regressions } = input ?? {};
+  if (version3 !== 1 || source2 !== "synthetic" && source2 !== "live" || !count(sampledAt) || !sampledAt || sampledAt > now || !count(hits) || !count(eligible2) || !eligible2 || hits > eligible2 || !count(regressions) || regressions > eligible2 - hits) return { status: "incompatible" };
+  return { status: now - sampledAt > 3e5 ? "stale" : "current", source: source2, sampledAt, hits, eligible: eligible2, regressions };
+}
+function summarizeCatalog(health, snapshot2, now = Date.now()) {
+  const time2 = (n) => count(n) && n > 0 && n <= now ? n : null;
+  const traversal = health.state === "failed" ? "failed" : health.state === "policy-blocked" ? "blocked" : health.liveness === "overdue" ? "stalled" : health.state === "ready" && health.complete && !health.continuing ? "complete" : health.state === "ready" && !health.continuing ? "partial" : ["queued", "building", "refreshing", "ready", "awaiting-session"].includes(health.state) ? "pending" : "unknown";
+  return {
+    lastSuccessfulSync: time2(health.lastSync),
+    lastAttempt: time2(health.lastAttempt),
+    traversal,
+    indexedFiles: health.state === "ready" && count(health.files) ? health.files : null,
+    inventoryComplete: null,
+    measurement: sample(snapshot2, now)
   };
 }
 
 // src/onedrive-search-setup.ts
-import { createHash as createHash8, randomUUID } from "node:crypto";
+import { createHash as createHash10, randomUUID } from "node:crypto";
 import { lstatSync as lstatSync5, realpathSync as realpathSync3, renameSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname, join as join5 } from "node:path";
 
 // src/onedrive-search-storage.ts
-import { createHash as createHash7, randomBytes as randomBytes4 } from "node:crypto";
+import { createHash as createHash9, randomBytes as randomBytes4 } from "node:crypto";
 import {
   readdirSync,
   closeSync as closeSync2,
@@ -3562,7 +3737,7 @@ import {
 import { isAbsolute as isAbsolute2, join as join4 } from "node:path";
 
 // src/onedrive-catalog.ts
-import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, createHash as createHash6, createHmac as createHmac2, randomBytes as randomBytes3 } from "node:crypto";
+import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, createHash as createHash8, createHmac as createHmac2, randomBytes as randomBytes3 } from "node:crypto";
 import { closeSync, lstatSync as lstatSync2, openSync, realpathSync, unlinkSync } from "node:fs";
 import { isAbsolute, join as join3 } from "node:path";
 import { Type as Type2 } from "typebox";
@@ -3582,6 +3757,11 @@ var style = Type2.Union([
 var unit = Type2.Object({
   identity: physical,
   mode: Type2.Union([Type2.Literal("root"), Type2.Literal("subtree"), Type2.Literal("children")]),
+  attemptOrder: Type2.Optional(time),
+  lastAttempt: Type2.Optional(time),
+  lastSuccess: Type2.Optional(time),
+  retryAt: Type2.Optional(time),
+  error: Type2.Optional(Type2.Literal("throttled")),
   phase: Type2.Union([Type2.Literal("pending"), Type2.Literal("running"), Type2.Literal("done")]),
   routes: Type2.Array(Type2.Object({
     path: Type2.String({ maxLength: 4096 }),
@@ -3645,7 +3825,7 @@ function exists(path, directory = false) {
 function location({ directory, account, root: root3 }) {
   requireSafe(isAbsolute(directory) && realpathSync(directory) === directory && exists(directory, true));
   requireSafe(typeof account === "string" && account.trim() && typeof root3 === "string" && root3.trim());
-  const digest5 = createHash6("sha256").update(JSON.stringify([account, root3])).digest("hex");
+  const digest5 = createHash8("sha256").update(JSON.stringify([account, root3])).digest("hex");
   const file = join3(directory, digest5 + ".sqlite");
   requireSafe(!exists(file + "-wal") && !exists(file + "-shm"));
   const journal = exists(file + "-journal");
@@ -3779,19 +3959,19 @@ function authenticatedSnapshot(scope, revision, secret, written, payload) {
   return data;
 }
 var sweepPositions = /* @__PURE__ */ new Map();
-function access(scope, update) {
+function access(scope, update, published = false, expected) {
   try {
     const { file, present, digest: digest5 } = location(scope);
     if (!present) return;
     const { key: key3, agent, sessionGrant, principal: principal2, policyRevision, bindingRevision } = scope;
     requireSafe([agent, sessionGrant, principal2, policyRevision, bindingRevision].every((value) => typeof value === "string" && value.trim()));
     const slot2 = mac(key3, ["slot", digest5, agent, sessionGrant]).toString("hex");
-    const revision = mac(key3, ["revision", slot2, principal2, policyRevision, bindingRevision]).toString("hex");
-    const secret = mac(key3, ["snapshot", revision]);
+    const stage = mac(key3, ["staging-v1", digest5, agent, sessionGrant]).toString("hex");
+    const revisionFor = (id4) => mac(key3, ["revision", id4, principal2, policyRevision, bindingRevision]).toString("hex");
     const now = Date.now();
     return transact(file, false, (db) => {
       schema(db, mac(key3, ["enabled", digest5]).toString("hex"));
-      db.prepare("DELETE FROM snapshots WHERE slot = ? AND (revision <> ? OR written <= ? OR written > ?)").run(slot2, revision, now - day, now);
+      for (const id4 of [slot2, stage]) db.prepare("DELETE FROM snapshots WHERE slot = ? AND (revision <> ? OR written <= ? OR written > ?)").run(id4, revisionFor(id4), now - day, now);
       const until = performance.now() + 25;
       const scan = db.prepare("SELECT rowid, written FROM snapshots WHERE rowid > ? ORDER BY rowid LIMIT 64");
       scan.setReadBigInts(true);
@@ -3799,10 +3979,10 @@ function access(scope, update) {
       const remove = db.prepare("DELETE FROM snapshots WHERE rowid = ?");
       let removed = 0;
       let position = 0n;
-      for (const row2 of rows) {
-        requireSafe(typeof row2.rowid === "bigint" && typeof row2.written === "bigint");
-        position = row2.rowid;
-        if (row2.written <= now - day || row2.written > now) {
+      for (const row of rows) {
+        requireSafe(typeof row.rowid === "bigint" && typeof row.written === "bigint");
+        position = row.rowid;
+        if (row.written <= now - day || row.written > now) {
           remove.run(position);
           removed++;
         }
@@ -3814,37 +3994,54 @@ function access(scope, update) {
         sweepPositions.set(digest5, position);
       }
       const forget = () => {
-        db.prepare("DELETE FROM snapshots WHERE slot = ?").run(slot2);
+        db.prepare("DELETE FROM snapshots WHERE slot IN (?,?)").run(slot2, stage);
       };
       if (scope.authorized() !== true) return forget();
       if (update !== void 0) {
+        if (expected) {
+          if (db.prepare("SELECT 1 FROM snapshots WHERE slot=?").get(stage)) return;
+          const rev = revisionFor(slot2);
+          const row = db.prepare("SELECT written,payload FROM snapshots WHERE slot=? AND revision=? AND length(payload)<=?").get(slot2, rev, maxBytes + 28);
+          if (!(row?.payload instanceof Uint8Array)) return;
+          const original = authenticatedSnapshot(scope, rev, mac(key3, ["snapshot", rev]), String(row.written), Buffer.from(row.payload));
+          if (JSON.stringify(original) !== JSON.stringify(expected) || !scope.authorized(update)) return;
+        }
         const bytes = Buffer.from(JSON.stringify(update));
         if (scope.authorized(decode(bytes, true)) !== true) return forget();
+        const destination = update.sync?.running ? stage : slot2;
+        const revision = revisionFor(destination);
+        const secret = mac(key3, ["snapshot", revision]);
         const nonce = randomBytes3(12);
         const cipher = createCipheriv3("aes-256-gcm", secret, nonce);
         cipher.setAAD(Buffer.from(String(now)));
-        const payload2 = Buffer.concat([nonce, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
-        db.prepare("INSERT OR REPLACE INTO snapshots(slot,revision,payload,written) VALUES(?,?,?,?)").run(slot2, revision, payload2, now);
+        const payload = Buffer.concat([nonce, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
+        db.prepare("INSERT OR REPLACE INTO snapshots(slot,revision,payload,written) VALUES(?,?,?,?)").run(destination, revision, payload, now);
+        if (destination === slot2) db.prepare("DELETE FROM snapshots WHERE slot=?").run(stage);
         return true;
       }
-      const row = db.prepare("SELECT written,payload FROM snapshots WHERE slot=? AND revision=? AND length(payload)<=?").get(slot2, revision, maxBytes + 28);
-      if (!row) return;
-      requireSafe(row.payload instanceof Uint8Array);
-      const payload = Buffer.from(row.payload.buffer, row.payload.byteOffset, row.payload.byteLength);
-      const data = authenticatedSnapshot(scope, revision, secret, String(row.written), payload);
-      if (scope.authorized(data) !== true) return forget();
-      return data;
+      const lookup = db.prepare("SELECT written,payload FROM snapshots WHERE slot=? AND revision=? AND length(payload)<=?");
+      for (const id4 of published ? [slot2, stage] : [stage, slot2]) {
+        const revision = revisionFor(id4);
+        const row = lookup.get(id4, revision, maxBytes + 28);
+        if (!row) continue;
+        requireSafe(row.payload instanceof Uint8Array);
+        const payload = Buffer.from(row.payload.buffer, row.payload.byteOffset, row.payload.byteLength);
+        const data = authenticatedSnapshot(scope, revision, mac(key3, ["snapshot", revision]), String(row.written), payload);
+        if (scope.authorized(data) !== true) return forget();
+        return data;
+      }
     });
   } catch {
     return void 0;
   }
 }
 function loadCatalogProgress(scope) {
-  const value = access(scope);
+  const value = access(scope, void 0, searchReads.has(scope));
   if (value && value !== true) return value;
 }
 function readOneDriveCatalog(scope) {
-  const data = loadCatalogProgress(scope);
+  const data = access(scope, void 0, true);
+  if (!data || data === true) return;
   if (!data?.sync) return data;
   const now = Date.now();
   if (!routesAllowed(scope, data.sync.units) || data.sync.running || data.sync.started > now || now - data.sync.started >= catalogFreshMs) return;
@@ -3853,8 +4050,8 @@ function readOneDriveCatalog(scope) {
 function forgetCatalogProgress(scope) {
   access({ ...scope, authorized: () => false });
 }
-function saveCatalogProgress(scope, data) {
-  return access(scope, data) === true;
+function saveCatalogProgress(scope, data, expected) {
+  return access(scope, data, false, expected) === true;
 }
 function replaceOneDriveCatalog(scope, data) {
   return data !== void 0 && data?.sync === void 0 && access(scope, data) === true;
@@ -3899,7 +4096,7 @@ function privateDirectory(path) {
   check(info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 4095) === 448 && realpathSync2(path) === path);
 }
 function catalogId({ account, root: root3, agent }) {
-  return createHash7("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
+  return createHash9("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
 }
 function paths({ stateDir, account, root: root3, agent }) {
   check(isAbsolute2(stateDir) && [account, root3, agent].every((v) => typeof v === "string" && v.trim()));
@@ -4033,13 +4230,13 @@ function reconcileRevoked(stateDir, allowed) {
 }
 
 // src/onedrive-search-setup.ts
-function statusFields(health) {
-  const { observedAt, liveness, ...catalog } = health;
-  return { catalog, ...observedAt !== void 0 && liveness && { activity: { observedAt, liveness } } };
+function statusFields(health, diagnostic) {
+  const { observedAt, liveness, lastAttempt, ...catalog } = health;
+  return { ...diagnostic && { summary: summarizeCatalog(health, diagnostic.snapshot) }, catalog, ...observedAt !== void 0 && liveness && { activity: { observedAt, liveness } } };
 }
 var unavailable2 = (reason) => ({ status: "degraded", reason });
 function marker({ stateDir, account, agent, root: root3 }) {
-  const id4 = createHash8("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
+  const id4 = createHash10("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
   return join5(stateDir, "onedrive-search-" + id4);
 }
 function safeBase(base) {
@@ -4087,7 +4284,7 @@ function expireDisabled(scope, current) {
 }
 function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic = false) {
   const checking = /* @__PURE__ */ new Set();
-  async function run(scope, action) {
+  async function run(scope, action, diagnostic) {
     const { stateDir: base } = scope;
     if (!safeBase(base)) return unavailable2("unsafe_storage");
     const id4 = marker(scope);
@@ -4119,7 +4316,7 @@ function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic =
     if (automatic && action === "status") {
       const queued = await probe2(scope);
       if (!current() || searchMode(scope) !== mode2) return unavailable2("access_denied");
-      if (queued.state === "queued") return { status: "preparing", ...statusFields(queued) };
+      if (queued.state === "queued") return { status: "preparing", ...statusFields(queued, diagnostic) };
     }
     const storage = manageOneDriveSearchStorage(scope, action === "enable" ? "enable" : "status");
     if (storage.status !== "enabled") return unavailable2("storage_unavailable");
@@ -4133,19 +4330,23 @@ function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic =
       if (!current() || searchMode(scope) !== mode2) return unavailable2("access_denied");
       const catalog = await probe2(scope);
       if (!current() || searchMode(scope) !== mode2) return unavailable2("access_denied");
-      return catalog.state === "ready" && (automatic || catalog.complete) ? { status: "ready", protection, ...statusFields(catalog) } : { status: "degraded", protection, ...statusFields(catalog), reason: "catalog_not_ready" };
+      return catalog.state === "ready" && (automatic || catalog.complete) ? { status: "ready", protection, ...statusFields(catalog, diagnostic) } : { status: "degraded", protection, ...statusFields(catalog, diagnostic), reason: "catalog_not_ready" };
     } finally {
       checking.delete(id4);
     }
   }
   api.registerGatewayMethod("microsoft-graph.search.setup", async ({ params, respond }) => {
     const p = params;
-    if (!p || typeof p !== "object" || Array.isArray(p) || Object.keys(p).sort().join(",") !== "accountId,action,agentId,rootLabel" || typeof p.action !== "string" || !["enable", "disable", "purge", "status"].includes(p.action) || typeof p.accountId !== "string" || !/^(?:@legacy|[a-z][a-z0-9-]{0,62})$/.test(p.accountId) || typeof p.agentId !== "string" || typeof p.rootLabel !== "string" || [p.agentId, p.rootLabel].some((v) => !v.trim() || v.length > 256 || /[\x00-\x1f\x7f]/.test(v))) {
+    if (!p || typeof p !== "object" || Array.isArray(p) || Object.keys(p).sort().join(",") !== (p.action === "summary" && "snapshot" in p ? "accountId,action,agentId,rootLabel,snapshot" : "accountId,action,agentId,rootLabel") || typeof p.action !== "string" || !["enable", "disable", "purge", "status", "summary"].includes(p.action) || typeof p.accountId !== "string" || !/^(?:@legacy|[a-z][a-z0-9-]{0,62})$/.test(p.accountId) || typeof p.agentId !== "string" || typeof p.rootLabel !== "string" || [p.agentId, p.rootLabel].some((v) => !v.trim() || v.length > 256 || /[\x00-\x1f\x7f]/.test(v))) {
       respond(false, void 0, { code: "INVALID_REQUEST", message: "Invalid search setup request" });
       return;
     }
     try {
-      respond(true, await run({ stateDir: stateDir(), account: p.accountId, agent: p.agentId, root: p.rootLabel }, p.action));
+      respond(true, await run(
+        { stateDir: stateDir(), account: p.accountId, agent: p.agentId, root: p.rootLabel },
+        p.action === "summary" ? "status" : p.action,
+        p.action === "summary" ? { snapshot: p.snapshot } : void 0
+      ));
     } catch {
       respond(true, unavailable2("setup_unavailable"));
     }
@@ -4155,7 +4356,7 @@ function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic =
 // src/catalog-worker.ts
 var grace = 5 * 6e4;
 var slot = (s) => JSON.stringify([s.stateDir, s.account, s.agent, s.root]);
-function catalogWorker(list, revision, build2, authority) {
+function catalogWorker(list, revision, build2, authority, repair) {
   const jobs2 = /* @__PURE__ */ new Map();
   let timer;
   let active;
@@ -4191,7 +4392,7 @@ function catalogWorker(list, revision, build2, authority) {
         const id4 = slot(scope), rev = revision(scope);
         if (jobs2.get(id4)?.revision !== rev) {
           cancel(scope);
-          jobs2.set(id4, { queuedAt: Date.now(), scope, revision: rev, due: 0, failures: 0, health: { state: "queued" }, controller: new AbortController() });
+          jobs2.set(id4, { repairs: /* @__PURE__ */ new Map(), queuedAt: Date.now(), scope, revision: rev, due: 0, failures: 0, health: { state: "queued" }, controller: new AbortController() });
         }
         keep.add(id4);
       } catch {
@@ -4210,9 +4411,15 @@ function catalogWorker(list, revision, build2, authority) {
       return false;
     }
   }
+  function eligible2(j) {
+    if (j.health.state !== "ready" || j.health.continuing) return j.due;
+    let due = j.due;
+    for (const entry of j.repairs.values()) if (entry.hint) due = Math.min(due, entry.due);
+    return Math.max(due, j.health.retryAt ?? 0);
+  }
   async function tick() {
     if (!safeReconcile()) return;
-    const job = [...jobs2.values()].filter((j) => j.due <= Date.now()).sort((a, b) => a.due - b.due)[0];
+    const job = [...jobs2.values()].filter((j) => eligible2(j) <= Date.now()).sort((a, b) => eligible2(a) - eligible2(b))[0];
     if (!job) return;
     const { scope, controller } = job;
     const current = () => {
@@ -4223,7 +4430,32 @@ function catalogWorker(list, revision, build2, authority) {
       }
     };
     if (!current()) return;
+    if (repair && job.due > Date.now()) {
+      const entry = [...job.repairs.values()].find((e) => e.hint && e.due <= Date.now());
+      if (!entry?.hint) return;
+      let result2 = { repaired: false };
+      if (Date.now() - entry.hint.observedAt < grace && entry.hint.observedAt <= Date.now()) {
+        try {
+          result2 = await repair(scope, controller.signal, current, entry.hint);
+        } catch (error) {
+          const delay2 = error?.retryAfterMs;
+          if (delay2 && delay2 > 0) result2.retryAt = Date.now() + delay2;
+        }
+      } else entry.attempts = 2;
+      if (!current()) return;
+      if (result2.retryAt && result2.retryAt > Date.now()) {
+        job.health.retryAt = result2.retryAt;
+        job.due = Math.max(job.due, result2.retryAt);
+      }
+      entry.attempts++;
+      if (result2.repaired || entry.attempts >= 2) {
+        delete entry.hint;
+        entry.due = Date.now() + grace;
+      } else entry.due = Math.max(Date.now() + 5e3, result2.retryAt ?? 0);
+      return;
+    }
     job.progress = Date.now();
+    job.lastAttempt = job.progress;
     const { lastSync } = job.health;
     job.health = lastSync === void 0 ? { state: "building" } : { state: "refreshing", lastSync };
     try {
@@ -4255,7 +4487,7 @@ function catalogWorker(list, revision, build2, authority) {
         clearTimeout(timer);
         timer = void 0;
         let next = uncertain ? 1e3 : 15e3;
-        for (const job of jobs2.values()) next = Math.min(next, job.due - Date.now());
+        for (const job of jobs2.values()) next = Math.min(next, eligible2(job) - Date.now());
         schedule(Math.max(1e3, next));
       });
       schedule();
@@ -4283,21 +4515,44 @@ function catalogWorker(list, revision, build2, authority) {
       timer = void 0;
       schedule();
     },
+    signalRepair(scope, expected, hint) {
+      const job = jobs2.get(slot(scope));
+      if (!running || !repair || !job || job.revision !== expected || job.health.state !== "ready" || job.health.continuing || job.controller.signal.aborted) return false;
+      try {
+        if (revision(scope) !== expected || !["legacy", "managed"].includes(searchMode(scope))) return false;
+      } catch {
+        return false;
+      }
+      const now = Date.now();
+      for (const [key4, e] of job.repairs) if (!e.hint && e.due <= now) job.repairs.delete(key4);
+      const key3 = JSON.stringify([hint.drive, hint.parent]);
+      if (job.repairs.size >= 32 || job.repairs.has(key3)) return false;
+      job.repairs.set(key3, { hint: { ...hint }, attempts: 0, due: now });
+      clearTimeout(timer);
+      timer = void 0;
+      schedule();
+      return true;
+    },
     health(scope) {
       if (failed.has(catalogId(scope))) return { state: "failed" };
       const job = jobs2.get(slot(scope));
-      if (!job || job.revision !== revision(scope)) return { state: "queued" };
+      try {
+        const current = revision(scope);
+        if (!job || job.revision !== current) return { state: "queued" };
+      } catch {
+        return { state: "unsupported" };
+      }
       const observedAt = Date.now();
       const last = job.progress ?? job.queuedAt;
       const backoff = job.failures > 0 || (job.health.retryAt ?? 0) > observedAt;
       const liveness = last > observedAt || !Number.isSafeInteger(job.due) ? "unknown" : backoff && job.due > observedAt ? "backoff" : observedAt > Math.max(job.due, last) + grace ? "overdue" : job.progress === void 0 ? "waiting" : "active";
-      return { ...job.health, observedAt, liveness };
+      return { ...job.health, observedAt, liveness, ...job.lastAttempt !== void 0 && { lastAttempt: job.lastAttempt } };
     }
   };
 }
 
 // src/credential.ts
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile);
@@ -4310,8 +4565,8 @@ var EXPIRES_IN_MAX_SECONDS = 86400;
 var accessTokenCache = /* @__PURE__ */ new Map();
 var accessTokenRefreshes = /* @__PURE__ */ new Map();
 function accessTokenCacheKey(credential, requestedScopes, durableIdentity) {
-  const refreshFingerprint = durableIdentity ?? createHash9("sha256").update(credential.refreshToken).digest("base64url");
-  return createHash9("sha256").update(JSON.stringify({
+  const refreshFingerprint = durableIdentity ?? createHash11("sha256").update(credential.refreshToken).digest("base64url");
+  return createHash11("sha256").update(JSON.stringify({
     tenant: credential.tenant.toLowerCase(),
     clientId: credential.clientId,
     scopes: [...new Set(requestedScopes.map((scope) => scope.toLowerCase()))].sort(),
@@ -4451,7 +4706,7 @@ function exchangePrincipal(credential, payload, requested) {
     if (![uid, utid].every((v) => typeof v === "string" && id4.test(v) && /[1-9a-f]/i.test(v))) return;
     const grants = [...new Set(payload.scope.toLowerCase().split(/\s+/).filter(Boolean))].sort();
     if (!requested.every((scope) => grants.includes(scope.toLowerCase()))) return;
-    return createHash9("sha256").update(JSON.stringify([
+    return createHash11("sha256").update(JSON.stringify([
       "ms-client-v1",
       credential.clientId,
       credential.tenant.toLowerCase(),
@@ -4623,7 +4878,7 @@ async function tokenForAuthorizedOperation(params) {
 import { debuglog as debuglog2 } from "node:util";
 
 // src/onedrive-agents-instructions.ts
-import { createHash as createHash10, createHmac as createHmac3, randomBytes as randomBytes5, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { createHash as createHash12, createHmac as createHmac3, randomBytes as randomBytes5, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 var ONEDRIVE_AGENTS_MAX_DEPTH = 16;
 var ONEDRIVE_AGENTS_MAX_REQUESTS = ONEDRIVE_AGENTS_MAX_DEPTH + 1;
 var ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES = 3;
@@ -4684,7 +4939,7 @@ function decodeInstruction(relativePath, bytes) {
     relativePath,
     content,
     bytes: bytes.byteLength,
-    sha256: createHash10("sha256").update(bytes).digest("hex")
+    sha256: createHash12("sha256").update(bytes).digest("hex")
   };
 }
 async function mapBounded(values, limit2, action) {
@@ -4757,7 +5012,7 @@ var OneDriveAgentsSessionCache = class {
     if (entries.some((entry) => !entry)) return "discover";
     const chain = entries.flatMap((entry) => entry.present ? [{ relativePath: entry.relativePath, bytes: entry.bytes, sha256: entry.sha256 }] : []);
     if (params.acknowledgement !== void 0) {
-      const chainHash = createHash10("sha256").update(JSON.stringify(chain)).digest("hex");
+      const chainHash = createHash12("sha256").update(JSON.stringify(chain)).digest("hex");
       return receiptMatches(receiptForChain(root3, chainHash), params.acknowledgement) ? "ready" : "invalid";
     }
     return chain.every((entry) => root3.acknowledgedEntries.has(`${entry.relativePath}\0${entry.sha256}`)) ? "ready" : "discover";
@@ -4918,7 +5173,7 @@ var OneDriveAgentsSessionCache = class {
     const outputBytes = resolved.reduce((total, { entry }) => total + (entry.present ? entry.bytes : 0), 0);
     if (outputBytes > ONEDRIVE_AGENTS_MAX_OUTPUT_BYTES) throw new Error("instruction_output_too_large");
     const chain = resolved.flatMap(({ entry }) => entry.present ? [{ relativePath: entry.relativePath, bytes: entry.bytes, sha256: entry.sha256 }] : []);
-    const chainHash = createHash10("sha256").update(JSON.stringify(chain)).digest("hex");
+    const chainHash = createHash12("sha256").update(JSON.stringify(chain)).digest("hex");
     const expectedReceipt = receiptForChain(root3, chainHash);
     if (acknowledgement !== void 0) {
       if (!receiptMatches(expectedReceipt, acknowledgement)) {
@@ -4956,7 +5211,7 @@ var OneDriveAgentsSessionCache = class {
 var oneDriveAgentsSessionCache = new OneDriveAgentsSessionCache();
 
 // src/onedrive-catalog-search.ts
-import { createHash as createHash11, createHmac as createHmac4 } from "node:crypto";
+import { createHash as createHash13, createHmac as createHmac4 } from "node:crypto";
 
 // src/onedrive-sync.ts
 function check2(condition) {
@@ -5072,6 +5327,7 @@ function plan(access2, state) {
   const live = /* @__PURE__ */ new Set();
   const incomplete = /* @__PURE__ */ new Set();
   let work;
+  const plannedAt = Date.now();
   let visits = 0;
   function visit(route, ancestors, parentUnit) {
     const id4 = key(route.target);
@@ -5092,7 +5348,9 @@ function plan(access2, state) {
     unit2.routes.push({ path: route.path, source: route.source });
     live.add(unit2);
     if (unit2.phase !== "done") {
-      work ??= { unit: unit2, route };
+      const due = (u) => Math.max(plannedAt, u.retryAt ?? 0);
+      if (!work || due(unit2) < due(work.unit) || due(unit2) === due(work.unit) && (unit2.attemptOrder ?? 0) < (work.unit.attemptOrder ?? 0))
+        work = { unit: unit2, route };
       return;
     }
     const children2 = /* @__PURE__ */ new Map();
@@ -5214,11 +5472,71 @@ async function syncOneDriveCatalog(scope, options) {
     check2(Number.isInteger(budget) && budget > 0 && budget <= 32);
     persist();
     const recent = /* @__PURE__ */ new Set();
+    const linkedRecent = /* @__PURE__ */ new Map();
     const publish = () => {
       stage = "preview";
       const preview = options.preview;
       const unit2 = state.units[0];
+      if (preview && unit2?.phase === "done" && state.units.some((u) => u.retryAt) && state.started <= Date.now() && Date.now() - state.started < catalogFreshMs) {
+        const sync2 = structuredClone(state);
+        const { items: items2 } = plan(preview, sync2);
+        sync2.running = false;
+        for (const source2 of sync2.units) {
+          if (source2.phase !== "done") source2.rows = [];
+          delete source2.next;
+          delete source2.delta;
+          delete source2.trail;
+        }
+        if (items2.some((item2) => item2.kind === "file") && saveCatalogProgress(preview, {
+          sync: sync2,
+          items: items2,
+          targets: sync2.units.map((source2) => ({
+            identity: source2.identity,
+            observedAt: sync2.started,
+            coverage: "partial"
+          }))
+        })) return;
+      }
+      if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now() - now < catalogFreshMs) {
+        const cumulative2 = state.started <= now && Date.now() - state.started < catalogFreshMs;
+        const observedAt2 = cumulative2 ? state.started : now;
+        const units = state.units.map((source2) => {
+          const ids = linkedRecent.get(source2) ?? /* @__PURE__ */ new Set();
+          if (cumulative2 && source2 !== unit2 && source2.phase !== "pending" && source2.mode === "children") {
+            for (const row of source2.rows) if (!row.remote) ids.add(row.item);
+          }
+          const rows2 = new Map(source2.rows.map((row) => [row.item, row]));
+          for (const id4 of ids) {
+            let row = rows2.get(id4);
+            for (let depth = 0; row && row.parent !== source2.identity.item; depth++) {
+              check2(depth < 48);
+              row = rows2.get(row.parent);
+              check2(row?.folder && !row.remote);
+              ids.add(row.item);
+            }
+          }
+          return {
+            identity: source2.identity,
+            observedAt: observedAt2,
+            phase: "done",
+            mode: "children",
+            folders: [],
+            routes: [],
+            rows: source2 === unit2 ? source2.rows : source2.rows.filter((row) => ids.has(row.item) && !row.remote)
+          };
+        });
+        const sync2 = { started: observedAt2, running: false, units };
+        const { items: items2, work: work2 } = plan(preview, sync2);
+        if (!work2 && (cumulative2 || items2.some((item2) => item2.kind === "file")))
+          saveCatalogProgress(preview, { sync: sync2, items: items2, targets: sync2.units.map((u) => ({ identity: u.identity, observedAt: observedAt2, coverage: "partial" })) });
+        return;
+      }
       if (!preview || !options.maintenance || state.units.length !== 1 || unit2.mode !== "children" || !recent.size || Date.now() < now || Date.now() - now >= catalogFreshMs) return;
+      const cumulative = state.started <= now && Date.now() - state.started < catalogFreshMs;
+      const observedAt = cumulative ? state.started : now;
+      if (cumulative) {
+        for (const row of unit2.rows) if (!row.remote) recent.add(row.item);
+      }
       const rows = new Map(unit2.rows.map((row) => [row.item, row]));
       for (const id4 of [...recent]) {
         let row = rows.get(id4);
@@ -5231,17 +5549,17 @@ async function syncOneDriveCatalog(scope, options) {
       }
       const copy = {
         identity: unit2.identity,
-        observedAt: now,
+        observedAt,
         phase: "done",
         mode: "children",
         folders: [],
         routes: [],
         rows: unit2.rows.filter((row) => recent.has(row.item) && !row.remote)
       };
-      const sync = { started: now, running: false, units: [copy] };
+      const sync = { started: observedAt, running: false, units: [copy] };
       const { items, work } = plan(preview, sync);
       if (!work && items.some((item2) => item2.kind === "file"))
-        saveCatalogProgress(preview, { sync, items, targets: [{ identity: unit2.identity, observedAt: now, coverage: "partial" }] });
+        saveCatalogProgress(preview, { sync, items, targets: [{ identity: unit2.identity, observedAt, coverage: "partial" }] });
     };
     let recoverCheckpoint = options.recoverCheckpoint === true;
     for (let page3 = 0; page3 < budget; page3++) {
@@ -5249,6 +5567,14 @@ async function syncOneDriveCatalog(scope, options) {
       const { work } = plan(scope, state);
       check2(work);
       const { unit: unit2, route } = work;
+      if (unit2.retryAt && unit2.retryAt > Date.now()) {
+        publish();
+        return { status: "throttled", retryAt: unit2.retryAt };
+      }
+      delete unit2.retryAt;
+      delete unit2.error;
+      unit2.lastAttempt = Date.now();
+      unit2.attemptOrder = 1 + Math.max(0, ...state.units.map((u) => u.attemptOrder ?? 0));
       if (unit2.phase === "pending") {
         unit2.phase = "running";
         unit2.observedAt = Date.now();
@@ -5271,6 +5597,7 @@ async function syncOneDriveCatalog(scope, options) {
           redirect: "error",
           readRetries: 0,
           signal: options.signal,
+          ...scope.linkedChildrenOnly && !route.source ? { headers: { Prefer: "Include-Feature=AddToOneDrive" } } : {},
           requestTimeoutMs: 15e3,
           maxBytes: 4194304
         }, options.fetchFn);
@@ -5279,9 +5606,15 @@ async function syncOneDriveCatalog(scope, options) {
         const retryAfter = error?.retryAfterMs;
         if (code === 429 || code !== void 0 && code !== null && code >= 500 && code < 600 && retryAfter !== void 0) {
           stage = "checkpoint";
-          state.retryAt = Date.now() + Math.max(1e3, retryAfter ?? 1e3 + Math.floor(Math.random() * 1e3));
+          unit2.error = "throttled";
+          unit2.retryAt = Date.now() + Math.max(1e3, retryAfter ?? 1e3 + Math.floor(Math.random() * 1e3));
           persist();
-          return { status: "throttled", retryAt: state.retryAt };
+          const next = plan(scope, state).work?.unit;
+          if (next?.retryAt && next.retryAt > Date.now()) {
+            publish();
+            return { status: "throttled", retryAt: next.retryAt };
+          }
+          continue;
         }
         if (code === 410) {
           stage = "checkpoint";
@@ -5303,7 +5636,17 @@ async function syncOneDriveCatalog(scope, options) {
       check2(await permitted());
       stage = "page";
       applyPage(unit2, payload, path, scope.directPath !== void 0);
-      if (options.preview) for (const row of payload.value) recent.add(row.id);
+      if (scope.linkedChildrenOnly && !route.source) {
+        unit2.rows = unit2.rows.filter((row) => row.folder && row.remote);
+        unit2.folders = unit2.folders.filter((id4) => id4 === scope.anchor.item);
+        if (!unit2.folders.length) unit2.phase = "done";
+      }
+      if (options.preview && scope.linkedChildrenOnly && route.source) {
+        const ids = linkedRecent.get(unit2) ?? /* @__PURE__ */ new Set();
+        for (const row of payload.value) ids.add(row.id);
+        linkedRecent.set(unit2, ids);
+      } else if (options.preview) for (const row of payload.value) recent.add(row.id);
+      if (unit2.phase === "done") unit2.lastSuccess = Date.now();
       const result2 = plan(scope, state);
       state.running = !!result2.work;
       stage = "checkpoint";
@@ -5321,8 +5664,28 @@ async function syncOneDriveCatalog(scope, options) {
     return options.maintenance ? { status: "unavailable", stage } : { status: "unavailable" };
   }
 }
+function repairCatalogFile(scope, hint, generationOf, metadata) {
+  const snapshot2 = loadCatalogProgress(scope);
+  if (!snapshot2?.sync || snapshot2.sync.running || !scope.authorized(snapshot2) || generationOf({ items: snapshot2.items, targets: snapshot2.targets }) !== hint.generation) return false;
+  const { drive, parent, item: item2, path, version: version3 } = hint;
+  const name3 = path.slice(path.lastIndexOf("/") + 1);
+  const modifiedAt = Date.parse(metadata?.lastModifiedDateTime);
+  if (!metadata?.file || metadata.remoteItem || metadata.folder || metadata.deleted || metadata.name !== name3 || metadata.id !== item2 || metadata.eTag !== version3 || metadata.parentReference?.driveId !== drive || metadata.parentReference.id !== parent || !Number.isSafeInteger(modifiedAt) || modifiedAt < 0 || snapshot2.items.some((i) => i.identity.drive === drive && i.identity.item === item2 || i.aliases.includes(path))) return false;
+  const state = structuredClone(snapshot2.sync);
+  const owners = state.units.filter((u) => u.identity.drive === drive && (u.identity.item === parent || u.rows.some((r) => r.item === parent && r.folder && !r.remote)));
+  const unit2 = owners[0];
+  if (owners.length !== 1 || unit2.phase !== "done" || unit2.retryAt || modifiedAt > unit2.observedAt || unit2.observedAt > hint.observedAt || Date.now() - unit2.observedAt >= catalogFreshMs || unit2.rows.some((r) => r.item === item2 || r.parent === parent && r.name.toLowerCase() === name3.toLowerCase())) return false;
+  unit2.rows.push({ item: item2, parent, name: name3, folder: false, version: version3, modifiedAt });
+  const result2 = plan(scope, state);
+  const added = result2.items.find((i) => i.identity.drive === drive && i.identity.item === item2);
+  if (result2.work || !added?.aliases.includes(path) || result2.items.length !== snapshot2.items.length + 1 || state.units.length !== snapshot2.sync.units.length || !scope.authorized()) return false;
+  return saveCatalogProgress(scope, { sync: state, items: [...snapshot2.items, added], targets: snapshot2.targets }, snapshot2);
+}
 
 // src/onedrive-catalog-search.ts
+function localCatalogRoot(root3, account) {
+  return !!account && root3.path === "/" && root3.agents_instructions === "trusted" && root3.shortcut_bindings === void 0;
+}
 var hosts = /* @__PURE__ */ new WeakMap();
 function invalidateMutationIndex(api) {
   const host = hosts.get(api);
@@ -5363,7 +5726,7 @@ function catalogMode(api, account, agent, root3) {
   const stateDir = hosts.get(api)?.stateDir?.();
   return stateDir && agent ? searchMode({ stateDir, account: account ?? "@legacy", agent, root: root3 }) : "legacy";
 }
-var digest2 = (value) => createHash11("sha256").update(JSON.stringify(value)).digest("hex");
+var digest2 = (value) => createHash13("sha256").update(JSON.stringify(value)).digest("hex");
 function confirmedFeeds(directory, key3, account, root3, agent) {
   try {
     const bytes = protectedBytes(directory + ".subtree-v1", 65 * 256);
@@ -5415,6 +5778,56 @@ function localBinding(host, account, root3, agent, sessionId) {
 }
 var timing = debuglog2("openclaw-onedrive-catalog");
 async function catalogSearch(api, request) {
+  if (!request.automatic || request.probe || request.maintenance || !localCatalogRoot(request.root, request.account))
+    return searchPartition(api, request, false);
+  if (request.path) return searchPartition(api, request, true);
+  if (request.filters.directOnly) return searchPartition(api, request, false);
+  let local;
+  let expiredWindow = false;
+  const page3 = await searchPartition(
+    api,
+    request,
+    false,
+    (snapshot2) => {
+      local = snapshot2;
+    },
+    void 0,
+    false,
+    () => {
+      expiredWindow = true;
+    }
+  );
+  if (page3 || !request.current()) return page3;
+  let anchor;
+  if ((local?.window || expiredWindow) && request.root.agents_instructions === "trusted") {
+    await searchPartition(
+      api,
+      { ...request, filters: { ...request.filters, directOnly: true } },
+      false,
+      (snapshot2) => {
+        anchor = snapshot2;
+      },
+      void 0,
+      true
+    );
+    if (anchor && !local) local = anchor;
+    else if (anchor && local) {
+      const base = local;
+      const direct = anchor;
+      local = {
+        items: [...direct.items, ...base.items],
+        generation: digest2(["joint-v1", direct.generation, base.generation]),
+        current: () => direct.current() && base.current()
+      };
+      if (request.cursor?.generation === local.generation)
+        return searchPartition(api, request, false, void 0, direct);
+    }
+  }
+  const combined = await searchPartition(api, request, true, void 0, local);
+  if (combined || request.cursor || !local || !request.current()) return combined;
+  return searchPartition(api, request, false, void 0, anchor);
+}
+async function searchPartition(api, request, linked, capture, localSnapshot, captureOnly = false, onPendingWindow) {
   const { agent, account: routedAccount, sessionId, root: root3, path, token: token2, signal, cursor: cursor2 } = request;
   const started = performance.now();
   const host = hosts.get(api);
@@ -5422,12 +5835,13 @@ async function catalogSearch(api, request) {
   if (collect && (!host?.stateDir || !request.automatic || path || cursor2 || request.filters.directOnly)) return;
   if (!collect && (!sessionId || host?.stateDir && !request.sessionKey?.trim()))
     request.unavailable?.("session_required");
-  if (!host || !agent || !sessionId && !collect || !root3.include_descendants || root3.path === "/" && !root3.shortcut_bindings) return;
+  const localDriveRoot = !!host?.stateDir && localCatalogRoot(root3, routedAccount);
+  if (!host || !agent || !sessionId && !collect || !root3.include_descendants || root3.path === "/" && !root3.shortcut_bindings && !localDriveRoot) return;
   const installed = !!host.stateDir;
   if (!installed && routedAccount === void 0) return;
   const managed = root3.agents_instructions === "trusted";
   const legacyFolder = routedAccount === void 0 && root3.shortcut_bindings === void 0 && root3.path !== "/";
-  if (managed && (!installed || !collect && !request.instructionReady || !legacyFolder && (!routedAccount || !root3.shortcut_bindings))) return;
+  if (managed && (!installed || !collect && !request.instructionReady || !legacyFolder && !localDriveRoot && (!routedAccount || !root3.shortcut_bindings))) return;
   const account = routedAccount ?? "@legacy";
   const mode2 = catalogMode(api, account, agent, root3.label);
   if (mode2 === "disabled" || mode2 === "invalid") return;
@@ -5443,6 +5857,22 @@ async function catalogSearch(api, request) {
     return binding.current?.() === true && digest2(confirmedFeeds(binding.directory, binding.key, account, root3, agent)) === digest2(binding.subtreeFeeds);
   };
   const lock = JSON.stringify([account, root3.label]);
+  const readers = host.maintenanceWaiters?.get(lock);
+  if (readers && !collect && !request.probe && !signal.aborted && readers.size < 16) {
+    await new Promise((resolve4) => {
+      const wake = () => {
+        readers.delete(wake);
+        clearTimeout(timer);
+        signal.removeEventListener("abort", wake);
+        resolve4();
+      };
+      const timer = setTimeout(wake, 16e3);
+      readers.add(wake);
+      signal.addEventListener("abort", wake, { once: true });
+    });
+    signal.throwIfAborted();
+    if (!request.current() || !currentBinding()) throw Error("access_denied");
+  }
   if (host.busy.has(lock)) {
     timing("stage=lock outcome=busy");
     request.unavailable?.("busy");
@@ -5451,6 +5881,7 @@ async function catalogSearch(api, request) {
     return;
   }
   host.busy.add(lock);
+  if (collect) (host.maintenanceWaiters ??= /* @__PURE__ */ new Map()).set(lock, /* @__PURE__ */ new Set());
   try {
     const rootRef = { drive: root3.drive_id, item: root3.item_id };
     const pins2 = root3.shortcut_bindings ?? [];
@@ -5480,11 +5911,22 @@ async function catalogSearch(api, request) {
       sessions.set(slot2, { sessionId, sessionKey: request.sessionKey });
     }
     if (!authorized()) return;
+    if (linked) {
+      if (!localDriveRoot || !request.automatic || !authorized()) return;
+      const observed = await catalogMounts(root3, token2, signal, (url, init) => {
+        if (!authorized()) throw Error("access_denied");
+        return fetch(url, init);
+      }, path, (name3) => request.instructionReady?.(name3) === true);
+      if (!authorized() || !path && !observed.every((pin) => ready(pin.path))) return;
+      if (!observed.length && !path) return;
+      pins2.push(...observed);
+    }
+    const dynamic = linked && pins2.length > 0;
     const strict2 = { ...root3, shortcut_bindings: pins2 };
-    const resolve4 = (relative2, pending, valid2 = authorized, budget = signal) => resolveOneDriveShortcutPath(strict2, relative2, token2, budget, (url, init) => {
+    const resolve4 = (relative2, pending2, valid2 = authorized, budget = signal) => resolveOneDriveShortcutPath(strict2, relative2, token2, budget, (url, init) => {
       if (!valid2()) throw Error("access_denied");
       return fetch(url, init);
-    }, void 0, void 0, void 0, false, true, void 0, pending);
+    }, void 0, void 0, void 0, false, true, void 0, pending2);
     let folderRef;
     let preflightPassed = false;
     try {
@@ -5503,7 +5945,7 @@ async function catalogSearch(api, request) {
       }
     }
     if (!folderRef) return;
-    const direct = managed && request.filters.directOnly && !!path;
+    const direct = managed && request.filters.directOnly && (!!path || localDriveRoot);
     const anchor = direct ? { drive: folderRef.drive, item: folderRef.id } : rootRef;
     const directAliases = /* @__PURE__ */ new Set([path]);
     if (direct) {
@@ -5538,7 +5980,8 @@ async function catalogSearch(api, request) {
       ])).digest("hex"),
       policyRevision: request.policyDigest,
       directPath: direct ? path : void 0,
-      sessionGrant: request.automatic && !direct ? digest2([binding.sessionGrant, "metadata-v1", account, agent, root3.label]) : digest2([
+      linkedChildrenOnly: dynamic && !direct,
+      sessionGrant: dynamic && !direct ? digest2([binding.sessionGrant, "linked-children-v1", account, agent, root3.label, pins2.map((pin) => pin.path)]) : request.automatic && !direct ? digest2([binding.sessionGrant, "metadata-v1", account, agent, root3.label]) : digest2([
         binding.sessionGrant,
         sessionId,
         request.sessionKey,
@@ -5548,6 +5991,7 @@ async function catalogSearch(api, request) {
         "coverage-v2",
         root3,
         binding.subtreeFeeds,
+        ...dynamic ? ["observed-v1", pins2] : [],
         ...direct ? ["direct-v1", anchor, path] : []
       ]),
       authorized(snapshot2) {
@@ -5580,8 +6024,27 @@ async function catalogSearch(api, request) {
         if (validTree && Object.isFrozen(snapshot2)) checkedTrees.add(snapshot2);
         return validTree;
       },
-      async contains(_route, folder, relative2) {
-        if (!installed || !authorized() || managed && !collect && !ready(relative2)) return false;
+      async contains(route, folder, relative2) {
+        if (!installed || !authorized()) return false;
+        if (managed && dynamic && !direct && route.source) {
+          const suffix2 = relative2.slice(route.path.length);
+          const aliases = pins2.filter((pin) => pin.drive_id === route.target.drive && pin.item_id === route.target.item).map((pin) => pin.path + suffix2);
+          if (!aliases.includes(relative2)) return false;
+          const unseen = aliases.filter((alias) => !directories.has(alias));
+          for (let i = 0; i < unseen.length; i += ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES) {
+            if (!authorized()) return false;
+            const batch = unseen.slice(i, i + ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES);
+            try {
+              await request.prepareDirectories?.(batch);
+            } catch {
+              request.unavailable?.("policy-blocked");
+              return false;
+            }
+            if (!batch.every(ready) || !authorized()) return false;
+          }
+          if (!aliases.every(ready) || !authorized()) return false;
+        }
+        if (managed && !collect && !ready(relative2)) return false;
         const { ref, metadata } = await resolve4(relative2);
         return authorized() && !!metadata.folder && ref.drive === folder.drive && ref.id === folder.item;
       },
@@ -5593,7 +6056,30 @@ async function catalogSearch(api, request) {
         if (pins2.some((p) => p.path === path2 && p.alias_drive_id === source2.drive && p.alias_item_id === source2.item && p.drive_id === target.drive && p.item_id === target.item)) return feed;
       }
     };
-    const preview = request.automatic && !direct && !pins2.length && !capable(anchor.drive, anchor.item) ? { ...scope, sessionGrant: digest2([scope.sessionGrant, "partial-children-v1"]) } : void 0;
+    const preview = request.automatic && !direct && (pins2.length || dynamic || !capable(anchor.drive, anchor.item)) ? { ...scope, sessionGrant: digest2([scope.sessionGrant, pins2.length && !dynamic ? "partial-pins-v1" : "partial-children-v1"]) } : void 0;
+    const generationOf = (snapshot2) => digest2([
+      account,
+      agent,
+      scope.sessionGrant,
+      scope.bindingRevision,
+      scope.policyRevision,
+      scope.principal,
+      snapshot2
+    ]);
+    if (request.repair && collect) {
+      const repair = request.repair;
+      const snapshot2 = readOneDriveCatalog(scope);
+      if (!snapshot2 || generationOf(snapshot2) !== repair.hint.generation || !authorized()) return;
+      try {
+        const { metadata, ref } = await resolve4(repair.hint.path);
+        if (authorized() && ref.drive === repair.hint.drive && ref.id === repair.hint.item)
+          repair.repaired = repairCatalogFile(scope, repair.hint, generationOf, metadata);
+      } catch (error) {
+        const delay = error?.retryAfterMs;
+        if (delay && delay > 0) repair.retryAt = Date.now() + delay;
+      }
+      return;
+    }
     if (request.maintenance) {
       const result2 = await syncOneDriveCatalog(scope, {
         token: token2,
@@ -5641,13 +6127,15 @@ async function catalogSearch(api, request) {
       });
       return;
     }
+    let localWindow = false;
     let reader = catalogReadScope(scope, host.cached, true);
     const inspect = discovery && !cursor2 && !request.probe ? inspectDiscoveryWindow : inspectOneDriveCatalog;
     let inspection = inspect(reader);
-    if (preview && (inspection.status === "rebuilding" || inspection.status === "stale")) {
+    if (preview && (!dynamic || cursor2 && !cursor2.linked?.advance) && (inspection.status === "rebuilding" || inspection.status === "stale")) {
       const candidate = catalogReadScope(preview, host.cached, true);
       const window = inspect(candidate);
       if (window.status === "fresh") {
+        localWindow = !linked;
         reader = candidate;
         inspection = window;
       }
@@ -5660,14 +6148,31 @@ async function catalogSearch(api, request) {
       else if (status === "rebuilding") request.probe({ state: "incomplete" });
       return;
     }
-    if (request.automatic && !direct && status !== "fresh") {
+    if (request.automatic && !direct && !dynamic && status !== "fresh") {
+      if (preview && !blocked && (status === "stale" || status === "rebuilding") && authorized()) onPendingWindow?.();
       if (!blocked) request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
       return;
     }
-    if (status !== "fresh" && !cursor2) {
-      const refreshed = await syncOneDriveCatalog(scope, { token: token2, signal, recoverCheckpoint: mode2 === "managed" });
+    if (request.catalogOnly && status !== "fresh") return;
+    const resumable = dynamic && !direct && !request.catalogOnly && request.mode === "filename_ranked";
+    const checkpoint = () => {
+      const progress = loadCatalogProgress(scope);
+      if (progress?.sync?.running && progress.sync.started <= Date.now() && Date.now() - progress.sync.started < catalogFreshMs)
+        return digest2([generationOf(progress), localSnapshot?.generation]);
+    };
+    const prior = dynamic && !direct ? cursor2?.linked : void 0;
+    if (prior && (!resumable || prior.checkpoint && prior.checkpoint !== checkpoint() || localSnapshot && !localSnapshot.current())) return;
+    const paging = prior?.advance ? void 0 : cursor2;
+    let pending = prior?.checkpoint;
+    if (status !== "fresh" && !paging) {
+      const refreshed = await syncOneDriveCatalog(scope, { token: token2, signal, ...dynamic ? { preview, pages: 8 } : {}, recoverCheckpoint: mode2 === "managed" });
       if (refreshed.status === "throttled" || "denied" in refreshed && refreshed.denied) request.blockLiveFallback?.();
-      if (refreshed.status !== "fresh") return;
+      if (refreshed.status !== "fresh") {
+        if (!dynamic || !preview || refreshed.status !== "rebuilding" && refreshed.status !== "stale" && refreshed.status !== "throttled") return;
+        reader = catalogReadScope(preview, host.cached, true);
+        if (inspect(reader).status !== "fresh") return;
+      }
+      pending = resumable && refreshed.status === "rebuilding" ? checkpoint() : void 0;
     }
     const data = readOneDriveCatalog(reader);
     const fresh = () => data && data.targets.length && data.targets.every((t) => (installed || t.coverage === "complete") && t.observedAt <= Date.now() && Date.now() - t.observedAt < catalogFreshMs);
@@ -5676,15 +6181,6 @@ async function catalogSearch(api, request) {
       return;
     }
     if (!direct && path && !pins2.some((pin) => pin.path === path) && !data.items.some((item2) => item2.kind === "folder" && item2.aliases.includes(path) && item2.identity.drive === folderRef?.drive && item2.identity.item === folderRef.id)) return;
-    const generationOf = (snapshot2) => digest2([
-      account,
-      agent,
-      scope.sessionGrant,
-      scope.bindingRevision,
-      scope.policyRevision,
-      scope.principal,
-      snapshot2
-    ]);
     const context = digest2([
       account,
       agent,
@@ -5696,29 +6192,36 @@ async function catalogSearch(api, request) {
     const generation2 = host.cached?.context === context && host.cached.items === data.items && host.cached.targets === data.targets ? host.cached.generation : generationOf(data);
     const matches4 = (snapshot2) => !!snapshot2 && !!fresh() && authorized() && (snapshot2.items === data.items && snapshot2.targets === data.targets || generationOf(snapshot2) === generation2);
     const current = () => authorized() && matches4(readOneDriveCatalog(reader));
-    if (cursor2 && cursor2.generation !== generation2) return;
+    const projected = localSnapshot ? [...localSnapshot.items, ...data.items] : data.items;
+    const pageGeneration = localSnapshot ? digest2(["joint-v1", localSnapshot.generation, generation2]) : generation2;
+    if (capture && (captureOnly || !cursor2 || cursor2.generation !== pageGeneration)) {
+      capture({ window: localWindow, items: projected, generation: pageGeneration, current: () => current() && (!localSnapshot || localSnapshot.current()) });
+      return;
+    }
+    if (paging && paging.generation !== pageGeneration) return;
+    if (localSnapshot && !localSnapshot.current()) return;
     if (managed && !authorized()) return;
     if (host.cached?.generation !== generation2) {
-      const find = filenameIndex(data.items);
+      const find2 = filenameIndex(data.items);
       const remaining = Math.min(...data.targets.map((t) => t.observedAt)) + catalogFreshMs - Date.now();
       if (remaining <= 0) return;
       if (host.cached) clearTimeout(host.cached.timer);
       const timer = setTimeout(() => {
         host.cached = void 0;
       }, remaining).unref();
-      host.cached = { generation: generation2, context, items: data.items, targets: data.targets, find, timer };
+      host.cached = { generation: generation2, context, items: data.items, targets: data.targets, find: find2, timer };
       rememberCatalogRead(reader, host.cached);
     }
-    const verifyOne = async (hit, pending, valid2, budget) => {
+    const verifyOne = async (hit, pending2, valid2, budget) => {
       if (!valid2()) return;
-      const { ref, metadata } = await resolve4(hit.path, pending, valid2, budget);
+      const { ref, metadata } = await resolve4(hit.path, pending2, valid2, budget);
       if (ref.drive !== hit.item.identity.drive || ref.id !== hit.item.identity.item || !metadata.file || metadata.folder || metadata.eTag !== hit.item.version || metadata.parentReference.id !== hit.item.parent?.item || metadata.name !== hit.item.name || Date.parse(metadata.lastModifiedDateTime) !== hit.item.modifiedAt) return;
       return valid2() ? metadata : void 0;
     };
     let timedOut = false;
     const boundedRanking = discovery || request.mode === "filename_ranked";
     const verifyWave = async (wave) => {
-      const pending = /* @__PURE__ */ new Map();
+      const pending2 = /* @__PURE__ */ new Map();
       let failed = false;
       const valid2 = () => !failed && authorized() && !!fresh();
       const budget = boundedRanking ? catalogVerificationSignal(signal) : signal;
@@ -5728,7 +6231,7 @@ async function catalogSearch(api, request) {
       }
       const results = await Promise.all(wave.map(async (hit) => {
         try {
-          const metadata = await verifyOne(hit, pending, valid2, budget);
+          const metadata = await verifyOne(hit, pending2, valid2, budget);
           if (!metadata) failed = true;
           if (budget.aborted) {
             timedOut = true;
@@ -5757,18 +6260,26 @@ async function catalogSearch(api, request) {
     }
     const lookup = performance.now();
     timing("stage=prepare ms=%d", Math.round(lookup - started));
-    const hits = host.cached.find(
+    const find = localSnapshot ? filenameIndex(projected) : host.cached.find;
+    const seen = new Set(prior?.seen);
+    const candidates = find(
       discovery ? "filename_ranked" : request.mode,
       request.query,
       path,
       request.filters,
       request.variants
     );
+    const hits = seen.size ? candidates.filter((hit) => !seen.has(digest2(hit.key))) : candidates;
     timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
-    if (!hits.length && (deterministic || !managed && (discovery || request.mode === "filename_ranked") || installed && discovery && !request.variants && request.mode === "filename_exact")) return;
+    if (!hits.length && (deterministic || !managed && (discovery || request.mode === "filename_ranked") || installed && discovery && !request.variants && request.mode === "filename_exact")) {
+      if (!cursor2 && !direct && !path && deterministic && request.mode === "filename_exact" && !request.filters.directOnly && request.automatic && !localSnapshot && current())
+        request.omission?.(generation2, Math.min(...data.targets.map((t) => t.observedAt)));
+      if (!cursor2 && !managed) request.snapshotMiss?.();
+      return;
+    }
     const order = digest2(hits.map((hit) => [hit.key, hit.path, hit.score]));
-    if (cursor2 && cursor2.order !== order) return;
-    const offset = cursor2?.offset ?? 0;
+    if (paging && paging.order !== order) return;
+    const offset = paging?.offset ?? 0;
     const items = [];
     const page3 = hits.slice(offset, offset + request.limit + 1);
     if (managed && request.automatic && !direct) {
@@ -5816,12 +6327,20 @@ async function catalogSearch(api, request) {
       }
       if (timedOut) break;
     }
-    if (!current()) {
+    if (!current() || localSnapshot && !localSnapshot.current()) {
       if (!blocked) request.unavailable?.("snapshot_changed");
       return;
     }
     const next = offset + items.length;
-    const more = !timedOut && next < hits.length;
+    const advance = next === hits.length;
+    const slices = (prior?.slices ?? 1) + (prior?.advance ? 1 : 0);
+    const exhausted = pending && advance ? slices >= 32 ? "slice_limit" : seen.size + hits.length >= 5e3 ? "result_tracking_limit" : void 0 : void 0;
+    let linkedProgress;
+    if (!timedOut && !exhausted && (pending || !advance && prior)) {
+      if (advance) for (const hit of hits) seen.add(digest2(hit.key));
+      linkedProgress = { checkpoint: pending, seen: [...seen], slices, advance };
+    }
+    const more = !timedOut && (!advance || !!linkedProgress);
     const partial = timedOut || installed || discovery;
     const hasChildren = installed && data.targets.some(({ identity: identity2 }) => !capable(identity2.drive, identity2.item));
     return {
@@ -5829,7 +6348,7 @@ async function catalogSearch(api, request) {
       verification: "live_metadata",
       scan_complete: !partial && !more,
       truncated: more,
-      match_satisfied: next > 0,
+      match_satisfied: next > 0 || seen.size > 0,
       ...discovery || request.mode === "filename_ranked" ? {
         ranking_available: true,
         match_basis: "filename_and_path",
@@ -5839,17 +6358,29 @@ async function catalogSearch(api, request) {
       coverage: {
         relative_path: path,
         includes_descendants: !request.filters.directOnly,
+        ...localDriveRoot ? { shortcut_coverage: dynamic ? "verified_partial" : "excluded" } : {},
         status: partial || more ? "partial" : "complete",
         scope: "catalog_snapshot",
-        ...partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery" } : {}
+        ...partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : exhausted ?? (hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery") } : {}
       },
-      ...more ? { continuationState: { catalog: { generation: generation2, offset: next, order } } } : {}
+      ...more ? { continuationState: { catalog: { generation: pageGeneration, offset: next, order, linked: linkedProgress } } } : {}
     };
-  } catch {
+  } catch (error) {
+    const delay = error?.retryAfterMs;
+    if (delay && delay > 0) {
+      const retryAt = Date.now() + delay;
+      if (request.repair) request.repair.retryAt = retryAt;
+      else request.maintenance?.({ state: "building", retryAt });
+    }
     signal.throwIfAborted();
     return;
   } finally {
     host.busy.delete(lock);
+    if (collect) {
+      const waiting = host.maintenanceWaiters?.get(lock);
+      host.maintenanceWaiters?.delete(lock);
+      waiting?.forEach((wake) => wake());
+    }
     if (!request.current()) throw Error("access_denied");
   }
 }
@@ -6024,8 +6555,435 @@ async function writeOutcome(response, success, accepted) {
   throw new Error("uncertain_document_write");
 }
 
+// src/office-compare.ts
+var comparisonProgram = String.raw`
+import difflib, json, re, zipfile, posixpath
+from xml.etree import ElementTree as ET
+from xml.parsers import expat
+
+def require(test):
+    if not test:
+        raise ValueError("unsupported comparison")
+
+def xml(z, name):
+    data = z.read(name)
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = lambda *args: require(False)
+    parser.Parse(data, True)
+    return ET.fromstring(data)
+
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+def word(z):
+    body = xml(z, "word/document.xml").find(W+"body")
+    require(body is not None)
+    section = 0
+    items = []
+    controls = {W+"noBreakHyphen":"\u2011", W+"softHyphen":"\u00ad",
+                W+"tab":"\t", W+"br":"\n", W+"cr":"\n"}
+    def paragraph(p):
+        return "".join((t.text or "") if t.tag==W+"t" else controls.get(t.tag,"")
+                       for r in p.findall(W+"r") for t in r)
+    for pos, node in enumerate(body, 1):
+        if node.tag == W+"p":
+            style = node.find(W+"pPr/"+W+"pStyle")
+            if style is not None and re.fullmatch("Heading[1-9]", style.get(W+"val",""), re.I):
+                section = pos
+            items.append(("paragraph", paragraph(node), dict(section=section, position=pos)))
+        elif node.tag == W+"tbl":
+            for row, tr in enumerate(node.findall(W+"tr"), 1):
+                for col, tc in enumerate(tr.findall(W+"tc"), 1):
+                    value = [paragraph(p) for p in tc.findall(W+"p")]
+                    items.append(("cell", tuple(value), dict(section=section, position=pos,row=row,column=col)))
+    require(len(items)<=2000)
+    return items
+
+def doc_changes(a,b):
+    keys = [[i[:2] for i in seq] for seq in (a,b)]
+    ambiguous = any(len(set(k)) != len(k) for k in keys)
+    changes = []
+    def view(x):
+        return dict(kind=x[0],text=x[1],**x[2])
+    for op,i,j,k,l in difflib.SequenceMatcher(None,*keys,autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        if op == "replace" and j-i == l-k and all(x[0]==y[0] for x,y in zip(a[i:j],b[k:l])):
+            ambiguous |= j-i>1
+            changes.extend(dict(change="modified",before=view(x),after=view(y)) for x,y in zip(a[i:j],b[k:l]))
+        else:
+            ambiguous |= op=="replace"
+            changes.extend(dict(change="deleted",before=view(x)) for x in a[i:j])
+            changes.extend(dict(change="added",after=view(y)) for y in b[k:l])
+    return changes, ambiguous
+
+def workbook(z):
+    book = xml(z,"xl/workbook.xml")
+    rels = {}
+    for link in xml(z,"xl/_rels/workbook.xml.rels"):
+        require(link.get("Id") not in rels)
+        rels[link.get("Id")] = link
+    def string(node):
+        return "".join(t.text or "" for t in node.findall(S+"t")+node.findall(S+"r/"+S+"t"))
+    strings = [string(i) for i in xml(z,"xl/sharedStrings.xml").findall(S+"si")] if "xl/sharedStrings.xml" in z.namelist() else []
+    cells = {}
+    for sheet in book.findall(S+"sheets/"+S+"sheet"):
+        name = sheet.attrib["name"]
+        require(name and len(name)<=31 and (name,"") not in cells)
+        cells[name,""] = {"type":"sheet"}
+        rel = rels[sheet.attrib[R]]
+        require(rel.get("TargetMode","Internal")=="Internal" and rel.attrib["Type"].endswith("/worksheet"))
+        path = posixpath.normpath(posixpath.join("xl",rel.attrib["Target"])).lstrip("/")
+        require(path.startswith("xl/worksheets/"))
+        data = xml(z,path).find(S+"sheetData")
+        require(data is not None)
+        for c in data.iter(S+"c"):
+            addr = c.attrib["r"]
+            require(re.fullmatch("[A-Z]{1,3}[1-9][0-9]{0,6}",addr) and (name,addr) not in cells)
+            v = c.findtext(S+"v")
+            t = c.get("t","n")
+            f = c.find(S+"f")
+            if f is not None:
+                require(f.get("t","normal")=="normal" and f.text)
+                item = dict(type="formula",formula=f.text,cache=dict(type=t,value=v))
+            else:
+                if t=="s":
+                    require(v and v.isdigit() and int(v)<len(strings))
+                    t,v = "text",strings[int(v)]
+                elif t=="inlineStr":
+                    t,v = "text",string(c.find(S+"is"))
+                item = dict(type=t,value=v)
+            cells[name,addr] = item
+            require(len(cells)<=50000)
+    require(cells)
+    return cells
+
+def excel_changes(a,b):
+    changes = []
+    for sheet,addr in sorted(a.keys() | b.keys()):
+        x,y = a.get((sheet,addr)),b.get((sheet,addr))
+        if x!=y:
+            fields = [k for k in ("type","value","formula","cache") if (x or {}).get(k)!=(y or {}).get(k)]
+            changes.append(dict(sheet=sheet,address=addr or None,fields=fields,before=x,after=y,
+                                change="added" if x is None else "deleted" if y is None else "modified"))
+    return changes,False
+
+doc = intent["action"]=="compare_docx"
+def read(path):
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        require(len(names)==len(set(names))<=2048 and sum(i.file_size for i in z.infolist())<=24*1024*1024)
+        require(not any("vbaproject" in n.lower() for n in names))
+        return (word if doc else workbook)(z)
+
+changes, ambiguous = (doc_changes if doc else excel_changes)(*map(read,inputs))
+start = intent.get("offset",0)
+require(start<=len(changes))
+page = []
+used = 0
+for index in range(start,min(len(changes),start+intent.get("limit",25))):
+    item = changes[index]
+    size = len(json.dumps(item))
+    if size>11000:
+        item = dict(index=index,omitted=True,reason="oversized change")
+        size = len(json.dumps(item))
+    if used+size>12000:
+        break
+    page.append(item)
+    used += size
+end = start+len(page)
+result = dict(changes=page, totalChanges=len(changes), ambiguousAlignment=ambiguous,
+              coverage="Direct body run text and direct table cells; section is nearest Heading1-9 position or 0. Alignment heuristic; no formatting, headers or nested content." if doc else "Stored worksheet cells, raw values/types, ordinary formulas and caches only; no formatting, date interpretation or recalculation.",
+              complete=end==len(changes), incomplete=any(i.get("omitted") for i in page))
+if end<len(changes):
+    result["nextOffset"]=end
+`;
+
+// src/routine-schema.ts
+import { Type as T } from "typebox";
+import { gzipSync } from "node:zlib";
+import { readFile } from "node:fs/promises";
+
+// src/tool-parameter-validation.ts
+import { Compile as Compile3 } from "typebox/compile";
+function compileToolParameterCheck(schema2) {
+  const checker = Compile3(schema2);
+  const fields3 = Object.keys(schema2.properties ?? {}).filter((field) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(field));
+  const pointers = fields3.map((field) => `#/properties/${field.replaceAll("~", "~0").replaceAll("/", "~1")}`);
+  return (value) => {
+    if (checker.Check(value)) return void 0;
+    const invalid2 = /* @__PURE__ */ new Set();
+    let unsupported = false;
+    for (const error of checker.Errors(value)) {
+      if (error.keyword === "additionalProperties") unsupported = true;
+      const index = pointers.findIndex((pointer) => error.schemaPath === pointer || error.schemaPath.startsWith(`${pointer}/`));
+      if (index >= 0 && invalid2.size < 4) invalid2.add(fields3[index]);
+    }
+    const details = [
+      ...unsupported ? ["Unsupported fields are not allowed."] : [],
+      ...invalid2.size ? [`Check schema requirements for: ${[...invalid2].join(", ")}.`] : []
+    ].join(" ");
+    return `invalid_tool_parameters: ${details ? `${details} ` : ""}Call tool_describe for this tool's full schema; correct the arguments before retrying. Do not retry unchanged.`;
+  };
+}
+
+// src/routine-schema.ts
+var guidance = {
+  pairVersion: "For continuation only: return the original result.pairVersion with both original inputs in order.",
+  position: "Heading position from outline on this same documentId, not the page index.",
+  criteria: "All conditions must match the same row. The range starts with unique text headers.",
+  equals: "Exact typed value, including ISO date; formulas use only cached results.",
+  contains: "Case-sensitive literal substring of a text cell.",
+  blank: "Match absent or empty cells only.",
+  offset: "Zero-based scan position. Resume at nextOffset on the same documentId and unchanged criteria.",
+  limit: "Maximum items per page; a scan can stop before this limit.",
+  intent: "Choose exactly one fixed document operation.",
+  replaceOriginal: "Only for explicitly requested in-place XLSX edits. Requires one-time update approval; never combine with copy.",
+  copy: "Explicit create-only destination. Omit for read or preview.",
+  rootLabel: "Exact authorized destination root from capabilities.",
+  relativePath: "New filename directly under that root.",
+  sheet: "Exact worksheet name.",
+  range: "Uppercase A1 cell or rectangle.",
+  table: "Exact structured table name.",
+  key: "Match exactly one record by typed value.",
+  column: "Exact key column header.",
+  columns: "Unique headers in requested order.",
+  type: "Explicit scalar type or clear.",
+  value: "Literal typed value; dates use YYYY-MM-DD.",
+  values: "Rectangular matrix matching the target exactly.",
+  expected: "Required prior values in target order.",
+  rows: "Complete ordered batch in columns order.",
+  uniqueKey: "Column to check for existing and incoming duplicates.",
+  scope: "Limit matching to body paragraphs or table cells.",
+  find: "Exact literal placeholder.",
+  replacement: "Literal replacement text.",
+  expectedCount: "Required match count; mismatch stops the change.",
+  ranges: "Inclusive PDF page intervals.",
+  start: "First page, counting from one.",
+  end: "Last page inclusive.",
+  parts: "Ordered PDF input selections.",
+  source: "One-based index in inputs."
+};
+var object = (fields3) => {
+  for (const [key3, schema2] of Object.entries(fields3)) {
+    const description = key3 === "action" ? "Fixed operation: " + Reflect.get(schema2, "const") : guidance[key3];
+    Object.assign(fields3, { [key3]: Object.assign(Object.create(Object.getPrototypeOf(schema2), Object.getOwnPropertyDescriptors(schema2)), { description }) });
+  }
+  return T.Object(fields3, { additionalProperties: false });
+};
+var name = T.String({ minLength: 1, maxLength: 255 });
+var scalar = T.Union([
+  object({ type: T.Literal("text"), value: T.String({ maxLength: 4096 }) }),
+  object({ type: T.Literal("number"), value: T.Number() }),
+  object({ type: T.Literal("boolean"), value: T.Boolean() }),
+  object({ type: T.Literal("date"), value: T.String({ pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }) })
+]);
+var bounded = { minItems: 1, maxItems: 256 };
+var columns = T.Array(name, bounded);
+var matrix = T.Array(T.Array(T.Union([scalar, object({ type: T.Literal("clear") })]), bounded), bounded);
+var targets = [
+  { sheet: name, range: T.String({ pattern: "^[A-Z]{1,3}[1-9][0-9]{0,6}(:[A-Z]{1,3}[1-9][0-9]{0,6})?$" }) },
+  { table: name, key: object({ column: name, value: scalar }), columns }
+];
+var page = T.Integer({ minimum: 1, maximum: 1e6 });
+var pages = { minItems: 1, maxItems: 32 };
+var source = T.Integer({ minimum: 1, maximum: 11 });
+var lookupPage = { offset: T.Optional(T.Integer({ minimum: 0, maximum: 1048576 })), limit: T.Optional(T.Integer({ minimum: 1, maximum: 100 })) };
+var criteria = T.Array(T.Union([
+  object({ column: name, equals: scalar }),
+  object({ column: name, contains: name }),
+  object({ column: name, blank: T.Literal(true) })
+]), { minItems: 1, maxItems: 16 });
+var wordPage = {
+  limit: T.Optional(T.Integer({ minimum: 1, maximum: 100 })),
+  offset: T.Optional(T.Integer({ minimum: 0, maximum: 12e4 }))
+};
+var wordReadActions = ["read_body", "outline", "read_section"];
+var routineSchema = object({
+  intent: T.Union([
+    ...["compare_docx", "compare_xlsx"].map((action) => object({ action: T.Literal(action), ...lookupPage, pairVersion: T.Optional(T.String({ pattern: "^[a-f0-9]{64}$" })) })),
+    object({ action: T.Literal("read_body"), ...wordPage }),
+    object({ action: T.Literal("outline"), ...wordPage }),
+    object({ action: T.Literal("read_section"), position: T.Integer({ minimum: 1, maximum: 12e4 }), ...wordPage }),
+    object({ action: T.Literal("discover_workbook"), ...lookupPage }),
+    object({ action: T.Literal("find_rows"), table: name, criteria, ...lookupPage }),
+    object({ action: T.Literal("find_rows"), ...targets[0], criteria, ...lookupPage }),
+    ...targets.flatMap((target) => [
+      object({ action: T.Literal("read_range"), ...target, ...lookupPage }),
+      object({ action: T.Literal("set_values"), ...target, values: matrix, expected: T.Optional(matrix) })
+    ]),
+    object({ action: T.Literal("append_rows"), table: name, columns, rows: matrix, uniqueKey: T.Optional(name) }),
+    object({
+      action: T.Literal("replace_text"),
+      scope: T.Union([T.Literal("body"), T.Literal("tables")]),
+      find: T.String({ minLength: 1, maxLength: 1024 }),
+      replacement: T.String({ maxLength: 1024 }),
+      expectedCount: T.Optional(T.Integer({ minimum: 0, maximum: 1e4 }))
+    }),
+    object({ action: T.Literal("extract_pdf"), ranges: T.Optional(T.Array(object({ start: page, end: page }), pages)) }),
+    object({ action: T.Literal("merge_pdf"), parts: T.Array(T.Union([object({ source }), object({ source, start: page, end: page })]), pages) })
+  ]),
+  replaceOriginal: T.Optional(T.Literal(true)),
+  copy: T.Optional(object({ rootLabel: name, relativePath: T.String({ minLength: 1, maxLength: 1024, pattern: "^[^/\\\\]+$" }) }))
+});
+Object.assign(routineSchema, { description: "One fixed offline operation on version-bound inputs, instead of code." });
+var invalid = compileToolParameterCheck(routineSchema);
+function requireValid(value) {
+  if (!value) throw new Error("invalid_document_request");
+}
+function checkRoutine(request, count2) {
+  requireValid(!invalid(request));
+  const { intent: i, copy } = request;
+  if (i.action === "compare_docx" || i.action === "compare_xlsx") {
+    requireValid(count2 === 2 && !copy && !request.replaceOriginal && (!i.offset || i.pairVersion));
+    return { extension: i.action.slice(8), write: false };
+  }
+  const extension = i.action.endsWith("_pdf") ? "pdf" : wordReadActions.includes(i.action) || i.action === "replace_text" ? "docx" : "xlsx";
+  const write = !wordReadActions.includes(i.action) && !["read_range", "discover_workbook", "find_rows"].includes(i.action) && i.action !== "extract_pdf" && !(i.action === "replace_text" && i.expectedCount === void 0);
+  requireValid(!request.replaceOriginal || !copy && write && extension === "xlsx");
+  requireValid(!copy || write && copy.relativePath.endsWith("." + extension));
+  requireValid(i.action === "merge_pdf" ? count2 >= 1 && count2 <= 11 && new Set(i.parts.map((p) => p.source)).size === count2 && i.parts.every((p) => p.source <= count2) : count2 === 1);
+  for (const p of i.parts ?? i.ranges ?? []) requireValid(!p.start || p.start <= p.end);
+  if (i.columns) requireValid(new Set(i.columns).size === i.columns.length);
+  if (i.values || i.rows) {
+    const values = i.values ?? i.rows;
+    const width = i.columns?.length ?? values[0].length;
+    requireValid(values.length * width <= 256 && values.every((row) => row.length === width));
+    if (i.expected) requireValid(i.expected.length === values.length && i.expected.every((row) => row.length === width));
+  }
+  return { extension, write };
+}
+var refusals = {
+  target_missing: {
+    reasons: ["sheet not found", "table not found", "unknown column", "unknown key column", "missing columns"],
+    guidance: "Confirm the exact sheet, table and column names. For append, supply every column."
+  },
+  target_ambiguous: {
+    reasons: ["ambiguous table", "need unique column names", "header mismatch"],
+    guidance: "Ask for one table with unique matching headers. Do not guess the target."
+  },
+  key_missing: {
+    reasons: ["no exact match"],
+    guidance: "Confirm the exact key column, value and scalar type. Do not append a replacement row."
+  },
+  key_ambiguous: {
+    reasons: ["ambiguous key", "formula key cannot establish uniqueness", "duplicate key; need unique discriminator"],
+    guidance: "Ask for a non-formula key unique across all rows, including hidden rows. Do not choose the first match."
+  },
+  key_conflict: {
+    reasons: ["existing duplicate key", "key conflict"],
+    guidance: "Reconcile duplicate keys in existing and incoming rows before requesting another append."
+  },
+  prior_mismatch: {
+    reasons: ["prior value mismatch"],
+    guidance: "Read the current target and confirm the intended change. Do not drop the expected values."
+  },
+  protected_target: {
+    reasons: ["protected workbook", "protected sheet"],
+    guidance: "Ask the workbook owner to handle the edit. Do not bypass protection."
+  },
+  unsupported_target: {
+    reasons: [
+      "merged target",
+      "array/shared formula range",
+      "formula overwrite",
+      "calculated column",
+      "overlapping table",
+      "occupied append range",
+      "table header or totals",
+      "requires simple header without totals",
+      "sheet filter or sorted table",
+      "nonstandard filter range",
+      "date-formatted number",
+      "cell metadata"
+    ],
+    guidance: "Confirm a simple editable range or table without formulas, merges or conflicting layout. Otherwise edit in Excel."
+  },
+  unsupported_fidelity: {
+    reasons: [
+      "active or unsupported workbook content",
+      "external relationship",
+      "drawing not qualified",
+      "unsupported part (drawing, pivot, signature, macro, connection or other)",
+      "unsupported XML extension",
+      "unsupported XML declarations",
+      "processing instruction",
+      "escaped Excel text ambiguous"
+    ],
+    guidance: "This routine cannot guarantee workbook fidelity. Use Excel or request a supported workbook; do not strip features automatically."
+  }
+};
+var reasonCodes = Object.fromEntries(Object.entries(refusals).flatMap(([code, entry]) => entry.reasons.map((reason) => [reason, code])));
+function excelRefusal(result2) {
+  if (!result2 || typeof result2 !== "object" || !Object.hasOwn(result2, "excelRefusal")) return;
+  const code = Reflect.get(result2, "excelRefusal");
+  requireValid(Object.keys(result2).length === 1 && typeof code === "string" && Object.hasOwn(refusals, code));
+  return {
+    ok: false,
+    error: "excel_" + code,
+    writeAttempted: false,
+    safeToRetry: false,
+    guidance: "No remote write. " + refusals[code].guidance
+  };
+}
+var wordGuidance = {
+  unsupported_fidelity: "Macros or signatures cannot be safely preserved by this routine. Edit in Word.",
+  count_mismatch: "Run a count-only read in the same scope and confirm the intended count before editing.",
+  fields_or_revisions: "Fields, revisions or range markup may span paragraphs. Review the document in Word.",
+  protected_or_tracked: "Protection or revision tracking is present. Ask the owner to edit in Word.",
+  unsupported_structure: "Use simple text runs in body paragraphs or top-level table cells. Edit complex markup in Word.",
+  ambiguous_whitespace: "Whitespace in the selected scope is ambiguous. Check the formatting in Word.",
+  limit_exceeded: "Document complexity, match count or replacement size exceeds routine limits. Narrow the edit."
+};
+function wordRefusal(result2) {
+  if (!result2 || typeof result2 !== "object" || !Object.hasOwn(result2, "wordRefusal")) return;
+  const code = Reflect.get(result2, "wordRefusal");
+  requireValid(Object.keys(result2).length === 1 && typeof code === "string" && Object.hasOwn(wordGuidance, code));
+  return {
+    ok: false,
+    error: "word_" + code,
+    writeAttempted: false,
+    safeToRetry: false,
+    guidance: "No remote write. " + wordGuidance[code]
+  };
+}
+function excelProgram(script3) {
+  const module = gzipSync(script3).toString("base64");
+  return `import gzip,shutil
+try:
+    exec(gzip.decompress(base64.b64decode('${module}')))
+except ValueError as exc:
+    frame=exc.__traceback__
+    while frame.tb_next:
+        frame=frame.tb_next
+    if "check" not in globals() or frame.tb_frame.f_code is not check.__code__:
+        raise
+    code=${JSON.stringify(reasonCodes)}.get(str(exc))
+    if not code:
+        raise
+    result={"excelRefusal":code}
+    if outputs:
+        shutil.copyfile(inputs[0],outputs[0])`;
+}
+async function routineProgram(intent, verify2) {
+  if (intent.action === "compare_docx" || intent.action === "compare_xlsx") {
+    requireValid(!verify2);
+    return "import json,base64\nintent=json.loads(base64.b64decode('" + Buffer.from(JSON.stringify(intent)).toString("base64") + "'))\n" + comparisonProgram;
+  }
+  const filename2 = intent.action.endsWith("_pdf") ? "pdf" : wordReadActions.includes(intent.action) || intent.action === "replace_text" ? "word" : "excel";
+  const script3 = await readFile(new URL("../documents/" + filename2 + ".py", import.meta.url), "utf8");
+  const payload = Buffer.from(JSON.stringify(intent)).toString("base64");
+  const code = `import json,base64
+intent=json.loads(base64.b64decode('${payload}'))
+verify=${verify2 ? "True" : "False"}
+${filename2 === "excel" ? excelProgram(script3) : "exec(" + JSON.stringify(script3) + ")"}`;
+  requireValid(Buffer.byteLength(code) <= 32768);
+  return code;
+}
+
 // src/documents.ts
-import { createHash as createHash14, randomBytes as randomBytes6, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
+import { createHash as createHash16, randomBytes as randomBytes6, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 import { constants as constants4 } from "node:fs";
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -6042,16 +7000,16 @@ import { saveMediaStream as saveMediaStream2 } from "openclaw/plugin-sdk/media-s
 
 // src/stage-workspace-file.ts
 import { execFile as execFile2 } from "node:child_process";
-import { createHash as createHash13, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash15, randomUUID as randomUUID2 } from "node:crypto";
 import { constants as constants3 } from "node:fs";
-import { lstat, mkdir, open as open2, readFile, readdir, readlink, realpath, statfs } from "node:fs/promises";
+import { lstat, mkdir, open as open2, readFile as readFile2, readdir, readlink, realpath, statfs } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname as dirname2, join as join7, resolve } from "node:path";
 import { root as secureRoot } from "@openclaw/fs-safe";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 
 // src/attachment-download.ts
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash14 } from "node:crypto";
 var MAX_SAFE_FILENAME_BYTES = 180;
 function fail(message) {
   throw new Error(message);
@@ -6139,7 +7097,7 @@ async function downloadOneDriveFile(options) {
   const name3 = sanitizeAttachmentName(metadata.name);
   const contentType2 = sanitizeAttachmentMime(metadata.file.mimeType ?? "application/octet-stream");
   const response = await graphStreamRequest(options.token, target ? target.pathname + "/content" : drivePath(options.root, options.relativePath, "/content"), { signal: options.signal }, fetchFn);
-  const hash = createHash12("sha256");
+  const hash = createHash14("sha256");
   let streamedBytes = 0;
   async function* source2() {
     if (!response.body && metadata.size !== 0) fail("invalid_provider_response");
@@ -6180,11 +7138,11 @@ async function downloadOneDriveFile(options) {
     };
   });
 }
-function attachmentBasePath(owner2, attachmentId) {
+function attachmentBasePath(owner3, attachmentId) {
   const attachment = safeId(attachmentId);
-  if (owner2.kind === "message") return `/me/messages/${safeId(owner2.messageId)}/attachments/${attachment}`;
-  const event = safeId(owner2.eventId);
-  return owner2.calendarId === void 0 ? `/me/events/${event}/attachments/${attachment}` : `/me/calendars/${safeId(owner2.calendarId)}/events/${event}/attachments/${attachment}`;
+  if (owner3.kind === "message") return `/me/messages/${safeId(owner3.messageId)}/attachments/${attachment}`;
+  const event = safeId(owner3.eventId);
+  return owner3.calendarId === void 0 ? `/me/events/${event}/attachments/${attachment}` : `/me/calendars/${safeId(owner3.calendarId)}/events/${event}/attachments/${attachment}`;
 }
 async function readWithIdleTimeout(reader, timeoutMs) {
   let timer;
@@ -6252,7 +7210,7 @@ async function downloadOutlookFileAttachment(options) {
   const name3 = sanitizeAttachmentName(item2.name);
   const contentType2 = sanitizeAttachmentMime(item2.contentType);
   const response = await graphStreamRequest(options.token, `${base}/$value`, { signal: options.signal }, fetchFn);
-  const hash = createHash12("sha256");
+  const hash = createHash14("sha256");
   async function* hashingSource() {
     for await (const chunk of boundedResponseBody(response, item2.size, options.maxBytes, options.readIdleTimeoutMs)) {
       hash.update(chunk);
@@ -6311,7 +7269,7 @@ async function exportMessageMime(options) {
   return withTransfer("download", async (save) => {
     guard();
     const response = await graphStreamRequest(token2, base + "/$value", { signal, messageMime: true }, fetchFn);
-    const hash = createHash12("sha256");
+    const hash = createHash14("sha256");
     let bytes = 0, complete = false;
     async function* source2() {
       for await (const chunk of boundedResponseBody(response, 1, maxBytes2, readIdleTimeoutMs)) {
@@ -6326,7 +7284,8 @@ async function exportMessageMime(options) {
     const name3 = "message.eml", mimeType = "message/rfc822";
     try {
       if (response.status !== 200 || response.redirected || response.headers.has("content-range")) fail("invalid_provider_response");
-      const saved = await save(source2(), mimeType, "inbound", maxBytes2, name3, name3);
+      const storageName = "graphmimeexport.eml";
+      const saved = await save(source2(), mimeType, "inbound", maxBytes2, storageName, storageName);
       guard();
       if (!complete || !bytes || saved.size !== bytes) fail("invalid_provider_response");
       return {
@@ -6390,14 +7349,14 @@ var pidNamespace = process.platform === "darwin" ? Promise.resolve("platform:dar
 var bootId = process.platform === "darwin" ? systemText("/usr/sbin/sysctl", ["-n", "kern.boottime"]).then((value) => {
   const seconds = /\bsec\s*=\s*(\d+)/.exec(value ?? "")?.[1];
   return seconds ? `darwin:${seconds}` : void 0;
-}) : readFile("/proc/sys/kernel/random/boot_id", "utf8").then((value) => value.trim(), () => void 0);
+}) : readFile2("/proc/sys/kernel/random/boot_id", "utf8").then((value) => value.trim(), () => void 0);
 async function processStart(pid) {
-  const stat2 = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => void 0);
+  const stat2 = await readFile2(`/proc/${pid}/stat`, "utf8").catch(() => void 0);
   const fields3 = stat2?.slice(stat2.lastIndexOf(")") + 2).trim().split(/\s+/);
   if (fields3?.length && fields3.length > 19 && /^\d+$/.test(fields3[19])) return fields3[19];
   if (process.platform !== "darwin" || !Number.isSafeInteger(pid) || pid <= 0) return void 0;
   const value = await systemText("/bin/ps", ["-o", "lstart=", "-p", String(pid)]);
-  return value ? createHash13("sha256").update(`darwin:${value}`).digest("hex") : void 0;
+  return value ? createHash15("sha256").update(`darwin:${value}`).digest("hex") : void 0;
 }
 function validProcessStart(value) {
   return typeof value === "string" && (/^\d+$/.test(value) || /^[0-9a-f]{64}$/.test(value));
@@ -6459,7 +7418,7 @@ async function quotaUsage(directory) {
       } else if (info.isFile() && depth > 0) {
         if (depth === 1 && RESERVATION_FILE.test(entry.name)) {
           if (info.size > 64) throw new Error("workspace_staging_quota_exceeded");
-          const content = await readFile(file, "utf8").catch((error) => {
+          const content = await readFile2(file, "utf8").catch((error) => {
             if (error.code === "ENOENT") return void 0;
             throw error;
           });
@@ -6494,12 +7453,12 @@ async function checkedLock(stateDir, identity2) {
 async function removeLock(stateDir, identity2, token2) {
   const lock = await checkedLock(stateDir, identity2);
   if (token2) {
-    const owner2 = await lock.open(LOCK_OWNER, { symlinks: "reject", hardlinks: "reject" });
+    const owner3 = await lock.open(LOCK_OWNER, { symlinks: "reject", hardlinks: "reject" });
     try {
-      const marker2 = JSON.parse(await owner2.handle.readFile({ encoding: "utf8" }));
-      if (marker2?.token !== token2 || owner2.stat.nlink !== 1) throw new Error("workspace_staging_namespace_invalid");
+      const marker2 = JSON.parse(await owner3.handle.readFile({ encoding: "utf8" }));
+      if (marker2?.token !== token2 || owner3.stat.nlink !== 1) throw new Error("workspace_staging_namespace_invalid");
     } finally {
-      await owner2.handle.close();
+      await owner3.handle.close();
     }
     await checkedLock(stateDir, identity2);
     await lock.remove(LOCK_OWNER, { mutationSymlinks: "reject" });
@@ -6537,18 +7496,18 @@ async function recoverQuotaLock(stateDir) {
     await removeLock(stateDir, identity2);
     return;
   }
-  const owner2 = await lock.open(LOCK_OWNER, { symlinks: "reject", hardlinks: "reject" }).catch(() => void 0);
-  if (!owner2) return;
+  const owner3 = await lock.open(LOCK_OWNER, { symlinks: "reject", hardlinks: "reject" }).catch(() => void 0);
+  if (!owner3) return;
   let marker2;
   let original;
   try {
-    if (!owner2.stat.isFile() || owner2.stat.nlink !== 1 || owner2.stat.size > 512) return;
-    original = await owner2.handle.readFile({ encoding: "utf8" });
+    if (!owner3.stat.isFile() || owner3.stat.nlink !== 1 || owner3.stat.size > 512) return;
+    original = await owner3.handle.readFile({ encoding: "utf8" });
     marker2 = JSON.parse(original);
   } catch {
     return;
   } finally {
-    await owner2.handle.close();
+    await owner3.handle.close();
   }
   if (!marker2 || typeof marker2.token !== "string" || !RUN_ID.test(marker2.token) || !Number.isSafeInteger(marker2.pid) || marker2.pid <= 0 || typeof marker2.host !== "string") return;
   if (marker2.host !== hostname() || !marker2.pidNamespace || marker2.pidNamespace !== await pidNamespace) return;
@@ -6563,7 +7522,7 @@ async function recoverQuotaLock(stateDir) {
   if (current.dev !== identity2.dev || current.ino !== identity2.ino || !current.isDirectory()) return;
   const stillOwner = await lock.open(LOCK_OWNER, { symlinks: "reject", hardlinks: "reject" });
   try {
-    if (stillOwner.stat.dev !== owner2.stat.dev || stillOwner.stat.ino !== owner2.stat.ino || await stillOwner.handle.readFile({ encoding: "utf8" }) !== original) return;
+    if (stillOwner.stat.dev !== owner3.stat.dev || stillOwner.stat.ino !== owner3.stat.ino || await stillOwner.handle.readFile({ encoding: "utf8" }) !== original) return;
   } finally {
     await stillOwner.handle.close();
   }
@@ -6653,9 +7612,9 @@ var WorkspaceStagingStore = class {
   }
   async ownRun(stateDir) {
     const key3 = resolve(stateDir);
-    let owner2 = this.owners.get(key3);
-    if (!owner2) {
-      owner2 = (async () => {
+    let owner3 = this.owners.get(key3);
+    if (!owner3) {
+      owner3 = (async () => {
         const directory = join7(key3, "media", STAGING_SUBDIR, this.runId);
         await stagingAncestors(key3);
         const state = await secureRoot(key3, { symlinks: "reject", hardlinks: "reject" });
@@ -6673,12 +7632,12 @@ var WorkspaceStagingStore = class {
         const current = await lstat(directory);
         if (current.dev !== identity2.dev || current.ino !== identity2.ino) throw new Error("workspace_staging_namespace_invalid");
       })();
-      this.owners.set(key3, owner2);
-      void owner2.catch(() => {
-        if (this.owners.get(key3) === owner2) this.owners.delete(key3);
+      this.owners.set(key3, owner3);
+      void owner3.catch(() => {
+        if (this.owners.get(key3) === owner3) this.owners.delete(key3);
       });
     }
-    await owner2;
+    await owner3;
   }
   startReconciliation(stateDir, onFailure = () => void 0, recover) {
     const key3 = resolve(stateDir);
@@ -6821,8 +7780,8 @@ async function reconcileWorkspaceStaging(stateDir, activeRunId, now = Date.now()
     const identity2 = await lstat(path).catch(() => void 0);
     if (!identity2?.isDirectory()) continue;
     try {
-      const owner2 = await lstat(join7(path, OWNER_FILE)).catch(() => void 0);
-      if (!owner2?.isFile() || owner2.nlink !== 1 || owner2.size > 512) continue;
+      const owner3 = await lstat(join7(path, OWNER_FILE)).catch(() => void 0);
+      if (!owner3?.isFile() || owner3.nlink !== 1 || owner3.size > 512) continue;
       const run = await secureRoot(path, { symlinks: "reject", hardlinks: "reject" });
       const marker2 = await run.open(OWNER_FILE, { symlinks: "reject", hardlinks: "reject" });
       let lease;
@@ -6957,17 +7916,17 @@ async function stageUploadStream(source2, workspaceDir, contentType2 = "applicat
         releaseLocal();
       };
     }
-    const hash = createHash13("sha256");
-    let count = 0;
+    const hash = createHash15("sha256");
+    let count2 = 0;
     async function* chunks() {
       for await (const chunk of source2.chunks()) {
         signal?.throwIfAborted();
-        count += chunk.byteLength;
-        if (count > source2.size) throw new Error("workspace_file_changed");
+        count2 += chunk.byteLength;
+        if (count2 > source2.size) throw new Error("workspace_file_changed");
         hash.update(chunk);
         yield chunk;
       }
-      if (count !== source2.size) throw new Error("workspace_file_changed");
+      if (count2 !== source2.size) throw new Error("workspace_file_changed");
     }
     const name3 = sanitizeAttachmentName(source2.name);
     signal?.throwIfAborted();
@@ -7012,7 +7971,7 @@ async function stageUploadStream(source2, workspaceDir, contentType2 = "applicat
     if (typeof saved.id !== "string" || saved.id !== savedName) throw new Error("workspace_file_unavailable");
     if (!identity2.isFile() || identity2.nlink !== 1 || identity2.size !== saved.size) throw new Error("workspace_file_unavailable");
     signal?.throwIfAborted();
-    if (saved.size !== source2.size || count !== source2.size) throw new Error("workspace_file_changed");
+    if (saved.size !== source2.size || count2 !== source2.size) throw new Error("workspace_file_changed");
     phase = "quota_publish";
     await publish?.();
     return { sourceMediaUri: `media://${STAGING_SUBDIR}/${store2.runId}/${saved.id}`, sourceSha256: hash.digest("hex"), sourceByteSize: saved.size, lease };
@@ -7237,8 +8196,8 @@ async function reconcileTransfers(dir, now = Date.now()) {
       const record4 = await readBatch(state, entry.name);
       if (!record4) continue;
       if (record4.status === "writing") {
-        const owner2 = await stagingOwnerStatus(record4);
-        if (!owner2.ownerGone || owner2.ownerActive) continue;
+        const owner3 = await stagingOwnerStatus(record4);
+        if (!owner3.ownerGone || owner3.ownerActive) continue;
       } else if (record4.status === "download") {
         if (now - record4.created < DAY) continue;
       } else if (record4.status !== "failed") continue;
@@ -7293,254 +8252,8 @@ async function withTransfer(kind, work) {
   }
 }
 
-// src/tool-parameter-validation.ts
-import { Compile as Compile3 } from "typebox/compile";
-function compileToolParameterCheck(schema2) {
-  const checker = Compile3(schema2);
-  const fields3 = Object.keys(schema2.properties ?? {}).filter((field) => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(field));
-  const pointers = fields3.map((field) => `#/properties/${field.replaceAll("~", "~0").replaceAll("/", "~1")}`);
-  return (value) => {
-    if (checker.Check(value)) return void 0;
-    const invalid2 = /* @__PURE__ */ new Set();
-    let unsupported = false;
-    for (const error of checker.Errors(value)) {
-      if (error.keyword === "additionalProperties") unsupported = true;
-      const index = pointers.findIndex((pointer) => error.schemaPath === pointer || error.schemaPath.startsWith(`${pointer}/`));
-      if (index >= 0 && invalid2.size < 4) invalid2.add(fields3[index]);
-    }
-    const details = [
-      ...unsupported ? ["Unsupported fields are not allowed."] : [],
-      ...invalid2.size ? [`Check schema requirements for: ${[...invalid2].join(", ")}.`] : []
-    ].join(" ");
-    return `invalid_tool_parameters: ${details ? `${details} ` : ""}Call tool_describe for this tool's full schema; correct the arguments before retrying. Do not retry unchanged.`;
-  };
-}
-
 // src/documents.ts
 import { randomUUID as randomUUID4 } from "node:crypto";
-
-// src/routine-schema.ts
-import { Type as T } from "typebox";
-import { gzipSync } from "node:zlib";
-import { readFile as readFile2 } from "node:fs/promises";
-var guidance = {
-  intent: "Choose exactly one fixed document operation.",
-  replaceOriginal: "Only for explicitly requested in-place XLSX edits. Requires one-time update approval; never combine with copy.",
-  copy: "Explicit create-only destination. Omit for read or preview.",
-  rootLabel: "Exact authorized destination root from capabilities.",
-  relativePath: "New filename directly under that root.",
-  sheet: "Exact worksheet name.",
-  range: "Uppercase A1 cell or rectangle.",
-  table: "Exact structured table name.",
-  key: "Match exactly one record by typed value.",
-  column: "Exact key column header.",
-  columns: "Unique headers in requested order.",
-  type: "Explicit scalar type or clear.",
-  value: "Literal typed value; dates use YYYY-MM-DD.",
-  values: "Rectangular matrix matching the target exactly.",
-  expected: "Required prior values in target order.",
-  rows: "Complete ordered batch in columns order.",
-  uniqueKey: "Column to check for existing and incoming duplicates.",
-  scope: "Limit matching to body paragraphs or table cells.",
-  find: "Exact literal placeholder.",
-  replacement: "Literal replacement text.",
-  expectedCount: "Required match count; mismatch stops the change.",
-  ranges: "Inclusive PDF page intervals.",
-  start: "First page, counting from one.",
-  end: "Last page inclusive.",
-  parts: "Ordered PDF input selections.",
-  source: "One-based index in inputs."
-};
-var object = (fields3) => {
-  for (const [key3, schema2] of Object.entries(fields3)) {
-    const description = key3 === "action" ? "Fixed operation: " + Reflect.get(schema2, "const") : guidance[key3];
-    Object.assign(fields3, { [key3]: Object.assign(Object.create(Object.getPrototypeOf(schema2), Object.getOwnPropertyDescriptors(schema2)), { description }) });
-  }
-  return T.Object(fields3, { additionalProperties: false });
-};
-var name = T.String({ minLength: 1, maxLength: 255 });
-var scalar = T.Union([
-  object({ type: T.Literal("text"), value: T.String({ maxLength: 4096 }) }),
-  object({ type: T.Literal("number"), value: T.Number() }),
-  object({ type: T.Literal("boolean"), value: T.Boolean() }),
-  object({ type: T.Literal("date"), value: T.String({ pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }) })
-]);
-var bounded = { minItems: 1, maxItems: 256 };
-var columns = T.Array(name, bounded);
-var matrix = T.Array(T.Array(T.Union([scalar, object({ type: T.Literal("clear") })]), bounded), bounded);
-var targets = [
-  { sheet: name, range: T.String({ pattern: "^[A-Z]{1,3}[1-9][0-9]{0,6}(:[A-Z]{1,3}[1-9][0-9]{0,6})?$" }) },
-  { table: name, key: object({ column: name, value: scalar }), columns }
-];
-var page = T.Integer({ minimum: 1, maximum: 1e6 });
-var pages = { minItems: 1, maxItems: 32 };
-var source = T.Integer({ minimum: 1, maximum: 11 });
-var routineSchema = object({
-  intent: T.Union([
-    ...targets.flatMap((target) => [
-      object({ action: T.Literal("read_range"), ...target }),
-      object({ action: T.Literal("set_values"), ...target, values: matrix, expected: T.Optional(matrix) })
-    ]),
-    object({ action: T.Literal("append_rows"), table: name, columns, rows: matrix, uniqueKey: T.Optional(name) }),
-    object({
-      action: T.Literal("replace_text"),
-      scope: T.Union([T.Literal("body"), T.Literal("tables")]),
-      find: T.String({ minLength: 1, maxLength: 1024 }),
-      replacement: T.String({ maxLength: 1024 }),
-      expectedCount: T.Optional(T.Integer({ minimum: 0, maximum: 1e4 }))
-    }),
-    object({ action: T.Literal("extract_pdf"), ranges: T.Optional(T.Array(object({ start: page, end: page }), pages)) }),
-    object({ action: T.Literal("merge_pdf"), parts: T.Array(T.Union([object({ source }), object({ source, start: page, end: page })]), pages) })
-  ]),
-  replaceOriginal: T.Optional(T.Literal(true)),
-  copy: T.Optional(object({ rootLabel: name, relativePath: T.String({ minLength: 1, maxLength: 1024, pattern: "^[^/\\\\]+$" }) }))
-});
-Object.assign(routineSchema, { description: "One fixed offline operation on version-bound inputs, instead of code." });
-var invalid = compileToolParameterCheck(routineSchema);
-function requireValid(value) {
-  if (!value) throw new Error("invalid_document_request");
-}
-function checkRoutine(request, count) {
-  requireValid(!invalid(request));
-  const { intent: i, copy } = request;
-  const extension = i.action.endsWith("_pdf") ? "pdf" : i.action === "replace_text" ? "docx" : "xlsx";
-  const write = i.action !== "read_range" && i.action !== "extract_pdf" && !(i.action === "replace_text" && i.expectedCount === void 0);
-  requireValid(!request.replaceOriginal || !copy && write && extension === "xlsx");
-  requireValid(!copy || write && copy.relativePath.endsWith("." + extension));
-  requireValid(i.action === "merge_pdf" ? count >= 1 && count <= 11 && new Set(i.parts.map((p) => p.source)).size === count && i.parts.every((p) => p.source <= count) : count === 1);
-  for (const p of i.parts ?? i.ranges ?? []) requireValid(!p.start || p.start <= p.end);
-  if (i.columns) requireValid(new Set(i.columns).size === i.columns.length);
-  if (i.values || i.rows) {
-    const values = i.values ?? i.rows;
-    const width = i.columns?.length ?? values[0].length;
-    requireValid(values.length * width <= 256 && values.every((row) => row.length === width));
-    if (i.expected) requireValid(i.expected.length === values.length && i.expected.every((row) => row.length === width));
-  }
-  return { extension, write };
-}
-var refusals = {
-  target_missing: {
-    reasons: ["sheet not found", "table not found", "unknown column", "unknown key column", "missing columns"],
-    guidance: "Confirm the exact sheet, table and column names. For append, supply every column."
-  },
-  target_ambiguous: {
-    reasons: ["ambiguous table", "need unique column names", "header mismatch"],
-    guidance: "Ask for one table with unique matching headers. Do not guess the target."
-  },
-  key_missing: {
-    reasons: ["no exact match"],
-    guidance: "Confirm the exact key column, value and scalar type. Do not append a replacement row."
-  },
-  key_ambiguous: {
-    reasons: ["ambiguous key", "formula key cannot establish uniqueness", "duplicate key; need unique discriminator"],
-    guidance: "Ask for a non-formula key unique across all rows, including hidden rows. Do not choose the first match."
-  },
-  key_conflict: {
-    reasons: ["existing duplicate key", "key conflict"],
-    guidance: "Reconcile duplicate keys in existing and incoming rows before requesting another append."
-  },
-  prior_mismatch: {
-    reasons: ["prior value mismatch"],
-    guidance: "Read the current target and confirm the intended change. Do not drop the expected values."
-  },
-  protected_target: {
-    reasons: ["protected workbook", "protected sheet"],
-    guidance: "Ask the workbook owner to handle the edit. Do not bypass protection."
-  },
-  unsupported_target: {
-    reasons: [
-      "merged target",
-      "array/shared formula range",
-      "formula overwrite",
-      "calculated column",
-      "overlapping table",
-      "occupied append range",
-      "table header or totals",
-      "requires simple header without totals",
-      "sheet filter or sorted table",
-      "nonstandard filter range",
-      "date-formatted number",
-      "cell metadata"
-    ],
-    guidance: "Confirm a simple editable range or table without formulas, merges or conflicting layout. Otherwise edit in Excel."
-  },
-  unsupported_fidelity: {
-    reasons: [
-      "active or unsupported workbook content",
-      "external relationship",
-      "drawing not qualified",
-      "unsupported part (drawing, pivot, signature, macro, connection or other)",
-      "unsupported XML extension",
-      "unsupported XML declarations",
-      "processing instruction",
-      "escaped Excel text ambiguous"
-    ],
-    guidance: "This routine cannot guarantee workbook fidelity. Use Excel or request a supported workbook; do not strip features automatically."
-  }
-};
-var reasonCodes = Object.fromEntries(Object.entries(refusals).flatMap(([code, entry]) => entry.reasons.map((reason) => [reason, code])));
-function excelRefusal(result2) {
-  if (!result2 || typeof result2 !== "object" || !Object.hasOwn(result2, "excelRefusal")) return;
-  const code = Reflect.get(result2, "excelRefusal");
-  requireValid(Object.keys(result2).length === 1 && typeof code === "string" && Object.hasOwn(refusals, code));
-  return {
-    ok: false,
-    error: "excel_" + code,
-    writeAttempted: false,
-    safeToRetry: false,
-    guidance: "No remote write. " + refusals[code].guidance
-  };
-}
-var wordGuidance = {
-  unsupported_fidelity: "Macros or signatures cannot be safely preserved by this routine. Edit in Word.",
-  count_mismatch: "Run a count-only read in the same scope and confirm the intended count before editing.",
-  fields_or_revisions: "Fields, revisions or range markup may span paragraphs. Review the document in Word.",
-  protected_or_tracked: "Protection or revision tracking is present. Ask the owner to edit in Word.",
-  unsupported_structure: "Use simple text runs in body paragraphs or top-level table cells. Edit complex markup in Word.",
-  ambiguous_whitespace: "Whitespace in the selected scope is ambiguous. Check the formatting in Word.",
-  limit_exceeded: "Document complexity, match count or replacement size exceeds routine limits. Narrow the edit."
-};
-function wordRefusal(result2) {
-  if (!result2 || typeof result2 !== "object" || !Object.hasOwn(result2, "wordRefusal")) return;
-  const code = Reflect.get(result2, "wordRefusal");
-  requireValid(Object.keys(result2).length === 1 && typeof code === "string" && Object.hasOwn(wordGuidance, code));
-  return {
-    ok: false,
-    error: "word_" + code,
-    writeAttempted: false,
-    safeToRetry: false,
-    guidance: "No remote write. " + wordGuidance[code]
-  };
-}
-function excelProgram(script3) {
-  const module = gzipSync(script3).toString("base64");
-  return `import gzip,shutil
-try:
-    exec(gzip.decompress(base64.b64decode('${module}')))
-except ValueError as exc:
-    frame=exc.__traceback__
-    while frame.tb_next:
-        frame=frame.tb_next
-    if "check" not in globals() or frame.tb_frame.f_code is not check.__code__:
-        raise
-    code=${JSON.stringify(reasonCodes)}.get(str(exc))
-    if not code:
-        raise
-    result={"excelRefusal":code}
-    if outputs:
-        shutil.copyfile(inputs[0],outputs[0])`;
-}
-async function routineProgram(intent, verify2) {
-  const filename2 = intent.action.endsWith("_pdf") ? "pdf" : intent.action === "replace_text" ? "word" : "excel";
-  const script3 = await readFile2(new URL("../documents/" + filename2 + ".py", import.meta.url), "utf8");
-  const payload = Buffer.from(JSON.stringify(intent)).toString("base64");
-  const code = `import json,base64
-intent=json.loads(base64.b64decode('${payload}'))
-verify=${verify2 ? "True" : "False"}
-${filename2 === "excel" ? excelProgram(script3) : "exec(" + JSON.stringify(script3) + ")"}`;
-  requireValid(Buffer.byteLength(code) <= 32768);
-  return code;
-}
 
 // src/accounts.ts
 import { join as join8 } from "node:path";
@@ -7668,6 +8381,9 @@ var documentSchema = Type4.Object(
 );
 var validate = compileToolParameterCheck(documentSchema);
 var validConfig = compileToolParameterCheck(documentConfig);
+function pairVersion(inputs, pins2) {
+  return digest3(JSON.stringify(pins2.map(({ drive, id: id4, etag }, i) => [inputs[i].documentId, drive, id4, etag])));
+}
 var MiB = 1024 ** 2;
 function contentType(name3) {
   const ext = name3.split(".").at(-1);
@@ -7690,27 +8406,27 @@ function contentType(name3) {
     ["pp", "presentationml", "powerpoint", "presentation"]
   ]) {
     const standard = prefix === "xl" ? "xls" : prefix === "do" ? "doc" : "ppt";
-    for (const [stem2, label] of [
+    for (const [stem2, label2] of [
       [standard, kind],
       [prefix === "pp" ? "pot" : prefix === "xl" ? "xlt" : "dot", "template"],
       ...prefix === "pp" ? [["pps", "slideshow"]] : []
     ]) {
-      formats[stem2 + "x"] = "application/vnd.openxmlformats-officedocument." + long + "." + label;
-      formats[stem2 + "m"] = "application/vnd.ms-" + short + "." + label + ".macroEnabled.12";
+      formats[stem2 + "x"] = "application/vnd.openxmlformats-officedocument." + long + "." + label2;
+      formats[stem2 + "m"] = "application/vnd.ms-" + short + "." + label2 + ".macroEnabled.12";
     }
   }
-  for (const [letter, label] of Object.entries({
+  for (const [letter, label2] of Object.entries({
     s: "spreadsheet",
     p: "presentation",
     g: "graphics",
     t: "text"
   })) {
-    formats["od" + letter] = "application/vnd.oasis.opendocument." + label;
+    formats["od" + letter] = "application/vnd.oasis.opendocument." + label2;
     formats["ot" + letter] = formats["od" + letter] + "-template";
   }
   return formats[ext] || workspaceFileContentType(name3);
 }
-var digest3 = (data) => createHash14("sha256").update(data).digest("hex");
+var digest3 = (data) => createHash16("sha256").update(data).digest("hex");
 function requireValid2(value) {
   if (!value) throw new Error("invalid_document_request");
 }
@@ -7823,11 +8539,21 @@ function drop(id4) {
   job.socket?.destroy();
   job.bytes.fill(0);
 }
+function previewEvidence(task) {
+  const { intent } = task.request;
+  if (!["replace_text", "set_values", "append_rows"].includes(intent.action)) return {};
+  const { drive, id: id4, etag } = task.pins[0];
+  return {
+    sourceVersion: digest3(JSON.stringify([drive, id4, etag])),
+    preservation: intent.action === "replace_text" ? "Selected text and package checks only; no visual or pagination guarantee." : "Selected cell and package checks only; no recalculation or display guarantee.",
+    ...intent.action === "replace_text" ? { requestedText: { before: intent.find, after: intent.replacement } } : {}
+  };
+}
 function plannedChange(action, result2) {
   if (action === "replace_text") return { action, scope: result2.scope, matchCount: result2.matchCount };
   if (action === "merge_pdf") return { action, pageCount: result2.pageCount };
-  const { sheet, table, range, addresses, count } = result2;
-  return { action, sheet, table, range, addresses, count };
+  const { sheet, table, range, addresses, count: count2 } = result2;
+  return { action, sheet, table, range, addresses, count: count2 };
 }
 var registry = globalThis;
 var copies = registry[/* @__PURE__ */ Symbol.for("@baumus/graph/routine-copies/v1")] ??= /* @__PURE__ */ new Map();
@@ -7866,6 +8592,11 @@ async function processDocument(config, context, account, p, read, signal, rechec
       return e.pin;
     });
     requireValid2(recheck);
+    if (p.routine.intent.action.startsWith("compare_")) {
+      requireValid2(p.inputs[0].documentId !== p.inputs[1].documentId);
+      const expected = p.routine.intent.pairVersion;
+      requireValid2(!expected || expected === pairVersion(p.inputs, pins2));
+    }
     for (const pin of pins2) await recheck(pin);
     routine = { request: structuredClone(p.routine), pins: pins2, inputs: structuredClone(p.inputs) };
     p = {
@@ -7944,8 +8675,8 @@ async function processDocument(config, context, account, p, read, signal, rechec
         return b;
       });
       const task = job.routine;
-      if (task && ["read_range", "set_values", "append_rows", "replace_text"].includes(task.request.intent.action)) {
-        const word = task.request.intent.action === "replace_text";
+      if (task && [...wordReadActions, "discover_workbook", "find_rows", "read_range", "set_values", "append_rows", "replace_text"].includes(task.request.intent.action)) {
+        const word = wordReadActions.includes(task.request.intent.action) || task.request.intent.action === "replace_text";
         const refusal = word ? wordRefusal(result2) : excelRefusal(result2);
         if (refusal) {
           requireValid2(!word || !task.verify);
@@ -7961,7 +8692,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
           requireValid2(jobs.has(p.jobId) && job.expires > Date.now());
           context.assertInvocationCurrent();
           requireValid2(digest3(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
-          return { ok: true, result: result2, noOp: true };
+          return { ok: true, result: result2, noOp: true, ...previewEvidence(task) };
         }
       }
       const { result: collected, artifacts, warnings, media } = await withTransfer("document", async (saveMediaStream3) => {
@@ -8019,7 +8750,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
           const destination = replaceOriginal2 ? { rootLabel: rootLabel2, relativePath } : task.request.copy;
           const summary = { ok: true, result: result3, validation: "verified_locally", sources: task.pins.map(({ rootLabel: rootLabel3, relativePath: relativePath2 }) => ({ rootLabel: rootLabel3, relativePath: relativePath2 })) };
           sources.delete(artifact2.documentId);
-          if (!destination) return { ...summary, preview: true };
+          if (!destination) return { ...summary, preview: true, ...previewEvidence(task) };
           for (const [key3, c] of copies) if (c.expires <= Date.now()) copies.delete(key3);
           requireValid2(copies.size < 128);
           const routineId = randomBytes6(32).toString("hex");
@@ -8040,6 +8771,36 @@ async function processDocument(config, context, account, p, read, signal, rechec
           return { ...summary, destination, nextAction: replaceOriginal2 ? "onedrive_update" : "onedrive_upload", params: { routineId, ...destination, ...account ? { accountId: account } : {} } };
         }
         if (!artifacts.length) {
+          if (task.request.intent.action.startsWith("compare_")) {
+            requireValid2(recheck);
+            for (const pin of task.pins) await recheck(pin);
+            signal?.throwIfAborted();
+            context.assertInvocationCurrent();
+            const receipts2 = task.inputs.map(({ documentId }, i) => {
+              const entry = sources.get(documentId);
+              requireValid2(entry?.pin && entry.expires > Date.now() && entry.scope === binding.scope);
+              const { rootLabel: rootLabel2, relativePath } = task.pins[i];
+              return { rootLabel: rootLabel2, relativePath, documentId };
+            });
+            return {
+              ok: true,
+              sources: receipts2,
+              result: { ...collected, pairVersion: pairVersion(task.inputs, task.pins) },
+              ...!collected.complete || collected.incomplete ? { completeness: "partial" } : {}
+            };
+          }
+          if ([...wordReadActions, "discover_workbook", "find_rows", "read_range"].includes(task.request.intent.action)) {
+            const { rootLabel: rootLabel2, relativePath } = task.pins[0];
+            const { documentId } = task.inputs[0];
+            const entry = sources.get(documentId);
+            requireValid2(entry?.pin && entry.expires > Date.now() && entry.scope === binding.scope);
+            return {
+              ok: true,
+              result: collected,
+              sources: [{ rootLabel: rootLabel2, relativePath, documentId }],
+              ...collected?.complete === false || collected?.incomplete || collected?.truncated ? { completeness: "partial" } : {}
+            };
+          }
           const partial = collected?.complete === false || collected?.coverage?.partial === true;
           return { ok: true, result: collected, ...partial ? { completeness: "partial" } : {} };
         }
@@ -8179,6 +8940,28 @@ async function processDocument(config, context, account, p, read, signal, rechec
     throw e;
   }
 }
+function documentReadiness(config, context, account) {
+  const configured = !!config.documentRuntime;
+  const report = (eligible2, reason, nextAction) => ({
+    configured,
+    eligible: eligible2,
+    runtimeHealth: "unknown",
+    reason,
+    nextAction
+  });
+  if (!configured || !config.enabled)
+    return report(false, "document_runtime_unavailable", "Ask the operator to check document runtime configuration.");
+  if (!context.agentId || !config.documentRuntime?.agents.includes(context.agentId))
+    return report(false, "document_context_denied", "Ask the operator to check document access.");
+  if (!principal(config, context))
+    return report(false, "document_requester_missing", "Use a request with a verified requester.");
+  try {
+    owner(config, context, account);
+    return report(true, "eligible", "Bind an authorized input in this run. Execution rechecks admission.");
+  } catch {
+    return report(false, "document_context_denied", "Start a fresh authorized foreground request.");
+  }
+}
 
 // src/onedrive-search-results.ts
 function searchResults(page3, indexed, accountId) {
@@ -8213,7 +8996,7 @@ function searchResults(page3, indexed, accountId) {
 }
 
 // src/onedrive-request-trace.ts
-import { createHash as createHash15, createHmac as createHmac5, randomBytes as randomBytes7 } from "node:crypto";
+import { createHash as createHash17, createHmac as createHmac5, randomBytes as randomBytes7 } from "node:crypto";
 import { readFileSync as readFileSync2 } from "node:fs";
 var generation = randomBytes7(12).toString("hex");
 var keySymbol = /* @__PURE__ */ Symbol.for("@baumus/graph/onedrive-request-trace-key/v1");
@@ -8222,7 +9005,7 @@ var build;
 var loadedAt = Date.now();
 function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = fetch) {
   const match = process.env.OPENCLAW_GRAPH_TRACE_FOLDER_SHA256;
-  if (!match || Date.now() - loadedAt > 30 * 6e4 || match !== createHash15("sha256").update(JSON.stringify([account ?? null, root3, parent])).digest("hex")) return fetchFn;
+  if (!match || Date.now() - loadedAt > 30 * 6e4 || match !== createHash17("sha256").update(JSON.stringify([account ?? null, root3, parent])).digest("hex")) return fetchFn;
   const key3 = globals2[keySymbol] ??= randomBytes7(32);
   const fingerprint2 = (kind, value) => createHmac5("sha256", key3).update(kind + "\0" + value).digest("hex").slice(0, 24);
   const correlation = fingerprint2("folder", match);
@@ -8254,7 +9037,7 @@ function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = 
     const emit = (status) => {
       if (!details || Date.now() - loadedAt > 30 * 6e4) return;
       try {
-        build ??= createHash15("sha256").update(readFileSync2(new URL(import.meta.url))).digest("hex");
+        build ??= createHash17("sha256").update(readFileSync2(new URL(import.meta.url))).digest("hex");
         log(JSON.stringify({ event: "microsoft_graph_onedrive_target_trace", operation, correlation, call, build, generation, ...details, status }));
       } catch {
       }
@@ -8272,15 +9055,15 @@ function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = 
 }
 
 // src/onedrive-shortcut-target-cache.ts
-import { createHash as createHash16, randomUUID as randomUUID5 } from "node:crypto";
+import { createHash as createHash18, randomUUID as randomUUID5 } from "node:crypto";
 import { link as link2, mkdir as mkdir2, open as open3, unlink as unlink2, writeFile } from "node:fs/promises";
 import { constants as constants5 } from "node:fs";
 import { join as join9 } from "node:path";
 function shortcutCacheFile(stateDir, scope) {
-  return join9(stateDir, "onedrive-shortcut-targets-v1", createHash16("sha256").update(JSON.stringify(scope)).digest("hex"));
+  return join9(stateDir, "onedrive-shortcut-targets-v1", createHash18("sha256").update(JSON.stringify(scope)).digest("hex"));
 }
 async function shortcutTargetKnown(file, identity2) {
-  const expected = createHash16("sha256").update(identity2).digest("hex");
+  const expected = createHash18("sha256").update(identity2).digest("hex");
   let handle;
   try {
     handle = await open3(file, constants5.O_RDONLY | constants5.O_NOFOLLOW | constants5.O_NONBLOCK);
@@ -8302,7 +9085,7 @@ async function rememberShortcutTarget(file, identity2) {
   if (await shortcutTargetKnown(file, identity2)) return;
   const temp = file + "." + randomUUID5();
   await mkdir2(join9(file, ".."), { recursive: true, mode: 448 });
-  await writeFile(temp, createHash16("sha256").update(identity2).digest("hex"), { mode: 384, flag: "wx" });
+  await writeFile(temp, createHash18("sha256").update(identity2).digest("hex"), { mode: 384, flag: "wx" });
   try {
     try {
       await link2(temp, file);
@@ -8316,7 +9099,7 @@ async function rememberShortcutTarget(file, identity2) {
 }
 
 // src/onedrive-mutation.ts
-import { createHash as createHash17 } from "node:crypto";
+import { createHash as createHash19 } from "node:crypto";
 async function resolveMutationRoute(root3, relative2, kind, token2, signal, fetchFn = fetch) {
   const path = normalizeRelativePath(relative2);
   const pins2 = root3.shortcut_bindings ?? [];
@@ -8453,7 +9236,7 @@ async function moveVerified(root3, path, source2, destination, changes, token2, 
   };
 }
 function moveFingerprint(identity2) {
-  return createHash17("sha256").update(identity2).digest("hex");
+  return createHash19("sha256").update(identity2).digest("hex");
 }
 async function previewMoves(root3, sources2, directory, token2, signal, fetchFn = fetch) {
   if (!Array.isArray(sources2) || !sources2.length || sources2.length > 4) throw Error("invalid_destination");
@@ -8924,13 +9707,37 @@ function searchEvidence(record4) {
   const indexed = record4.match_basis === "provider_index" || coverage.exhausted === "provider_index";
   const live = !snapshot2 && !indexed && reason !== "catalog_unavailable" && reason !== "catalog_changed";
   const done = record4.scan_complete && !record4.continuation;
-  const inventory = live && done && coverage.exhausted === "enumeration";
-  const next_action = record4.search_recovery === "verify_metadata" ? "verify_metadata" : record4.search_recovery === "try_literal_filename" ? "literal_fallback" : record4.continuation ? record4.continuation_reason === "provider_throttled" ? "retry" : "resume" : done && !indexed ? "complete" : "narrow";
+  const shortcuts = coverage.shortcut_coverage;
+  const inventory = live && done && coverage.exhausted === "enumeration" && shortcuts !== "verified_partial" && shortcuts !== "excluded";
+  const next_action = record4.search_recovery === "verify_metadata" ? "verify_metadata" : record4.search_recovery === "try_literal_filename" ? "literal_fallback" : record4.continuation ? record4.continuation_reason === "provider_throttled" ? "retry" : "resume" : inventory ? "complete" : "narrow";
+  const source2 = indexed ? "provider_index" : live ? "enumeration" : "catalog";
+  const capped = [
+    "slice_limit",
+    "state_limit",
+    "deadline_limit",
+    "throttle_limit",
+    "path_limit",
+    "depth_limit",
+    "queue_limit",
+    "result_tracking_limit",
+    "fallback_step_limit",
+    "provider_page_limit",
+    "search_budget_exhausted"
+  ].includes(String(reason));
+  const sources2 = [{
+    source: source2,
+    next_action,
+    reason: record4.continuation ? record4.continuation_reason === "provider_throttled" ? "throttled" : "pending" : capped ? "capped" : !live && !indexed && !snapshot2 ? "blocked" : indexed && done ? "index_only" : inventory ? "exhausted" : "incomplete"
+  }];
+  if (shortcuts === "verified_partial" || shortcuts === "excluded")
+    sources2.push({ source: "shortcuts", reason: shortcuts, next_action: "narrow" });
   return { next_action, coverage: {
     ...coverage,
+    sources: sources2,
+    index_freshness: indexed ? "unknown" : null,
     enumeration_exhausted: live ? inventory || reason === "live_page_ranking" : null,
     index_exhausted: indexed ? done : null,
-    catalog_exhausted: snapshot2 ? !record4.continuation && !record4.truncated : null,
+    catalog_exhausted: snapshot2 ? !record4.continuation && !record4.truncated && reason !== "verification_timeout" : null,
     catalog_freshness: snapshot2 ? "snapshot" : reason === "catalog_changed" ? "changed" : reason === "catalog_unavailable" ? "unavailable" : null,
     inventory_complete: inventory,
     unresolved_count: inventory ? 0 : null,
@@ -8967,7 +9774,16 @@ async function searchSlice(read, saved, signal, indexed, limit2) {
       const retryAt = Date.now() + (error.retryAfterMs ?? 1e3);
       return delay(retryAt, { ...prior, stalls: stalls2, retryAt });
     }
-    if (error instanceof Error && ["provider_page_loop", "provider_page_limit", "search_budget_exhausted"].includes(error.message))
+    if (error instanceof Error && [
+      "provider_page_loop",
+      "path_limit",
+      "depth_limit",
+      "queue_limit",
+      "result_tracking_limit",
+      "fallback_step_limit",
+      "provider_page_limit",
+      "search_budget_exhausted"
+    ].includes(error.message))
       return terminal(error.message);
     throw error;
   }
@@ -9006,7 +9822,7 @@ async function searchSlice(read, saved, signal, indexed, limit2) {
 }
 
 // src/index.ts
-import { createHash as createHash23, createHmac as createHmac6, randomBytes as randomBytes9 } from "node:crypto";
+import { createHash as createHash25, createHmac as createHmac6, randomBytes as randomBytes9 } from "node:crypto";
 import { resolve as resolve3 } from "node:path";
 import { Type as Type5 } from "typebox";
 import { root as secureRoot2 } from "@openclaw/fs-safe";
@@ -9094,7 +9910,7 @@ async function openSandboxSnapshot(sandbox, relativePath, maxBytes2, signal) {
 }
 
 // src/sandbox-download.ts
-import { createHash as createHash18, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash20, randomUUID as randomUUID6 } from "node:crypto";
 import { basename as basename3, dirname as dirname3 } from "node:path";
 import { root as root2 } from "@openclaw/fs-safe";
 import { resolveMediaBufferPath } from "openclaw/plugin-sdk/media-store";
@@ -9169,7 +9985,7 @@ async function stageDownloadedCopy(context, requested, artifact, sha256, signal)
     const dir = await root2(dirname3(path), { hardlinks: "reject", symlinks: "reject" });
     opened = await dir.open(basename3(path), { hardlinks: "reject", symlinks: "reject" });
     if (!opened.stat.isFile() || opened.stat.size !== artifact.sizeBytes) throw new Error("sandbox_copy_failed");
-    const hash = createHash18("sha256");
+    const hash = createHash20("sha256");
     started = true;
     await run("start", 0);
     for (let offset = 0; offset < artifact.sizeBytes; ) {
@@ -9196,7 +10012,7 @@ async function stageDownloadedCopy(context, requested, artifact, sha256, signal)
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 
 // src/service-health.ts
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash21 } from "node:crypto";
 var cache = /* @__PURE__ */ new Map();
 var flights = /* @__PURE__ */ new Map();
 var unavailable3 = (reason) => ({ status: "unavailable", reason, evidence: "observed_request_failure" });
@@ -9270,7 +10086,7 @@ async function automaticServiceHealth(params) {
     if (Date.now() - started >= budget) return unavailable3("diagnostic_timeout");
     if (!record4.credential.scopes.some((s) => s.toLowerCase() === "servicehealth.read.all")) return noGrant();
     if (["consumers", "common"].includes(record4.credential.tenant.toLowerCase())) return { status: "unsupported", reason: "organizational_tenant_required", evidence: "observed_request_failure" };
-    const key3 = createHash19("sha256").update(JSON.stringify([params.stateDir, record4.envelope.keyId, record4.envelope.generation, record4.digest, params.service])).digest("hex");
+    const key3 = createHash21("sha256").update(JSON.stringify([params.stateDir, record4.envelope.keyId, record4.envelope.generation, record4.digest, params.service])).digest("hex");
     const hit = cache.get(key3);
     if (hit && hit.until > Date.now()) return hit.value;
     const current = flights.get(key3);
@@ -9327,7 +10143,7 @@ function failureCategory(code, status) {
 
 // src/credential-cli.ts
 import { ensureDirectoryWithinRoot } from "@openclaw/fs-safe/advanced";
-import { createHash as createHash20, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
+import { createHash as createHash22, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename as basename4, isAbsolute as isAbsolute3 } from "node:path";
@@ -9357,7 +10173,7 @@ function validClientId(value) {
   return /^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/.test(value);
 }
 function validTenant(value) {
-  return validClientId(value) || ["common", "organizations", "consumers"].includes(value) || value.length <= 253 && value.includes(".") && value.split(".").every((label) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label));
+  return validClientId(value) || ["common", "organizations", "consumers"].includes(value) || value.length <= 253 && value.includes(".") && value.split(".").every((label2) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label2));
 }
 
 // src/device-code.ts
@@ -9649,7 +10465,7 @@ function resolveHostCliInvocation(execPath = process.execPath, argv = process.ar
 }
 function sameCredential(left, right) {
   const canonical = (value) => JSON.stringify({ clientId: value.clientId, refreshToken: value.refreshToken, tenant: value.tenant, scopes: value.scopes });
-  return timingSafeEqual4(createHash20("sha256").update(canonical(left)).digest(), createHash20("sha256").update(canonical(right)).digest());
+  return timingSafeEqual4(createHash22("sha256").update(canonical(left)).digest(), createHash22("sha256").update(canonical(right)).digest());
 }
 function requiredPolicyScopes(policy) {
   const required = /* @__PURE__ */ new Set();
@@ -10051,7 +10867,7 @@ Use the SAME Microsoft account as the existing connection. Open ${started.verifi
 import { ensureDirectoryWithinRoot as ensureDirectoryWithinRoot2 } from "@openclaw/fs-safe/advanced";
 
 // src/config-activation.ts
-import { createHash as createHash21, randomUUID as randomUUID8 } from "node:crypto";
+import { createHash as createHash23, randomUUID as randomUUID8 } from "node:crypto";
 import { join as join10 } from "node:path";
 import { readSecureFile as readSecureFile2 } from "@openclaw/fs-safe/secure-file";
 import { createSecretFileAtomic as createSecretFileAtomic2 } from "@openclaw/fs-safe/secret";
@@ -10193,7 +11009,7 @@ function planPolicyToolReconciliation(policy, entries, globalDeny = [], preserve
 }
 
 // src/config-activation.ts
-var digest4 = (v) => createHash21("sha256").update(canonicalPolicy(v)).digest("hex");
+var digest4 = (v) => createHash23("sha256").update(canonicalPolicy(v)).digest("hex");
 var policyHash = (v) => digest4(validatePolicy(v));
 var configEntry = (s) => s.config.plugins?.entries?.["microsoft-graph"]?.config;
 var savedPolicy = (s, accountId) => accountId === void 0 ? configEntry(s)?.policy : configEntry(s)?.accounts?.[accountId];
@@ -10243,13 +11059,13 @@ function missing3(e) {
   return false;
 }
 var ActivationJournal = class {
-  constructor(stateDir, snapshot2 = async () => (await readConfigFileSnapshotForWrite()).snapshot, owner2 = "", projectHash = (hash) => hash, accountId) {
+  constructor(stateDir, snapshot2 = async () => (await readConfigFileSnapshotForWrite()).snapshot, owner3 = "", projectHash = (hash) => hash, accountId) {
     this.stateDir = stateDir;
     this.snapshot = snapshot2;
     this.projectHash = projectHash;
     this.accountId = accountId;
-    if (!owner2) throw Error("activation_identity_required");
-    this.ownerHash = digest4({ authority: "operator.admin", owner: owner2 });
+    if (!owner3) throw Error("activation_identity_required");
+    this.ownerHash = digest4({ authority: "operator.admin", owner: owner3 });
     this.directory = join10(stateDir, "plugin-data", "microsoft-graph", "activation", ...accountId === void 0 ? [] : ["accounts", accountId]);
     this.file = join10(this.directory, "pending.json");
   }
@@ -10372,7 +11188,7 @@ var ActivationJournal = class {
 };
 
 // src/config-ui-rpc.ts
-import { createHash as createHash22 } from "node:crypto";
+import { createHash as createHash24 } from "node:crypto";
 function activationOwner(client) {
   if (typeof client?.authenticatedUserId === "string" && client.authenticatedUserId.trim()) return `user:${client.authenticatedUserId}`;
   const deviceId = client?.connect?.device?.id;
@@ -10404,7 +11220,7 @@ function registerConfigurationUiMethods(api, config, stateDir) {
 }
 function registerConfigurationHandlers(api, config, stateDir) {
   const activeVersion = api.version ?? null;
-  const digest5 = (value) => createHash22("sha256").update(canonicalPolicy(validatePolicy(value))).digest("hex");
+  const digest5 = (value) => createHash24("sha256").update(canonicalPolicy(validatePolicy(value))).digest("hex");
   let activePolicyHash;
   try {
     if (config?.policy) activePolicyHash = digest5(config.policy);
@@ -10414,9 +11230,9 @@ function registerConfigurationHandlers(api, config, stateDir) {
     try {
       if (!stateDir || !params || typeof params !== "object" || Array.isArray(params) || JSON.stringify(params).length > 512e3) throw Error("invalid_activation_parameters");
       const p = params;
-      const owner2 = activationOwner(client);
+      const owner3 = activationOwner(client);
       const projector = context?.configRevisionProjector;
-      const journal = new ActivationJournal(stateDir(), void 0, owner2, projector ? (hash) => projector.projectRawHash(hash) : void 0, accountId);
+      const journal = new ActivationJournal(stateDir(), void 0, owner3, projector ? (hash) => projector.projectRawHash(hash) : void 0, accountId);
       let result2;
       if (p.action === "status" && Object.keys(p).length === 1) result2 = await journal.status();
       else if (p.action === "reconcile" && Object.keys(p).length === 2 && typeof p.baseHash === "string") result2 = await journal.reconcile(p.baseHash, activePolicyHash);
@@ -10799,9 +11615,9 @@ function modelTextBytes(value) {
 }
 function boundedCollectionOutput(items, maximumBytes, render, measure = modelTextBytes) {
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1024) throw new Error("invalid_byte_limit");
-  for (let count = items.length; count >= (items.length ? 1 : 0); count -= 1) {
-    const value = render(items.slice(0, count), count < items.length);
-    if (measure(value) <= maximumBytes) return { value, remaining: items.slice(count) };
+  for (let count2 = items.length; count2 >= (items.length ? 1 : 0); count2 -= 1) {
+    const value = render(items.slice(0, count2), count2 < items.length);
+    if (measure(value) <= maximumBytes) return { value, remaining: items.slice(count2) };
   }
   throw new Error("invalid_collection_item_too_large");
 }
@@ -10924,6 +11740,58 @@ function rankSlots(window, sources2, onsite = false, preferences = []) {
   return { options: options.slice(0, 3), excluded, reserved: false };
 }
 
+// src/eml-filing.ts
+var receipts = /* @__PURE__ */ new Map();
+function owner2(ctx, account) {
+  return ctx.agentId && ctx.sessionId && ctx.sessionKey ? JSON.stringify([ctx.agentId, ctx.sessionId, ctx.sessionKey, account]) : void 0;
+}
+function rememberExport(ctx, account, result2) {
+  const identity2 = owner2(ctx, account);
+  const now = Date.now();
+  for (const [uri, receipt2] of receipts) if (receipt2.expires <= now) receipts.delete(uri);
+  if (identity2 && receipts.size < 1024) receipts.set(result2.artifact.uri, {
+    owner: identity2,
+    expires: now + 6e5,
+    sourceSha256: result2.sourceSha256,
+    sourceByteSize: result2.sourceByteSize
+  });
+  return result2;
+}
+function claimExport(ctx, account, uri, proof) {
+  const entry = receipts.get(uri);
+  if (!entry || entry.expires <= Date.now() || entry.owner !== owner2(ctx, account) || entry.sourceSha256 !== proof.sourceSha256 || entry.sourceByteSize !== proof.sourceByteSize)
+    throw Error("access_denied");
+  receipts.delete(uri);
+  return entry.expires;
+}
+function isFiling(uri) {
+  return receipts.has(uri) || uri.toLowerCase().startsWith("media://inbound/graphmimeexport---");
+}
+async function inspectFiling(root3, path, token2, signal, proof, acceptedId, current) {
+  const metadata = async () => {
+    current();
+    const item2 = await graphRequest(token2, drivePath(root3, path) + "?$select=id,name,size,eTag,file,folder,remoteItem,parentReference", { signal });
+    current();
+    if (!item2?.file || item2.folder || item2.remoteItem || !item2.id || !item2.eTag || item2.parentReference?.driveId !== root3.drive_id || item2.name !== path.split("/").at(-1) || item2.size !== proof.sourceByteSize || acceptedId && item2.id !== acceptedId) throw Error("filing_mismatch");
+    return item2;
+  };
+  try {
+    const before = await metadata();
+    current();
+    const bytes = await graphDigestRequest(
+      token2,
+      "/drives/" + safeId(root3.drive_id) + "/items/" + safeId(before.id) + "/content",
+      OUTLOOK_ATTACHMENT_MAX_BYTES,
+      signal
+    );
+    const after = await metadata();
+    if (after.id !== before.id || after.eTag !== before.eTag) return "unverified";
+    return bytes.bytes === proof.sourceByteSize && bytes.sha256 === proof.sourceSha256 ? "verified" : "discrepancy";
+  } catch (error) {
+    return error instanceof Error && error.message === "filing_mismatch" ? "discrepancy" : "unverified";
+  }
+}
+
 // src/index.ts
 var MAX_RESULTS = 50;
 var MAX_COLLECTION_RESULTS = 100;
@@ -10966,6 +11834,7 @@ var sandboxUploadTokens = globalThis[SANDBOX_UPLOAD_TOKENS_KEY] ?? (globalThis[S
 var sandboxUploadLimits = /* @__PURE__ */ new Map([
   ["onedrive_upload", ONEDRIVE_WRITE_MAX_BYTES],
   ["onedrive_update", ONEDRIVE_WRITE_MAX_BYTES],
+  ["outlook_mail_write:replace_attachment", OUTLOOK_ATTACHMENT_MAX_BYTES],
   ["outlook_mail_write:add_attachment", OUTLOOK_ATTACHMENT_MAX_BYTES],
   ["outlook_calendar_write:attach", OUTLOOK_ATTACHMENT_MAX_BYTES],
   ["microsoft_todo_write:add_attachment", TODO_ATTACHMENT_MAX_BYTES]
@@ -11007,15 +11876,15 @@ var Config = Type5.Object({
   attachmentDownloadTimeoutMs: Type5.Optional(Type5.Integer({ minimum: 3e4, maximum: 18e5, default: DEFAULT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS, description: "Whole-operation timeout for Outlook attachment downloads and original-message attachment transfers." })),
   oneDriveTransferTimeoutMs: Type5.Optional(Type5.Integer({ minimum: 3e4, maximum: 7 * 24 * 60 * 60 * 1e3, default: DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS, description: "Whole-operation deadline for OneDrive private-media downloads and uploads; each Graph request remains bounded by requestTimeoutMs." }))
 }, { additionalProperties: false });
-function folderAccess(config, agent, tool, label) {
+function folderAccess(config, agent, tool, label2) {
   if (!tool.startsWith("onedrive_") || !agent) return config;
-  const root3 = config.policy?.services.onedrive.allowed_roots.find((r) => r.label === label);
+  const root3 = config.policy?.services.onedrive.allowed_roots.find((r) => r.label === label2);
   const grant = root3?.agents[agent]?.permissions;
   if (tool === "onedrive_delete") {
     if (!grant?.delete || !root3?.permissions.delete) return config;
   } else if (!grant?.read || !(grant.write || grant.delete && tool === "onedrive_agents_instructions")) return config;
   if (root3?.path === "/" && ["onedrive_list", "onedrive_search"].includes(tool)) return config;
-  return effectiveLinks(config, stateDirForVault(), label);
+  return effectiveLinks(config, stateDirForVault(), label2);
 }
 function oneDriveApprovalRoot(root3) {
   return {
@@ -11113,6 +11982,13 @@ var NativeApprovalSnapshotStore = class {
   }
   maximum;
   #approvedDeletes = /* @__PURE__ */ new WeakSet();
+  #draftApprovedAt = /* @__PURE__ */ new WeakMap();
+  #expired(snapshot2) {
+    const start2 = this.#draftApprovedAt.get(snapshot2);
+    if (start2 === void 0) return false;
+    const age = Date.now() - start2;
+    return age < 0 || age >= 3e5;
+  }
   #snapshots = /* @__PURE__ */ new Map();
   record(toolCallId, snapshot2, approvedDelete = false) {
     if (!toolCallId || !snapshot2.toolName) throw new Error("approval_context_invalid_or_changed");
@@ -11121,13 +11997,16 @@ var NativeApprovalSnapshotStore = class {
     if (!this.#snapshots.has(toolCallId) && this.#snapshots.size >= this.maximum) throw new Error("approval_context_capacity_exceeded");
     const stored = existing ?? (snapshot2.oneDriveRoot ? { ...snapshot2, oneDriveRoot: { ...snapshot2.oneDriveRoot } } : { ...snapshot2 });
     this.#snapshots.set(toolCallId, stored);
-    if (approvedDelete) this.#approvedDeletes.add(stored);
+    if (approvedDelete) {
+      this.#approvedDeletes.add(stored);
+      if (stored.toolName === "outlook_mail_write" && !this.#draftApprovedAt.has(stored)) this.#draftApprovedAt.set(stored, Date.now());
+    }
   }
   // Only an explicit native allow-once counts, never a policy bypass. Execution
   // still consumes the original snapshot; discard and session reset remove it.
   matchesApprovedDelete(toolCallId, binding) {
     const stored = this.#snapshots.get(toolCallId);
-    return !!stored && this.#approvedDeletes.has(stored) && normalizedCriteria(stored) === normalizedCriteria(binding);
+    return !!stored && !this.#expired(stored) && this.#approvedDeletes.has(stored) && normalizedCriteria(stored) === normalizedCriteria(binding);
   }
   // A host may preflight the same invocation at native admission and dispatch.
   // Reuse only its already-bound private artifact, never a newly staged replacement.
@@ -11135,7 +12014,9 @@ var NativeApprovalSnapshotStore = class {
     const snapshot2 = this.#snapshots.get(toolCallId);
     if (!snapshot2) return void 0;
     const { resolvedArtifactParams, resolvedTodoListId: _todo, shortcutUpdate, ...originalBinding } = snapshot2;
-    if (!resolvedArtifactParams || normalizedCriteria(originalBinding) !== normalizedCriteria(binding)) throw new Error("approval_context_invalid_or_changed");
+    if (snapshot2.toolName === "outlook_mail_write" && this.#approvedDeletes.has(snapshot2))
+      delete originalBinding.mutationIdentity;
+    if (this.#expired(snapshot2) || !resolvedArtifactParams || normalizedCriteria(originalBinding) !== normalizedCriteria(binding)) throw new Error("approval_context_invalid_or_changed");
     return {
       params: resolvedArtifactParams,
       shortcutUpdate,
@@ -11154,6 +12035,7 @@ var NativeApprovalSnapshotStore = class {
       return void 0;
     }
     this.#snapshots.delete(toolCallId);
+    if (this.#expired(snapshot2)) return false;
     const resolvedRoot = typeof oneDriveRoot === "function" ? oneDriveRoot() : oneDriveRoot;
     const checks = {
       snapshot_present: true,
@@ -11289,6 +12171,29 @@ function lifecycleResult(toolName, value) {
   const ok = record4.ok !== false;
   const incomplete = toolName === "onedrive_search" && record4.scan_complete === false || record4.truncated === true || record4.completeness === "partial" || record4.completeness === "unknown" || record4.outcome === "partial" || record4.outcome === "applied_with_warning" || record4.action === "aggregate_open_tasks" && (record4.outputLimited === true || record4.coverageOutputLimited === true);
   const code = typeof record4.error === "string" ? record4.error : ok ? incomplete ? "partial_results" : "ok" : "operation_failed";
+  if (toolName === "outlook_mail_write" && record4.action === "sync_attachments" && !ok && record4.writeAttempted) {
+    const applied = Array.isArray(record4.completed) && record4.completed.length > 0;
+    return {
+      ...record4,
+      code,
+      phase: applied ? "partial" : "failed",
+      writeStatus: "uncertain",
+      mutationApplied: applied ? true : "unknown",
+      safeToRetry: false,
+      retrySafety: "readback_before_retry"
+    };
+  }
+  if (toolName === "outlook_mail_write" && record4.action === "replace_attachment" && !ok && record4.writeAttempted) {
+    return {
+      ...record4,
+      code,
+      phase: record4.uploadAccepted ? "partial" : "failed",
+      writeStatus: "uncertain",
+      mutationApplied: record4.uploadAccepted ? true : "unknown",
+      safeToRetry: false,
+      retrySafety: "readback_before_retry"
+    };
+  }
   if (toolName === "onedrive_download" && !ok && record4.documentReady === false) {
     const nextAction2 = (/* @__PURE__ */ new Map([
       ["document_requester_missing", "Check autonomousByAgent or start a direct authenticated request. Never supply identity in tool arguments."],
@@ -11321,14 +12226,16 @@ function lifecycleResult(toolName, value) {
       nextAction: recovery2 + " Collect immediately while running, before process.poll or exit. No fallback on denial. Never replay a write."
     };
   }
-  const documentAction = toolName === documentTool && ok ? record4.jobId ? "Start the exact returned command via native exec on gateway (yieldMs 1500), then collect immediately with this jobId in this run. Never poll or wait for exit before collect. Stop on denial." : record4.preview === true ? "Preview only. Nothing was saved remotely." : record4.noOp === true ? "No changes needed. No remote write was attempted." : record4.completeness === "partial" ? "Review coverage and narrow the selection. Do not infer missing content." : record4.nextAction === "onedrive_upload" || record4.nextAction === "onedrive_update" ? record4.nextAction : void 0 : void 0;
+  const pageResult = record4.result;
+  const documentAction = toolName === documentTool && ok ? record4.jobId ? "Start the exact returned command via native exec on gateway (yieldMs 1500), then collect immediately with this jobId in this run. Never poll or wait for exit before collect. Stop on denial." : record4.preview === true ? "Preview only. Nothing was saved remotely." : record4.noOp === true ? "No changes needed. No remote write was attempted." : record4.completeness === "partial" && pageResult && Number.isInteger(pageResult.nextOffset) && Array.isArray(record4.sources) ? record4.sources.length === 2 ? "Continue with both original documentIds in order, result.pairVersion as pairVersion and result.nextOffset as offset. Report omissions." : "Continue with the same documentId and selection, setting offset to result.nextOffset. Report any incomplete or omitted content across pages." : record4.completeness === "partial" ? "Review coverage and narrow the selection. Do not infer missing content." : record4.nextAction === "onedrive_upload" || record4.nextAction === "onedrive_update" ? record4.nextAction : void 0 : void 0;
   const credentialFailure = code.startsWith("credential_") || code === "authentication_failed";
   const providerAuthorizationFailure = code === "provider_error_401" || code === "provider_error_403" || code === "provider_access_denied";
   const conflict = code === "item_conflict" || record4.httpStatus === 409 || record4.httpStatus === 412;
   const rejected = conflict || [400, 401, 403, 404, 405, 413, 415, 422, 423, 429].includes(Number(record4.httpStatus));
   const uncertain = !rejected && mutation2 && !ok && record4.writeAttempted !== false && !credentialFailure && (code === "invalid_provider_response" || !/^(invalid_|unsupported_|access_denied|connector_disabled|trusted_|approval_context_|instruction_|onedrive_agents_instructions_required|workspace_|exactly_one_)/.test(code));
   const operations = Array.isArray(record4.operations) ? record4.operations : void 0;
-  const mutationApplied = !mutation2 || toolName === "onedrive_metadata_update" && record4.preview === true || record4.noOp === true ? false : operations ? operations.some((entry) => entry.applied === true) ? true : operations.some((entry) => entry.status === 0) ? "unknown" : false : ok ? true : uncertain ? "unknown" : false;
+  const readOnlyPreview = record4.preview === true && (toolName === "onedrive_metadata_update" || toolName === "outlook_mail_write" && record4.action === "sync_attachments");
+  const mutationApplied = !mutation2 || readOnlyPreview || record4.noOp === true ? false : operations ? operations.some((entry) => entry.applied === true) ? true : operations.some((entry) => entry.status === 0) ? "unknown" : false : ok ? true : uncertain ? "unknown" : false;
   const filingAction = toolName === "onedrive_metadata_update" && record4.preview === true ? record4.blocked ? "Stop. Resolve every collision, duplicate or reserved target before a new preview." : "Preview only. Use onedrive_metadata_update separately with each expectedMove and normal approval." : ["onedrive_create_folder", "onedrive_metadata_update", "onedrive_read"].includes(toolName) && !ok ? (/* @__PURE__ */ new Map([
     ["access_denied_shortcut_binding_required", "Stop. Automatic folder verification is unavailable. Never write via an alias."],
     ["access_denied_ambiguous_shortcut_binding", "Stop. Ask the operator to resolve ambiguous bindings."],
@@ -11348,7 +12255,7 @@ function lifecycleResult(toolName, value) {
   const evidence = toolName === "onedrive_search" ? searchEvidence(record4) : {};
   const scopedSearchAction = evidence.next_action === "acknowledge" ? "Read the required onedrive_agents_instructions and acknowledge them before proceeding." : ok && toolName === "onedrive_search" ? record4.search_recovery === "verify_metadata" ? "For a known exact root-relative path, use onedrive_read with mode metadata in the same authorized account, root and folder. Do not retry a denied request." : record4.search_recovery === "try_literal_filename" ? "Incomplete coverage, not a confirmed miss. Start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, no variants or cursor. Respect folder instructions." : record4.continuation_reason === "provider_throttled" && record4.continuation ? "Microsoft throttled this search. If further results are needed, wait before continuing with the same criteria and cursor; do not restart." : record4.continuation ? record4.match_satisfied === true ? "Matches are not proof of uniqueness. Continue with the same criteria and cursor only if more results are needed. Before selecting a document, narrow the folder or ask for the exact path if ambiguous." : "Continue with the same criteria and cursor; this is not a confirmed miss. Alternatively narrow the folder without the cursor or use directOnly:true for immediate children." : incomplete ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent. A match is not proof of uniqueness; narrow the folder or ask for the exact path." : record4.match_satisfied === true ? "Search completed with matches under the supplied criteria. Consider all pages; if multiple documents fit, ask for the exact path before download. Never select the first by default." : "No match under the supplied criteria in the checked search scope; this does not prove the file is absent. Try filename_exact in the expected folder or onedrive_list." : void 0;
   const writeStatus = !mutation2 ? void 0 : operations && operations.some((op) => !op.ok) ? "uncertain" : !ok ? conflict ? "conflict" : uncertain || record4.draftCreated ? "uncertain" : "failed" : "accepted";
-  const recovery = code === "availability_changed" ? "Not booked. Refresh find_slots; do not bypass the recheck." : toolName === "outlook_calendar_write" && record4.appliedButUnverified ? "Read the exact event on the target calendar; never repeat creation." : toolName === "outlook_mail_write" && ok && typeof record4.action === "string" && record4.action.endsWith("_draft") && record4.action !== "send_draft" ? "Saved, not sent. Verify the same draft with get_message including full HTML, recipients, subject, changeKey and list_attachments before sending." : writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write." : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record4.draftCreated ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : void 0;
+  const recovery = code === "attachment_removed_draft_changed" ? "Attachment absent but draft verification failed. Inspect the remaining files and message; do not repeat." : code === "availability_changed" ? "Not booked. Refresh find_slots; do not bypass the recheck." : toolName === "outlook_calendar_write" && record4.appliedButUnverified ? "Read the exact event on the target calendar; never repeat creation." : toolName === "outlook_mail_write" && ok && typeof record4.action === "string" && record4.action.endsWith("_draft") && record4.action !== "send_draft" ? "Saved, not sent. Verify the same draft with get_message including full HTML, recipients, subject, changeKey and list_attachments before sending." : writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write." : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record4.draftCreated ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : void 0;
   return { ...record4, ...evidence, ...writeStatus ? { writeStatus, safeToRetry: false } : {}, phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: filingAction ?? documentAction ?? recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation2 ? record4.httpStatus === 423 || conflict || uncertain || record4.action === "send_draft" || record4.action === "multiwrite" || record4.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...record4.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}, ...record4.items && Array.isArray(record4.items) && record4.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record4.match_satisfied !== true) } : {} };
 }
 function result(value, toolName) {
@@ -11593,7 +12500,15 @@ var instructionPrefix = "onedrive_agents_instructions_required:";
 function retryFields(tool, reason) {
   if (tool !== "onedrive_list" && tool !== "onedrive_search" || !reason.startsWith(instructionPrefix)) return {};
   try {
-    const { acknowledgement, instructions } = JSON.parse(reason.slice(instructionPrefix.length));
+    const { acknowledgement, instructions, descendant, resume } = JSON.parse(reason.slice(instructionPrefix.length));
+    if (tool === "onedrive_search" && descendant && typeof acknowledgement === "string" && /^[A-Za-z0-9_-]{32}$/.test(acknowledgement) && Array.isArray(instructions) && instructions.length)
+      return { retry: {
+        tool,
+        after: "read_chain_and_explicitly_accept",
+        prerequisite: { tool: "onedrive_agents_instructions", arguments: { ...descendant, acknowledgement } },
+        preserveOriginalArguments: true,
+        patch: resume ? { continuation: resume } : {}
+      } };
     if (typeof acknowledgement === "string" && /^[A-Za-z0-9_-]{32}$/.test(acknowledgement) && Array.isArray(instructions) && instructions.length)
       return { retry: {
         tool,
@@ -11722,7 +12637,7 @@ async function openProtectedMediaUploadSource(sourceMediaUri, workspaceDir) {
       if (bytesRead !== maximumBytes) throw new Error("invalid_source_media_uri");
       return buffer;
     };
-    const hash = createHash23("sha256");
+    const hash = createHash25("sha256");
     for (let offset = 0; offset < initial.size; ) {
       const chunk = await readChunk(offset, Math.min(4 * 1024 * 1024, initial.size - offset));
       hash.update(chunk);
@@ -11751,7 +12666,7 @@ async function openProtectedMediaUploadSource(sourceMediaUri, workspaceDir) {
 var TOOL_GUIDANCE = {
   microsoft_graph_document_process: documentHelp,
   microsoft_graph_stage_sandbox_upload: "Pass the finished sandbox relativePath under graph-transfer/ and the existing upload target. Returns a same-session one-use sourceMediaUri; use it as attachmentMediaUri for attachments. No Microsoft write or approval occurs until the existing upload tool is called.",
-  onedrive_search: "For latest documents use mode auto, strategy latest_candidates, includeRecentUnmatched true, a listed relativePath, fileExtensions and limit >=2. For immediate files only set directOnly true; this excludes descendants and uses a separate managed snapshot. Inspect recent_unmatched separately from matches. Download candidates using returned paths and verify originals and coverage; modified order is not document order. Start with location + query from capabilities; no library fan-out. For a known filename use filename_exact; for an exact root-relative path use filename_ranked with the path as query. For topical requests derive a few relevant variants yourself from task context (synonyms, abbreviations, translations when useful); pass them together in variants in the same onedrive_search call. Preserve names, numbers, years and scope. Catalog discovery is partial; suggestions and misses never prove completeness. Use findAll for all deterministic matches and follow result continuation. Read items[].relative_path with returned root_label and accountId if present. Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, filename_ranked for approximate catalog matches (live fallback ranks one children page at a time where allowed; coverage is partial), or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. On result_source=literal_fallback, a partial filename pass already ran; respect Retry-After and resume only with original criteria and cursor. On search_recovery=try_literal_filename, start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, without variants or cursor. Respect instruction checks. An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
+  onedrive_search: "For filename discovery search_strategy fast verifies catalog candidates only, reliable allows bounded recovery (default), exhaustive walks all deterministic matches across pages. For latest documents use mode auto, strategy latest_candidates, includeRecentUnmatched true, a listed relativePath, fileExtensions and limit >=2. For immediate files only set directOnly true; this excludes descendants and uses a separate managed snapshot. Inspect recent_unmatched separately from matches. Download candidates using returned paths and verify originals and coverage; modified order is not document order. Start with location + query from capabilities; no library fan-out. For a known filename use filename_exact; for an exact root-relative path use filename_ranked with the path as query. For topical requests derive a few relevant variants yourself from task context (synonyms, abbreviations, translations when useful); pass them together in variants in the same onedrive_search call. Preserve names, numbers, years and scope. Catalog discovery is partial; suggestions and misses never prove completeness. Use findAll for all deterministic matches and follow result continuation. Read items[].relative_path with returned root_label and accountId if present. Known path status, size or modification time: use onedrive_read mode metadata directly, not search. Start in the narrowest known authorized library or folder; use onedrive_list to discover an exact relativePath rather than guessing. Use filename_exact for a known filename, filename_contains for a title fragment, filename_ranked for approximate catalog matches (live fallback ranks one children page at a time where allowed; coverage is partial), or full_text for document terms. Indexed results are metadata, not proof of a body match. Stop at a verified match; scan completion and match satisfaction are separate. On result_source=literal_fallback, a partial filename pass already ran; respect Retry-After and resume only with original criteria and cursor. On search_recovery=try_literal_filename, start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, without variants or cursor. Respect instruction checks. Never list children before required acknowledgement. On a miss check terms and up to four variants, then use onedrive_list on one verified relevant folder in the same scope. Distinguish catalog hits from independently verified metadata. If scope is ambiguous or budget exhausted, report uncertainty and one safe next step (clarify scope or verify a known path). An empty partial page is not a confirmed miss: continue with unchanged criteria and cursor, or start a narrower search in a verified folder without that cursor. Do not page indefinitely. If partial without a cursor, inspect coverage.terminal_reason; an unchanged call will not resume. For scoped full_text, set fileName only when the exact name is known. Shortcut coverage depends on scope and Graph support. A complete scan does not prove every file was indexed.",
   onedrive_list: "List direct children of an allowlisted root or exact relative directory. Use returned folder relativePath to narrow onedrive_search; never guess a folder path. Continue only as needed. Trusted AGENTS.md instructions may require acknowledgement first.",
   onedrive_read: "Known OneDrive or SharePoint file/folder status, existence, type, size, last modified, child count, ID or eTag: use mode metadata directly with rootLabel and exact relativePath, without opening it. Use microsoft_graph_capabilities for roots/accounts; clarify ambiguity, never switch. Unknown path: onedrive_list or onedrive_search. For readable content use text (bounded); for SHA-256 use digest (reads bytes); private copy: onedrive_download; rename: onedrive_metadata_update. Null means unknown or inapplicable. Compare IDs only with a prior same-drive observation. Changed eTag proves neither content change nor recursive freshness. Unavailable does not prove deletion. For trusted AGENTS.md use onedrive_agents_instructions separately if required.",
   onedrive_download: "Download any file type from a read-authorized rootLabel and exact relativePath to private media, never inline bytes or a host path. Use list/search if the path is unknown. Download transfers opaque bytes; it does not parse, render, execute, or trust file content. Content reading remains type-restricted; uploading has separate authorization and source-integrity checks. Large transfers may exceed the host's 600-second outer limit; an aborted result may need readback.",
@@ -11780,7 +12695,7 @@ var ACTION_SCHEMA_GUIDANCE = {
   outlook_calendar_read: "find_slots: explicit offset startDateTime/endDateTime up to seven days, durationMinutes, target calendarId plus additionalCalendarIds, schedules for required and optionalSchedules for optional guests (work/school only, 20 total); 15-minute grid. list_calendars: no ID; list_events/search_events: optional exact calendarId from list_calendars and bounded dates; get_event/list_attachments: eventId plus calendarId when non-default; download_attachment: also attachmentId; get_schedule: startDateTime, endDateTime, schedules. Continue list pages; narrow client-filtered searches.",
   outlook_calendar_write: "create: subject/startDateTime/endDateTime; for booking copy expectedOptionalConflicts from an available option; update: eventId plus changed fields; multiwrite: operations with unique operationId and create/update payloads; respond: eventId and response; attach: eventId and private media; delete: eventId. calendarId must be an exact authorized ID. Native approval is separate from deprecated chat fields.",
   outlook_mail_read: "list_folders: no ID or parentFolderId; list_messages/search_messages: folder/folderId or mailbox-wide; get_message/list_attachments: messageId; export_message: messageId and expectedChangeKey from get_message; download_attachment: messageId and attachmentId; delta_messages: exact policy-granted folderId; pass either the preceding continuation or the last completed checkpoint, never both. Folder and message IDs come from preceding read actions; follow continuation.",
-  outlook_mail_write: 'reply_draft: native answer to one exact original; bodyHtml/bodyText is ONLY the new answer, never include quoted history. Omitting content creates the native draft unchanged; reply_all_draft: only when all recipients are intended; create_draft: only for a new, independent message with subject and body. If the original message is ambiguous or missing, ask the user; do not fall back to create_draft. prepend_reply_draft: prepend only new bodyHtml/bodyText to an existing draft while retaining its opaque HTML and images (not idempotent; read before retry). update_draft: revise the exact existing draft in place, using its own messageId from the draft receipt or outlook_mail_read (not the original email ID). Read the exact current draft with get_message, includeBody: true and bodyContentType: html before editing. Decide which content to change, then supply the complete revised HTML in bodyHtml, keeping any signature, quoted history and images that should remain. Use bodyText only when intentionally replacing the whole body with plain text. Omit body fields for metadata-only changes. Omitted fields stay unchanged. Re-read the same draft to verify; do not delete or recreate it on failure. update_properties: messageId and changed metadata fields, not draft text; forward_draft: original messageId, confirmed to address and new covering content; check all attachment pages and history; copy/move: messageId and exactly one destination or destinationFolderId; mark_read: messageId and isRead; add_attachment: messageId, attachmentName and exactly one of sourceWorkspacePath relative to this agent workspace or an existing attachmentMediaUri. The plugin privately stages and fingerprints the file before native approval. add_message_attachment: existing draft messageId, original sourceMessageId, optional .eml attachmentName; attaches original MIME up to 150 MB using direct or upload-session transport, requires read and update access, never sends. For an inline image, place <img src="cid:IMAGE_ID"> at the desired position in bodyHtml, then add_attachment with the same inlineContentId=IMAGE_ID and an image MIME type; send_draft/delete: messageId. Send only on explicit intent after checking actual draft body, subject, To/Cc/Bcc, attachments and expectedChangeKey; never resend on timeout. Native approval remains sole authority.',
+  outlook_mail_write: 'sync_attachments: preview desired {keep, remove, uploads} with messageId and expectedChangeKey. Apply only with apply:true and returned binding; never retry uncertain steps. replace_attachment: same target and version as remove_attachment plus one ordinary add_attachment source; upload and verify before removal. Never retry a partial result. remove_attachment: only an ordinary file on an unsent draft; supply messageId, exact attachmentId from list_attachments and fresh expectedChangeKey from get_message. Requires read and remove_attachment plus native allow-once. Never use delete for this. Reconcile unknown outcomes before retry. reply_draft: native answer to one exact original; bodyHtml/bodyText is ONLY the new answer, never include quoted history. Omitting content creates the native draft unchanged; reply_all_draft: only when all recipients are intended; create_draft: only for a new, independent message with subject and body. If the original message is ambiguous or missing, ask the user; do not fall back to create_draft. prepend_reply_draft: prepend only new bodyHtml/bodyText to an existing draft while retaining its opaque HTML and images (not idempotent; read before retry). update_draft: revise the exact existing draft in place, using its own messageId from the draft receipt or outlook_mail_read (not the original email ID). Read the exact current draft with get_message, includeBody: true and bodyContentType: html before editing. Decide which content to change, then supply the complete revised HTML in bodyHtml, keeping any signature, quoted history and images that should remain. Use bodyText only when intentionally replacing the whole body with plain text. Omit body fields for metadata-only changes. Omitted fields stay unchanged. Re-read the same draft to verify; do not delete or recreate it on failure. update_properties: messageId and changed metadata fields, not draft text; forward_draft: original messageId, confirmed to address and new covering content; check all attachment pages and history; copy/move: messageId and exactly one destination or destinationFolderId; mark_read: messageId and isRead; add_attachment: messageId, attachmentName and exactly one of sourceWorkspacePath relative to this agent workspace or an existing attachmentMediaUri. The plugin privately stages and fingerprints the file before native approval. add_message_attachment: existing draft messageId, original sourceMessageId, optional .eml attachmentName; attaches original MIME up to 150 MB using direct or upload-session transport, requires read and update access, never sends. For an inline image, place <img src="cid:IMAGE_ID"> at the desired position in bodyHtml, then add_attachment with the same inlineContentId=IMAGE_ID and an image MIME type; send_draft/delete: messageId. Send only on explicit intent after checking actual draft body, subject, To/Cc/Bcc, attachments and expectedChangeKey; never resend on timeout. Native approval remains sole authority.',
   outlook_contacts_read: "list_contacts: optional limit/continuation; search_contacts: search plus optional limit, capped client-side scan; get_contact: exact contactId. Search may be incomplete; never treat a truncated search as proof of absence.",
   outlook_contacts_write: "create: at least one name or email field; update: exact contactId and at least one changed field; delete: exact contactId. Search and disambiguate before changing an existing contact. Addresses require all five components or null to clear; omitted addresses/faxes are unchanged, empty fax clears. Fax writes return provider readback, never a caller-input echo. Native approval remains sole authority.",
   microsoft_todo_read: "list_lists: no ID; search_lists: search; aggregate_open_tasks: optional limit (5 by default, up to 20); inspect coverage and output limits; list_tasks/search_tasks: listId from list_lists. Only search_tasks accepts status (notStarted/inProgress/completed/waitingOnOthers/deferred), not isCompleted; omit status for all states. Unfinished includes every non-completed state, not just notStarted. For summary results (view: summary), use get_task with listId and taskId to read omitted fields. get_task/list_checklist/list_linked_resources/list_attachments: listId and taskId; get_attachment: also attachmentId. Follow continuation where offered; narrow capped search.",
@@ -11810,7 +12725,7 @@ function callerCapabilities(config, agentId) {
     const unsupportedResources = meOnly && resources.some((resource) => resource !== "me" && !deltaResources.includes(resource));
     const advertisedResources = executable2 ? meOnly ? ["me"] : resources : [];
     const limitation = unsupportedResources ? executable2 ? "This service uses /me; other resource grants are unsupported." : "This service uses /me; this caller has no executable me grant. Ask the policy owner for a me grant if needed." : void 0;
-    const actions = executable2 ? (grant?.operations ?? []).filter((operation) => operation !== "delta_messages") : [];
+    const actions = executable2 ? (grant?.operations ?? []).filter((operation) => operation !== "delta_messages" && (operation !== "sync_attachments" || ["read", "update", "remove_attachment", "replace_attachment"].every((op) => grant?.operations.includes(op)) && (grant?.resources ?? ["me"]).includes("me")) && (operation !== "replace_attachment" || ["read", "update", "remove_attachment"].every((op) => grant?.operations.includes(op)) && (grant?.resources ?? ["me"]).includes("me")) && (operation !== "remove_attachment" || grant?.operations.includes("read") && (grant.resources ?? ["me"]).includes("me"))) : [];
     return [service, {
       actions: [...actions, ...deltaScope === "mailbox" || deltaResources.length ? ["delta_messages"] : []],
       resources: advertisedResources,
@@ -12267,11 +13182,11 @@ function requireAgentId(agentId) {
   return agentId;
 }
 function criteriaFor(params, effective = {}) {
-  const { continuation: _continuation, ...criteria } = params;
-  return normalizedCriteria({ ...criteria, ...effective });
+  const { continuation: _continuation, ...criteria2 } = params;
+  return normalizedCriteria({ ...criteria2, ...effective });
 }
-function continuationBinding(agentId, service, action, resource, criteria) {
-  return { agentId: requireAgentId(agentId), service, action, resource, criteria: accountContext.getStore() === void 0 ? criteria : normalizedCriteria(accountScopedParams({ criteria })) };
+function continuationBinding(agentId, service, action, resource, criteria2) {
+  return { agentId: requireAgentId(agentId), service, action, resource, criteria: accountContext.getStore() === void 0 ? criteria2 : normalizedCriteria(accountScopedParams({ criteria: criteria2 })) };
 }
 function publicPage(page3, binding, expectedPath, state) {
   const { providerNextLink, ...value } = page3;
@@ -12405,11 +13320,29 @@ var mailReadSchema = Type5.Object({
   changeType: Type5.Optional(Type5.Literal("created", { description: "delta_messages only: Graph folder creation filter, not evidence of delivery." })),
   checkpoint: Type5.Optional(Type5.String({ pattern: "^mgc1_[A-Za-z0-9_-]{43}$", description: "delta_messages only: opaque checkpoint from the last completed round." }))
 }, { additionalProperties: false });
+var syncId = Type5.String({ description: "Exact attachment identifier or file name, not a path.", minLength: 1, maxLength: 512 });
+var syncDigest = Type5.String({ description: "Lowercase SHA-256 digest of the staged bytes or returned preview binding.", pattern: "^[0-9a-f]{64}$" });
 var mailWriteSchema = Type5.Object({
+  desired: Type5.Optional(Type5.Object({
+    keep: Type5.Array(syncId, { description: "Explicit IDs to retain, including all protected files.", maxItems: 512 }),
+    remove: Type5.Array(syncId, { description: "Explicit ordinary file IDs to remove after verification.", maxItems: 10 }),
+    uploads: Type5.Array(Type5.Object({
+      clientKey: Type5.String({ description: "Stable unique upload key.", pattern: "^[A-Za-z0-9_-]{1,64}$" }),
+      replaceId: Type5.Optional(syncId),
+      attachmentMediaUri: Type5.String({ description: "Private staged media://inbound/ URI.", minLength: 1, maxLength: 1024 }),
+      attachmentName: syncId,
+      attachmentContentType: Type5.String({ description: "MIME type for the uploaded file.", minLength: 1, maxLength: 160 }),
+      sourceSha256: syncDigest,
+      sourceByteSize: Type5.Integer({ description: "Exact staged file size in bytes.", minimum: 1, maximum: OUTLOOK_ATTACHMENT_MAX_BYTES })
+    }, { additionalProperties: false }), { description: "New files and replacements; supply replaceId only for replacement.", maxItems: 10 })
+  }, { description: "Complete desired draft attachment set. Classify each current ID once.", additionalProperties: false })),
+  apply: Type5.Optional(Type5.Boolean({ description: "Default preview only. True requires binding and native single-use approval." })),
+  binding: Type5.Optional(syncDigest),
   expectedChangeKey: Type5.Optional(Type5.String({ minLength: 1, maxLength: 1024, description: "Exact changeKey from reviewed get_message. Recheck original before reply/forward or draft before revise/send; requires mail read." })),
-  action: Type5.Union([Type5.Literal("create_draft"), Type5.Literal("update_draft"), Type5.Literal("update_properties"), Type5.Literal("reply_draft"), Type5.Literal("reply_all_draft"), Type5.Literal("prepend_reply_draft"), Type5.Literal("forward_draft"), Type5.Literal("copy"), Type5.Literal("add_attachment"), Type5.Literal("add_message_attachment"), Type5.Literal("move"), Type5.Literal("mark_read"), Type5.Literal("send_draft"), Type5.Literal("delete")]),
+  action: Type5.Union([Type5.Literal("create_draft"), Type5.Literal("update_draft"), Type5.Literal("update_properties"), Type5.Literal("reply_draft"), Type5.Literal("reply_all_draft"), Type5.Literal("prepend_reply_draft"), Type5.Literal("forward_draft"), Type5.Literal("copy"), Type5.Literal("add_attachment"), Type5.Literal("remove_attachment"), Type5.Literal("replace_attachment"), Type5.Literal("sync_attachments"), Type5.Literal("add_message_attachment"), Type5.Literal("move"), Type5.Literal("mark_read"), Type5.Literal("send_draft"), Type5.Literal("delete")]),
   chatConfirmed,
   chatConfirmationToken,
+  attachmentId: Type5.Optional(resourceId),
   messageId: Type5.Optional(resourceId),
   subject: Type5.Optional(Type5.String({ maxLength: 998 })),
   bodyHtml,
@@ -12622,6 +13555,9 @@ var WRITE_ACTION_FIELDS = {
     forward_draft: ["action", "messageId", "expectedChangeKey", "bodyHtml", "bodyText", "to", "cc", "bcc"],
     copy: ["action", "messageId", "destination", "destinationFolderId"],
     add_attachment: ["action", "messageId", "attachmentName", "attachmentContentType", "attachmentMediaUri", "sourceWorkspacePath", "sourceSha256", "sourceByteSize", "inlineContentId"],
+    sync_attachments: ["action", "messageId", "expectedChangeKey", "desired", "apply", "binding"],
+    replace_attachment: ["action", "messageId", "attachmentId", "expectedChangeKey", "attachmentName", "attachmentContentType", "attachmentMediaUri", "sourceWorkspacePath", "sourceSha256", "sourceByteSize"],
+    remove_attachment: ["action", "messageId", "attachmentId", "expectedChangeKey"],
     add_message_attachment: ["action", "messageId", "sourceMessageId", "attachmentName"],
     move: ["action", "messageId", "destination", "destinationFolderId"],
     mark_read: ["action", "messageId", "isRead"],
@@ -12743,7 +13679,7 @@ async function openVerifiedProtectedMediaUploadSource(sourceMediaUri, workspaceD
   throw new Error("invalid_source_fingerprint");
 }
 function isMailAttachment(toolName, params) {
-  return toolName === "outlook_mail_write" && params.action === "add_attachment";
+  return toolName === "outlook_mail_write" && (params.action === "add_attachment" || params.action === "replace_attachment");
 }
 async function bindMailAttachmentArtifact(params, context, onStaged) {
   const bound = await bindOneDriveWriteArtifact("onedrive_upload", {
@@ -12833,7 +13769,7 @@ function approvalDisplayValue(value, fallback) {
   return sanitized.length <= APPROVAL_DISPLAY_VALUE_MAX_CHARS ? sanitized : `${sanitized.slice(0, APPROVAL_DISPLAY_VALUE_MAX_CHARS - 3)}...`;
 }
 function recipientCount(params) {
-  return ["to", "cc", "bcc"].reduce((count, field) => count + (Array.isArray(params[field]) ? params[field].length : 0), 0);
+  return ["to", "cc", "bcc"].reduce((count2, field) => count2 + (Array.isArray(params[field]) ? params[field].length : 0), 0);
 }
 function clipShortcutApprovalField(value, maxBytes2, tail = false) {
   if (Buffer.byteLength(value) <= maxBytes2) return value;
@@ -12866,7 +13802,7 @@ function mutationApprovalText(toolName, rawParams) {
     title: "Prepare offline document Python",
     description: [
       "Offline only, separate native exec. Inspect full code in tool request before approval. No Graph write.",
-      "Code SHA-256: " + createHash23("sha256").update(String(params.code)).digest("hex"),
+      "Code SHA-256: " + createHash25("sha256").update(String(params.code)).digest("hex"),
       ...["inputs", "outputs"].map((field) => {
         const list = params[field];
         if (!Array.isArray(list)) return field + ": invalid";
@@ -12982,7 +13918,13 @@ function classifyApproval(toolName, rawParams) {
   if (toolName in readOnlyActions) return action && readOnlyActions[toolName].has(action) ? "none" : "warning";
   const mutatingTools = /* @__PURE__ */ new Set(["onedrive_upload", "onedrive_update", "onedrive_metadata_update", "onedrive_create_folder", "onedrive_delete", "outlook_calendar_write", "outlook_mail_write", "outlook_contacts_write", "microsoft_todo_write"]);
   if (!mutatingTools.has(toolName)) return "none";
-  const destructive = toolName === "onedrive_delete" || action === "delete" || action?.startsWith("delete_") || action === "send_draft" || action === "respond";
+  if (toolName === "outlook_mail_write" && action === "sync_attachments") {
+    const p = callParams(rawParams);
+    const desired = callParams(p.desired);
+    const preview = (p.apply === void 0 || p.apply === false) && p.binding === void 0 && typeof p.messageId === "string" && !!p.messageId.trim() && typeof p.expectedChangeKey === "string" && !!p.expectedChangeKey.trim() && Array.isArray(desired.keep) && Array.isArray(desired.remove) && Array.isArray(desired.uploads);
+    return preview ? "none" : "critical";
+  }
+  const destructive = toolName === "outlook_mail_write" && (action === "remove_attachment" || action === "replace_attachment") || toolName === "onedrive_delete" || action === "delete" || action?.startsWith("delete_") || action === "send_draft" || action === "respond";
   return destructive ? "critical" : "warning";
 }
 var APPROVAL_INVENTORY_CALLS = [
@@ -12996,7 +13938,8 @@ var APPROVAL_INVENTORY_CALLS = [
   ...["update", "multiwrite", "respond", "attach", "delete"].map((action) => ({ tool: "outlook_calendar_write", action, params: { action } })),
   { tool: "outlook_calendar_write", condition: "unknown_or_missing_action", params: {} },
   ...["create_draft", "update_draft"].map((action) => ({ tool: "outlook_mail_write", action, params: { action } })),
-  ...["reply_draft", "reply_all_draft", "prepend_reply_draft", "forward_draft", "copy", "add_attachment", "add_message_attachment", "move", "mark_read", "update_properties", "send_draft", "delete"].map((action) => ({ tool: "outlook_mail_write", action, params: { action } })),
+  { tool: "outlook_mail_write", action: "sync_attachments", condition: "apply", params: { action: "sync_attachments", apply: true } },
+  ...["reply_draft", "reply_all_draft", "prepend_reply_draft", "forward_draft", "copy", "add_attachment", "remove_attachment", "replace_attachment", "add_message_attachment", "move", "mark_read", "update_properties", "send_draft", "delete"].map((action) => ({ tool: "outlook_mail_write", action, params: { action } })),
   { tool: "outlook_mail_write", condition: "unknown_or_missing_action", params: {} },
   ...["create", "update", "delete"].map((action) => ({ tool: "outlook_contacts_write", action, params: { action } })),
   { tool: "outlook_contacts_write", condition: "unknown_or_missing_action", params: {} },
@@ -13048,6 +13991,9 @@ var plugin = defineToolPlugin({
     const searchSchema = Type5.Object({
       rootLabel: Type5.Optional(rootLabel),
       location: Type5.Optional(Type5.String({ minLength: 1, description: "Exact unique location from microsoft_graph_capabilities({}) locations (including accounts). For mode auto supply a unique location or unique rootLabel; never guess or use another account to resolve ambiguity." })),
+      search_strategy: Type5.Optional(Type5.Union([Type5.Literal("fast"), Type5.Literal("reliable"), Type5.Literal("exhaustive")], {
+        description: "Filename discovery: fast checks catalog candidates only, reliable (default) allows bounded recovery, exhaustive walks deterministic matches across pages. Keep unchanged on resume."
+      })),
       findAll: Type5.Optional(Type5.Boolean({ description: "Request all deterministic filename matches. Follow result continuation with identical criteria until scan_complete or a terminal partial outcome. Not for indexed modes." })),
       agentsInstructionAck,
       relativePath: Type5.Optional(Type5.String({ maxLength: 1024, description: "Exact descendant folder path from listing, relative to location or rootLabel. Includes subfolders and eligible nested shortcuts. Omit for root-wide search." })),
@@ -13164,14 +14110,18 @@ var plugin = defineToolPlugin({
       });
     };
     const definitions = [
-      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: TOOL_GUIDANCE.onedrive_search, parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel: rootLabel2, location: location2, findAll, relativePath, query, variants, mode: mode2, exhaustive, limit: limit2, continuation: continuation2, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore, agentsInstructionAck: agentsInstructionAck2 }, signal) => {
+      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: TOOL_GUIDANCE.onedrive_search, parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel: rootLabel2, location: location2, search_strategy, findAll, relativePath, query, variants, mode: mode2, exhaustive, limit: limit2, continuation: continuation2, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore, agentsInstructionAck: agentsInstructionAck2 }, signal) => {
         const path = normalizeRelativePath(relativePath);
         const validDate = (value) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
         if (typeof rootLabel2 !== "string" || findAll !== void 0 && (typeof findAll !== "boolean" || exhaustive !== void 0 && findAll !== exhaustive)) throw new Error("invalid_search");
-        const scoped = location2 !== void 0 || mode2 === "auto";
+        if (search_strategy !== void 0) {
+          if (!["fast", "reliable", "exhaustive"].includes(search_strategy) || mode2 === "provider" || mode2 === "full_text" || (search_strategy === "exhaustive" ? findAll === false || exhaustive === false || mode2 === "filename_ranked" : findAll === true || exhaustive === true)) throw Error("invalid_search");
+          if (search_strategy === "exhaustive") exhaustive = true;
+        }
+        const scoped = location2 !== void 0 || mode2 === "auto" || search_strategy !== void 0;
         const logical = scoped || findAll !== void 0;
         const automatic = logical && (mode2 === void 0 || mode2 === "auto");
-        const enhanced = mode2 === "auto" || [fileExtensions, strategy, sortBy, includeRecentUnmatched].some((x) => x !== void 0);
+        const enhanced = mode2 === "auto" && search_strategy !== "exhaustive" || [fileExtensions, strategy, sortBy, includeRecentUnmatched].some((x) => x !== void 0);
         if (enhanced && (!automatic || !scoped || findAll || exhaustive || strategy !== void 0 && strategy !== "latest_candidates" || sortBy !== void 0 && sortBy !== "modified_desc" && sortBy !== "relevance" || strategy && sortBy === "relevance" || includeRecentUnmatched !== void 0 && (typeof includeRecentUnmatched !== "boolean" || !strategy) || includeRecentUnmatched && (!path || !(fileExtension || fileExtensions) || limit2 === 1) || fileExtensions !== void 0 && (fileExtension !== void 0 || !Array.isArray(fileExtensions) || !fileExtensions.length || fileExtensions.length > 8 || fileExtensions.some((ext) => typeof ext !== "string" || !/^[a-z0-9]{1,16}$/i.test(ext)))))
           throw Error("invalid_search");
         const ranked = mode2 === "filename_ranked";
@@ -13218,8 +14168,8 @@ var plugin = defineToolPlugin({
         } : {};
         const filters = { ...options, ...fileName === void 0 ? {} : { fileName: fileName.normalize("NFC").toLowerCase() }, ...directOnly ? { directOnly: true } : {}, fileExtension: fileExtension?.toLowerCase(), modifiedAfter, modifiedBefore };
         const max = boundedLimit(limit2, 5);
-        const policyDigest = createHash23("sha256").update(normalizedCriteria(config.policy)).digest("hex");
-        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel2, criteriaFor({ policyDigest, searchMode: searchMode2, requestedMode: mode2, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel: rootLabel2, location: location2, findAll, relativePath, query, variants, mode: mode2, exhaustive, limit: limit2, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...path ? { relativePath: path, ...filters } : {}, query: search.query, mode: ranked ? mode2 : search.mode, exhaustive: search.exhaustive, limit: max }));
+        const policyDigest = createHash25("sha256").update(normalizedCriteria(config.policy)).digest("hex");
+        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel2, criteriaFor({ policyDigest, searchMode: searchMode2, requestedMode: mode2, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel: rootLabel2, location: location2, search_strategy, findAll, relativePath, query, variants, mode: mode2, exhaustive, limit: limit2, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...path ? { relativePath: path, ...filters } : {}, query: search.query, mode: ranked ? mode2 : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac6("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation2) continuationStore.verify(continuation2, binding);
         await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel: rootLabel2, location: location2, mode: mode2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 }, signal);
@@ -13263,10 +14213,12 @@ var plugin = defineToolPlugin({
             const selected = selectAccount(live, account);
             authorizeRoot(validatePolicy(selected.policy), agent, rootLabel2, "read");
             const effective = folderAccess(selected, agent, "onedrive_search", rootLabel2);
-            return createHash23("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
+            return createHash25("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
           };
           if (!current()) throw Error("access_denied");
+          let snapshotMiss = false;
           let blockLiveFallback = false;
+          let omission;
           let requestReason;
           const catalogReason = () => {
             if (searchMode2 === "disabled") return "disabled";
@@ -13280,7 +14232,7 @@ var plugin = defineToolPlugin({
             if (state === "stale" && requestReason === "rebuilding") return "stale";
             return requestReason ?? (state === "ready" ? "request_unavailable" : state ?? "unavailable");
           };
-          if (enumerate && (!searchState || searchState.catalog)) {
+          if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog)) {
             const rootPin = root3.agents_instructions === "trusted" ? instructionRootPin(root3) : void 0;
             const cached = await catalogSearch(api, {
               account,
@@ -13302,6 +14254,13 @@ var plugin = defineToolPlugin({
               discovery,
               automatic: catalogWorkers.has(api),
               exhaustive: search.exhaustive,
+              catalogOnly: search_strategy === "fast",
+              omission: (generation2, oldest) => {
+                omission = { generation: generation2, oldest };
+              },
+              snapshotMiss: () => {
+                snapshotMiss = true;
+              },
               blockLiveFallback: () => {
                 blockLiveFallback = true;
               },
@@ -13357,6 +14316,16 @@ var plugin = defineToolPlugin({
               coverage: { status: "partial", terminal_reason: "catalog_changed" }
             };
           }
+          if (search_strategy === "fast") return {
+            ok: true,
+            operation: "search",
+            root_label: rootLabel2,
+            items: [],
+            truncated: false,
+            scan_complete: false,
+            match_satisfied: false,
+            coverage: { status: "partial", terminal_reason: "catalog_inconclusive" }
+          };
           const liveRank = (discovery || ranked) && !search.exhaustive && root3.agents_instructions !== "trusted" && (root3.shortcut_bindings !== void 0 || root3.path !== "/");
           const recoverable = !blockLiveFallback && root3.agents_instructions === "trusted" && enumerate && !pathQuery && !search.exhaustive && (discovery || ranked) && searchMode2 === "legacy" && !strategy && root3.path !== "/" && !requestReason && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query);
           const fragment = recoverable && !bounded2.aborted ? search.query.normalize("NFC").match(/[\p{L}\p{N}]{3,}/gu)?.sort((a, b) => b.length - a.length)[0] : void 0;
@@ -13379,11 +14348,69 @@ var plugin = defineToolPlugin({
             if (!current()) throw Error("access_denied");
             return fetch(input, init);
           };
+          const probeIndex = snapshotMiss && !blockLiveFallback && !search.exhaustive && !pathQuery && !directOnly && root3.agents_instructions !== "trusted" && (path !== "" || root3.path !== "/") && (search.mode === "filename_exact" || liveRank);
+          const retryState = root3.agents_instructions === "trusted" && searchState ? structuredClone(searchState) : void 0;
+          const beforeListing = root3.agents_instructions === "trusted" ? async (directory) => {
+            if (!agent || !toolContext.sessionId || !current()) throw Error("access_denied");
+            const pins2 = root3.shortcut_bindings ?? [];
+            const mount = pins2.find((pin) => directory === pin.path || directory.startsWith(pin.path + "/"));
+            const relativeDirectories = mount ? pins2.filter((pin) => pin.drive_id === mount.drive_id && pin.item_id === mount.item_id).map((pin) => pin.path + directory.slice(mount.path.length)) : [directory];
+            for (const relativeDirectory of relativeDirectories) {
+              const discovered = await oneDriveAgentsSessionCache.discoverMany({
+                sessionId: toolContext.sessionId,
+                agentId: agent,
+                rootPin: instructionRootPin(root3),
+                rootLabel: rootLabel2,
+                relativeDirectories: [relativeDirectory],
+                parallelism: 1,
+                signal: bounded2,
+                load: async (relative2, signal2) => {
+                  if (!current()) throw Error("access_denied");
+                  if (pins2.some((pin) => relative2.startsWith(pin.path + "/"))) return null;
+                  const guard = signal2 ? AbortSignal.any([bounded2, signal2]) : bounded2;
+                  if (followsOneDriveShortcuts(root3)) {
+                    try {
+                      const local = await resolveOneDriveShortcutPath({ ...root3, shortcut_bindings: [] }, relative2, token2, guard, liveFetch);
+                      if (!local.metadata?.file) return null;
+                      return await driveReadInstructionsCandidate(root3, relative2, token2, ONEDRIVE_AGENTS_MAX_FILE_BYTES, guard, liveFetch, local.pathname);
+                    } catch (error) {
+                      if (error instanceof Error && error.message === "item_not_found") return null;
+                      throw error;
+                    }
+                  }
+                  return driveReadInstructionsCandidate(root3, relative2, token2, ONEDRIVE_AGENTS_MAX_FILE_BYTES, guard, liveFetch);
+                }
+              });
+              if (discovered.instructionsIncluded) throw Error(instructionPrefix + JSON.stringify({
+                rootLabel: rootLabel2,
+                relativeDirectories: [relativeDirectory],
+                descendant: { ...accountScopedParams({}), rootLabel: rootLabel2, relativeDirectory },
+                ...retryState ? { resume: continuationStore.issueState(binding, expectedPath, { ...retryState }) } : {},
+                acknowledgement: discovered.acknowledgement,
+                instructions: discovered.instructions
+              }));
+            }
+          } : void 0;
+          let candidate;
+          const onFile = (file, relative2) => {
+            if (!omission || candidate || searchState || !file?.file || file.remoteItem || !(Date.parse(file.lastModifiedDateTime) <= omission.oldest)) return;
+            const drive = file.parentReference?.driveId, parent = file.parentReference?.id;
+            if (![drive, parent, file.id, file.eTag].every((v) => typeof v === "string" && v.length && v.length <= 1024)) return;
+            candidate = {
+              drive,
+              parent,
+              item: file.id,
+              version: file.eTag,
+              path: relative2,
+              generation: omission.generation,
+              observedAt: Date.now()
+            };
+          };
           const readBatch2 = (state) => enumerate || path || root3.shortcut_bindings !== void 0 ? searchOneDriveFolder(
             root3,
             path,
             literal ?? search,
-            literal ? { ...filters, directOnly: true } : liveRank ? { ...filters, liveRank: { variants } } : filters,
+            literal ? { ...filters, directOnly: true } : liveRank ? { ...filters, probeIndex, liveRank: { variants } } : { ...filters, probeIndex, beforeListing, onFile },
             token2,
             max,
             state,
@@ -13400,6 +14427,14 @@ var plugin = defineToolPlugin({
             page3 = await advance(page3.continuationState);
           }
           if (!current()) throw Error("access_denied");
+          if (candidate && agent && !bounded2.aborted && !page3.truncated && page3.scan_complete && !ranked && !liveRank && !literal && !indexed) {
+            catalogWorkers.get(api)?.signalRepair({
+              stateDir: getResolvePluginStateDir()(),
+              account: account ?? "@legacy",
+              agent,
+              root: rootLabel2
+            }, policyDigest, candidate);
+          }
           if (ranked || liveRank || literal) {
             page3.scan_complete = false;
             if (page3.coverage) delete page3.coverage.exhausted;
@@ -13537,7 +14572,7 @@ var plugin = defineToolPlugin({
             throw Object.assign(new Error(errorCode(error)), { writeAttempted: false });
           }
           const data = await readProtectedMediaSource(copy.sourceMediaUri, void 0, copy.sourceByteSize);
-          if (data.length !== copy.sourceByteSize || createHash23("sha256").update(data).digest("hex") !== copy.sourceSha256)
+          if (data.length !== copy.sourceByteSize || createHash25("sha256").update(data).digest("hex") !== copy.sourceSha256)
             throw new Error("invalid_source_fingerprint");
           let accepted;
           const report = await dispatch(
@@ -13563,6 +14598,8 @@ var plugin = defineToolPlugin({
         const trace = oneDriveRequestTrace((event) => api.logger.info(event), "create", accountContext.getStore(), rootLabel2, path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
         validateProtectedMediaUri(sourceMediaUri);
         if (!validTransferContentType(contentType2)) throw new Error("invalid_write_input");
+        const filing = isFiling(sourceMediaUri);
+        if (filing && (approvedShortcut || !/\.eml$/i.test(path))) throw Error("access_denied");
         const fingerprint2 = sourceFingerprint({ sourceSha256: sourceSha2562, sourceByteSize: sourceByteSize2 });
         let source2;
         try {
@@ -13586,6 +14623,53 @@ var plugin = defineToolPlugin({
                 const parent = path.slice(0, path.lastIndexOf("/"));
                 const file = shortcutCacheFile(stateDir, [root3.label, root3.drive_id, root3.item_id, parent]);
                 if (await shortcutTargetKnown(file, "")) throw Error("shortcut_target_changed");
+              }
+              if (filing && fingerprint2) {
+                if (target) throw Error("access_denied");
+                const account = accountContext.getStore();
+                const original = JSON.stringify(root3);
+                const current = (read = false) => {
+                  toolContext.assertInvocationCurrent?.();
+                  const live = api.pluginConfig;
+                  if (!live.enabled || live.sessionAccounts !== void 0 !== (config.sessionAccounts !== void 0) || routedAccountId(live, toolContext, account) !== account) throw Error("access_denied");
+                  const policy = validatePolicy(selectAccount(live, account).policy);
+                  authorizeOperation(policy, toolContext.agentId, "mail", "read", "me");
+                  if (JSON.stringify(authorizeRoot(policy, toolContext.agentId, rootLabel2, read ? "read" : "write")) !== original)
+                    throw Error("access_denied");
+                };
+                current();
+                await enforceOneDriveInstructionExecution(config, toolContext, "onedrive_upload", { rootLabel: rootLabel2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 }, bounded2);
+                current();
+                claimExport(toolContext, account, sourceMediaUri, fingerprint2);
+                let accepted;
+                try {
+                  accepted = await driveWriteSource(
+                    root3,
+                    path,
+                    token2,
+                    source2,
+                    "message/rfc822",
+                    false,
+                    bounded2,
+                    (url, init) => {
+                      current();
+                      return trace(String(url) + "?@microsoft.graph.conflictBehavior=fail", { ...init, redirect: "error" });
+                    },
+                    config.requestTimeoutMs ?? 5e3
+                  );
+                } catch (error) {
+                  if (error instanceof Error && error.message === "item_conflict") throw error;
+                  const integrity2 = await inspectFiling(root3, path, token2, bounded2, fingerprint2, void 0, () => current(true));
+                  return { ok: false, error: "upload_outcome_unknown", integrity: integrity2, relativePath: path, rootLabel: rootLabel2, safeToRetry: false };
+                }
+                const integrity = accepted.item.name === path.split("/").at(-1) && accepted.size_match ? await inspectFiling(root3, path, token2, bounded2, fingerprint2, accepted.item.id, () => current(true)) : "discrepancy";
+                return {
+                  ...accepted,
+                  integrity,
+                  relativePath: path,
+                  rootLabel: rootLabel2,
+                  ...integrity === "verified" ? {} : { outcome: "applied_with_warning", appliedButUnverified: true }
+                };
               }
               return driveWriteSource(root3, path, token2, source2, contentType2, false, bounded2, trace, config.requestTimeoutMs ?? 5e3, void 0, void 0, target?.pathname);
             },
@@ -13617,7 +14701,7 @@ var plugin = defineToolPlugin({
           const [pin] = change.pins;
           const target = { rootLabel: rootLabel2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 };
           const data = await readProtectedMediaSource(change.sourceMediaUri, void 0, change.sourceByteSize);
-          if (data.length !== change.sourceByteSize || createHash23("sha256").update(data).digest("hex") !== change.sourceSha256)
+          if (data.length !== change.sourceByteSize || createHash25("sha256").update(data).digest("hex") !== change.sourceSha256)
             throw new Error("invalid_source_fingerprint");
           let accepted;
           const report = await dispatch(state, change.operationId, async () => {
@@ -13762,7 +14846,7 @@ var plugin = defineToolPlugin({
         if (live.enabled !== true || live.sessionAccounts !== void 0 !== wasBound || routedAccountId(live, toolContext, account) !== account) throw Error("access_denied");
         return selectAccount(live, account);
       })) }),
-      accountTool({ name: "outlook_mail_write", label: "Outlook Mail Write", optional: true, description: "Own-mailbox draft fields, reply/reply-all/forward drafts, copy/move, workspace-relative sourceWorkspacePath (64 MiB staging limit) or private attachmentMediaUri (150 MB), exactly one source, hash-bound before native approval and reverified before credentials; original-message .eml attachments up to 150 MB to existing drafts, send, and delete. Warning-level actions use configurable native approval; critical actions default to native allow-once approval.", parameters: mailWriteSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("outlook_mail_write", mailWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => mailWrite(config, toolContext.agentId, toolContext.workspaceDir, params, signal), void 0, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId))) }),
+      accountTool({ name: "outlook_mail_write", label: "Outlook Mail Write", optional: true, description: "Own-mailbox draft fields, reply/reply-all/forward drafts, copy/move, workspace-relative sourceWorkspacePath (64 MiB staging limit) or private attachmentMediaUri (150 MB), exactly one source, hash-bound before native approval and reverified before credentials; original-message .eml attachments up to 150 MB to existing drafts, send, and delete. Warning-level actions use configurable native approval; critical actions default to native allow-once approval.", parameters: mailWriteSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("outlook_mail_write", mailWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal, _shortcut, identity2) => mailWrite(config, toolContext.agentId, toolContext.workspaceDir, params, signal, identity2), void 0, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId))) }),
       accountTool({ name: "outlook_contacts_read", label: "Outlook Contacts Read", optional: true, description: TOOL_GUIDANCE.outlook_contacts_read, parameters: contactsReadSchema, factory: ({ config, toolContext, api }) => concrete("outlook_contacts_read", contactsReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => contactsRead(config, toolContext.agentId, params, signal)) }),
       accountTool({ name: "outlook_contacts_write", label: "Outlook Contacts Write", optional: true, description: TOOL_GUIDANCE.outlook_contacts_write, parameters: contactsWriteSchema, factory: ({ config, toolContext, api }) => concrete("outlook_contacts_write", contactsWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => contactsWrite(config, toolContext.agentId, params, signal), void 0, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "microsoft_todo_read", label: "Microsoft To Do Read", optional: true, description: "Use aggregate_open_tasks for a compact cross-list overview of open tasks, ordered by earliest due date; limit defaults to 5 (max 20). Check completeness and coverageOutputLimited before making global claims. Use get_task with exact listId/taskId for details. Also supports single-list reads and search, checklists, linked resources, and attachments.", parameters: todoReadSchema, factory: ({ config, toolContext, api }) => concrete("microsoft_todo_read", todoReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => todoRead(config, toolContext.agentId, params, signal)) }),
@@ -13770,16 +14854,42 @@ var plugin = defineToolPlugin({
       accountTool({ name: "onedrive_agents_instructions", label: "OneDrive AGENTS.md Instructions", optional: true, description: "Batch-discover the bounded root-to-directory AGENTS.md chain for a centrally trusted OneDrive root. Ordinary OneDrive tools invoke this preflight automatically and require a session-bound acknowledgement before proceeding.", parameters: agentsInstructionsSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_agents_instructions", agentsInstructionsSchema, toolContext.agentId, toolContext.sessionId, api.logger, ({ rootLabel: rootLabel2, relativeDirectory = "", acknowledgement }, signal) => oneDriveAgentsInstructions(config, { agentId: toolContext.agentId, sessionId: toolContext.sessionId }, { rootLabel: rootLabel2, relativeDirectory, acknowledgement }, signal)) }),
       accountTool({ name: "microsoft_graph_capabilities", label: "Microsoft Graph Capabilities", optional: true, description: TOOL_GUIDANCE.microsoft_graph_capabilities, parameters: Type5.Object({}, { additionalProperties: false }), factory: ({ config, toolContext, api }) => concrete("microsoft_graph_capabilities", Type5.Object({}, { additionalProperties: false }), toolContext.agentId, toolContext.sessionId, api.logger, async () => {
         const selected = accountContext.getStore();
+        const describe2 = (caps, cfg, account) => {
+          const readiness = documentReadiness(cfg, toolContext, account);
+          const read = !!caps.locations?.length;
+          const mail = !!caps.services?.mail?.actions.includes("read");
+          const destination = !!caps.roots?.some((root3) => root3.actions.includes("write") && !root3.instructionPrerequisite);
+          const step = (tool2, allowed, requires, runtimeHealth = "unknown") => ({
+            tool: tool2,
+            implemented: true,
+            policy: allowed ? "allowed" : "denied",
+            runtimeHealth,
+            liveVerification: "unknown",
+            requires
+          });
+          return { documentReadiness: readiness, workflows: {
+            search: step("onedrive_search", read, "mode=auto; unique visible location or rootLabel across connections; acknowledge instructions if requested"),
+            literal: step("onedrive_search", read, "mode=filename_contains; exact rootLabel and literal fragment, no cursor or variants"),
+            mime: step("outlook_mail_read", mail, "action=export_message; get_message first for messageId and expectedChangeKey"),
+            filing: step("onedrive_upload", mail && destination, "Same connection export, sourceMediaUri, new relativePath, authorized destination, instructions and applicable native approval; verify with onedrive_read metadata if authorized"),
+            documents: {
+              ...step(documentTool, read, "onedrive_download with bindVersion=true; action=prepare with fresh inputs; check documentReadiness and native execution permissions; saving requires separate destination authorization and approval", readiness.runtimeHealth),
+              eligible: read && readiness.eligible,
+              intents: ["compare_docx", "compare_xlsx", "read_body", "outline", "read_section", "discover_workbook", "find_rows", "read_range", "set_values", "append_rows", "replace_text", "extract_pdf", "merge_pdf"]
+            }
+          } };
+        };
+        const local = config.policy || !config.accounts || selected !== void 0 ? callerCapabilities(config, toolContext.agentId) : void 0;
         if (selected !== void 0) {
-          const capabilities = callerCapabilities(config, toolContext.agentId);
-          return hasAccountGrants(capabilities) ? { ...capabilities, accountId: selected } : { ok: false, error: "access_denied" };
+          const capabilities = local;
+          return hasAccountGrants(capabilities) ? { ...capabilities, accountId: selected, ...describe2(capabilities, config, selected) } : { ok: false, error: "access_denied" };
         }
         const accounts = Object.entries(config.accounts ?? {}).flatMap(([accountId, policy]) => {
           if (config.retiredAccountIds?.[accountId]) return [];
           const capabilities = callerCapabilities({ ...config, policy }, toolContext.agentId);
-          return hasAccountGrants(capabilities) ? [{ accountId, ...capabilities }] : [];
+          return hasAccountGrants(capabilities) ? [{ accountId, ...capabilities, ...describe2(capabilities, { ...config, policy }, accountId) }] : [];
         });
-        return { ...config.policy || !config.accounts ? callerCapabilities(config, toolContext.agentId) : { ok: config.enabled === true }, ...config.accounts ? { accounts } : {} };
+        return { ...local ? { ...local, ...hasAccountGrants(local) ? { ...describe2(local, config) } : {} } : { ok: config.enabled === true }, ...config.accounts ? { accounts } : {} };
       }) }),
       accountTool({
         name: "microsoft_graph_stage_sandbox_upload",
@@ -14252,7 +15362,7 @@ async function prepareAttachmentWritePlan(p, workspaceDir, type, maxBytes2) {
   if (p.attachmentMediaUri === void 0) throw new Error("invalid_attachment");
   const content = await readProtectedMediaSource(p.attachmentMediaUri, workspaceDir, maxBytes2);
   const fingerprint2 = sourceFingerprint(p);
-  if (fingerprint2 && (fingerprint2.sourceByteSize !== content.length || fingerprint2.sourceSha256 !== createHash23("sha256").update(content).digest("hex"))) throw new Error("invalid_source_fingerprint");
+  if (fingerprint2 && (fingerprint2.sourceByteSize !== content.length || fingerprint2.sourceSha256 !== createHash25("sha256").update(content).digest("hex"))) throw new Error("invalid_source_fingerprint");
   return attachmentWritePlan(p, type, maxBytes2, content);
 }
 function boundedAttachmentSummary(item2, expected) {
@@ -14304,14 +15414,14 @@ function normalizedMailFolder(folder) {
   if (typeof folder?.id !== "string" || typeof folder?.displayName !== "string" || folder.displayName.length > 512) throw new Error("invalid_provider_response");
   safeId(folder.id);
   if (folder.parentFolderId !== void 0) safeId(folder.parentFolderId);
-  const count = (value) => Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : void 0;
+  const count2 = (value) => Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : void 0;
   return {
     id: folder.id,
     displayName: folder.displayName,
     ...typeof folder.parentFolderId === "string" ? { parentFolderId: folder.parentFolderId } : {},
-    childFolderCount: count(folder.childFolderCount) ?? 0,
-    ...count(folder.unreadItemCount) !== void 0 ? { unreadItemCount: count(folder.unreadItemCount) } : {},
-    ...count(folder.totalItemCount) !== void 0 ? { totalItemCount: count(folder.totalItemCount) } : {},
+    childFolderCount: count2(folder.childFolderCount) ?? 0,
+    ...count2(folder.unreadItemCount) !== void 0 ? { unreadItemCount: count2(folder.unreadItemCount) } : {},
+    ...count2(folder.totalItemCount) !== void 0 ? { totalItemCount: count2(folder.totalItemCount) } : {},
     isHidden: folder.isHidden === true
   };
 }
@@ -14764,7 +15874,7 @@ function planCalendarMultiwrite(operations) {
     const body = calendarEventPayload(operation);
     if (kind === "create") {
       if (!body.subject || !body.start || !body.end || operation.eventId !== void 0) throw new Error("invalid_event_payload");
-      const transactionId = typeof operation.transactionId === "string" ? operation.transactionId : `openclaw-msgraph-v2-${createHash23("sha256").update(JSON.stringify([operation.operationId, operation.calendarId ?? null, body])).digest("hex")}`;
+      const transactionId = typeof operation.transactionId === "string" ? operation.transactionId : `openclaw-msgraph-v2-${createHash25("sha256").update(JSON.stringify([operation.operationId, operation.calendarId ?? null, body])).digest("hex")}`;
       body.transactionId = transactionId;
       return { operationId: operation.operationId, kind, calendarId: operation.calendarId, transactionId, body, path: calendarCollectionPath(operation.calendarId) };
     }
@@ -14932,7 +16042,7 @@ async function mailRead(config, agentId, p, signal, toolContext, currentConfig) 
     return withService(config, agentId, "mail", "read", "mail_read", signal, async (token2, bounded2) => ({
       ok: true,
       action: p.action,
-      ...await exportMessageMime({
+      ...rememberExport(toolContext, account, await exportMessageMime({
         token: token2,
         messageId: p.messageId,
         expectedChangeKey: p.expectedChangeKey,
@@ -14940,7 +16050,7 @@ async function mailRead(config, agentId, p, signal, toolContext, currentConfig) 
         assertCurrent,
         maxBytes: config.maxAttachmentDownloadBytes ?? OUTLOOK_ATTACHMENT_MAX_BYTES,
         readIdleTimeoutMs: config.requestTimeoutMs ?? 5e3
-      })
+      }))
     }), "me", readOperationTimeout(config, p), assertCurrent);
   }
   if (p.action === "delta_messages") {
@@ -15037,8 +16147,17 @@ function planMailWrite(p) {
     if (!body) throw new Error("invalid_mail_payload");
     replyFragment(body);
   }
-  const operation = p.action === "send_draft" ? "send" : p.action === "move" ? "move" : p.action === "mark_read" ? "mark" : p.action === "delete" ? "delete" : p.action === "create_draft" || p.action.endsWith("_draft") ? "draft" : "update";
-  const scope = p.action === "send_draft" ? "mail_send" : "mail_write";
+  if (p.action === "remove_attachment" || p.action === "replace_attachment") {
+    safeId(p.attachmentId);
+    if ([p.messageId, p.attachmentId].some((id5) => id5 === "." || id5 === "..")) throw Error("invalid_resource_id");
+    if (typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024)
+      throw new Error("invalid_change_key");
+  }
+  if (p.action === "sync_attachments") {
+    if (!p.desired || p.messageId === "." || p.messageId === ".." || typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024 || (p.apply === true ? typeof p.binding !== "string" : p.binding !== void 0)) throw Error("invalid_attachment_set");
+  }
+  const operation = p.action === "sync_attachments" ? "sync_attachments" : p.action === "replace_attachment" ? "replace_attachment" : p.action === "remove_attachment" ? "remove_attachment" : p.action === "send_draft" ? "send" : p.action === "move" ? "move" : p.action === "mark_read" ? "mark" : p.action === "delete" ? "delete" : p.action === "create_draft" || p.action.endsWith("_draft") ? "draft" : "update";
+  const scope = p.action === "sync_attachments" && p.apply !== true ? "mail_read" : p.action === "send_draft" ? "mail_send" : "mail_write";
   const replyForwardPlan = (/* @__PURE__ */ new Set(["reply_draft", "reply_all_draft", "forward_draft"])).has(p.action) ? mailReplyForwardPlan(p) : void 0;
   const id4 = p.messageId !== void 0 ? safeId(p.messageId) : void 0;
   if (p.action !== "create_draft" && !id4) throw new Error("invalid_resource_id");
@@ -15066,11 +16185,272 @@ async function prependNativeReply(token2, draftId, fragment, signal, expectedCha
   const content = prependReplyHtml(draft.body.content, fragment);
   return graphRequest(token2, path, { method: "PATCH", body: { body: { contentType: "HTML", content } }, signal, maxBytes: MAX_REPLY_HISTORY_BYTES * 6 });
 }
-async function mailWrite(config, agentId, workspaceDir, p, signal) {
+var draftFileMetadataQuery = "?$select=id,isInline,microsoft.graph.fileAttachment/contentId,microsoft.graph.fileAttachment/contentLocation,name";
+async function inspectDraftFiles(token2, signal, messageId, key3) {
+  const path = "/me/messages/" + safeId(messageId);
+  const root3 = path + "/attachments";
+  const draft = await graphRequest(token2, path + "?$select=id,isDraft,changeKey,subject,body,toRecipients,ccRecipients,bccRecipients,conversationId,replyTo", { signal, maxBytes: MAX_REPLY_HISTORY_BYTES * 6 });
+  if (draft?.id !== messageId || draft.isDraft !== true || !draft.changeKey || typeof draft.changeKey !== "string" || key3 !== void 0 && draft.changeKey !== key3) throw Error("item_conflict");
+  const rows = [];
+  let page3 = root3 + "?$select=id,name,contentType,size,isInline,lastModifiedDateTime";
+  const seen = /* @__PURE__ */ new Set();
+  while (page3) {
+    if (seen.has(page3) || seen.size >= 32) throw Error("invalid_provider_response");
+    seen.add(page3);
+    const data = await graphRequest(token2, page3, { signal });
+    if (!Array.isArray(data?.value) || rows.length + data.value.length > 512) throw Error("invalid_provider_response");
+    rows.push(...data.value);
+    page3 = nextGraphPath(data["@odata.nextLink"], root3);
+  }
+  const inventory = draftInventory(rows);
+  const check3 = await graphRequest(token2, path + "?$select=id,isDraft,changeKey", { signal });
+  if (check3?.id !== messageId || check3.isDraft !== true || check3.changeKey !== draft.changeKey) throw Error("item_conflict");
+  const { changeKey, "@odata.etag": etag, ...fields3 } = draft;
+  const digest5 = (input) => createHash25("sha256").update(normalizedCriteria(input)).digest("hex");
+  const content = digest5(fields3);
+  return { path, inventory, content, changeKey, identity: digest5([content, changeKey, [...inventory].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]) };
+}
+async function inspectRemoval(token2, signal, p) {
+  const state = await inspectDraftFiles(token2, signal, p.messageId, p.expectedChangeKey);
+  const remaining = withoutDraftFile(state.inventory, p.attachmentId);
+  const targetPath = state.path + "/attachments/" + safeId(p.attachmentId);
+  const file = await graphRequest(token2, targetPath + draftFileMetadataQuery, { signal });
+  withoutDraftFile(draftInventory([file]), p.attachmentId);
+  if (file.name !== state.inventory.get(p.attachmentId)?.name) throw Error("item_conflict");
+  const last = await graphRequest(token2, state.path + "?$select=id,isDraft,changeKey", { signal });
+  if (last?.id !== p.messageId || last.isDraft !== true || last.changeKey !== state.changeKey) throw Error("item_conflict");
+  return { ...state, remaining, targetPath };
+}
+async function removeDraftFile(token2, signal, p, identity2) {
+  if (!identity2) throw Error("approval_context_invalid_or_changed");
+  const before = await inspectRemoval(token2, signal, p);
+  if (identity2 !== before.identity) throw Error("item_conflict");
+  const result2 = { action: p.action, messageId: p.messageId, attachmentId: p.attachmentId, writeAttempted: true };
+  let failure;
+  try {
+    await graphRequest(token2, before.targetPath, { signal, method: "DELETE" });
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    const after = await inspectDraftFiles(token2, signal, p.messageId);
+    if (failure && after.identity === before.identity && [403, 404].includes(failure.providerStatus))
+      return { ...result2, ok: false, error: errorCode(failure), httpStatus: failure.providerStatus, mutationApplied: false, safeToRetry: false };
+    try {
+      verifyDraftInventory(before.remaining, after.inventory);
+      if (after.changeKey === before.changeKey || after.content !== before.content) throw Error("item_conflict");
+    } catch {
+      if (after.inventory.has(p.attachmentId)) throw Error("item_conflict");
+      return {
+        ...result2,
+        ok: false,
+        outcome: "partial",
+        appliedButUnverified: true,
+        error: "attachment_removed_draft_changed",
+        changeKey: after.changeKey,
+        operations: [{ action: p.action, applied: true, ok: false }]
+      };
+    }
+    return { ...result2, ok: true, changeKey: after.changeKey, verified: true };
+  } catch {
+    return {
+      ...result2,
+      ok: false,
+      error: "attachment_removal_unverified",
+      outcomeUnknown: true,
+      safeToRetry: false,
+      nextAction: "Re-read the draft and complete attachment inventory before any further operation."
+    };
+  }
+}
+function checkReplacementGrants(config, agentId) {
+  const policy = validatePolicy(config.policy);
+  for (const op of ["read", "update", "remove_attachment", "replace_attachment"])
+    authorizeOperation(policy, agentId, "mail", op);
+}
+async function uploadDraftFile(config, token2, signal, p, plan2) {
+  const attachmentPath = mailMessageActionPath(p.messageId, "attachments");
+  if (plan2.mode === "direct") {
+    const item2 = await graphRequest(token2, attachmentPath, { method: "POST", body: plan2.directPayload, maxBytes: base64JsonResponseLimit(DIRECT_ATTACHMENT_MAX_BYTES - 1), signal });
+    return { ok: true, action: p.action, upload_mode: "direct", attachment: { ...boundedAttachmentSummary(item2, plan2), ...plan2.inlineContentId === void 0 ? {} : { isInline: true, contentId: plan2.inlineContentId } } };
+  }
+  const uploaded = await uploadAttachmentSession(token2, `${attachmentPath}/createUploadSession`, {
+    AttachmentItem: { attachmentType: "file", name: plan2.name, size: plan2.size, contentType: plan2.contentType, ...plan2.inlineContentId === void 0 ? {} : { isInline: true, contentId: plan2.inlineContentId } }
+  }, plan2.content.toString("base64"), "outlook", signal, fetch, config.requestTimeoutMs ?? 5e3);
+  return { ok: true, action: p.action, ...uploaded, attachment: { name: plan2.name, contentType: plan2.contentType, size: plan2.size, ...plan2.inlineContentId === void 0 ? {} : { isInline: true, contentId: plan2.inlineContentId } } };
+}
+async function replaceDraftFile(config, token2, signal, p, plan2, identity2) {
+  if (!identity2 || !p.sourceSha256 || plan2.inlineContentId) throw Error("approval_context_invalid_or_changed");
+  const before = await inspectRemoval(token2, signal, p);
+  if (before.identity !== identity2) throw Error("item_conflict");
+  let newAttachmentId;
+  let uploadResponseId;
+  let inventoryAdditionIds;
+  let uploadAccepted = false;
+  const partial = (error) => ({
+    ok: false,
+    action: p.action,
+    messageId: p.messageId,
+    attachmentId: p.attachmentId,
+    newAttachmentId,
+    error,
+    uploadResponseId,
+    inventoryAdditionIds,
+    uploadAccepted,
+    outcomeUnknown: true,
+    safeToRetry: false,
+    writeAttempted: true,
+    nextAction: error === "attachment_identity_conflict" ? "Re-read the draft. Upload response ID " + JSON.stringify(uploadResponseId) + " conflicts with inventory additions " + JSON.stringify(inventoryAdditionIds) + ". Verify both manually; do not retry or remove files." : "Re-read the draft and inspect both attachment IDs and bytes. Do not repeat the upload or remove files automatically."
+  });
+  let uploaded;
+  try {
+    uploaded = await uploadDraftFile(config, token2, signal, p, plan2);
+    uploadAccepted = true;
+    if ("id" in uploaded.attachment) uploadResponseId = uploaded.attachment.id;
+  } catch {
+    try {
+      const current = await inspectDraftFiles(token2, signal, p.messageId);
+      const additions = [...current.inventory.keys()].filter((id4) => !before.inventory.has(id4));
+      inventoryAdditionIds = additions;
+    } catch {
+    }
+    return partial("attachment_upload_unverified");
+  }
+  try {
+    const after = await inspectDraftFiles(token2, signal, p.messageId);
+    const additions = [...after.inventory.keys()].filter((id4) => !before.inventory.has(id4));
+    inventoryAdditionIds = additions;
+    if (additions.length !== 1) return partial("attachment_identity_ambiguous");
+    if (uploadResponseId !== void 0 && uploadResponseId !== additions[0]) return partial("attachment_identity_conflict");
+    newAttachmentId = additions[0];
+    if (newAttachmentId === "." || newAttachmentId === ".." || after.changeKey === before.changeKey || after.content !== before.content || after.inventory.get(newAttachmentId)?.name !== plan2.name) return partial("attachment_upload_conflict");
+    verifyDraftInventory(before.inventory, withoutDraftFile(after.inventory, newAttachmentId));
+    const path = after.path + "/attachments/" + safeId(newAttachmentId);
+    const meta = await graphRequest(token2, path + draftFileMetadataQuery, { signal });
+    withoutDraftFile(draftInventory([meta]), newAttachmentId);
+    const bytes = await graphRequest(token2, path + "/$value", { signal, response: "bytes", maxBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
+    if (createHash25("sha256").update(Buffer.from(bytes)).digest("hex") !== p.sourceSha256)
+      return partial("attachment_digest_mismatch");
+    const result2 = await removeDraftFile(token2, signal, { ...p, action: "remove_attachment", expectedChangeKey: after.changeKey }, after.identity);
+    if (!result2.ok) return partial("attachment_removal_unverified");
+    return { ...result2, action: p.action, newAttachmentId };
+  } catch {
+    return partial("attachment_replacement_unverified");
+  }
+}
+async function inspectSync(token2, signal, p, workspaceDir) {
+  const state = await inspectDraftFiles(token2, signal, p.messageId, p.expectedChangeKey);
+  const review = syncPlan(state.inventory, state.identity, accountContext.getStore() ?? null, p.messageId, p.desired);
+  if (p.apply === true && p.binding !== review.binding) throw Error("item_conflict");
+  const removals = [...review.plan.remove, ...review.plan.replace.map((u) => u.replaceId)];
+  for (const attachmentId of removals) {
+    const checked = await inspectRemoval(token2, signal, { ...p, attachmentId });
+    if (checked.identity !== state.identity) throw Error("item_conflict");
+  }
+  let total = 0;
+  for (const file of review.ordered) {
+    total += file.sourceByteSize;
+    if (total > OUTLOOK_ATTACHMENT_MAX_BYTES) throw Error("invalid_attachment_set");
+    validateProtectedMediaUri(file.attachmentMediaUri);
+    await prepareAttachmentWritePlan(file, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
+  }
+  return { ...review, state, removals };
+}
+async function reconcileDraft(config, token2, signal, p, workspaceDir, identity2) {
+  const { plan: plan2, binding, ordered, state, removals } = await inspectSync(token2, signal, p, workspaceDir);
+  const base = { action: p.action, messageId: p.messageId, plan: plan2, binding };
+  let current = state;
+  const receipt2 = () => ({ inventory: [...current.inventory.keys()].sort(), changeKey: current.changeKey });
+  if (p.apply !== true) return { ...base, ...receipt2(), ok: true, preview: true };
+  if (identity2 !== binding) throw Error("approval_context_invalid_or_changed");
+  const pending = [...ordered.map((file) => "upload:" + file.clientKey), ...removals.map((id4) => "remove:" + id4)];
+  const completed = [];
+  let attempting = false;
+  let uploadResponseId;
+  let inventoryAdditionIds;
+  const finish = (attachmentId) => {
+    completed.push({ step: pending.shift(), attachmentId });
+    attempting = false;
+    uploadResponseId = inventoryAdditionIds = void 0;
+  };
+  try {
+    for (const file of ordered) {
+      const prepared = await prepareAttachmentWritePlan(file, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
+      const before = await inspectDraftFiles(token2, signal, p.messageId, current.changeKey);
+      if (before.identity !== current.identity) throw Error("item_conflict");
+      attempting = true;
+      const uploaded = await uploadDraftFile(config, token2, signal, p, prepared);
+      if ("id" in uploaded.attachment) uploadResponseId = uploaded.attachment.id;
+      const after = await inspectDraftFiles(token2, signal, p.messageId);
+      inventoryAdditionIds = [...after.inventory.keys()].filter((id5) => !before.inventory.has(id5));
+      const id4 = inventoryAdditionIds[0];
+      if (!id4 || id4 === "." || id4 === ".." || inventoryAdditionIds.length !== 1 || uploadResponseId !== void 0 && id4 !== uploadResponseId || after.content !== state.content || after.changeKey === before.changeKey || after.inventory.get(id4)?.name !== prepared.name) throw Error("attachment_identity_conflict");
+      verifyDraftInventory(before.inventory, withoutDraftFile(after.inventory, id4));
+      const path = after.path + "/attachments/" + safeId(id4);
+      const meta = await graphRequest(token2, path + draftFileMetadataQuery, { signal });
+      withoutDraftFile(draftInventory([meta]), id4);
+      const bytes = await graphRequest(token2, path + "/$value", { signal, response: "bytes", maxBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
+      if (createHash25("sha256").update(Buffer.from(bytes)).digest("hex") !== file.sourceSha256)
+        throw Error("attachment_digest_mismatch");
+      const checked = await inspectDraftFiles(token2, signal, p.messageId, after.changeKey);
+      if (checked.identity !== after.identity) throw Error("item_conflict");
+      current = checked;
+      finish(id4);
+    }
+    for (const attachmentId of removals) {
+      const expected = withoutDraftFile(current.inventory, attachmentId);
+      attempting = true;
+      const result2 = await removeDraftFile(token2, signal, {
+        ...p,
+        action: "remove_attachment",
+        attachmentId,
+        expectedChangeKey: current.changeKey
+      }, current.identity);
+      if (!result2.ok || !("changeKey" in result2) || !result2.changeKey) throw Error("attachment_removal_unverified");
+      const after = await inspectDraftFiles(token2, signal, p.messageId, result2.changeKey);
+      verifyDraftInventory(expected, after.inventory);
+      if (after.content !== state.content) throw Error("item_conflict");
+      current = after;
+      finish(attachmentId);
+    }
+    return { ...base, ...receipt2(), ok: true, verified: true, completed, pending, uncertain: [] };
+  } catch {
+    const uncertain = attempting ? [pending.shift()] : [];
+    let refreshed;
+    try {
+      const observed = await inspectDraftFiles(token2, signal, p.messageId);
+      if (uncertain[0]?.startsWith("upload:"))
+        inventoryAdditionIds ??= [...observed.inventory.keys()].filter((id4) => !current.inventory.has(id4));
+      current = observed;
+      refreshed = receipt2();
+    } catch {
+    }
+    return {
+      ...base,
+      ...refreshed,
+      ok: false,
+      error: "attachment_sync_unverified",
+      writeAttempted: attempting || completed.length > 0,
+      outcomeUnknown: attempting,
+      safeToRetry: false,
+      completed,
+      pending,
+      uncertain,
+      uploadResponseId,
+      inventoryAdditionIds,
+      nextAction: "Reconcile the current draft, IDs and bytes manually. Do not retry or clean up automatically."
+    };
+  }
+}
+async function mailWrite(config, agentId, workspaceDir, p, signal, identity2) {
+  if (p.action === "replace_attachment" || p.action === "sync_attachments") checkReplacementGrants(config, agentId);
   const { operation, scope, replyForwardPlan, id: id4, messagePlan, destinationPlan } = planMailWrite(p);
   let attachmentPlan;
   if (p.expectedChangeKey !== void 0) authorizeOperation(validatePolicy(config.policy), agentId, "mail", "read");
   return withService(config, agentId, "mail", operation, scope, signal, async (token2, bounded2) => {
+    if (p.action === "sync_attachments") return reconcileDraft(config, token2, bounded2, p, workspaceDir, identity2);
+    if (p.action === "replace_attachment") return replaceDraftFile(config, token2, bounded2, p, attachmentPlan, identity2);
+    if (p.action === "remove_attachment") return removeDraftFile(token2, bounded2, p, identity2);
     if (p.expectedChangeKey !== void 0 && p.action !== "prepend_reply_draft") {
       const readToken = operation === "send" ? await tokenForAuthorizedOperation({
         config,
@@ -15154,15 +16534,7 @@ async function mailWrite(config, agentId, workspaceDir, p, signal) {
       }
     }
     if (p.action === "add_attachment") {
-      const attachmentPath = mailMessageActionPath(p.messageId, "attachments");
-      if (attachmentPlan.mode === "direct") {
-        const item2 = await graphRequest(token2, attachmentPath, { method: "POST", body: attachmentPlan.directPayload, maxBytes: base64JsonResponseLimit(DIRECT_ATTACHMENT_MAX_BYTES - 1), signal: bounded2 });
-        return { ok: true, action: p.action, upload_mode: "direct", attachment: { ...boundedAttachmentSummary(item2, attachmentPlan), ...attachmentPlan.inlineContentId === void 0 ? {} : { isInline: true, contentId: attachmentPlan.inlineContentId } } };
-      }
-      const uploaded = await uploadAttachmentSession(token2, `${attachmentPath}/createUploadSession`, {
-        AttachmentItem: { attachmentType: "file", name: attachmentPlan.name, size: attachmentPlan.size, contentType: attachmentPlan.contentType, ...attachmentPlan.inlineContentId === void 0 ? {} : { isInline: true, contentId: attachmentPlan.inlineContentId } }
-      }, attachmentPlan.content.toString("base64"), "outlook", signal, fetch, config.requestTimeoutMs ?? 5e3);
-      return { ok: true, action: p.action, ...uploaded, attachment: { name: attachmentPlan.name, contentType: attachmentPlan.contentType, size: attachmentPlan.size, ...attachmentPlan.inlineContentId === void 0 ? {} : { isInline: true, contentId: attachmentPlan.inlineContentId } } };
+      return uploadDraftFile(config, token2, bounded2, p, attachmentPlan);
     }
     if (p.action === "mark_read") return { ok: true, action: p.action, item: await graphRequest(token2, `/me/messages/${id4}`, { method: "PATCH", body: { isRead: p.isRead }, signal: bounded2 }) };
     if (p.action === "send_draft") {
@@ -15174,7 +16546,7 @@ async function mailWrite(config, agentId, workspaceDir, p, signal) {
       return { ok: true, action: p.action, deleted: true };
     }
     throw new Error("unsupported_action");
-  }, "me", p.action === "add_message_attachment" ? config.attachmentDownloadTimeoutMs ?? DEFAULT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS : void 0, p.action === "add_attachment" ? async () => {
+  }, "me", p.action === "add_message_attachment" ? config.attachmentDownloadTimeoutMs ?? DEFAULT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS : void 0, isMailAttachment("outlook_mail_write", p) ? async () => {
     attachmentPlan = await prepareAttachmentWritePlan(p, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
   } : p.action === "add_message_attachment" ? () => {
     authorizeOperation(validatePolicy(config.policy), agentId, "mail", "read");
@@ -15426,9 +16798,9 @@ async function todoRead(config, agentId, p, signal) {
         limit: p.limit ?? 5,
         // The enclosing read already holds one shared slot; extra workers
         // compete for the same slots as other tool calls.
-        runWorkers: async (worker, count) => {
-          if (count === 0) return;
-          const extras = Math.min(count - 1, Math.max(0, slots - activeRequests));
+        runWorkers: async (worker, count2) => {
+          if (count2 === 0) return;
+          const extras = Math.min(count2 - 1, Math.max(0, slots - activeRequests));
           await Promise.all([worker(), ...Array.from({ length: extras }, () => withConcurrency(slots, worker))]);
         }
       });
@@ -15649,6 +17021,7 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
       if (params.expectedOptionalConflicts !== void 0) authorizeAvailability(runtimeConfig, ctx.agentId, availabilityPlan(params, plan2.eventPlan));
     } else if (event.toolName === "outlook_mail_write") {
       const plan2 = planMailWrite(params);
+      if (params.action === "replace_attachment" || params.action === "sync_attachments") checkReplacementGrants(runtimeConfig, ctx.agentId);
       authorizeOperation(validatePolicy(runtimeConfig.policy), ctx.agentId, "mail", plan2.operation);
       if (params.action === "add_message_attachment" || params.expectedChangeKey !== void 0) authorizeOperation(validatePolicy(runtimeConfig.policy), ctx.agentId, "mail", "read");
     } else if (event.toolName === "outlook_contacts_write") {
@@ -15856,6 +17229,39 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
       approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "recorded");
     };
     if (severity === "critical") {
+      if (event.toolName === "outlook_mail_write" && (params.action === "remove_attachment" || params.action === "replace_attachment")) {
+        try {
+          mutationIdentity = await withService(
+            runtimeConfig,
+            ctx.agentId,
+            "mail",
+            "read",
+            "mail_read",
+            ctx.abortSignal,
+            async (token2, signal) => (await inspectRemoval(token2, signal, params)).identity
+          );
+        } catch (error) {
+          return { block: true, blockReason: errorCode(error) };
+        }
+      }
+      let syncReview;
+      if (event.toolName === "outlook_mail_write" && params.action === "sync_attachments") {
+        try {
+          const review = await withService(
+            runtimeConfig,
+            ctx.agentId,
+            "mail",
+            "read",
+            "mail_read",
+            ctx.abortSignal,
+            (token2, signal) => inspectSync(token2, signal, params, stagingWorkspaceFor(ctx))
+          );
+          mutationIdentity = review.binding;
+          syncReview = review.plan;
+        } catch (error) {
+          return { block: true, blockReason: errorCode(error) };
+        }
+      }
       let folderDelete;
       if (event.toolName === "onedrive_delete" && params.folder === true) {
         try {
@@ -15884,17 +17290,27 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
         }
         return { params: hookParams() };
       }
-      const deleting = event.toolName === "onedrive_delete" || params.action === "delete" || event.toolName === "microsoft_todo_write" && String(params.action).startsWith("delete_");
+      const deleting = event.toolName === "outlook_mail_write" && (params.action === "sync_attachments" || params.action === "remove_attachment" || params.action === "replace_attachment") || event.toolName === "onedrive_delete" || params.action === "delete" || event.toolName === "microsoft_todo_write" && String(params.action).startsWith("delete_");
       if (deleting && event.toolCallId && ctx.agentId && ctx.sessionId) {
         try {
           await waitForApprovalResolution(event.toolCallId, ctx.abortSignal);
         } catch {
           return { block: true, blockReason: "approval_context_invalid_or_changed" };
         }
-        if (approvalSnapshots.matchesApprovedDelete(event.toolCallId, executionBinding())) return { params: hookParams() };
+        if (approvalSnapshots.matchesApprovedDelete(event.toolCallId, executionBinding())) {
+          if (reusedArtifact) bindOwnedLease();
+          return { params: hookParams() };
+        }
+        if (reusedArtifact) return { block: true, blockReason: "approval_context_invalid_or_changed" };
       }
       const approval2 = mutationApprovalText(event.toolName, params);
-      if (event.toolName === "onedrive_delete") {
+      if (syncReview) {
+        approval2.title = "Apply Outlook draft attachment plan once";
+        approval2.description = draftReview(accountId ?? "default", params, mutationIdentity, syncReview);
+      } else if (event.toolName === "outlook_mail_write" && (params.action === "remove_attachment" || params.action === "replace_attachment")) {
+        approval2.title = params.action === "replace_attachment" ? "Replace one Outlook draft attachment" : "Remove one Outlook draft attachment";
+        approval2.description = draftReview(accountId ?? "default", params, mutationIdentity);
+      } else if (event.toolName === "onedrive_delete") {
         let path;
         try {
           path = normalizeRelativePath(String(params.relativePath));
@@ -15905,7 +17321,7 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
         const clip = clipShortcutApprovalField;
         const scope2 = folderDelete ? "Recycle folder and ALL contents (" + folderDelete.descendants + " descendants)." : "Delete file.";
         const link3 = pin ? " Linked original: " + clip(pin.path, 48) + " (drive " + clip(pin.drive_id, 32, true) + ", folder " + clip(pin.item_id, 32, true) + ")." : "";
-        const ref = createHash23("sha256").update(JSON.stringify([accountId, params.rootLabel, path, pin])).digest("hex").slice(0, 16);
+        const ref = createHash25("sha256").update(JSON.stringify([accountId, params.rootLabel, path, pin])).digest("hex").slice(0, 16);
         approval2.description = "Action: delete. Target: OneDrive root " + clip(approvalDisplayValue(params.rootLabel, "unknown"), 32) + ", path " + clip(path.replace(/[\x00-\x1f\x7f]/g, " "), 120, true) + ". Risk: " + scope2 + link3 + " Connection: " + clip(accountId ?? "default", 32) + ". Ref: " + ref + ".";
       } else if (accountId) {
         approval2.description += " Connection: " + accountId + ".";
@@ -15994,15 +17410,15 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
     if ((event.toolName === "onedrive_update" || event.toolName === "onedrive_upload") && authorizedRoot?.shortcut_bindings === void 0) {
       try {
         const policy = validatePolicy(runtimeConfig.policy);
-        const label = String(params.rootLabel);
-        const root3 = authorizeRoot(policy, ctx.agentId, label, "write");
+        const label2 = String(params.rootLabel);
+        const root3 = authorizeRoot(policy, ctx.agentId, label2, "write");
         if (followsOneDriveShortcuts(root3) && (event.toolName === "onedrive_update" || String(params.relativePath).includes("/"))) {
           const path = normalizeRelativePath(String(params.relativePath));
           if (reusedArtifact) shortcutUpdate = reusedArtifact.shortcutUpdate;
           else {
             let canRead = true;
             try {
-              authorizeRoot(policy, ctx.agentId, label, "read");
+              authorizeRoot(policy, ctx.agentId, label2, "read");
             } catch (error) {
               if (errorCode(error) !== "access_denied") throw error;
               canRead = false;
@@ -16010,7 +17426,7 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
             if (canRead) shortcutUpdate = await withDrive(
               runtimeConfig,
               ctx.agentId,
-              label,
+              label2,
               "read",
               ctx.abortSignal,
               (readRoot, token2, bounded2) => event.toolName === "onedrive_upload" ? resolveLegacyCreateTarget(readRoot, path, token2, bounded2) : resolveLegacyUpdateTarget(readRoot, path, token2, bounded2)
@@ -16191,7 +17607,9 @@ plugin.register = (api) => {
       const root3 = authorizeRoot(validatePolicy(selected.policy), agent, rootLabel2, "read");
       const location2 = callerCapabilities(selected, agent).locations?.find((l) => l.rootLabel === rootLabel2)?.location;
       const routes = live.sessionAccounts?.filter((r) => r.agentId === agent && r.accountId === accountId);
-      if (!root3.include_descendants || root3.path === "/" && !root3.shortcut_bindings || root3.agents_instructions === "trusted" && accountId === void 0 !== (root3.shortcut_bindings === void 0))
+      const unsupportedDrive = root3.path === "/" && !root3.shortcut_bindings;
+      const incompatiblePin = root3.agents_instructions === "trusted" && accountId === void 0 !== (root3.shortcut_bindings === void 0);
+      if (!root3.include_descendants || !localCatalogRoot(root3, accountId) && (unsupportedDrive || incompatiblePin))
         throw Error("unsupported_scope");
       if (!location2 || !(routes ?? [{ sessionKey: void 0 }]).some(({ sessionKey }) => {
         try {
@@ -16207,7 +17625,7 @@ plugin.register = (api) => {
         }
       })) throw Error("access_denied");
       const config = accountContext.run(accountId, () => folderAccess(selected, agent, "onedrive_search", rootLabel2));
-      const policyDigest = createHash23("sha256").update(normalizedCriteria(config.policy)).digest("hex");
+      const policyDigest = createHash25("sha256").update(normalizedCriteria(config.policy)).digest("hex");
       return { accountId, config, policyDigest, location: location2 };
     };
     const serviceApi = api;
@@ -16264,7 +17682,36 @@ plugin.register = (api) => {
       }, () => {
         if (!current()) throw Error("access_denied");
       }));
-    }, authority) : void 0;
+    }, authority, async (scope, abort, current, hint) => {
+      const { accountId, config, policyDigest } = setupGrant(scope);
+      const repair = { hint, repaired: false };
+      await accountContext.run(accountId, () => withDrive(config, scope.agent, scope.root, "read", abort, async (root3, token2, signal) => {
+        if (!current()) return;
+        await catalogSearch(registrationApi, {
+          account: accountId,
+          agent: scope.agent,
+          root: root3,
+          token: token2,
+          signal,
+          path: "",
+          query: "",
+          mode: "filename_contains",
+          filters: {},
+          limit: 1,
+          policyDigest,
+          current,
+          discovery: true,
+          exhaustive: false,
+          automatic: true,
+          repair,
+          maintenance: () => {
+          }
+        });
+      }, () => {
+        if (!current()) throw Error("access_denied");
+      }));
+      return repair;
+    }) : void 0;
     if (worker) {
       serviceApi.registerService(worker.service);
       catalogWorkers.set(registrationApi, worker);

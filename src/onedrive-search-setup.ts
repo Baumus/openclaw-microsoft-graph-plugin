@@ -1,3 +1,4 @@
+import { summarizeCatalog } from "./catalog-summary.js";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -10,15 +11,15 @@ type Api = {
   }) => Promise<void>, options: { scope: "operator.admin" }): void;
 };
 export type Liveness = "waiting" | "active" | "backoff" | "overdue" | "unknown";
-export type CatalogHealth = { observedAt?: number; liveness?: Liveness; lastSync?: number; retryAt?: number } & (
+export type CatalogHealth = { lastAttempt?: number; observedAt?: number; liveness?: Liveness; lastSync?: number; retryAt?: number } & (
   | { state: "ready"; continuing?: boolean; freshness: "fresh"; files: number; lastSync: number; complete: boolean }
   | { state: "stale"; freshness: "stale" }
   | { state: "refreshing" }
   | { state: "queued" | "awaiting-session" | "missing" | "incomplete" | "building" | "policy-blocked" | "unsupported" }
   | { state: "failed"; stage?: import("./onedrive-sync.js").MaintenanceStage });
-function statusFields(health: CatalogHealth) {
-  const { observedAt, liveness, ...catalog } = health;
-  return { catalog, ...(observedAt !== undefined && liveness && { activity: { observedAt, liveness } }) };
+function statusFields(health: CatalogHealth, diagnostic?: { snapshot?: unknown }) {
+  const { observedAt, liveness, lastAttempt, ...catalog } = health;
+  return { ...(diagnostic && { summary: summarizeCatalog(health, diagnostic.snapshot) }), catalog, ...(observedAt !== undefined && liveness && { activity: { observedAt, liveness } }) };
 }
 type Status = { activity?: { observedAt: number; liveness: Liveness }; catalog?: CatalogHealth; status: "disabled" | "preparing" | "ready" | "degraded";
   protection?: "private-key" | "system-bound"; reason?: string };
@@ -81,7 +82,7 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
   authorize: (scope: SearchScope) => string, probe: (scope: SearchScope) => Promise<CatalogHealth>,
   stop: (scope: SearchScope) => boolean, automatic = false) {
   const checking = new Set<string>();
-  async function run(scope: SearchScope, action: string): Promise<Status> {
+  async function run(scope: SearchScope, action: string, diagnostic?: { snapshot?: unknown }): Promise<Status> {
     const { stateDir: base } = scope;
     if (!safeBase(base)) return unavailable("unsafe_storage");
     const id = marker(scope);
@@ -116,7 +117,7 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
     if (automatic && action === "status") {
       const queued = await probe(scope);
       if (!current() || searchMode(scope) !== mode) return unavailable("access_denied");
-      if (queued.state === "queued") return {status:"preparing",...statusFields(queued)};
+      if (queued.state === "queued") return {status:"preparing",...statusFields(queued, diagnostic)};
     }
     const storage = manageOneDriveSearchStorage(scope, action === "enable" ? "enable" : "status");
     if (storage.status !== "enabled") return unavailable("storage_unavailable");
@@ -131,16 +132,16 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
       const catalog = await probe(scope);
       if (!current() || searchMode(scope) !== mode) return unavailable("access_denied");
       // A fresh children snapshot supports ranking but cannot prove complete coverage.
-      return catalog.state === "ready" && (automatic || catalog.complete) ? { status: "ready", protection, ...statusFields(catalog) }
-        : { status: "degraded", protection, ...statusFields(catalog), reason: "catalog_not_ready" };
+      return catalog.state === "ready" && (automatic || catalog.complete) ? { status: "ready", protection, ...statusFields(catalog, diagnostic) }
+        : { status: "degraded", protection, ...statusFields(catalog, diagnostic), reason: "catalog_not_ready" };
     } finally { checking.delete(id); }
   }
 
   api.registerGatewayMethod("microsoft-graph.search.setup", async ({ params, respond }) => {
     const p = params as Record<string, unknown>;
     if (!p || typeof p !== "object" || Array.isArray(p) ||
-        Object.keys(p).sort().join(",") !== "accountId,action,agentId,rootLabel" ||
-        typeof p.action !== "string" || !["enable", "disable", "purge", "status"].includes(p.action) ||
+        Object.keys(p).sort().join(",") !== (p.action === "summary" && "snapshot" in p ? "accountId,action,agentId,rootLabel,snapshot" : "accountId,action,agentId,rootLabel") ||
+        typeof p.action !== "string" || !["enable", "disable", "purge", "status", "summary"].includes(p.action) ||
         typeof p.accountId !== "string" || !/^(?:@legacy|[a-z][a-z0-9-]{0,62})$/.test(p.accountId) ||
         typeof p.agentId !== "string" || typeof p.rootLabel !== "string" ||
         [p.agentId, p.rootLabel].some(v => !v.trim() || v.length > 256 || /[\x00-\x1f\x7f]/.test(v))) {
@@ -148,7 +149,8 @@ export function registerSearchSetup(api: Api, stateDir: () => string,
       return;
     }
     try {
-      respond(true, await run({ stateDir: stateDir(), account: p.accountId, agent: p.agentId, root: p.rootLabel }, p.action));
+      respond(true, await run({ stateDir: stateDir(), account: p.accountId, agent: p.agentId, root: p.rootLabel },
+        p.action === "summary" ? "status" : p.action, p.action === "summary" ? { snapshot: p.snapshot } : undefined));
     } catch { respond(true, unavailable("setup_unavailable")); }
   }, { scope: "operator.admin" });
 }

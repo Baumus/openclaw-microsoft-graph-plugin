@@ -95,3 +95,31 @@ the presence or number of excluded links. Projection and branch resolution
 report failures without paths or identifiers. Run the shortcut unit and
 pinned integration suites for denial, paging and index cases. Revert the
 #214 commit to restore #213 behavior; no persistent state or policy migration.
+
+## Exact recall and warm timing (#411)
+
+Run after npm ci with synthetic credentials and mocked Graph only:
+
+    npm test -- src/onedrive-search-oracle.test.ts src/onedrive-catalog-search.integration.test.ts -t '411:'
+
+Seed 21301, exhaustive exact search with limit 2, no prior listing or
+parent hint for root. Compare sorted physical ID and scoped path pairs,
+including multiplicity, at the end of pagination. No extra rows or early
+complete pages. Root 63/63: home 20/20, site 20/20, deep 20/20 and hidden,
+facet and filtered 1/1 each. Local 20/20; Shared and Mirror each 40/40;
+their Nested directories each 20/20; each single-file ancestor 1/1.
+Maximum 40 mocked requests per query including resumes (guardrails:
+256 fetches and 32 tool pages). These are fixture budgets, not live quotas.
+
+During a throttled children rebuild after expiry, reliable exact search
+found 8/8 unchanged files: one from the new preview and seven through
+live recovery (cap 8 requests each). See also #407 generation tests in
+onedrive-sync.test.ts for move/delete, promotion and expiry; catalog search
+integration tests for restart, stale hits, denial and mid-flight revocation.
+
+Separate timing sample: Linux x64, Node 26.15.1, eight-file installed
+fixture, one initial catalog fill then 10 warmups and 100 sequential fast
+exact queries (limit 1), fixed 5 ms delay per mock request. Nearest-rank
+p95 of tool execution: 33.6 ms, below the 2 s target. Maximum two requests
+per query (cap eight); no children scans or provider search. Timing is
+reported, never a CI latency assertion or live SLA.

@@ -1,0 +1,260 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`keeps ambiguous selectors fail-closed and refreshes the workflow map after revocation > after grant removal 1`] = `
+{
+  "accountId": "work",
+  "documentReadiness": {
+    "configured": true,
+    "eligible": true,
+    "nextAction": "Bind an authorized input in this run. Execution rechecks admission.",
+    "reason": "eligible",
+    "runtimeHealth": "unknown",
+  },
+  "locations": [],
+  "ok": true,
+  "prerequisites": [
+    "Operator-managed Microsoft sign-in and credential vault must be ready; this read-only tool does not check credentials or connect to Graph.",
+    "Use exact rootLabel from this response; rootPath identifies the configured folder but is not a tool label or proof of live connectivity. Never derive labels from agent IDs or folder names. If no authorized root matches or several match, ask rather than guess.",
+    "Discover exact IDs with read tools before writes.",
+    "Native approval may be required for writes; caller policy remains authoritative.",
+  ],
+  "reliabilityContract": "automatic-service-health-v1",
+  "roots": [],
+  "services": {
+    "calendar": {
+      "actions": [
+        "read",
+        "create",
+        "update",
+        "respond",
+        "attach",
+        "delete",
+      ],
+      "resources": [
+        "me",
+        "synthetic-calendar",
+      ],
+    },
+    "contacts": {
+      "actions": [],
+      "resources": [],
+    },
+    "mail": {
+      "actions": [],
+      "resources": [],
+    },
+    "todo": {
+      "actions": [
+        "read",
+        "create",
+        "update",
+        "delete",
+      ],
+      "resources": [
+        "me",
+      ],
+    },
+  },
+  "workflows": {
+    "documents": {
+      "eligible": false,
+      "implemented": true,
+      "intents": [
+        "compare_docx",
+        "compare_xlsx",
+        "read_body",
+        "outline",
+        "read_section",
+        "discover_workbook",
+        "find_rows",
+        "read_range",
+        "set_values",
+        "append_rows",
+        "replace_text",
+        "extract_pdf",
+        "merge_pdf",
+      ],
+      "liveVerification": "unknown",
+      "policy": "denied",
+      "requires": "onedrive_download with bindVersion=true; action=prepare with fresh inputs; check documentReadiness and native execution permissions; saving requires separate destination authorization and approval",
+      "runtimeHealth": "unknown",
+      "tool": "microsoft_graph_document_process",
+    },
+    "filing": {
+      "implemented": true,
+      "liveVerification": "unknown",
+      "policy": "denied",
+      "requires": "Same connection export, sourceMediaUri, new relativePath, authorized destination, instructions and applicable native approval; verify with onedrive_read metadata if authorized",
+      "runtimeHealth": "unknown",
+      "tool": "onedrive_upload",
+    },
+    "literal": {
+      "implemented": true,
+      "liveVerification": "unknown",
+      "policy": "denied",
+      "requires": "mode=filename_contains; exact rootLabel and literal fragment, no cursor or variants",
+      "runtimeHealth": "unknown",
+      "tool": "onedrive_search",
+    },
+    "mime": {
+      "implemented": true,
+      "liveVerification": "unknown",
+      "policy": "denied",
+      "requires": "action=export_message; get_message first for messageId and expectedChangeKey",
+      "runtimeHealth": "unknown",
+      "tool": "outlook_mail_read",
+    },
+    "search": {
+      "implemented": true,
+      "liveVerification": "unknown",
+      "policy": "denied",
+      "requires": "mode=auto; unique visible location or rootLabel across connections; acknowledge instructions if requested",
+      "runtimeHealth": "unknown",
+      "tool": "onedrive_search",
+    },
+  },
+}
+`;
+
+exports[`keeps ambiguous selectors fail-closed and refreshes the workflow map after revocation > authorized connection 1`] = `
+{
+  "accountId": "work",
+  "documentReadiness": {
+    "configured": true,
+    "eligible": true,
+    "nextAction": "Bind an authorized input in this run. Execution rechecks admission.",
+    "reason": "eligible",
+    "runtimeHealth": "unknown",
+  },
+  "locations": [
+    {
+      "location": "Documents",
+      "rootLabel": "synthetic_documents",
+    },
+  ],
+  "ok": true,
+  "prerequisites": [
+    "Operator-managed Microsoft sign-in and credential vault must be ready; this read-only tool does not check credentials or connect to Graph.",
+    "Use exact rootLabel from this response; rootPath identifies the configured folder but is not a tool label or proof of live connectivity. Never derive labels from agent IDs or folder names. If no authorized root matches or several match, ask rather than guess.",
+    "Discover exact IDs with read tools before writes.",
+    "Native approval may be required for writes; caller policy remains authoritative.",
+  ],
+  "reliabilityContract": "automatic-service-health-v1",
+  "roots": [
+    {
+      "actions": [
+        "read",
+        "write",
+      ],
+      "instructions": "session_acknowledgement_may_be_required",
+      "rootLabel": "synthetic_documents",
+      "rootPath": "/Synthetic/Documents",
+    },
+  ],
+  "services": {
+    "calendar": {
+      "actions": [
+        "read",
+        "create",
+        "update",
+        "respond",
+        "attach",
+        "delete",
+      ],
+      "resources": [
+        "me",
+        "synthetic-calendar",
+      ],
+    },
+    "contacts": {
+      "actions": [],
+      "resources": [],
+    },
+    "mail": {
+      "actions": [
+        "read",
+        "draft",
+        "update",
+        "move",
+        "mark",
+        "send",
+        "delete",
+        "delta_messages",
+      ],
+      "deltaScope": "mailbox",
+      "resources": [
+        "me",
+      ],
+    },
+    "todo": {
+      "actions": [
+        "read",
+        "create",
+        "update",
+        "delete",
+      ],
+      "resources": [
+        "me",
+      ],
+    },
+  },
+  "workflows": {
+    "documents": {
+      "eligible": true,
+      "implemented": true,
+      "intents": [
+        "compare_docx",
+        "compare_xlsx",
+        "read_body",
+        "outline",
+        "read_section",
+        "discover_workbook",
+        "find_rows",
+        "read_range",
+        "set_values",
+        "append_rows",
+        "replace_text",
+        "extract_pdf",
+        "merge_pdf",
+      ],
+      "liveVerification": "unknown",
+      "policy": "allowed",
+      "requires": "onedrive_download with bindVersion=true; action=prepare with fresh inputs; check documentReadiness and native execution permissions; saving requires separate destination authorization and approval",
+      "runtimeHealth": "unknown",
+      "tool": "microsoft_graph_document_process",
+    },
+    "filing": {
+      "implemented": true,
+      "liveVerification": "unknown",
+      "policy": "allowed",
+      "requires": "Same connection export, sourceMediaUri, new relativePath, authorized destination, instructions and applicable native approval; verify with onedrive_read metadata if authorized",
+      "runtimeHealth": "unknown",
+      "tool": "onedrive_upload",
+    },
+    "literal": {
+      "implemented": true,
+      "liveVerification": "unknown",
+      "policy": "allowed",
+      "requires": "mode=filename_contains; exact rootLabel and literal fragment, no cursor or variants",
+      "runtimeHealth": "unknown",
+      "tool": "onedrive_search",
+    },
+    "mime": {
+      "implemented": true,
+      "liveVerification": "unknown",
+      "policy": "allowed",
+      "requires": "action=export_message; get_message first for messageId and expectedChangeKey",
+      "runtimeHealth": "unknown",
+      "tool": "outlook_mail_read",
+    },
+    "search": {
+      "implemented": true,
+      "liveVerification": "unknown",
+      "policy": "allowed",
+      "requires": "mode=auto; unique visible location or rootLabel across connections; acknowledge instructions if requested",
+      "runtimeHealth": "unknown",
+      "tool": "onedrive_search",
+    },
+  },
+}
+`;

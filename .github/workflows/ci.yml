@@ -22,8 +22,13 @@ jobs:
         include:
           - node-version: 24.16.0
             check-version: 24.16.0
+            host: minimum
           - node-version: 26.13.0
             check-version: 26.1.0
+            host: locked
+          - node-version: 26.13.0
+            check-version: 26.13.0, stable
+            host: stable
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,10 +44,22 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Keep the minimum host/SDK on Node 24; exercise current stable on Node 26.
-      - name: Use current stable OpenClaw
-        if: matrix.node-version == '26.13.0'
-        run: npm install --no-save --package-lock=false openclaw@2026.11.3
+      - name: Select and verify OpenClaw host
+        env:
+          HOST_TRACK: ${{ matrix.host }}
+        run: |
+          case "$HOST_TRACK" in
+            minimum) version=$(node -p "require('./package.json').openclaw.install.minHostVersion.slice(2)") ;;
+            locked) version=$(node -p "require('./package-lock.json').packages['node_modules/openclaw'].version") ;;
+            stable) version=$(npm view openclaw dist-tags.latest) ;;
+            *) exit 1 ;;
+          esac
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          echo "OpenClaw $HOST_TRACK: $version"
+          if [[ "$HOST_TRACK" != locked ]]; then
+            npm install --no-save --package-lock=false "openclaw@$version"
+          fi
+          test "$(node -p "require('./node_modules/openclaw/package.json').version")" = "$version"
 
       - name: Install PDF utilities for registered-tool integration tests
         run: |
@@ -58,28 +75,18 @@ jobs:
           python3 -I -B -m unittest discover -s scripts -p 'test_*.py'
           python3 -I -S -B scripts/excel-pilot-run.py --summary
 
-      - name: Run tests
+      - name: Run compatibility tests
+        if: matrix.host == 'minimum'
         run: npm test -- --maxWorkers=2
 
-      - name: Build plugin and Control UI
-        if: matrix.node-version == '26.13.0'
-        run: npm run plugin:build
+      - name: Verify plugin and package
+        if: matrix.host != 'minimum'
+        run: npm run verify
 
-      - name: Check generated OpenClaw metadata
-        if: matrix.node-version == '26.13.0'
-        run: npm run plugin:build:check
+      - name: Check packaged Outlook examples in Chrome
+        if: matrix.host != 'minimum'
+        run: PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)" npm run test:ui:outlook
 
-      - name: Validate OpenClaw plugin
-        if: matrix.node-version == '26.13.0'
-        run: npm run plugin:validate
-
-      - name: Check npm package contents
-        if: matrix.node-version == '26.13.0'
-        run: PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$(command -v google-chrome)" npm run package:check -- --browser
-
-      - name: Validate ClawHub package
-        if: matrix.node-version == '26.13.0'
-        run: npx --no-install clawhub package validate . --openclaw-version 2026.11.3
   macos-staging:
     name: macOS staging (Node.js 26.13.0)
     runs-on: macos-15

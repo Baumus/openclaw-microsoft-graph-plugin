@@ -1,3 +1,4 @@
+import { wordReadActions } from "./routine-schema.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
@@ -126,6 +127,9 @@ type Options = {
 };
 type Source = { uri: string; name: string; sizeBytes: number };
 type Owner = { session: string; scope: string };
+function pairVersion(inputs:{documentId:string}[],pins:Pin[]){
+  return digest(JSON.stringify(pins.map(({drive,id,etag},i)=>[inputs[i].documentId,drive,id,etag])));
+}
 export type Pin = {rootLabel:string; relativePath:string; drive:string; root:string; id:string; etag:string; route?:string; ack?:string};
 type Entry = Owner & { pin?: Pin; source: Source; hash: string; expires: number };
 type Job = Owner & {
@@ -339,6 +343,19 @@ type Routine = {
   inputs: {documentId:string; name:string}[];
   verify?: {result: unknown; artifact: {uri:string; sizeBytes:number; sha256:string; documentId:string}};
 };
+// Caller-only preview evidence, never sent to approval or dispatch storage.
+function previewEvidence(task: Routine) {
+  const {intent}=task.request;
+  if (!["replace_text","set_values","append_rows"].includes(intent.action)) return {};
+  const {drive,id,etag}=task.pins[0];
+  return {
+    sourceVersion:digest(JSON.stringify([drive,id,etag])),
+    preservation: intent.action==="replace_text"
+      ? "Selected text and package checks only; no visual or pagination guarantee."
+      : "Selected cell and package checks only; no recalculation or display guarantee.",
+    ...(intent.action==="replace_text" ? {requestedText:{before:intent.find,after:intent.replacement}} : {}),
+  };
+}
 // Retain the requested delta for the final caller receipt, never in the
 // approval payload or the durable dispatch ledger. Exclude document values.
 function plannedChange(action: string, result: any) {
@@ -407,6 +424,11 @@ export async function processDocument(
       return e.pin;
     });
     requireValid(recheck);
+    if (p.routine.intent.action.startsWith("compare_")) {
+      requireValid(p.inputs[0].documentId!==p.inputs[1].documentId);
+      const expected=p.routine.intent.pairVersion;
+      requireValid(!expected || expected===pairVersion(p.inputs,pins));
+    }
     for(const pin of pins) await recheck(pin);
     routine={request:structuredClone(p.routine),pins,inputs:structuredClone(p.inputs)};
     p={action:"prepare",inputs:routine.inputs,code:await routineProgram(routine.request.intent,false),
@@ -485,8 +507,8 @@ export async function processDocument(
         return b;
       });
       const task = job.routine;
-      if (task && ["read_range", "set_values", "append_rows", "replace_text"].includes(task.request.intent.action)) {
-        const word = task.request.intent.action === "replace_text";
+      if (task && [...wordReadActions, "discover_workbook", "find_rows", "read_range", "set_values", "append_rows", "replace_text"].includes(task.request.intent.action)) {
+        const word = wordReadActions.includes(task.request.intent.action) || task.request.intent.action === "replace_text";
         const refusal = word ? wordRefusal(result) : excelRefusal(result);
         if (refusal) {
           requireValid(!word || !task.verify);
@@ -504,7 +526,7 @@ export async function processDocument(
           requireValid(jobs.has(p.jobId) && job.expires > Date.now());
           context.assertInvocationCurrent!();
           requireValid(digest(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
-          return { ok: true, result, noOp: true };
+          return { ok: true, result, noOp: true, ...previewEvidence(task) };
         }
       }
       const { result: collected, artifacts, warnings, media } = await withTransfer("document", async (saveMediaStream) => {
@@ -565,7 +587,7 @@ export async function processDocument(
           const destination=replaceOriginal ? {rootLabel,relativePath} : task.request.copy;
           const summary={ok:true,result,validation:"verified_locally",sources:task.pins.map(({rootLabel,relativePath})=>({rootLabel,relativePath}))};
           sources.delete(artifact.documentId);
-          if(!destination) return {...summary,preview:true};
+          if(!destination) return {...summary,preview:true,...previewEvidence(task)};
           for(const [key,c] of copies) if(c.expires<=Date.now()) copies.delete(key);
           requireValid(copies.size<128);
           const routineId=randomBytes(32).toString("hex");
@@ -575,6 +597,28 @@ export async function processDocument(
           return {...summary,destination,nextAction:replaceOriginal?"onedrive_update":"onedrive_upload",params:{routineId,...destination,...(account ? {accountId:account} : {})}};
         }
         if (!artifacts.length) {
+          if (task.request.intent.action.startsWith("compare_")) {
+            requireValid(recheck);
+            for (const pin of task.pins) await recheck(pin);
+            signal?.throwIfAborted();
+            context.assertInvocationCurrent!();
+            const receipts=task.inputs.map(({documentId},i)=>{
+              const entry=sources.get(documentId);
+              requireValid(entry?.pin && entry.expires>Date.now() && entry.scope===binding.scope);
+              const {rootLabel,relativePath}=task.pins[i];
+              return {rootLabel,relativePath,documentId};
+            });
+            return {ok:true,sources:receipts,result:{...collected,pairVersion:pairVersion(task.inputs,task.pins)},
+              ...(!collected.complete || collected.incomplete ? {completeness:"partial"} : {})};
+          }
+          if ([...wordReadActions, "discover_workbook", "find_rows", "read_range"].includes(task.request.intent.action)) {
+            const {rootLabel, relativePath} = task.pins[0];
+            const {documentId} = task.inputs[0];
+            const entry = sources.get(documentId);
+            requireValid(entry?.pin && entry.expires > Date.now() && entry.scope === binding.scope);
+            return {ok:true, result:collected, sources:[{rootLabel,relativePath,documentId}],
+              ...(collected?.complete === false || collected?.incomplete || collected?.truncated ? {completeness:"partial"} : {})};
+          }
           const partial = collected?.complete === false || collected?.coverage?.partial === true;
           return {ok:true, result:collected, ...(partial ? {completeness:"partial"} : {})};
         }
@@ -708,5 +752,24 @@ export async function processDocument(
   } catch (e) {
     drop(id);
     throw e;
+  }
+}
+/** Offline admission only. Do not start a worker or register an input. */
+export function documentReadiness(config: Options, context: Context, account?: string) {
+  const configured = !!config.documentRuntime;
+  const report = (eligible: boolean, reason: string, nextAction: string) => ({
+    configured, eligible, runtimeHealth: "unknown" as const, reason, nextAction,
+  });
+  if (!configured || !config.enabled)
+    return report(false, "document_runtime_unavailable", "Ask the operator to check document runtime configuration.");
+  if (!context.agentId || !config.documentRuntime?.agents.includes(context.agentId))
+    return report(false, "document_context_denied", "Ask the operator to check document access.");
+  if (!principal(config, context))
+    return report(false, "document_requester_missing", "Use a request with a verified requester.");
+  try {
+    owner(config, context, account);
+    return report(true, "eligible", "Bind an authorized input in this run. Execution rechecks admission.");
+  } catch {
+    return report(false, "document_context_denied", "Start a fresh authorized foreground request.");
   }
 }
