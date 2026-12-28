@@ -9,6 +9,7 @@ For files directly inside a known folder, use directOnly: true with its verified
 
 Call microsoft_graph_capabilities({}) first. Substitute the exact unique location, accountId if named, and a folder from onedrive_list. Never fan out across roots. Read and acknowledge trusted instructions for each requested directory in the same session, then retry unchanged. Never guess a path or grant.
 
+- A continuation is another page, not another attempt. If the requested file is still missing, follow the cursor with identical arguments even on an empty page, respecting Retry-After and budgets. For all literal matches use filename_contains with search_strategy exhaustive and findAll:true. A verified hit or exhausted catalog does not prove inventory completeness; check coverage.inventory_complete and any terminal reason. Never restart unchanged after a terminal partial result.
 - Known path: onedrive_read with mode metadata and exact rootLabel plus relativePath. Known filename: filename_exact.
 - Combined discovery: onedrive_search with {"location":"Docs","mode":"auto","query":"parking","variants":["garage","ticket"],"fileExtensions":["pdf","jpg"]}.
 - Document terms: explicitly use {"location":"Docs","mode":"full_text","query":"parking"}. This is a separate Microsoft-index query, not proof of content or absence. Do not silently send variants to it.
