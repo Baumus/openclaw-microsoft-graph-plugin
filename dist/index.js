@@ -2183,7 +2183,7 @@ async function driveRead(root3, relativePath, token2, mode2, maxBytes2, signal, 
   const metadata = target?.metadata ?? await graphRequest(token2, `${drivePath(root3, relativePath)}?$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
   if (metadata.folder) throw new Error("file_required");
   const mime = String(metadata.file?.mimeType ?? "application/octet-stream").toLowerCase();
-  if (!contentTypeAllowed(mime) && !(mode2 === "digest" && mime.split(";", 1)[0].trim() === "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) throw new Error("unsupported_file_type");
+  if (!contentTypeAllowed(mime) && !(mode2 === "digest" && target?.followedShortcut && mime.split(";", 1)[0].trim() === "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) throw new Error("unsupported_file_type");
   if (Number(metadata.size) > maxBytes2) throw new Error("file_too_large");
   if (mode2 === "digest") {
     const digest5 = await graphDigestRequest(token2, target ? target.pathname + "/content" : drivePath(root3, relativePath, "/content"), maxBytes2, signal, fetchFn);
