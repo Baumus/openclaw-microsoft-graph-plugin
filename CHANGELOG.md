@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.16
+
+- Clarify when to stop after verified OneDrive matches and how to interpret incomplete shortcut coverage (#443, #444).
+
 ## 3.54.0-rc.7.15
 
 - Recover global OneDrive filename discovery across a concurrent linked refresh and distinguish scoped absence from incomplete coverage (#439, #440).

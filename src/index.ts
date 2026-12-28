@@ -562,6 +562,13 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
       : code === "provider_throttled" ? "Respect Retry-After before retrying the same path. Availability is unknown." : undefined
     : undefined;
   const evidence = toolName === "onedrive_search" ? searchEvidence(record) : {};
+  const scope = record.coverage as Record<string, unknown> | undefined;
+  const shortcutNote = scope?.scope !== "catalog_snapshot" ? undefined
+    : scope.shortcut_coverage === "excluded" ? "Shortcuts were excluded."
+    : scope.shortcut_coverage !== "verified_partial" ? undefined
+    : scope.terminal_reason === "verification_timeout" ? "Metadata verification timed out."
+    : evidence.coverage?.sources?.[0]?.reason === "capped" ? "The search reached a limit."
+    : "Shortcut coverage is unknown; partial coverage alone does not indicate a failed source.";
   const scopedSearchAction = evidence.next_action === "acknowledge"
     ? "Read the required onedrive_agents_instructions and acknowledge them before proceeding."
     : ok && toolName === "onedrive_search"
@@ -575,6 +582,14 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
         ? record.match_satisfied === true
           ? "Matches are not proof of uniqueness. Continue with the same criteria and cursor only if more results are needed. Before selecting a document, narrow the folder or ask for the exact path if ambiguous."
           : "Continue with the same criteria and cursor; this is not a confirmed miss. Do not restart unchanged. Alternatively narrow the folder without the cursor or use directOnly:true for immediate children."
+        : scope?.terminal_reason === "catalog_inconclusive"
+          ? "The fast catalog check was inconclusive. An empty page does not prove absence. Use reliable search in the same scope if needed."
+        : scope?.terminal_reason === "catalog_unavailable"
+          ? "The catalog was unavailable. Check coverage.catalog_reason; do not infer absence or retry unchanged."
+        : shortcutNote
+          ? record.match_satisfied === true
+            ? `${shortcutNote} Consider all pages. Stop if a verified match answers the request. Matches do not prove uniqueness; narrow only if ambiguous or more results are needed.`
+            : `${shortcutNote} No verified match in this snapshot does not prove absence. Narrow to a known folder if useful; do not restart unchanged.`
         : incomplete || evidence.coverage?.inventory_complete === false
           ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent. A match is not proof of uniqueness; narrow the folder or ask for the exact path."
           : record.match_satisfied === true
