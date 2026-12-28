@@ -168,7 +168,7 @@ async function run() {
     assert.equal((await rpc("purge")).status, "disabled");
     const marker = "onedrive-search-" + scopeId;
     assert.deepEqual(readdirSync(stateDir).filter(name => /^onedrive-(catalog|search)-/.test(name)), [marker]);
-    assert.equal(readFileSync(join(stateDir, marker), "utf8"), "disabled");
+    assert.match(readFileSync(join(stateDir, marker), "utf8"), /^disabled:[0-9]{1,15}$/);
     assert.equal((await rpc("status")).status, "disabled");
     assert.equal(await exact(), false);
     Object.assign(evidence, { revoked: true, disabled: true, purged: true, liveRollback: true });
