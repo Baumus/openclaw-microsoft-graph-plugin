@@ -120,3 +120,23 @@ it.each(["success","failure","cancel","revoke"])("410: scoped repair %s respects
     }
   } finally { await worker.service.stop(); vi.useRealTimers(); }
 });
+
+it("431: initial lookup starts only its queued scope once and respects backoff and stop", async () => {
+  vi.useFakeTimers();
+  const scope = {stateDir:"synthetic",account:"test",agent:"agent",root:"root"};
+  const calls: string[] = [];
+  const worker = catalogWorker(() => [{...scope, root:"other"}, scope], () => "rev", async selected => {
+    calls.push(selected.root);
+    return {state:"building", retryAt: Date.now()+32000};
+  });
+  try {
+    worker.service.start();
+    await worker.startQueued({...scope,root:"unknown"});
+    await Promise.all([worker.startQueued(scope), worker.startQueued(scope)]);
+    await worker.startQueued(scope);
+    expect(calls).toEqual(["root"]);
+    await worker.service.stop();
+    await worker.startQueued({...scope,root:"other"});
+    expect(calls).toEqual(["root"]);
+  } finally { await worker.service.stop(); vi.useRealTimers(); }
+});
