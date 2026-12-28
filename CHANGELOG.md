@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.17
+
+- Date deterministic OneDrive filename misses only for synchronized scopes with complete checkpoints. Keep uncertain linked coverage partial and verify hits live (#446).
+
 ## 3.54.0-rc.7.16
 
 - Clarify when to stop after verified OneDrive matches and how to interpret incomplete shortcut coverage (#443, #444).
