@@ -2557,7 +2557,7 @@ const plugin = defineToolPlugin({
           };
           if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog)) {
             const rootPin = root.agents_instructions === "trusted" ? instructionRootPin(root) : undefined;
-            if (ranked && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey &&
+            if ((ranked || discovery) && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey &&
                 toolContext.sessionId && (searchMode === "managed" || searchMode === "legacy") &&
                 localCatalogRoot(root, account) && rootPin && !bounded.aborted &&
                 oneDriveAgentsSessionCache.cachedAcknowledgement({
@@ -2601,7 +2601,7 @@ const plugin = defineToolPlugin({
             if (cached) return { ok: true, operation: "search", root_label: rootLabel,
               ...searchPage(cached), ...accountScopedParams({ location }) };
             if (searchState?.catalog) return { ok: true, operation: "search", root_label: rootLabel,
-              items: [], truncated: false, scan_complete: false, match_satisfied: searchState.catalog.offset > 0,
+              items: [], truncated: false, scan_complete: false, match_satisfied: !!searchState.catalog.matched,
               coverage: { status: "partial", terminal_reason: "catalog_changed" } };
           }
           if (search_strategy === "fast") return { ok: true, operation: "search", root_label: rootLabel,

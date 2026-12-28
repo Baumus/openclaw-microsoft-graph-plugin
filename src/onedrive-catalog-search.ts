@@ -78,7 +78,7 @@ export function catalogMode(api: object, account: string | undefined, agent: str
 }
 
 type LinkedProgress = { checkpoint?: string; seen: string[]; slices: number; advance: boolean };
-export type CatalogCursor = { generation: string; offset: number; order?: string; linked?: LinkedProgress };
+export type CatalogCursor = { matched?: boolean; delivered?: string[]; rebased?: boolean; generation: string; offset: number; order?: string; linked?: LinkedProgress };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 // Only policy supplies identities. An offline confirmation cannot name a new route.
@@ -497,16 +497,26 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     // A linked preview is only one bounded slice. Finish paging that immutable
     // ranking before advancing its authenticated checkpoint. Bind both the
     // local projection and the exact recursive state, not just the mount list.
-    const resumable = dynamic && !direct && !request.catalogOnly && request.mode === "filename_ranked";
+    const resumable = dynamic && !direct && !request.catalogOnly && (request.mode === "filename_ranked" || discovery);
     const checkpoint = () => {
       const progress = loadCatalogProgress(scope);
       if (progress?.sync?.running && progress.sync.started <= Date.now() &&
           Date.now() - progress.sync.started < catalogFreshMs)
         return digest([generationOf(progress), localSnapshot?.generation]);
     };
-    const prior = dynamic && !direct ? cursor?.linked : undefined;
-    if (prior && (!resumable || (prior.checkpoint && prior.checkpoint !== checkpoint()) || (localSnapshot && !localSnapshot.current()))) return;
-    const paging = prior?.advance ? undefined : cursor;
+    let prior = dynamic && !direct ? cursor?.linked : undefined;
+    if (prior && (!resumable || (localSnapshot && !localSnapshot.current()))) return;
+    let paging = prior?.advance ? undefined : cursor;
+    // A concurrent search can finish our linked preview. Rebase once on a
+    // newly authorized global projection, never across a purge or scope change.
+    const recoverable = dynamic && !path && !direct && !request.catalogOnly && !!cursor?.delivered && !cursor.rebased;
+    let rebased = cursor?.rebased;
+    if (prior?.checkpoint && prior.checkpoint !== checkpoint()) {
+      if (!recoverable) return;
+      rebased = true;
+      prior = undefined;
+      paging = undefined;
+    }
     let pending = prior?.checkpoint;
     if (status !== "fresh" && !paging) {
       const refreshed = await syncOneDriveCatalog(scope, { token, signal, ...(dynamic ? { preview, pages: 8 } : {}), recoverCheckpoint: mode === "managed" });
@@ -544,7 +554,12 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       capture({window:localWindow, items:projected, generation:pageGeneration, current: () => current() && (!localSnapshot || localSnapshot.current())});
       return;
     }
-    if (paging && paging.generation !== pageGeneration) return;
+    if (paging && paging.generation !== pageGeneration) {
+      if (!recoverable) return;
+      rebased = true;
+      paging = undefined;
+      pending = resumable ? checkpoint() : undefined;
+    }
     if (localSnapshot && !localSnapshot.current()) return;
     // Only reuse postings after the encrypted snapshot passed the entire
     // current scope check. Never retain queries, tokens or live hit metadata.
@@ -606,14 +621,15 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     timing("stage=prepare ms=%d", Math.round(lookup - started));
     // Keep the joint index request-local; neither partition owns the other.
     const find = localSnapshot ? filenameIndex(projected) : host.cached.find;
-    const seen = new Set(prior?.seen);
+    const delivered = new Set(cursor?.delivered);
+    const seen = rebased ? delivered : new Set(prior?.seen);
     const candidates = find(discovery ? "filename_ranked" : request.mode,
       request.query, path, request.filters, request.variants);
     const hits = seen.size ? candidates.filter(hit => !seen.has(digest(hit.key))) : candidates;
     timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
     // A snapshot miss is not proof of absence. Only a new request can
     // switch to live traversal; never mix a cursor with another ordering.
-    if (!hits.length && (deterministic || (!managed && (discovery || request.mode === "filename_ranked")) ||
+    if (!hits.length && !pending && !rebased && (deterministic || (!managed && (discovery || request.mode === "filename_ranked")) ||
         (installed && discovery && !request.variants && request.mode === "filename_exact"))) {
       if (!cursor && !direct && !path && deterministic && request.mode === "filename_exact" &&
           !request.filters.directOnly && request.automatic && !localSnapshot && current())
@@ -621,9 +637,9 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       if (!cursor && !managed) request.snapshotMiss?.();
       return;
     }
-    const order = digest(hits.map(hit => [hit.key, hit.path, hit.score]));
+    const order = digest((rebased ? candidates : hits).map(hit => [hit.key, hit.path, hit.score]));
     if (paging && paging.order !== order) return;
-    const offset = paging?.offset ?? 0;
+    const offset = rebased ? 0 : paging?.offset ?? 0;
     const items = [];
     // A continuation itself discloses another match. Verify the lookahead too.
     const page = hits.slice(offset, offset + request.limit + 1);
@@ -670,8 +686,8 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     const advance = next === hits.length;
     // At most 32 linked slices of eight provider pages, with the same
     // identity tracking ceiling as live shortcut enumeration.
-    const slices = (prior?.slices ?? 1) + (prior?.advance ? 1 : 0);
-    const exhausted = pending && advance ? slices >= 32 ? "slice_limit"
+    const slices = (cursor?.linked?.slices ?? 1) + (prior?.advance ? 1 : 0);
+    const exhausted = rebased && delivered.size + items.length >= 5000 && (!advance || pending) ? "result_tracking_limit" : pending && advance ? slices >= 32 ? "slice_limit"
       : seen.size + hits.length >= 5000 ? "result_tracking_limit" : undefined : undefined;
     // Keep only opaque physical identities across slices. New matches may
     // rank ahead of prior results, so an offset alone would skip or repeat.
@@ -680,11 +696,13 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       if (advance) for (const hit of hits) seen.add(digest(hit.key));
       linkedProgress = { checkpoint: pending, seen: [...seen], slices, advance };
     }
-    const more = !timedOut && (!advance || !!linkedProgress);
+    const track = dynamic && !path && !direct && !request.catalogOnly && (!cursor || !!cursor.delivered);
+    if (track) for (const hit of page.slice(0, items.length)) delivered.add(digest(hit.key));
+    const more = !timedOut && !exhausted && (!advance || !!linkedProgress);
     const partial = timedOut || installed || discovery;
     const hasChildren = installed && data.targets.some(({ identity }) => !capable(identity.drive, identity.item));
     return {
-      items, verification: "live_metadata", scan_complete: !partial && !more, truncated: more, match_satisfied: next > 0 || seen.size > 0,
+      items, verification: "live_metadata", scan_complete: !partial && !more, truncated: more, match_satisfied: items.length > 0 || !!cursor?.matched || seen.size > 0,
       ...(discovery || request.mode === "filename_ranked" ? { ranking_available: true,
         match_basis: "filename_and_path", match_rule: "filename_ranked" }
         : { match_basis: "filename", match_rule: request.mode }), freshness: "catalog_snapshot",
@@ -692,7 +710,10 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
         ...(localDriveRoot ? { shortcut_coverage: dynamic ? "verified_partial" : "excluded" } : {}),
         status: partial || more ? "partial" : "complete", scope: "catalog_snapshot",
         ...(partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : exhausted ?? (hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery") } : {}) },
-      ...(more ? { continuationState: { catalog: { generation: pageGeneration, offset: next, order, linked: linkedProgress } } } : {}),
+      ...(more ? { continuationState: { catalog: {
+        matched: items.length > 0 || !!cursor?.matched || seen.size > 0,
+        ...(track && delivered.size <= 5000 ? { delivered: [...delivered], rebased } : {}),
+        generation: pageGeneration, offset: next, order, linked: linkedProgress } } } : {}),
     };
   } catch (error) {
     const delay = (error as {retryAfterMs?:number})?.retryAfterMs;
