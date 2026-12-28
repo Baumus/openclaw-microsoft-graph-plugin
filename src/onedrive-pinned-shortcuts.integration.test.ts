@@ -424,3 +424,24 @@ it.each([true, false])("reuses a listed SharePoint DOCX path for reads (name loo
     expect(requests.some(r => r.path.endsWith("/content"))).toBe(false);
   }
 });
+
+it("does not recover a forbidden SharePoint leaf from its parent listing", async () => {
+  const { call, requests } = setup({ readOnly: true });
+  const provider = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((input, init) =>
+    decodeURIComponent(String(input)).includes("/items/deep:/Report.txt:")
+      ? Promise.resolve(new Response(null, { status: 403 })) : provider(input, init));
+  expect(await call("onedrive_download", { relativePath: logical })).toMatchObject({ ok: false });
+  expect(requests.some(r => /children|content/.test(r.path))).toBe(false);
+});
+
+it("rejects ambiguous SharePoint leaf identities before reading content", async () => {
+  const { call, items, requests } = setup({ readOnly: true });
+  const path = "/drives/sp/items/deep:/Report.txt:";
+  const file = items.get(path) as object;
+  items.delete(path);
+  items.set("/drives/sp/items/deep/children", { value: [file, { ...file, id: "another" }] });
+  expect(await call("onedrive_read", { relativePath: logical, mode: "digest" })).toMatchObject({ ok: false });
+  expect(requests.some(r => r.path === "/drives/sp/items/deep/children")).toBe(true);
+  expect(requests.some(r => r.path.endsWith("/content"))).toBe(false);
+});
