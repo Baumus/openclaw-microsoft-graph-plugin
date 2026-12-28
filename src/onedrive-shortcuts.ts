@@ -53,8 +53,14 @@ function describe(root: AllowedRoot, item: any, relative_path: string) {
   return { ...projected, parent: null, relative_path };
 }
 
+export function resolveShortcutRead(root: AllowedRoot, path: string, token: string, signal: AbortSignal | undefined,
+  fetchFn: typeof fetch, includeEtag: boolean | "metadata") {
+  return resolveOneDriveShortcutPath(root, path, token, signal, fetchFn, undefined, undefined, undefined,
+    false, includeEtag, undefined, undefined, true);
+}
+
 export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: string, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, edge?: Cursor["edge"], folderMemo?: Map<string, any>, preview?: (pin: ShortcutBinding, metadata: any) => void, requireWriteBinding = false, includeEtag: boolean | "metadata" = false, prefixIdentities?: ReadonlySet<string>,
-  pendingAncestors?: Map<string, Promise<unknown>>) {
+  pendingAncestors?: Map<string, Promise<unknown>>, recoverReadLeaf = false) {
   const parts = path ? path.split("/") : [];
   if (parts.length > MAX_DEPTH || !parts.every(segment)) throw new Error("invalid_relative_path");
   let ref: ItemRef = { drive: root.drive_id, id: root.item_id };
@@ -100,7 +106,36 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
   for (const [index, part] of parts.entries()) {
     if (edge?.ancestors && index === parts.length - 1 && routeKey(seen) !== edge.ancestors)
       throw new Error("invalid_continuation");
-    metadata = await load("alias_metadata", `${itemPath(ref)}:/${encodeURIComponent(part)}:`, index);
+    try {
+      metadata = await load("alias_metadata", `${itemPath(ref)}:/${encodeURIComponent(part)}:`, index);
+    } catch (error) {
+      // Only a provider 404 on a final read below a verified shortcut can recover.
+      // Never use search hits, cached identities or alternate roots as authority.
+      if (!recoverReadLeaf || !followedShortcut || index !== parts.length - 1 || graphHttpErrorStatus(error) !== 404)
+        throw error;
+      const prefix = itemPath(ref) + "/children";
+      let url = prefix + "?$top=200&$select=" + SELECT;
+      let candidate: string | undefined;
+      for (let page = 0; ; page++) {
+        if (page >= 10) throw error;
+        const result = await shortcutRequest("target_children", token, url, signal, fetchFn);
+        if (!Array.isArray(result?.value) || result.value.length > 200) throw new Error("invalid_provider_response");
+        for (const child of result.value) {
+          if (child?.name !== part) continue;
+          if (candidate || child.parentReference?.driveId !== ref.drive || child.parentReference.id !== ref.id ||
+              child.remoteItem != null || !child.file || child.folder || child.package) throw error;
+          id(child.id); // Validate here; itemPath encodes the raw ID once.
+          candidate = child.id;
+        }
+        const next = result["@odata.nextLink"];
+        if (next == null) break;
+        url = canonicalProviderContinuation(next, prefix);
+      }
+      if (!candidate) throw error;
+      metadata = await load("alias_metadata", itemPath({ drive: ref.drive, id: candidate }), index);
+      if (metadata?.id !== candidate || metadata.name !== part || metadata.remoteItem != null ||
+          !metadata.file || metadata.folder || metadata.package) throw error;
+    }
     if (metadata?.parentReference?.id !== ref.id || metadata.parentReference.driveId !== ref.drive) throw new Error("invalid_provider_response");
     if (pinned && metadata.name !== part) throw new Error("item_not_found");
     const logical = parts.slice(0, index + 1).join("/");

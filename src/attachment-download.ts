@@ -1,4 +1,4 @@
-import { followsOneDriveShortcuts, resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
+import { followsOneDriveShortcuts, resolveShortcutRead } from "./onedrive-shortcuts.js";
 import { createHash } from "node:crypto";
 import { withTransfer } from "./transfer-cleanup.js";
 import { drivePath, graphRequest, graphStreamRequest, ONEDRIVE_READ_MAX_BYTES, OUTLOOK_ATTACHMENT_MAX_BYTES, safeDriveItem, safeId } from "./graph.js";
@@ -101,8 +101,8 @@ export async function publishPrivateMediaBytes(bytes: Uint8Array, nameValue: unk
 /** Transfer one policy-authorized OneDrive file as opaque bytes, without parsing or executing its content. */
 export async function downloadOneDriveFile(options: { expectedRoute?: {route?:string; etag:string}; root: AllowedRoot; relativePath: string; token: string; signal?: AbortSignal; fetchFn?: typeof fetch }) {
   const fetchFn = options.fetchFn ?? fetch;
-  const target = options.relativePath && followsOneDriveShortcuts(options.root) ? await resolveOneDriveShortcutPath(options.root, options.relativePath, options.token, options.signal, fetchFn,
-    undefined, undefined, undefined, false, !!options.expectedRoute) : undefined;
+  const target = options.relativePath && followsOneDriveShortcuts(options.root) ? await resolveShortcutRead(options.root, options.relativePath, options.token, options.signal, fetchFn,
+    !!options.expectedRoute) : undefined;
   if (options.expectedRoute && (options.expectedRoute.route !== target?.route ||
     (target && target.metadata.eTag !== options.expectedRoute.etag))) throw new Error("document_version_conflict");
   const metadata = target?.metadata ?? await graphRequest(options.token, `${drivePath(options.root, options.relativePath)}?$select=id,name,size,file,createdDateTime,lastModifiedDateTime,webUrl`, { signal: options.signal }, fetchFn);

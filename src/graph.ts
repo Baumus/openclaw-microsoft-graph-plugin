@@ -1258,7 +1258,7 @@ function metadataItem(root: AllowedRoot, path: string, item: any, resolved: bool
   };
 }
 
-export async function driveRead(root: AllowedRoot, relativePath: string, token: string, mode: "text" | "base64" | "digest" | "metadata", maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, target?: { metadata: any; pathname: string }) {
+export async function driveRead(root: AllowedRoot, relativePath: string, token: string, mode: "text" | "base64" | "digest" | "metadata", maxBytes: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, target?: { metadata: any; pathname: string; followedShortcut?: boolean }) {
   if (!relativePath) throw new Error("invalid_relative_path");
   if (mode === "metadata") {
     const item = target ? target.metadata : await graphRequest(token,
@@ -1269,7 +1269,8 @@ export async function driveRead(root: AllowedRoot, relativePath: string, token: 
   const metadata = target?.metadata ?? await graphRequest(token, `${drivePath(root, relativePath)}?$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
   if (metadata.folder) throw new Error("file_required");
   const mime = String(metadata.file?.mimeType ?? "application/octet-stream").toLowerCase();
-  if (!contentTypeAllowed(mime)) throw new Error("unsupported_file_type");
+  if (!contentTypeAllowed(mime) && !(mode === "digest" && target?.followedShortcut &&
+    mime.split(";", 1)[0].trim() === "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) throw new Error("unsupported_file_type");
   if (Number(metadata.size) > maxBytes) throw new Error("file_too_large");
   if (mode === "digest") {
     const digest = await graphDigestRequest(token, (target ? target.pathname + "/content" : drivePath(root, relativePath, "/content")), maxBytes, signal, fetchFn);

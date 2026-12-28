@@ -2183,7 +2183,7 @@ async function driveRead(root3, relativePath, token2, mode2, maxBytes2, signal, 
   const metadata = target?.metadata ?? await graphRequest(token2, `${drivePath(root3, relativePath)}?$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
   if (metadata.folder) throw new Error("file_required");
   const mime = String(metadata.file?.mimeType ?? "application/octet-stream").toLowerCase();
-  if (!contentTypeAllowed(mime)) throw new Error("unsupported_file_type");
+  if (!contentTypeAllowed(mime) && !(mode2 === "digest" && target?.followedShortcut && mime.split(";", 1)[0].trim() === "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) throw new Error("unsupported_file_type");
   if (Number(metadata.size) > maxBytes2) throw new Error("file_too_large");
   if (mode2 === "digest") {
     const digest5 = await graphDigestRequest(token2, target ? target.pathname + "/content" : drivePath(root3, relativePath, "/content"), maxBytes2, signal, fetchFn);
@@ -2435,7 +2435,24 @@ function describe(root3, item2, relative_path) {
   const projected = safeDriveItem(root3, item2);
   return { ...projected, parent: null, relative_path };
 }
-async function resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn = fetch, edge, folderMemo, preview, requireWriteBinding = false, includeEtag = false, prefixIdentities, pendingAncestors) {
+function resolveShortcutRead(root3, path, token2, signal, fetchFn, includeEtag) {
+  return resolveOneDriveShortcutPath(
+    root3,
+    path,
+    token2,
+    signal,
+    fetchFn,
+    void 0,
+    void 0,
+    void 0,
+    false,
+    includeEtag,
+    void 0,
+    void 0,
+    true
+  );
+}
+async function resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn = fetch, edge, folderMemo, preview, requireWriteBinding = false, includeEtag = false, prefixIdentities, pendingAncestors, recoverReadLeaf = false) {
   const parts2 = path ? path.split("/") : [];
   if (parts2.length > MAX_DEPTH || !parts2.every(segment)) throw new Error("invalid_relative_path");
   let ref = { drive: root3.drive_id, id: root3.item_id };
@@ -2478,7 +2495,32 @@ async function resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn 
   for (const [index, part] of parts2.entries()) {
     if (edge?.ancestors && index === parts2.length - 1 && routeKey(seen) !== edge.ancestors)
       throw new Error("invalid_continuation");
-    metadata = await load("alias_metadata", `${itemPath(ref)}:/${encodeURIComponent(part)}:`, index);
+    try {
+      metadata = await load("alias_metadata", `${itemPath(ref)}:/${encodeURIComponent(part)}:`, index);
+    } catch (error) {
+      if (!recoverReadLeaf || !followedShortcut || index !== parts2.length - 1 || graphHttpErrorStatus(error) !== 404)
+        throw error;
+      const prefix = itemPath(ref) + "/children";
+      let url = prefix + "?$top=200&$select=" + SELECT;
+      let candidate;
+      for (let page3 = 0; ; page3++) {
+        if (page3 >= 10) throw error;
+        const result2 = await shortcutRequest("target_children", token2, url, signal, fetchFn);
+        if (!Array.isArray(result2?.value) || result2.value.length > 200) throw new Error("invalid_provider_response");
+        for (const child of result2.value) {
+          if (child?.name !== part) continue;
+          if (candidate || child.parentReference?.driveId !== ref.drive || child.parentReference.id !== ref.id || child.remoteItem != null || !child.file || child.folder || child.package) throw error;
+          id(child.id);
+          candidate = child.id;
+        }
+        const next = result2["@odata.nextLink"];
+        if (next == null) break;
+        url = canonicalProviderContinuation(next, prefix);
+      }
+      if (!candidate) throw error;
+      metadata = await load("alias_metadata", itemPath({ drive: ref.drive, id: candidate }), index);
+      if (metadata?.id !== candidate || metadata.name !== part || metadata.remoteItem != null || !metadata.file || metadata.folder || metadata.package) throw error;
+    }
     if (metadata?.parentReference?.id !== ref.id || metadata.parentReference.driveId !== ref.drive) throw new Error("invalid_provider_response");
     if (pinned && metadata.name !== part) throw new Error("item_not_found");
     const logical = parts2.slice(0, index + 1).join("/");
@@ -7048,16 +7090,12 @@ async function publishPrivateMediaBytes(bytes, nameValue, mimeValue, maxBytes2) 
 }
 async function downloadOneDriveFile(options) {
   const fetchFn = options.fetchFn ?? fetch;
-  const target = options.relativePath && followsOneDriveShortcuts(options.root) ? await resolveOneDriveShortcutPath(
+  const target = options.relativePath && followsOneDriveShortcuts(options.root) ? await resolveShortcutRead(
     options.root,
     options.relativePath,
     options.token,
     options.signal,
     fetchFn,
-    void 0,
-    void 0,
-    void 0,
-    false,
     !!options.expectedRoute
   ) : void 0;
   if (options.expectedRoute && (options.expectedRoute.route !== target?.route || target && target.metadata.eTag !== options.expectedRoute.etag)) throw new Error("document_version_conflict");
@@ -14496,16 +14534,12 @@ var plugin = defineToolPlugin({
         await preflightLogicalRead(config, toolContext, "onedrive_read", params, signal);
         return withDrive(config, toolContext.agentId, rootLabel2, "read", signal, async (root3, token2, bounded2) => {
           const path = normalizeRelativePath(relativePath);
-          const target = path && followsOneDriveShortcuts(root3) ? await resolveOneDriveShortcutPath(
+          const target = path && followsOneDriveShortcuts(root3) ? await resolveShortcutRead(
             root3,
             path,
             token2,
             bounded2,
             fetch,
-            void 0,
-            void 0,
-            void 0,
-            false,
             mode2 === "metadata" ? "metadata" : false
           ) : void 0;
           return driveRead(root3, path, token2, mode2, mode2 === "digest" ? config.maxReadBytes ?? ONEDRIVE_READ_MAX_BYTES : config.maxReadOutputBytes ?? DEFAULT_READ_OUTPUT_BYTES, bounded2, fetch, target);
