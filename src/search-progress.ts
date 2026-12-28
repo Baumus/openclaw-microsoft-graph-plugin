@@ -22,7 +22,8 @@ export function searchEvidence(record: Record<string, unknown>) {
   const reason = coverage.terminal_reason;
   const snapshot = record.freshness === "catalog_snapshot" || coverage.scope === "catalog_snapshot";
   const indexed = record.match_basis === "provider_index" || coverage.exhausted === "provider_index";
-  const live = !snapshot && !indexed && reason !== "catalog_unavailable" && reason !== "catalog_changed";
+  const inconclusive = reason === "catalog_inconclusive";
+  const live = !snapshot && !indexed && !inconclusive && reason !== "catalog_unavailable" && reason !== "catalog_changed";
   const done = record.scan_complete && !record.continuation;
   const shortcuts = coverage.shortcut_coverage;
   const inventory = live && done && coverage.exhausted === "enumeration" &&
@@ -48,7 +49,8 @@ export function searchEvidence(record: Record<string, unknown>) {
     index_exhausted: indexed ? done : null,
     catalog_exhausted: snapshot ? !record.continuation && !record.truncated && reason !== "verification_timeout" : null,
     catalog_freshness: snapshot ? "snapshot" : reason === "catalog_changed" ? "changed"
-      : reason === "catalog_unavailable" ? "unavailable" : null,
+      : inconclusive && coverage.catalog_status === "stale" ? "stale"
+      : inconclusive || reason === "catalog_unavailable" ? "unavailable" : null,
     inventory_complete: inventory, unresolved_count: inventory ? 0 : null, content_verified: false,
   } };
 }
