@@ -405,6 +405,7 @@ describe("discovery-first OneDrive journey", () => {
   it("guides agents to scope OneDrive search and distinguish partial results from misses", () => {
     const tools = getToolPluginMetadata(entry)!.tools;
     const search = tools.find(tool => tool.name === "onedrive_search")!;
+    expect(search.description).toContain("With a continuation use unchanged criteria and cursor; do not restart.");
     expect(search.description).toMatch(/onedrive_list.*relativePath/);
     expect(search.description).toMatch(/onedrive_read mode metadata directly.*Retry-After.*Never list children before required acknowledgement.*four variants.*onedrive_list.*same scope.*uncertainty.*one safe next step.*unchanged criteria and cursor.*terminal_reason/);
     expect(search.description).toMatch(/filename_exact.*filename_ranked.*synonyms, abbreviations, translations.*variants in the same onedrive_search call.*names, numbers, years and scope/);

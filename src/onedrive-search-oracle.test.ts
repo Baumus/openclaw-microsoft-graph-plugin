@@ -432,3 +432,52 @@ it.each([undefined, "B", "B/Parent", "A"].flatMap(relativePath =>
       }
     } finally { await f.close(); }
   });
+
+it.each([undefined, "A", "B", "B/Parent", "direct"].flatMap(scope =>
+  [false, true].map(reverse => ({ scope, reverse }))))(
+  "431: one chain per strategy at $scope reverse=$reverse", async ({scope, reverse}) => {
+    const f = await linkedRecall({ reverse });
+    try {
+      const directOnly = scope === "direct";
+      const relativePath = directOnly ? f.parent : scope;
+      const prefix = relativePath ? relativePath + "/" : "";
+      const expected = (await inventory(f)).filter(([, path]) =>
+        path.startsWith(prefix) && (!directOnly || !path.slice(prefix.length).includes("/"))).sort();
+      for (const [phase, search_strategy] of [["cold", undefined], ["warm", undefined], ["catalog", "fast"], ["enumerate", "exhaustive"]] as const) {
+        const params = { ...(search_strategy === "exhaustive" ? {mode:"filename_contains", findAll:true} : {}), relativePath, directOnly, search_strategy, limit: reverse ? 2 : 1 };
+        const start = f.trace.length;
+        const rows: string[][] = [];
+        let first = 0, continuations = 0;
+        let page = await f.run(params);
+        for (;;) {
+          expect(page.ok, JSON.stringify(page)).toBe(true);
+          for (const row of page.items) {
+            if (!first) first = continuations + 1;
+            rows.push([row.id, row.relative_path]);
+          }
+          if (!page.continuation) break;
+          expect(++continuations).toBeLessThan(32);
+          page = await f.run({...params, continuation:page.continuation});
+        }
+        const calls = f.trace.length - start;
+        console.info(JSON.stringify({scope, reverse, phase, first, continuations, calls, reason:page.coverage.terminal_reason}));
+        const complete = phase === "enumerate";
+        expect(page.scan_complete).toBe(complete);
+        expect(page.coverage.inventory_complete).toBe(complete);
+        if (!complete) expect(page.coverage.terminal_reason).toBeTruthy();
+        expect(rows.sort()).toEqual(expected);
+        expect(calls).toBeLessThanOrEqual(256);
+      }
+    } finally { await f.close(); }
+  });
+
+it("430: distinguish an empty catalog preview from an enumerated no-match", async () => {
+  const f = await linkedRecall();
+  try {
+    const params = { relativePath: f.parent, query: "Absent-318", mode: "filename_contains" };
+    const preview = await f.run({...params, search_strategy:"fast"});
+    expect(preview).toMatchObject({ok:true, items:[], scan_complete:false, coverage:{inventory_complete:false}});
+    const full = await f.run({...params, search_strategy:"exhaustive", findAll:true});
+    expect(full).toMatchObject({ok:true, items:[], scan_complete:true, coverage:{inventory_complete:true}});
+  } finally { await f.close(); }
+});

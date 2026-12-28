@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.13
+
+- Clarify OneDrive continuation and exhaustive literal lookup; verify cold and warm linked-folder results against independent enumeration (#429, #430). No change to grants or catalog completeness flags.
+
 ## 3.54.0-rc.7.12
 
 - Resume reliable ranked OneDrive searches across unfinished linked folder previews, including folder-only pages, without repeating verified matches (#424, #425, #426).
