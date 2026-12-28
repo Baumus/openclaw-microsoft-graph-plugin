@@ -582,6 +582,8 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
         ? record.match_satisfied === true
           ? "Matches are not proof of uniqueness. Continue with the same criteria and cursor only if more results are needed. Before selecting a document, narrow the folder or ask for the exact path if ambiguous."
           : "Continue with the same criteria and cursor; this is not a confirmed miss. Do not restart unchanged. Alternatively narrow the folder without the cursor or use directOnly:true for immediate children."
+        : scope?.catalog_no_match === true
+          ? `No matching filename in the requested synchronized catalog (oldest source observation: ${scope.catalog_as_of}). This is not live absence.`
         : scope?.terminal_reason === "catalog_inconclusive"
           ? "The fast catalog check was inconclusive. An empty page does not prove absence. Use reliable search in the same scope if needed."
         : scope?.terminal_reason === "catalog_unavailable"
@@ -2572,6 +2574,9 @@ const plugin = defineToolPlugin({
             if (state === "stale" && requestReason === "rebuilding") return "stale";
             return requestReason ?? (state === "ready" ? "request_unavailable" : state ?? "unavailable");
           };
+          const ordinaryFilename = enumerate && !ranked && !discovery && !search.exhaustive &&
+            !searchState && !directOnly && catalogWorkers.has(api) &&
+            ["filename_exact", "filename_stem", "filename_contains"].includes(search.mode);
           if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog)) {
             const rootPin = root.agents_instructions === "trusted" ? instructionRootPin(root) : undefined;
             if ((ranked || discovery) && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey &&
@@ -2591,7 +2596,8 @@ const plugin = defineToolPlugin({
               root, token, signal: bounded, path, query: search.query, variants, mode: ranked ? mode : search.mode,
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
               current, discovery, automatic: catalogWorkers.has(api), exhaustive: search.exhaustive,
-              catalogOnly: search_strategy === "fast",
+              catalogOnly: search_strategy === "fast" || (ordinaryFilename && search_strategy === undefined),
+              preferSnapshot: catalogWorkers.has(api),
               omission: (generation, oldest) => { omission = {generation, oldest}; },
               snapshotMiss: () => { snapshotMiss = true; },
               blockLiveFallback: () => { blockLiveFallback = true; },
@@ -2621,9 +2627,9 @@ const plugin = defineToolPlugin({
               items: [], truncated: false, scan_complete: false, match_satisfied: !!searchState.catalog.matched,
               coverage: { status: "partial", terminal_reason: "catalog_changed" } };
           }
-          if (search_strategy === "fast") return { ok: true, operation: "search", root_label: rootLabel,
+          if (search_strategy === "fast" || (ordinaryFilename && search_strategy === undefined)) return { ok: true, operation: "search", root_label: rootLabel,
             items: [], truncated: false, scan_complete: false, match_satisfied: false,
-            coverage: { status: "partial", terminal_reason: "catalog_inconclusive" } };
+            coverage: { status: "partial", terminal_reason: "catalog_inconclusive", catalog_status: requestReason === "stale" ? "stale" : "unavailable" } };
           // Never bypass a failed preflight or a managed catalog gate.
           const liveRank = (discovery || ranked) && !search.exhaustive &&
             root.agents_instructions !== "trusted" && (root.shortcut_bindings !== undefined || root.path !== "/");

@@ -6179,8 +6179,39 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       sessions.set(slot2, { sessionId, sessionKey: request.sessionKey });
     }
     if (!authorized()) return;
+    const linkedHint = () => createHmac4("sha256", binding.key).update(JSON.stringify([
+      account,
+      agent,
+      sessionId,
+      request.sessionKey,
+      root3,
+      request.policyDigest,
+      binding.sessionGrant,
+      binding.principal,
+      catalogPrincipal(signal, token2) ?? token2
+    ])).digest("hex");
     if (linked) {
       if (!localDriveRoot || !request.automatic || !authorized()) return;
+      if (request.catalogOnly && deterministic && !cursor2 && host.cached?.linkedHint !== linkedHint()) return;
+      if (request.catalogOnly && deterministic && !cursor2 && !path && localSnapshot?.current() && host.cached?.linkedHint === linkedHint() && !host.cached.find(request.mode, request.query, path, request.filters, request.variants).length && !filenameIndex(localSnapshot.items)(request.mode, request.query, path, request.filters, request.variants).length && authorized() && localSnapshot.current())
+        return {
+          items: [],
+          scan_complete: false,
+          truncated: false,
+          match_satisfied: false,
+          match_basis: "filename",
+          match_rule: request.mode,
+          freshness: "catalog_snapshot",
+          coverage: {
+            relative_path: path,
+            includes_descendants: true,
+            status: "partial",
+            scope: "catalog_snapshot",
+            catalog_status: "partial",
+            shortcut_coverage: "verified_partial",
+            terminal_reason: "children_snapshot"
+          }
+        };
       const observed = await catalogMounts(root3, token2, signal, (url, init) => {
         if (!authorized()) throw Error("access_denied");
         return fetch(url, init);
@@ -6421,7 +6452,10 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       if (!blocked) request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
       return;
     }
-    if (request.catalogOnly && status !== "fresh") return;
+    if (request.catalogOnly && status !== "fresh") {
+      if (!blocked && status === "stale" && authorized()) request.unavailable?.("stale");
+      return;
+    }
     const resumable = dynamic && !direct && !request.catalogOnly && (request.mode === "filename_ranked" || discovery);
     const checkpoint = () => {
       const progress = loadCatalogProgress(scope);
@@ -6493,6 +6527,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       host.cached = { generation: generation2, context, items: data.items, targets: data.targets, find: find2, timer };
       rememberCatalogRead(reader, host.cached);
     }
+    if (dynamic && !path && host.cached.context === context) host.cached.linkedHint = linkedHint();
     const verifyOne = async (hit, pending2, valid2, budget) => {
       if (!valid2()) return;
       const { ref, metadata } = await resolve4(hit.path, pending2, valid2, budget);
@@ -6553,7 +6588,10 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     );
     const hits = seen.size ? candidates.filter((hit) => !seen.has(digest3(hit.key))) : candidates;
     timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
-    if (!hits.length && !pending && !rebased && (deterministic || !managed && (discovery || request.mode === "filename_ranked") || installed && discovery && !request.variants && request.mode === "filename_exact")) {
+    const synced = !localDriveRoot && !localSnapshot && !pending && !rebased && data.targets.length > 0 && data.targets.every((t) => t.coverage === "complete" && !!t.checkpoint);
+    const snapshotMiss = deterministic && !cursor2 && !hits.length && (request.catalogOnly || synced && request.preferSnapshot);
+    const datedMiss = synced && snapshotMiss;
+    if (!snapshotMiss && !hits.length && !pending && !rebased && (deterministic || !managed && (discovery || request.mode === "filename_ranked") || installed && discovery && !request.variants && request.mode === "filename_exact")) {
       if (!cursor2 && !direct && !path && deterministic && request.mode === "filename_exact" && !request.filters.directOnly && request.automatic && !localSnapshot && current())
         request.omission?.(generation2, Math.min(...data.targets.map((t) => t.observedAt)));
       if (!cursor2 && !managed) request.snapshotMiss?.();
@@ -6642,6 +6680,9 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       coverage: {
         relative_path: path,
         includes_descendants: !request.filters.directOnly,
+        catalog_status: synced ? "synced" : "partial",
+        ...synced ? { catalog_as_of: new Date(Math.min(...data.targets.map((t) => t.observedAt))).toISOString() } : {},
+        ...datedMiss ? { catalog_no_match: true } : {},
         ...localDriveRoot ? { shortcut_coverage: dynamic ? "verified_partial" : "excluded" } : {},
         status: partial || more ? "partial" : "complete",
         scope: "catalog_snapshot",
@@ -12328,7 +12369,7 @@ function lifecycleResult(toolName, value) {
   const evidence = toolName === "onedrive_search" ? searchEvidence(record4) : {};
   const scope = record4.coverage;
   const shortcutNote = scope?.scope !== "catalog_snapshot" ? void 0 : scope.shortcut_coverage === "excluded" ? "Shortcuts were excluded." : scope.shortcut_coverage !== "verified_partial" ? void 0 : scope.terminal_reason === "verification_timeout" ? "Metadata verification timed out." : evidence.coverage?.sources?.[0]?.reason === "capped" ? "The search reached a limit." : "Shortcut coverage is unknown; partial coverage alone does not indicate a failed source.";
-  const scopedSearchAction = evidence.next_action === "acknowledge" ? "Read the required onedrive_agents_instructions and acknowledge them before proceeding." : ok && toolName === "onedrive_search" ? record4.search_recovery === "verify_metadata" ? "For a known exact root-relative path, use onedrive_read with mode metadata in the same authorized account, root and folder. Do not retry a denied request." : record4.search_recovery === "try_literal_filename" ? "Incomplete coverage, not a confirmed miss. Start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, no variants or cursor. Respect folder instructions." : record4.continuation_reason === "provider_throttled" && record4.continuation ? "Microsoft throttled this search. If further results are needed, wait before continuing with the same criteria and cursor; do not restart." : record4.continuation ? record4.match_satisfied === true ? "Matches are not proof of uniqueness. Continue with the same criteria and cursor only if more results are needed. Before selecting a document, narrow the folder or ask for the exact path if ambiguous." : "Continue with the same criteria and cursor; this is not a confirmed miss. Do not restart unchanged. Alternatively narrow the folder without the cursor or use directOnly:true for immediate children." : scope?.terminal_reason === "catalog_inconclusive" ? "The fast catalog check was inconclusive. An empty page does not prove absence. Use reliable search in the same scope if needed." : scope?.terminal_reason === "catalog_unavailable" ? "The catalog was unavailable. Check coverage.catalog_reason; do not infer absence or retry unchanged." : shortcutNote ? record4.match_satisfied === true ? `${shortcutNote} Consider all pages. Stop if a verified match answers the request. Matches do not prove uniqueness; narrow only if ambiguous or more results are needed.` : `${shortcutNote} No verified match in this snapshot does not prove absence. Narrow to a known folder if useful; do not restart unchanged.` : incomplete || evidence.coverage?.inventory_complete === false ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent. A match is not proof of uniqueness; narrow the folder or ask for the exact path." : record4.match_satisfied === true ? "Search completed with matches under the supplied criteria. Consider all pages; if multiple documents fit, ask for the exact path before download. Never select the first by default." : evidence.coverage?.inventory_complete === true ? "No matching filename in this fully enumerated scope under these filters. Do not generalize beyond this scope." : "No match under the supplied criteria in the checked search scope; this does not prove the file is absent. Try filename_exact in the expected folder or onedrive_list." : void 0;
+  const scopedSearchAction = evidence.next_action === "acknowledge" ? "Read the required onedrive_agents_instructions and acknowledge them before proceeding." : ok && toolName === "onedrive_search" ? record4.search_recovery === "verify_metadata" ? "For a known exact root-relative path, use onedrive_read with mode metadata in the same authorized account, root and folder. Do not retry a denied request." : record4.search_recovery === "try_literal_filename" ? "Incomplete coverage, not a confirmed miss. Start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, no variants or cursor. Respect folder instructions." : record4.continuation_reason === "provider_throttled" && record4.continuation ? "Microsoft throttled this search. If further results are needed, wait before continuing with the same criteria and cursor; do not restart." : record4.continuation ? record4.match_satisfied === true ? "Matches are not proof of uniqueness. Continue with the same criteria and cursor only if more results are needed. Before selecting a document, narrow the folder or ask for the exact path if ambiguous." : "Continue with the same criteria and cursor; this is not a confirmed miss. Do not restart unchanged. Alternatively narrow the folder without the cursor or use directOnly:true for immediate children." : scope?.catalog_no_match === true ? `No matching filename in the requested synchronized catalog (oldest source observation: ${scope.catalog_as_of}). This is not live absence.` : scope?.terminal_reason === "catalog_inconclusive" ? "The fast catalog check was inconclusive. An empty page does not prove absence. Use reliable search in the same scope if needed." : scope?.terminal_reason === "catalog_unavailable" ? "The catalog was unavailable. Check coverage.catalog_reason; do not infer absence or retry unchanged." : shortcutNote ? record4.match_satisfied === true ? `${shortcutNote} Consider all pages. Stop if a verified match answers the request. Matches do not prove uniqueness; narrow only if ambiguous or more results are needed.` : `${shortcutNote} No verified match in this snapshot does not prove absence. Narrow to a known folder if useful; do not restart unchanged.` : incomplete || evidence.coverage?.inventory_complete === false ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent. A match is not proof of uniqueness; narrow the folder or ask for the exact path." : record4.match_satisfied === true ? "Search completed with matches under the supplied criteria. Consider all pages; if multiple documents fit, ask for the exact path before download. Never select the first by default." : evidence.coverage?.inventory_complete === true ? "No matching filename in this fully enumerated scope under these filters. Do not generalize beyond this scope." : "No match under the supplied criteria in the checked search scope; this does not prove the file is absent. Try filename_exact in the expected folder or onedrive_list." : void 0;
   const writeStatus = !mutation2 ? void 0 : operations && operations.some((op) => !op.ok) ? "uncertain" : !ok ? conflict ? "conflict" : uncertain || record4.draftCreated ? "uncertain" : "failed" : "accepted";
   const recovery = code === "attachment_removed_draft_changed" ? "Attachment absent but draft verification failed. Inspect the remaining files and message; do not repeat." : code === "availability_changed" ? "Not booked. Refresh find_slots; do not bypass the recheck." : toolName === "outlook_calendar_write" && record4.appliedButUnverified ? "Read the exact event on the target calendar; never repeat creation." : toolName === "outlook_mail_write" && ok && typeof record4.action === "string" && record4.action.endsWith("_draft") && record4.action !== "send_draft" ? "Saved, not sent. Verify the same draft with get_message including full HTML, recipients, subject, changeKey and list_attachments before sending." : writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write." : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record4.draftCreated ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : void 0;
   return { ...record4, ...evidence, ...writeStatus ? { writeStatus, safeToRetry: false } : {}, phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: filingAction ?? documentAction ?? recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation2 ? record4.httpStatus === 423 || conflict || uncertain || record4.action === "send_draft" || record4.action === "multiwrite" || record4.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...record4.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}, ...record4.items && Array.isArray(record4.items) && record4.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record4.match_satisfied !== true && evidence.coverage?.inventory_complete === true) } : {} };
@@ -14307,6 +14348,7 @@ var plugin = defineToolPlugin({
             if (state === "stale" && requestReason === "rebuilding") return "stale";
             return requestReason ?? (state === "ready" ? "request_unavailable" : state ?? "unavailable");
           };
+          const ordinaryFilename = enumerate && !ranked && !discovery && !search.exhaustive && !searchState && !directOnly && catalogWorkers.has(api) && ["filename_exact", "filename_stem", "filename_contains"].includes(search.mode);
           if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog)) {
             const rootPin = root3.agents_instructions === "trusted" ? instructionRootPin(root3) : void 0;
             if ((ranked || discovery) && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey && toolContext.sessionId && (searchMode2 === "managed" || searchMode2 === "legacy") && localCatalogRoot(root3, account) && rootPin && !bounded2.aborted && oneDriveAgentsSessionCache.cachedAcknowledgement({
@@ -14344,7 +14386,8 @@ var plugin = defineToolPlugin({
               discovery,
               automatic: catalogWorkers.has(api),
               exhaustive: search.exhaustive,
-              catalogOnly: search_strategy === "fast",
+              catalogOnly: search_strategy === "fast" || ordinaryFilename && search_strategy === void 0,
+              preferSnapshot: catalogWorkers.has(api),
               omission: (generation2, oldest) => {
                 omission = { generation: generation2, oldest };
               },
@@ -14406,7 +14449,7 @@ var plugin = defineToolPlugin({
               coverage: { status: "partial", terminal_reason: "catalog_changed" }
             };
           }
-          if (search_strategy === "fast") return {
+          if (search_strategy === "fast" || ordinaryFilename && search_strategy === void 0) return {
             ok: true,
             operation: "search",
             root_label: rootLabel2,
@@ -14414,7 +14457,7 @@ var plugin = defineToolPlugin({
             truncated: false,
             scan_complete: false,
             match_satisfied: false,
-            coverage: { status: "partial", terminal_reason: "catalog_inconclusive" }
+            coverage: { status: "partial", terminal_reason: "catalog_inconclusive", catalog_status: requestReason === "stale" ? "stale" : "unavailable" }
           };
           const liveRank = (discovery || ranked) && !search.exhaustive && root3.agents_instructions !== "trusted" && (root3.shortcut_bindings !== void 0 || root3.path !== "/");
           const recoverable = !blockLiveFallback && root3.agents_instructions === "trusted" && enumerate && !pathQuery && !search.exhaustive && (discovery || ranked) && searchMode2 === "legacy" && !strategy && root3.path !== "/" && !requestReason && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query);

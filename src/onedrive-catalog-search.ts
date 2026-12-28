@@ -30,7 +30,7 @@ type Host = {
   busy: Set<string>;
   maintenanceWaiters?: Map<string, Set<() => void>>;
   sessions?: Map<string, { sessionKey: string; sessionId: string }>;
-  cached?: { generation: string; context: string; items: CatalogSnapshot["items"]; targets: CatalogSnapshot["targets"]; find: ReturnType<typeof filenameIndex>; timer: NodeJS.Timeout };
+  cached?: { linkedHint?: string; generation: string; context: string; items: CatalogSnapshot["items"]; targets: CatalogSnapshot["targets"]; find: ReturnType<typeof filenameIndex>; timer: NodeJS.Timeout };
 };
 const hosts = new WeakMap<object, Host>();
 
@@ -125,6 +125,7 @@ type CatalogRequest = {
   automatic?: boolean;
   probe?: (health: CatalogHealth) => void;
   catalogOnly?: boolean;
+  preferSnapshot?: boolean;
   snapshotMiss?: () => void;
   blockLiveFallback?: () => void;
   unavailable?: (reason: "busy" | "session_required" | "policy-blocked" | "preflight_failed" |
@@ -273,8 +274,29 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     if (!authorized()) return;
     // A request-local observation, never a policy write. Only existing dynamic
     // read scopes qualify. Re-resolve every observed edge under strict rules.
+    // A previous linked index can only suppress discovery for an explicitly
+    // partial empty answer. Never use it to release a row or assert coverage.
+    const linkedHint = () => createHmac("sha256", binding.key).update(JSON.stringify([
+      account, agent, sessionId, request.sessionKey, root, request.policyDigest,
+      binding.sessionGrant, binding.principal, catalogPrincipal(signal, token) ?? token,
+    ])).digest("hex");
     if (linked) {
       if (!localDriveRoot || !request.automatic || !authorized()) return;
+      // Never discover mounts for a cold deterministic catalog lookup.
+      // Let the caller use the independently authorized local snapshot.
+      if (request.catalogOnly && deterministic && !cursor && host.cached?.linkedHint !== linkedHint()) return;
+      if (request.catalogOnly && deterministic && !cursor && !path && localSnapshot?.current() &&
+          host.cached?.linkedHint === linkedHint() &&
+          !host.cached.find(request.mode, request.query, path, request.filters, request.variants).length &&
+          !filenameIndex(localSnapshot.items)(request.mode, request.query, path, request.filters, request.variants).length &&
+          authorized() && localSnapshot.current())
+        return {
+          items: [], scan_complete: false, truncated: false, match_satisfied: false,
+          match_basis: "filename", match_rule: request.mode, freshness: "catalog_snapshot",
+          coverage: { relative_path: path, includes_descendants: true, status: "partial",
+            scope: "catalog_snapshot", catalog_status: "partial", shortcut_coverage: "verified_partial",
+            terminal_reason: "children_snapshot" },
+        };
       const observed = await catalogMounts(root, token, signal, (url, init) => {
         if (!authorized()) throw Error("access_denied");
         return fetch(url, init);
@@ -493,7 +515,10 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       if (!blocked) request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
       return;
     }
-    if (request.catalogOnly && status !== "fresh") return;
+    if (request.catalogOnly && status !== "fresh") {
+      if (!blocked && status === "stale" && authorized()) request.unavailable?.("stale");
+      return;
+    }
     // A linked preview is only one bounded slice. Finish paging that immutable
     // ranking before advancing its authenticated checkpoint. Bind both the
     // local projection and the exact recursive state, not just the mount list.
@@ -573,6 +598,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       host.cached = { generation, context, items: data.items, targets: data.targets, find, timer };
       rememberCatalogRead(reader, host.cached);
     }
+    if (dynamic && !path && host.cached.context === context) host.cached.linkedHint = linkedHint();
     type DiscoveryHit = ReturnType<ReturnType<typeof filenameIndex>>[number];
     const verifyOne = async (hit: DiscoveryHit, pending: Map<string, Promise<unknown>>, valid: () => boolean, budget: AbortSignal) => {
       if (!valid()) return;
@@ -629,7 +655,15 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
     // A snapshot miss is not proof of absence. Only a new request can
     // switch to live traversal; never mix a cursor with another ordering.
-    if (!hits.length && !pending && !rebased && (deterministic || (!managed && (discovery || request.mode === "filename_ranked")) ||
+    // A terminal delta for every authorized source is stronger than a
+    // children preview, but never certifies current live inventory.
+    const synced = !localDriveRoot && !localSnapshot && !pending && !rebased &&
+      data.targets.length > 0 &&
+      data.targets.every(t => t.coverage === "complete" && !!t.checkpoint);
+    const snapshotMiss = deterministic && !cursor && !hits.length &&
+      (request.catalogOnly || (synced && request.preferSnapshot));
+    const datedMiss = synced && snapshotMiss;
+    if (!snapshotMiss && !hits.length && !pending && !rebased && (deterministic || (!managed && (discovery || request.mode === "filename_ranked")) ||
         (installed && discovery && !request.variants && request.mode === "filename_exact"))) {
       if (!cursor && !direct && !path && deterministic && request.mode === "filename_exact" &&
           !request.filters.directOnly && request.automatic && !localSnapshot && current())
@@ -707,6 +741,9 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
         match_basis: "filename_and_path", match_rule: "filename_ranked" }
         : { match_basis: "filename", match_rule: request.mode }), freshness: "catalog_snapshot",
       coverage: { relative_path: path, includes_descendants: !request.filters.directOnly,
+        catalog_status: synced ? "synced" : "partial",
+        ...(synced ? { catalog_as_of: new Date(Math.min(...data.targets.map(t => t.observedAt))).toISOString() } : {}),
+        ...(datedMiss ? { catalog_no_match: true } : {}),
         ...(localDriveRoot ? { shortcut_coverage: dynamic ? "verified_partial" : "excluded" } : {}),
         status: partial || more ? "partial" : "complete", scope: "catalog_snapshot",
         ...(partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : exhausted ?? (hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery") } : {}) },

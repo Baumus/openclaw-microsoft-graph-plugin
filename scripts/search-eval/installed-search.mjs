@@ -18,7 +18,8 @@ const archive = join(home, "node_modules", "@baumus/openclaw-microsoft-graph");
 const credentialVaultKey = readFileSync(join(home, "fixture.key"), "utf8");
 const initial = phase === "initial";
 const lifecycle = split === "lifecycle";
-const confirmed = !lifecycle || mode === "confirmed";
+const linked = lifecycle && mode === "linked";
+const confirmed = !lifecycle || mode === "confirmed" || linked;
 async function run() {
   const { graphPolicyFixture } = await import("../../src/fixtures/graph-access-policy.ts");
   const { createVaultCredential } = await import("../../src/credential-vault.ts");
@@ -40,6 +41,21 @@ async function run() {
   const files = ["vacation plans.pdf", "inventory.xlsx"].map((name, i) =>
     ({ ...stamp, name, id: "f" + i, file: {}, parentReference: { driveId: "A", id: "a" } }));
   const base = "/v1.0/drives/A/items/a";
+  const targets = new Map();
+  if (linked) {
+    for (const [name, driveId] of [["East", "B"], ["West", "C"]]) {
+      const id = driveId.toLowerCase();
+      const target = { ...folder, id, name, parentReference: { driveId, id: "parent" } };
+      root.shortcut_bindings.push({ path: name, alias_drive_id: "A", alias_item_id: name,
+        drive_id: driveId, item_id: id });
+      files.push({ ...stamp, id: name, name, folder: {}, remoteItem: target,
+        parentReference: { driveId: "A", id: "a" } });
+      targets.set("/v1.0/drives/" + driveId + "/items/" + id, {
+        target, item: { ...stamp, id: "doc-" + driveId, name: "Twin446.pdf", file: {},
+          parentReference: { driveId, id } },
+      });
+    }
+  }
   const entryUrl = pathToFileURL(join(archive, "dist/index.js")).href;
   const bench = !lifecycle && benchmark(split, mode, root);
   let listings = 0, scans = 0, graph = 0, verified = 0, unexpected = 0, launches = 0;
@@ -59,6 +75,18 @@ async function run() {
         const response = await bench.graph(url);
         if (response) return response;
       } else {
+        for (const [prefix, { target, item }] of targets) {
+          if (path === prefix) return Response.json(target);
+          if (path === prefix + "/delta") {
+            scans++;
+            return Response.json({ value: [item], "@odata.deltaLink": url.origin + prefix + "/delta?token=done" });
+          }
+          if (path === prefix + "/children") {
+            listings++;
+            return Response.json({ value: [item] });
+          }
+          if (path === prefix + ":/" + item.name + ":") return Response.json(item);
+        }
         if (path === base) return Response.json(folder);
         if (path === base + "/delta") {
           scans++;
@@ -134,8 +162,44 @@ async function run() {
   } else {
     assert.equal(await exact(), true);
     assert(verified > 0);
-    assert.equal(scans, confirmed && initial ? 1 : 0);
+    assert.equal(scans, confirmed && initial ? 1 + targets.size : 0);
     assert.equal(listings, !confirmed && initial ? 1 : 0);
+    const beforeMiss = [scans, listings];
+    const miss = (await tool.execute("search", {location:"Documents", mode:"filename_exact",
+      query:"Absent446.pdf", findAll:false, search_strategy:"fast"})).details;
+    assert.deepEqual(miss.items, []);
+    assert.deepEqual([scans, listings], beforeMiss);
+    assert.equal(miss.scan_complete, false);
+    assert.equal(miss.coverage.inventory_complete, false);
+    assert.equal(miss.coverage.catalog_status, confirmed ? "synced" : "partial");
+    assert.equal(miss.coverage.catalog_no_match, confirmed ? true : undefined);
+    if (confirmed) assert(Number.isFinite(Date.parse(miss.coverage.catalog_as_of)));
+    else assert.equal(miss.coverage.catalog_as_of, undefined);
+    if (linked) {
+      for (const relativePath of ["East", "West", ""]) {
+        const criteria = { accountId, rootLabel, ...(relativePath ? { relativePath } : {}),
+          mode: "filename_exact", search_strategy: "fast", findAll: false };
+        const empty = (await tool.execute("miss", { ...criteria, query: "Absent446.pdf" })).details;
+        assert.deepEqual(empty.items, []);
+        assert.equal(empty.coverage.catalog_status, "synced");
+        assert.equal(empty.coverage.catalog_no_match, true);
+        assert(Number.isFinite(Date.parse(empty.coverage.catalog_as_of)));
+        assert.equal(empty.coverage.inventory_complete, false);
+        const query = { ...criteria, query: "Twin446.pdf", limit: 1 };
+        const first = (await tool.execute("hit", query)).details;
+        const hits = [...first.items];
+        if (!relativePath) {
+          assert(first.continuation);
+          const last = (await tool.execute("resume", { ...query, continuation: first.continuation })).details;
+          assert(!last.continuation);
+          hits.push(...last.items);
+        }
+        const expected = { East: ["East/Twin446.pdf:doc-B"], West: ["West/Twin446.pdf:doc-C"] };
+        assert.deepEqual(hits.map(hit => hit.relative_path + ":" + hit.id).sort(),
+          relativePath ? expected[relativePath] : [...expected.East, ...expected.West]);
+      }
+      assert.deepEqual([scans, listings], beforeMiss);
+    }
     const ready = await rpc("status");
     assert.equal(ready.status, confirmed ? "ready" : "degraded");
     evidence = { phase, ready, scans, listings, verified, liveDefault: initial, reused: !initial };
