@@ -13,7 +13,7 @@ const [, , action, split, output, archive] = process.argv;
 const dir = import.meta.dirname;
 const repo = resolve(dir, "../..");
 const rules = digest(readFileSync(join(dir, "phase5-score.mjs")));
-const selected = split === "lifecycle" ? ["children", "confirmed"] : split === "dev" ? modes : ["variants"];
+const selected = split === "lifecycle" ? ["children", "confirmed", "linked"] : split === "dev" ? modes : ["variants"];
 
 function measure(staged, pkg, mode) {
   const home = mkdtempSync("/tmp/installed-search-");
@@ -72,9 +72,9 @@ try {
       assert(first.liveDefault && restart.reused && restart.revoked && restart.disabled &&
         restart.purged && restart.liveRollback, "incomplete lifecycle");
       for (const [i, part] of parts.entries()) {
-        assert.equal(part.ready.status, mode === "confirmed" ? "ready" : "degraded");
+        assert.equal(part.ready.status, mode === "children" ? "degraded" : "ready");
         assert.equal(part.listings, !i && mode === "children" ? 1 : 0);
-        assert.equal(part.scans, !i && mode === "confirmed" ? 1 : 0);
+        assert.equal(part.scans, i ? 0 : { children: 0, confirmed: 1, linked: 3 }[mode]);
         assert(part.launches === 0 && part.verified > 0 && part.storageBytes > 0);
       }
       return { mode, parts };
