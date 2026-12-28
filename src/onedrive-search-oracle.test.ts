@@ -1,3 +1,4 @@
+import { linkedRecall } from "./fixtures/linked-recall.js";
 import { afterEach, expect, it, vi } from "vitest";
 import entry from "./index.js";
 import { tokenForAuthorizedOperation } from "./credential.js";
@@ -392,3 +393,42 @@ it("411: exact scoped recall through every eligible ancestor within transport ca
   }
   expect(graph.rejected).toEqual([]);
 }, 30000);
+
+async function inventory(f: Awaited<ReturnType<typeof linkedRecall>>) {
+  const rows: string[][] = [];
+  let pages = 0;
+  async function walk(drive: string, id: string, prefix: string) {
+    let next = "https://graph.microsoft.com/v1.0/drives/" + drive + "/items/" + id + "/children";
+    while (next) {
+      expect(++pages).toBeLessThan(32);
+      const page = await (await f.fetcher(next)).json();
+      for (const item of page.value) {
+        const path = prefix + item.name;
+        const target = item.remoteItem ?? item;
+        if (target.folder) await walk(target.parentReference.driveId, target.id, path + "/");
+        else if (item.name.startsWith(f.query)) rows.push([item.id, path]);
+      }
+      next = page["@odata.nextLink"];
+    }
+  }
+  await walk("h39", "r27", "");
+  return rows;
+}
+
+it.each([undefined, "B", "B/Parent", "A"].flatMap(relativePath =>
+  [false, true].map(reverse => ({ relativePath, reverse, count: 2, account: "work", query: "Review-47" }))
+).concat([1, 3].map(count => ({ relativePath: undefined, reverse: true, count,
+  account: "archive", query: "Protokoll-93" }))))(
+  "425: independent recall at $relativePath with $count sources (reverse=$reverse)", async options => {
+    const f = await linkedRecall(options);
+    try {
+      const { relativePath } = options;
+      const expected = (await inventory(f)).filter(([, path]) => !relativePath || path.startsWith(relativePath + "/"));
+      expect(expected.length).toBeGreaterThan(0);
+      for (const search_strategy of options.reverse ? ["reliable", undefined] : [undefined, "reliable"]) {
+        const { rows, calls } = await f.search({ relativePath, search_strategy });
+        console.info({ relativePath, calls });
+        expect(rows.sort()).toEqual(expected.sort());
+      }
+    } finally { await f.close(); }
+  });
