@@ -12,7 +12,7 @@ import { searchResults } from "./onedrive-search-results.js";
 import { oneDriveRequestTrace } from "./onedrive-request-trace.js";
 import { shortcutCacheFile, shortcutTargetKnown, rememberShortcutTarget } from "./onedrive-shortcut-target-cache.js";
 import { createVerifiedFolder, moveVerified, planMutation, previewMoves, moveFingerprint } from "./onedrive-mutation.js";
-import { followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation, inspectDelete } from "./onedrive-shortcuts.js";
+import { resolveShortcutRead, followsOneDriveShortcuts, listOneDriveShortcuts, searchOneDriveFolder, searchOneDriveShortcuts, resolveOneDriveShortcutPath, resolvePinnedMutation, inspectDelete } from "./onedrive-shortcuts.js";
 import { readTodoAggregate } from "./todo-aggregate.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AccountSelector, AccountsSchema, SessionAccountsSchema, routedAccountId, accountStateDir, selectAccount, type AccountConfig } from "./accounts.js";
@@ -2596,8 +2596,8 @@ const plugin = defineToolPlugin({
         await preflightLogicalRead(config, toolContext, "onedrive_read", params, signal);
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
           const path = normalizeRelativePath(relativePath);
-          const target = path && followsOneDriveShortcuts(root) ? await resolveOneDriveShortcutPath(root, path, token, bounded,
-            fetch, undefined, undefined, undefined, false, mode === "metadata" ? "metadata" : false) : undefined;
+          const target = path && followsOneDriveShortcuts(root) ? await resolveShortcutRead(root, path, token, bounded,
+            fetch, mode === "metadata" ? "metadata" : false) : undefined;
           return driveRead(root, path, token, mode, mode === "digest" ? config.maxReadBytes ?? ONEDRIVE_READ_MAX_BYTES : config.maxReadOutputBytes ?? DEFAULT_READ_OUTPUT_BYTES, bounded, fetch, target);
         });
       }) }),

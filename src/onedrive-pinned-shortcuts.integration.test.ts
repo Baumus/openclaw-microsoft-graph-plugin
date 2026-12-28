@@ -355,3 +355,30 @@ it.each(["文", "a"])("bounds the final linked folder delete prompt without hidi
   for (const part of ["-Test", "ALL contents", "0 descendants", "original", "Local/Shared", "Connection:"])
     expect(card).toContain(part);
 });
+
+it.each([true, false])("reuses a listed SharePoint DOCX path for reads (name lookup: %s)", async byName => {
+  const { call, items, requests } = setup({ readOnly: true });
+  const doc = { name: "Guide résumé.docx", id: "doc@1", size: 5, parentReference: { driveId: "sp", id: "deep" },
+    file: { mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" } };
+  items.set("/drives/sp/items/deep/children", { value: [doc] });
+  if (byName) items.set("/drives/sp/items/deep:/" + doc.name + ":", doc);
+  items.set("/drives/sp/items/doc@1", doc);
+  const listed = await call("onedrive_list", { relativePath: "Local/Shared/Deep" });
+  const relativePath = listed.items[0].relative_path;
+  expect(relativePath).toBe("Local/Shared/Deep/" + doc.name);
+  expect(await call("onedrive_read", { relativePath, mode: "metadata" })).toMatchObject({
+    ok: true, item: { id: doc.id, relative_path: relativePath },
+  });
+  expect(await call("onedrive_read", { relativePath, mode: "digest" })).toMatchObject({
+    ok: true, sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+  });
+  expect(await call("onedrive_download", { relativePath })).toMatchObject({ ok: true, bytes: 5 });
+  expect(requests.filter(r => r.path.endsWith("/content")).map(r => r.path))
+    .toEqual(Array(2).fill("/drives/sp/items/doc@1/content"));
+  if (!byName) {
+    items.set("/drives/sp/items/doc@1", { ...doc, parentReference: { driveId: "sp", id: "other" } });
+    requests.length = 0;
+    expect(await call("onedrive_download", { relativePath })).toMatchObject({ ok: false });
+    expect(requests.some(r => r.path.endsWith("/content"))).toBe(false);
+  }
+});
