@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.14
+
+- Separate fixed-time chat consent from guarded calendar booking, explain rechecks and reconcile single-event retries (#437).
+
 ## 3.54.0-rc.7.13
 
 - Recover listed SharePoint files after a shortcut file lookup returns 404 and support DOCX digests through verified shortcuts (#433).

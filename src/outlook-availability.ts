@@ -86,3 +86,20 @@ export function rankSlots(window: Window, sources: Coverage[], onsite = false, p
     || a.optionalConflicts - b.optionalConflicts || a.startDateTime.localeCompare(b.startDateTime));
   return { options: options.slice(0, 3), excluded, reserved: false };
 }
+
+// Advisory only: never expose the underlying event or guest identity.
+export function organizerWarnings(window: Window, sources: Coverage[]) {
+  const warnings = [];
+  for (const source of sources) {
+    if (source.optional) continue;
+    let unknown = source.incomplete;
+    for (const item of source.entries) {
+      const start = Math.max(window.from, item.start), end = Math.min(window.until, item.end);
+      if (end <= start || item.status === "free" || item.status === "workingElsewhere") continue;
+      if (!["busy", "oof", "tentative"].includes(item.status)) { unknown = true; continue; }
+      warnings.push({ code: "calendar_overlap", role: "organizer", start: iso(start), end: iso(end) });
+    }
+    if (unknown) warnings.push({ code: "availability_unknown", role: "organizer" });
+  }
+  return warnings;
+}

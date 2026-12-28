@@ -1,626 +1,21 @@
-// src/draft-review.ts
-import { createHash } from "node:crypto";
-function label(value, limit2 = 36) {
-  const raw = String(value);
-  const safe = raw.replace(/[^a-zA-Z0-9._+/@=-]/g, "_");
-  if (safe === raw && raw.length <= limit2) return raw;
-  const ref = createHash("sha256").update(raw).digest("hex").slice(0, 16);
-  return safe.slice(0, limit2 - 26) + "~" + safe.slice(-8) + "#" + ref;
-}
-function draftReview(account, p, identity2, plan2) {
-  const target = "Account " + label(account) + "; draft " + label(p.messageId) + "; version " + label(p.expectedChangeKey);
-  if (plan2) return target + "; keep " + plan2.keep.length + ", add " + plan2.add.length + ", replace " + plan2.replace.length + ", remove " + plan2.remove.length + ". Check full preview binding: " + identity2 + ". Verify uploads before permanent removal. Partial changes may remain.";
-  const removal = target + "; permanently remove attachment " + label(p.attachmentId) + "; snapshot " + identity2.slice(0, 16);
-  if (p.action === "remove_attachment") return removal;
-  return removal + "; first upload and verify " + label(p.attachmentName, 48) + " (" + label(p.attachmentContentType) + ", " + p.sourceByteSize + " bytes), SHA-256 " + p.sourceSha256 + ". Both files may remain if removal fails.";
-}
+// src/calendar-replay.ts
+import { createHash as createHash3 } from "node:crypto";
 
-// src/draft-sync.ts
+// src/continuation.ts
+import { randomBytes } from "node:crypto";
+
+// src/graph.ts
 import { createHash as createHash2 } from "node:crypto";
 
-// src/draft-inventory.ts
-import { isDeepStrictEqual } from "node:util";
-function draftInventory(rows) {
-  const inventory = /* @__PURE__ */ new Map();
-  for (const row of rows) {
-    const item2 = row;
-    if (!item2 || typeof item2.id !== "string" || !item2.id.trim() || inventory.has(item2.id))
-      throw new Error("invalid_provider_response");
-    inventory.set(item2.id, item2);
-  }
-  return inventory;
-}
-function withoutDraftFile(inventory, id4) {
-  const target = inventory.get(id4);
-  if (!target) throw new Error("attachment_not_found");
-  if (target["@odata.type"] !== "#microsoft.graph.fileAttachment" || target.isInline !== false || target.contentId || target.contentLocation)
-    throw new Error("protected_attachment");
-  const remaining = new Map(inventory);
-  remaining.delete(id4);
-  return remaining;
-}
-function verifyDraftInventory(expected, actual) {
-  if (!isDeepStrictEqual(expected, actual)) throw new Error("attachment_inventory_changed");
-}
-
-// src/draft-sync.ts
-function syncPlan(inventory, snapshot2, account, messageId, desired) {
-  const { keep, remove, uploads } = desired;
-  if (!Array.isArray(keep) || !Array.isArray(remove) || !Array.isArray(uploads) || keep.length > 512 || remove.length + uploads.length > 10 || inventory.size + uploads.length > 512)
-    throw Error("invalid_attachment_set");
-  const targets2 = /* @__PURE__ */ new Set();
-  const classify = (id4, destructive) => {
-    if (typeof id4 !== "string" || !inventory.has(id4) || targets2.has(id4)) throw Error("invalid_attachment_set");
-    if (destructive) {
-      if (id4 === "." || id4 === "..") throw Error("invalid_attachment_set");
-      withoutDraftFile(inventory, id4);
-    }
-    targets2.add(id4);
-  };
-  keep.forEach((id4) => classify(id4, false));
-  remove.forEach((id4) => classify(id4, true));
-  const keys = /* @__PURE__ */ new Set(), files = /* @__PURE__ */ new Set();
-  const ordered = [...uploads].map((u) => {
-    if (!u || typeof u.clientKey !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(u.clientKey) || keys.has(u.clientKey) || typeof u.sourceSha256 !== "string" || !/^[0-9a-f]{64}$/.test(u.sourceSha256) || !Number.isSafeInteger(u.sourceByteSize) || u.sourceByteSize < 1 || typeof u.attachmentName !== "string" || !u.attachmentName.trim() || typeof u.attachmentContentType !== "string" || !u.attachmentContentType.trim() || typeof u.attachmentMediaUri !== "string" || !u.attachmentMediaUri.startsWith("media://inbound/"))
-      throw Error("invalid_attachment_set");
-    const file = JSON.stringify([u.attachmentName, u.sourceSha256]);
-    if (files.has(file)) throw Error("invalid_attachment_set");
-    files.add(file);
-    keys.add(u.clientKey);
-    if (u.replaceId !== void 0) classify(u.replaceId, true);
-    return {
-      clientKey: u.clientKey,
-      replaceId: u.replaceId,
-      attachmentName: u.attachmentName,
-      attachmentContentType: u.attachmentContentType,
-      sourceSha256: u.sourceSha256,
-      sourceByteSize: u.sourceByteSize,
-      attachmentMediaUri: u.attachmentMediaUri
-    };
-  }).sort((a, b) => a.clientKey < b.clientKey ? -1 : 1);
-  if (targets2.size !== inventory.size) throw Error("invalid_attachment_set");
-  const publicUploads = ordered.map(({ attachmentMediaUri: _, ...info }) => info);
-  const plan2 = {
-    keep: [...keep].sort(),
-    remove: [...remove].sort(),
-    add: publicUploads.filter((u) => u.replaceId === void 0),
-    replace: publicUploads.filter((u) => u.replaceId !== void 0)
-  };
-  const binding = createHash2("sha256").update(JSON.stringify(["sync-v1", account, messageId, snapshot2, plan2, ordered])).digest("hex");
-  return { plan: plan2, binding, ordered };
-}
-
-// src/shortcut-upgrade.ts
-import { createHash as createHash4, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, hkdfSync, randomBytes as randomBytes2 } from "node:crypto";
-import { readFileSync, writeFileSync, lstatSync } from "node:fs";
-import { join as join2 } from "node:path";
-
-// src/credential-vault.ts
-import { createCipheriv, createDecipheriv, createHash as createHash3, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { unlink } from "node:fs/promises";
-import { join } from "node:path";
-import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
-import { pinDirectory } from "@openclaw/fs-safe/durability";
-import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
-import { createSecretFileAtomic } from "@openclaw/fs-safe/secret";
-import { readSecureFile } from "@openclaw/fs-safe/secure-file";
-var VAULT_FORMAT = "openclaw-microsoft-graph-credential-vault";
-var VAULT_MAX_BYTES = 64 * 1024;
-var READ_TIMEOUT_MS = 5e3;
-var ENVELOPE_FIELDS = /* @__PURE__ */ new Set(["format", "version", "generation", "keyId", "algorithm", "nonce", "ciphertext", "tag"]);
-var CREDENTIAL_FIELDS = /* @__PURE__ */ new Set(["clientId", "refreshToken", "tenant", "scopes"]);
-var QUARANTINE_FORMAT = "openclaw-microsoft-graph-refresh-quarantine";
-var LEGACY_QUARANTINE_FIELDS = /* @__PURE__ */ new Set(["format", "version", "generation", "keyId", "vaultDigest", "reason", "createdAt", "mac"]);
-var REFRESH_STATE_FIELDS = /* @__PURE__ */ new Set(["format", "version", "generation", "keyId", "vaultDigest", "state", "createdAt", "updatedAt", "mac"]);
-var RECOVERY_FIELDS = /* @__PURE__ */ new Set([...REFRESH_STATE_FIELDS, "reason", "recoveryUsed"]);
-var REFRESH_STATE_ALL_FIELDS = /* @__PURE__ */ new Set([...LEGACY_QUARANTINE_FIELDS, ...RECOVERY_FIELDS]);
-var REFRESH_RECOVERY_COOLDOWN_MS = 6e4;
-function unavailable() {
-  return new Error("credential_vault_unavailable");
-}
-function missing(error) {
-  let current = error;
-  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth += 1) {
-    const code = current.code;
-    if (code === "not-found" || code === "ENOENT") return true;
-    current = current.cause;
-  }
-  return false;
-}
-function strictBase64Url(value, bytes) {
-  if (typeof value !== "string" || !value || !/^[A-Za-z0-9_-]+$/.test(value)) throw unavailable();
-  const decoded = Buffer.from(value, "base64url");
-  if (decoded.toString("base64url") !== value || bytes !== void 0 && decoded.byteLength !== bytes) throw unavailable();
-  return decoded;
-}
-function decodeVaultKey(value) {
-  return strictBase64Url(value, 32);
-}
-function vaultKeyId(key3) {
-  if (key3.byteLength !== 32) throw unavailable();
-  return createHash3("sha256").update(key3).digest().subarray(0, 16).toString("base64url");
-}
-function vaultCredentialDirectory(stateDir) {
-  if (typeof stateDir !== "string" || !stateDir) throw unavailable();
-  return join(stateDir, "plugin-data", "microsoft-graph", "credentials");
-}
-function vaultCredentialPath(stateDir) {
-  return join(vaultCredentialDirectory(stateDir), "credential.vault.json");
-}
-function vaultQuarantinePath(stateDir) {
-  return join(vaultCredentialDirectory(stateDir), "credential.quarantine.json");
-}
-function sentinelPath(stateDir) {
-  return join(vaultCredentialDirectory(stateDir), ".initialized");
-}
-function digest(raw) {
-  return createHash3("sha256").update(raw).digest("base64url");
-}
-function vaultRecordBinding(record4) {
-  const { generation: generation2, keyId } = record4.envelope;
-  const binding = createHash3("sha256").update(JSON.stringify({ generation: generation2, keyId, digest: record4.digest })).digest("base64url");
-  return { generation: generation2, keyId, digest: record4.digest, binding };
-}
-function scanStringEnd(raw, start2) {
-  for (let index = start2 + 1; index < raw.length; index += 1) {
-    if (raw[index] === "\\") {
-      index += 1;
-      continue;
-    }
-    if (raw[index] === '"') return index;
-    if (raw.charCodeAt(index) < 32) throw unavailable();
-  }
-  throw unavailable();
-}
-function parseStrictObject(raw, allowed) {
-  if (!raw || raw.length > VAULT_MAX_BYTES) throw unavailable();
-  const seen = /* @__PURE__ */ new Set();
-  let depth = 0;
-  for (let index = 0; index < raw.length; index += 1) {
-    const char = raw[index];
-    if (char === '"') {
-      const end = scanStringEnd(raw, index);
-      if (depth === 1) {
-        let next = end + 1;
-        while (/\s/.test(raw[next] ?? "")) next += 1;
-        if (raw[next] === ":") {
-          let key3;
-          try {
-            key3 = JSON.parse(raw.slice(index, end + 1));
-          } catch {
-            throw unavailable();
-          }
-          if (typeof key3 !== "string" || !allowed.has(key3) || seen.has(key3)) throw unavailable();
-          seen.add(key3);
-        }
-      }
-      index = end;
-      continue;
-    }
-    if (char === "{") depth += 1;
-    else if (char === "}") depth -= 1;
-    if (depth < 0 || depth > 1) throw unavailable();
-  }
-  if (depth !== 0) throw unavailable();
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw unavailable();
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw unavailable();
-  const keys = Object.keys(parsed);
-  if (keys.length !== seen.size || keys.some((key3) => !allowed.has(key3))) throw unavailable();
-  return parsed;
-}
-function parseVaultCredential(raw) {
-  const value = parseStrictObject(raw, CREDENTIAL_FIELDS);
-  if (Object.keys(value).length !== CREDENTIAL_FIELDS.size || typeof value.clientId !== "string" || value.clientId.length < 1 || value.clientId.length > 512 || typeof value.refreshToken !== "string" || value.refreshToken.length < 1 || value.refreshToken.length > 32 * 1024 || typeof value.tenant !== "string" || value.tenant.length < 1 || value.tenant.length > 512 || !Array.isArray(value.scopes) || value.scopes.length < 1 || value.scopes.length > 128 || value.scopes.some((scope) => typeof scope !== "string" || scope.length < 1 || scope.length > 512)) throw unavailable();
-  const scopes = [...new Set(value.scopes)];
-  if (!scopes.some((scope) => scope.toLowerCase() === "offline_access")) scopes.push("offline_access");
-  return { clientId: value.clientId, refreshToken: value.refreshToken, tenant: value.tenant, scopes };
-}
-function parseVaultEnvelope(raw) {
-  const value = parseStrictObject(raw, ENVELOPE_FIELDS);
-  if (Object.keys(value).length !== ENVELOPE_FIELDS.size || value.format !== VAULT_FORMAT || value.version !== 1 || !Number.isSafeInteger(value.generation) || Number(value.generation) < 1 || value.algorithm !== "A256GCM") throw unavailable();
-  strictBase64Url(value.keyId, 16);
-  strictBase64Url(value.nonce, 12);
-  strictBase64Url(value.tag, 16);
-  const ciphertext = strictBase64Url(value.ciphertext);
-  if (ciphertext.byteLength < 1 || ciphertext.byteLength > VAULT_MAX_BYTES) throw unavailable();
-  return value;
-}
-function canonicalCredential(credential) {
-  const parsed = parseVaultCredential(JSON.stringify(credential));
-  return JSON.stringify({ clientId: parsed.clientId, refreshToken: parsed.refreshToken, tenant: parsed.tenant, scopes: parsed.scopes });
-}
-function aad(envelope) {
-  return Buffer.from(`${VAULT_FORMAT}\0${1}\0${envelope.generation}\0A256GCM\0${envelope.keyId}`, "utf8");
-}
-function encryptVaultCredential(generation2, credential, keyValue, nonce = randomBytes(12)) {
-  if (!Number.isSafeInteger(generation2) || generation2 < 1 || nonce.byteLength !== 12) throw unavailable();
-  const key3 = decodeVaultKey(keyValue);
-  const header = { generation: generation2, keyId: vaultKeyId(key3) };
-  const cipher = createCipheriv("aes-256-gcm", key3, nonce, { authTagLength: 16 });
-  cipher.setAAD(aad(header));
-  const ciphertext = Buffer.concat([cipher.update(canonicalCredential(credential), "utf8"), cipher.final()]);
-  return { format: VAULT_FORMAT, version: 1, generation: generation2, keyId: header.keyId, algorithm: "A256GCM", nonce: nonce.toString("base64url"), ciphertext: ciphertext.toString("base64url"), tag: cipher.getAuthTag().toString("base64url") };
-}
-function decryptVaultEnvelope(envelopeInput, keyValue) {
-  try {
-    const envelope = typeof envelopeInput === "string" ? parseVaultEnvelope(envelopeInput) : parseVaultEnvelope(JSON.stringify(envelopeInput));
-    const key3 = decodeVaultKey(keyValue);
-    if (envelope.keyId !== vaultKeyId(key3)) throw unavailable();
-    const decipher = createDecipheriv("aes-256-gcm", key3, strictBase64Url(envelope.nonce, 12), { authTagLength: 16 });
-    decipher.setAAD(aad(envelope));
-    decipher.setAuthTag(strictBase64Url(envelope.tag, 16));
-    return parseVaultCredential(Buffer.concat([decipher.update(strictBase64Url(envelope.ciphertext)), decipher.final()]).toString("utf8"));
-  } catch {
-    throw unavailable();
-  }
-}
-function serializeVaultEnvelope(envelope) {
-  return `${JSON.stringify(parseVaultEnvelope(JSON.stringify(envelope)))}
-`;
-}
-async function ensureVaultCredentialDirectory(stateDir) {
-  const directory = vaultCredentialDirectory(stateDir);
-  const sentinel = sentinelPath(stateDir);
-  const validSentinel = async () => {
-    try {
-      const existing = await readSecureFile({ filePath: sentinel, label: "Microsoft Graph credential vault directory sentinel", trust: { trustedDirs: [directory] }, io: { maxBytes: 128, timeoutMs: READ_TIMEOUT_MS } });
-      if (existing.buffer.toString("utf8") !== "openclaw-microsoft-graph-credential-vault\n" || process.platform !== "win32" && (existing.stat.mode & 511) !== 384) throw unavailable();
-      return true;
-    } catch (error) {
-      const code = error && typeof error === "object" ? error.code : void 0;
-      if (code === "insecure-permissions") throw new Error("credential_vault_permissions_insecure");
-      if (code === "permission-unverified" || code === "not-owned") throw new Error("credential_vault_permissions_unverified");
-      if (missing(error)) return false;
-      throw unavailable();
-    }
-  };
-  if (!await validSentinel()) {
-    try {
-      await createSecretFileAtomic({ rootDir: stateDir, filePath: sentinel, content: "openclaw-microsoft-graph-credential-vault\n", mode: 384, dirMode: 448, durable: true });
-    } catch {
-      if (!await validSentinel()) throw unavailable();
-    }
-  }
-  const pinned = await pinDirectory(directory, { label: "Microsoft Graph credential vault directory" });
-  try {
-    if (process.platform !== "win32" && (pinned.receipt.identity.mode & 511) !== 448) throw unavailable();
-    await pinned.assertCurrent();
-  } finally {
-    await pinned.close();
-  }
-}
-async function readVaultRaw(stateDir) {
-  const directory = vaultCredentialDirectory(stateDir);
-  const pinned = await pinDirectory(directory, { label: "Microsoft Graph credential vault directory" });
-  try {
-    if (process.platform !== "win32" && (pinned.receipt.identity.mode & 511) !== 448) throw unavailable();
-    const result2 = await readSecureFile({ filePath: vaultCredentialPath(stateDir), label: "Microsoft Graph credential vault", trust: { trustedDirs: [directory] }, io: { maxBytes: VAULT_MAX_BYTES, timeoutMs: READ_TIMEOUT_MS } });
-    if (process.platform !== "win32" && (result2.stat.mode & 511) !== 384) throw unavailable();
-    await pinned.assertCurrent();
-    return result2.buffer;
-  } finally {
-    await pinned.close();
-  }
-}
-async function readVaultCredential(stateDir, keyValue) {
-  try {
-    const raw = await readVaultRaw(stateDir);
-    const envelope = parseVaultEnvelope(raw.toString("utf8"));
-    return { envelope, credential: decryptVaultEnvelope(envelope, keyValue), digest: digest(raw), raw };
-  } catch {
-    throw unavailable();
-  }
-}
-async function createVaultCredential(stateDir, credential, keyValue) {
-  const content = serializeVaultEnvelope(encryptVaultCredential(1, credential, keyValue));
-  try {
-    await createSecretFileAtomic({ rootDir: stateDir, filePath: vaultCredentialPath(stateDir), content, mode: 384, dirMode: 448, durable: true });
-    const record4 = await readVaultCredential(stateDir, keyValue);
-    if (record4.envelope.generation !== 1 || record4.digest !== digest(Buffer.from(content))) throw unavailable();
-    return record4;
-  } catch {
-    throw new Error("credential_vault_write_failed");
-  }
-}
-async function acquireVaultLock(stateDir, operation) {
-  await ensureVaultCredentialDirectory(stateDir);
-  try {
-    return await acquireFileLock(vaultCredentialPath(stateDir), { managerKey: "microsoft-graph-credential-vault", staleMs: 5 * 6e4, timeoutMs: 1e3, retry: { retries: 20, factor: 1.2, minTimeout: 20, maxTimeout: 250, randomize: true }, staleRecovery: "fail-closed", payload: () => ({ pid: process.pid, operation, startedAt: (/* @__PURE__ */ new Date()).toISOString() }), compromiseCheckIntervalMs: 250 });
-  } catch {
-    throw new Error("credential_vault_locked");
-  }
-}
-function markerMac(marker2, keyValue) {
-  return createHmac("sha256", decodeVaultKey(keyValue)).update(JSON.stringify(marker2)).digest("base64url");
-}
-function parseMarker(raw, keyValue) {
-  const value = parseStrictObject(raw, REFRESH_STATE_ALL_FIELDS);
-  if (value.format !== QUARANTINE_FORMAT || typeof value.mac !== "string") throw unavailable();
-  if (value.version === 1) {
-    if (Object.keys(value).length !== LEGACY_QUARANTINE_FIELDS.size || Object.keys(value).some((field) => !LEGACY_QUARANTINE_FIELDS.has(field)) || !Number.isSafeInteger(value.generation) || Number(value.generation) < 1 || typeof value.keyId !== "string" || typeof value.vaultDigest !== "string" || value.reason !== "oauth_outcome_uncertain" || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt))) throw unavailable();
-    const marker3 = value;
-    const { mac: mac3, ...payload2 } = marker3;
-    if (!timingSafeEqual(strictBase64Url(mac3, 32), strictBase64Url(markerMac(payload2, keyValue), 32))) throw unavailable();
-    return { ...marker3, state: "quarantined", updatedAt: marker3.createdAt };
-  }
-  const fields3 = value.version === 3 ? RECOVERY_FIELDS : REFRESH_STATE_FIELDS;
-  if (value.version !== 2 && value.version !== 3 || Object.keys(value).length !== fields3.size || Object.keys(value).some((field) => !fields3.has(field)) || value.version === 3 && (!["oauth_pending", "oauth_uncertain", "publication", "exhausted"].includes(value.reason) || value.recoveryUsed !== 0 && value.recoveryUsed !== 1) || !Number.isSafeInteger(value.generation) || Number(value.generation) < 1 || typeof value.keyId !== "string" || typeof value.vaultDigest !== "string" || value.state !== "in_flight" && value.state !== "quarantined" || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt)) || typeof value.updatedAt !== "string" || !Number.isFinite(Date.parse(value.updatedAt))) throw unavailable();
-  const marker2 = value;
-  const { mac: mac2, ...payload } = marker2;
-  if (!timingSafeEqual(strictBase64Url(mac2, 32), strictBase64Url(markerMac(payload, keyValue), 32))) throw unavailable();
-  return marker2;
-}
-async function readMarker(stateDir, keyValue) {
-  const directory = vaultCredentialDirectory(stateDir);
-  const pinned = await pinDirectory(directory, { label: "Microsoft Graph credential vault directory" });
-  try {
-    let result2;
-    try {
-      result2 = await readSecureFile({ filePath: vaultQuarantinePath(stateDir), label: "Microsoft Graph refresh quarantine", trust: { trustedDirs: [directory] }, io: { maxBytes: 8 * 1024, timeoutMs: READ_TIMEOUT_MS } });
-    } catch (error) {
-      if (missing(error)) return void 0;
-      throw error;
-    }
-    if (process.platform !== "win32" && (result2.stat.mode & 511) !== 384) throw unavailable();
-    await pinned.assertCurrent();
-    return parseMarker(result2.buffer.toString("utf8"), keyValue);
-  } finally {
-    await pinned.close();
-  }
-}
-function markerPayload(record4, state, createdAt = (/* @__PURE__ */ new Date()).toISOString(), reason = "publication", recoveryUsed = 0) {
-  return { format: QUARANTINE_FORMAT, version: 3, generation: record4.envelope.generation, keyId: record4.envelope.keyId, vaultDigest: record4.digest, state, createdAt, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), reason, recoveryUsed };
-}
-function markerMatches(marker2, record4) {
-  return marker2.generation === record4.envelope.generation && marker2.keyId === record4.envelope.keyId && marker2.vaultDigest === record4.digest;
-}
-async function publishInitialMarker(stateDir, record4, keyValue, lock, hooks, reason = "publication") {
-  const payload = markerPayload(record4, "in_flight", void 0, reason);
-  const marker2 = { ...payload, mac: markerMac(payload, keyValue) };
-  try {
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    await createSecretFileAtomic({ rootDir: stateDir, filePath: vaultQuarantinePath(stateDir), content: `${JSON.stringify(marker2)}
-`, mode: 384, dirMode: 448, durable: true });
-    await hooks?.afterMarkerPublication?.("in_flight");
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    const published = await readMarker(stateDir, keyValue);
-    if (!published || published.version !== 3 || published.state !== "in_flight" || published.reason !== reason || published.recoveryUsed !== 0 || !markerMatches(published, record4)) throw unavailable();
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-  } catch (error) {
-    if (error instanceof Error && error.message === "credential_vault_locked") throw error;
-    throw new Error("credential_vault_write_failed");
-  }
-}
-async function transitionMarker(stateDir, record4, keyValue, lock, hooks, state, reason, recoveryUsed) {
-  const existing = await readMarker(stateDir, keyValue);
-  if (!existing) throw new Error("credential_vault_write_failed");
-  const payload = markerPayload(record4, state, existing.createdAt, reason, recoveryUsed ?? (existing.version === 3 ? existing.recoveryUsed : 0));
-  const marker2 = { ...payload, mac: markerMac(payload, keyValue) };
-  try {
-    await replaceFileAtomic({
-      filePath: vaultQuarantinePath(stateDir),
-      content: `${JSON.stringify(marker2)}
-`,
-      mode: 384,
-      dirMode: 448,
-      preserveExistingMode: false,
-      copyFallbackOnPermissionError: false,
-      destinationHardlinks: "reject",
-      syncTempFile: true,
-      syncParentDir: true,
-      beforeRename: async () => {
-        if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-        const observed = await readMarker(stateDir, keyValue);
-        if (JSON.stringify(observed) !== JSON.stringify(existing) || !markerMatches(existing, record4) || (await readVaultCredential(stateDir, keyValue)).digest !== record4.digest) throw unavailable();
-        await hooks?.beforeMarkerTransition?.();
-      }
-    });
-    await hooks?.afterMarkerPublication?.(state);
-    const published = await readMarker(stateDir, keyValue);
-    if (!published || published.version !== 3 || published.state !== state || published.reason !== reason || published.recoveryUsed !== payload.recoveryUsed || !markerMatches(published, record4)) throw unavailable();
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-  } catch (error) {
-    if (error instanceof Error && error.message === "credential_vault_locked") throw error;
-    throw new Error("credential_vault_write_failed");
-  }
-}
-async function clearMarker(stateDir, keyValue, lock) {
-  if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-  const pinned = await pinDirectory(vaultCredentialDirectory(stateDir), { label: "Microsoft Graph credential vault directory" });
-  try {
-    await pinned.assertCurrent();
-    await unlink(vaultQuarantinePath(stateDir));
-    await pinned.sync();
-    await pinned.assertCurrent();
-  } catch {
-    throw new Error("credential_vault_write_failed");
-  } finally {
-    await pinned.close();
-  }
-  if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-  if (await readMarker(stateDir, keyValue)) throw new Error("credential_vault_write_failed");
-}
-async function replaceRecord(stateDir, current, credential, keyValue, lock, hooks) {
-  if (current.envelope.generation >= Number.MAX_SAFE_INTEGER) throw new Error("credential_vault_write_failed");
-  const next = encryptVaultCredential(current.envelope.generation + 1, credential, keyValue);
-  const content = serializeVaultEnvelope(next);
-  const expected = digest(Buffer.from(content));
-  try {
-    await replaceFileAtomic({ filePath: vaultCredentialPath(stateDir), content, mode: 384, dirMode: 448, preserveExistingMode: false, copyFallbackOnPermissionError: false, destinationHardlinks: "reject", syncTempFile: true, syncParentDir: true, beforeRename: async () => {
-      if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-      if (digest(await readVaultRaw(stateDir)) !== current.digest) throw new Error("credential_vault_conflict");
-      await hooks?.beforePublication?.();
-    } });
-  } catch (error) {
-    if (error instanceof Error && ["credential_vault_locked", "credential_vault_conflict"].includes(error.message)) throw error;
-    throw new Error("credential_vault_write_failed");
-  }
-  try {
-    await hooks?.afterPublication?.();
-    const published = await readVaultCredential(stateDir, keyValue);
-    if (published.digest !== expected || published.envelope.generation !== next.generation || published.envelope.keyId !== next.keyId) throw unavailable();
-    return published;
-  } catch {
-    throw new Error("credential_vault_write_failed");
-  }
-}
-async function readVaultRecoveryBasis(stateDir, keyValue) {
-  const lock = await acquireVaultLock(stateDir, "prepare-reauthorization-recovery");
-  try {
-    const current = await readVaultCredential(stateDir, keyValue);
-    const marker2 = await readMarker(stateDir, keyValue);
-    if (!marker2) throw new Error("credential_vault_conflict_changed");
-    return { current, markerMac: marker2.mac };
-  } finally {
-    await lock.release().catch(() => void 0);
-  }
-}
-async function replaceVaultCredentialAfterReauthorization(stateDir, keyValue, expectedBinding, credential, recoveryMarkerMac) {
-  const lock = await acquireVaultLock(stateDir, "reauthorize");
-  try {
-    const current = await readVaultCredential(stateDir, keyValue);
-    if (vaultRecordBinding(current).binding !== expectedBinding) throw new Error("credential_vault_conflict_changed");
-    const marker2 = await readMarker(stateDir, keyValue);
-    if (recoveryMarkerMac === void 0 && marker2) throw new Error("credential_vault_conflict_quarantined");
-    if (recoveryMarkerMac !== void 0 && marker2?.mac !== recoveryMarkerMac) throw new Error("credential_vault_conflict_changed");
-    if (current.credential.clientId.toLowerCase() !== credential.clientId.toLowerCase() || current.credential.tenant.toLowerCase() !== credential.tenant.toLowerCase()) throw new Error("credential_vault_conflict_identity");
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    if (!marker2) await publishInitialMarker(stateDir, current, keyValue, lock);
-    try {
-      const published = await replaceRecord(stateDir, current, credential, keyValue, lock);
-      await clearMarker(stateDir, keyValue, lock);
-      return published;
-    } catch (error) {
-      const observed = await readVaultCredential(stateDir, keyValue).catch(() => void 0);
-      if (!marker2 && observed?.digest === current.digest && await lock.verifyStillHeld()) await clearMarker(stateDir, keyValue, lock);
-      throw error;
-    }
-  } finally {
-    await lock.release().catch(() => void 0);
-  }
-}
-async function refreshVaultCredential(params) {
-  params.signal?.throwIfAborted();
-  const lock = await acquireVaultLock(params.stateDir, "refresh");
-  try {
-    const current = await readVaultCredential(params.stateDir, params.key);
-    const existing = await readMarker(params.stateDir, params.key);
-    let recovering = false;
-    if (existing) {
-      if (existing.version !== 3 || existing.state !== "quarantined" || existing.reason !== "oauth_uncertain" || existing.recoveryUsed !== 0 || !markerMatches(existing, current)) throw new Error("credential_reauthorization_required");
-      if (Date.now() < Date.parse(existing.updatedAt) + REFRESH_RECOVERY_COOLDOWN_MS) throw new Error("credential_refresh_retry_later");
-    }
-    params.preflight?.(current.credential);
-    params.signal?.throwIfAborted();
-    if (existing) {
-      await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "in_flight", "oauth_pending", 1);
-      recovering = true;
-    } else await publishInitialMarker(params.stateDir, current, params.key, lock, params.testHooks, "oauth_pending");
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    if ((await readVaultCredential(params.stateDir, params.key)).digest !== current.digest) throw new Error("credential_vault_conflict");
-    if (params.signal?.aborted) {
-      if (!recovering) await clearMarker(params.stateDir, params.key, lock);
-      params.signal.throwIfAborted();
-    }
-    let result2;
-    try {
-      result2 = await params.exchange(current.credential, vaultRecordBinding(current));
-      await params.testHooks?.afterExchange?.();
-    } catch (error) {
-      if (recovering) {
-        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", "exhausted");
-        throw error;
-      }
-      if (error instanceof Error && ["authentication_failed", "credential_reauthorization_required", "credential_refresh_temporarily_unavailable"].includes(error.message)) {
-        if ((await readVaultCredential(params.stateDir, params.key)).digest !== current.digest) throw new Error("credential_vault_conflict");
-        await clearMarker(params.stateDir, params.key, lock);
-        throw error;
-      }
-      if (error instanceof Error && error.message === "credential_refresh_outcome_uncertain") {
-        try {
-          await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", recovering ? "exhausted" : "oauth_uncertain");
-        } catch (transitionError) {
-          if (transitionError instanceof Error && transitionError.message === "credential_vault_locked") throw transitionError;
-        }
-      }
-      throw error;
-    }
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    if (typeof result2.accessToken !== "string" || !result2.accessToken || result2.replacementRefreshToken !== void 0 && (!result2.replacementRefreshToken || result2.replacementRefreshToken.length > 32 * 1024)) {
-      try {
-        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", recovering ? "exhausted" : "oauth_uncertain");
-      } catch (transitionError) {
-        if (transitionError instanceof Error && transitionError.message === "credential_vault_locked") throw transitionError;
-      }
-      throw new Error("credential_refresh_outcome_uncertain");
-    }
-    let durable = current;
-    if (result2.replacementRefreshToken !== void 0 && result2.replacementRefreshToken !== current.credential.refreshToken) {
-      try {
-        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "in_flight", "publication");
-        durable = await replaceRecord(params.stateDir, current, { ...current.credential, refreshToken: result2.replacementRefreshToken }, params.key, lock, params.testHooks);
-      } catch {
-        throw new Error("credential_refresh_outcome_uncertain");
-      }
-    }
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    const verified = await readVaultCredential(params.stateDir, params.key);
-    if (verified.digest !== durable.digest || verified.envelope.generation !== durable.envelope.generation || verified.envelope.keyId !== durable.envelope.keyId) throw new Error("credential_refresh_outcome_uncertain");
-    await clearMarker(params.stateDir, params.key, lock);
-    params.onDurableResult?.(result2, vaultRecordBinding(current), vaultRecordBinding(durable));
-    return result2.accessToken;
-  } finally {
-    await lock.release().catch(() => void 0);
-  }
-}
-async function clearVaultQuarantine(stateDir, keyValue, expectedBinding, apply) {
-  if (!apply) {
-    const current = await readVaultCredential(stateDir, keyValue);
-    const binding = vaultRecordBinding(current);
-    if (!expectedBinding || expectedBinding !== binding.binding || !await readMarker(stateDir, keyValue)) throw new Error("credential_vault_conflict");
-    return current;
-  }
-  const lock = await acquireVaultLock(stateDir, "recover-refresh");
-  try {
-    const current = await readVaultCredential(stateDir, keyValue);
-    const binding = vaultRecordBinding(current);
-    if (!expectedBinding || expectedBinding !== binding.binding || !await readMarker(stateDir, keyValue)) throw new Error("credential_vault_conflict");
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    const pinned = await pinDirectory(vaultCredentialDirectory(stateDir), { label: "Microsoft Graph credential vault directory" });
-    try {
-      await pinned.assertCurrent();
-      await unlink(vaultQuarantinePath(stateDir));
-      await pinned.sync();
-      await pinned.assertCurrent();
-    } finally {
-      await pinned.close();
-    }
-    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-    if (await readMarker(stateDir, keyValue)) throw new Error("credential_vault_write_failed");
-    return current;
-  } finally {
-    await lock.release().catch(() => void 0);
-  }
-}
-async function inspectVaultCredential(stateDir, keyValue) {
-  try {
-    const raw = await readVaultRaw(stateDir);
-    const envelope = parseVaultEnvelope(raw.toString("utf8"));
-    const digestValue = digest(raw);
-    let quarantined = false;
-    if (keyValue !== void 0) {
-      decryptVaultEnvelope(envelope, keyValue);
-      quarantined = Boolean(await readMarker(stateDir, keyValue));
-    }
-    return { result: quarantined ? "quarantined" : "valid", generation: envelope.generation, keyId: envelope.keyId, digest: digestValue, binding: vaultRecordBinding({ envelope, digest: digestValue }).binding };
-  } catch (error) {
-    return missing(error) ? { result: "missing" } : { result: "unavailable" };
-  }
+// src/search-page-trail.ts
+import { createHash } from "node:crypto";
+function advanceLink(lane, next) {
+  if (!next) return;
+  const key3 = createHash("sha256").update(next).digest("base64url");
+  const trail = lane.trail ??= [];
+  if (trail.includes(key3)) throw new Error("provider_page_loop");
+  if (trail.length >= 512) throw new Error("provider_page_limit");
+  trail.push(key3);
 }
 
 // src/policy.ts
@@ -760,363 +155,7 @@ function normalizeRelativePath(value = "") {
   return parts2.join("/");
 }
 
-// src/shortcut-upgrade.ts
-function eligible(root3) {
-  return root3.include_descendants && root3.shortcut_bindings === void 0 && root3.permissions.read && (root3.permissions.write || root3.permissions.delete);
-}
-function store(dir, secret, root3, revision = "") {
-  const scope = createHash4("sha256").update(JSON.stringify([dir, root3.label, root3.drive_id, root3.item_id])).digest("hex");
-  const file = join2(vaultCredentialDirectory(dir), "links-" + scope + revision);
-  const key3 = hkdfSync("sha256", decodeVaultKey(secret), scope, "graph-links-v1" + revision, 32);
-  return { file, key: key3 };
-}
-function recordLinks(dir, secret, root3, pins2, revision = "", inventoryVersion = 1, retryBefore) {
-  if (!eligible(root3)) throw Error("access_denied");
-  const { file, key: key3 } = store(dir, secret, root3, revision);
-  const nonce = randomBytes2(12);
-  const cipher = createCipheriv2("aes-256-gcm", key3, nonce);
-  const body = Buffer.concat([cipher.update(JSON.stringify(inventoryVersion === 2 ? { version: 2, pins: pins2, retryBefore } : pins2)), cipher.final()]);
-  try {
-    writeFileSync(file + ".registered", "v1", { flag: "wx", mode: 384, flush: true });
-    writeFileSync(file, Buffer.concat([nonce, cipher.getAuthTag(), body]), { flag: "wx", mode: 384, flush: true });
-  } catch (error) {
-    if (error.code !== "EEXIST") throw error;
-  }
-}
-function successor(bytes) {
-  return ".direct-" + createHash4("sha256").update(bytes).digest("hex");
-}
-function extendsLinks(previous2, pins2) {
-  for (const old of previous2) {
-    const current = pins2.find((pin) => pin.path === old.path);
-    if (!current || current.alias_drive_id !== old.alias_drive_id || current.alias_item_id !== old.alias_item_id || current.drive_id !== old.drive_id || current.item_id !== old.item_id)
-      throw Error("shortcut_target_changed");
-  }
-  return pins2.length > previous2.length;
-}
-function effectiveLinks(config, dir, label2, legacyEmpty, revision = "", prior) {
-  if (!dir || !config.policy || !config.credentialVaultKey) return config;
-  const policy = validatePolicy(config.policy);
-  const root3 = policy.services.onedrive.allowed_roots.find((r) => r.label === label2);
-  if (!root3 || !eligible(root3)) return config;
-  const { file, key: key3 } = store(dir, config.credentialVaultKey, root3, revision);
-  let bytes;
-  try {
-    const marker2 = lstatSync(file + ".registered");
-    if (!marker2.isFile() || marker2.size !== 2) throw Error("access_denied");
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    try {
-      lstatSync(file);
-    } catch (missing4) {
-      if (missing4.code === "ENOENT") return config;
-      throw missing4;
-    }
-    throw Error("access_denied");
-  }
-  const stat2 = lstatSync(file);
-  if (!stat2.isFile() || stat2.size < 28 || stat2.size > 1024 * 1024) throw Error("access_denied");
-  bytes = readFileSync(file);
-  const decipher = createDecipheriv2("aes-256-gcm", key3, bytes.subarray(0, 12));
-  decipher.setAuthTag(bytes.subarray(12, 28));
-  const payload = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString());
-  const pins2 = payload?.version === 2 ? payload.pins : payload;
-  if (!Array.isArray(pins2)) throw Error("access_denied");
-  const copy = structuredClone(policy);
-  copy.services.onedrive.allowed_roots.find((r) => r.label === label2).shortcut_bindings = pins2;
-  const result2 = { ...config, policy: validatePolicy(copy) };
-  if (prior && !extendsLinks(prior.pins, pins2)) {
-    if (prior.pins.length === 0 && pins2.length === 0 && payload.version === 2 && !Object.hasOwn(payload, "retryBefore") && Object.keys(payload).length === 2) return result2;
-    throw Error("access_denied");
-  }
-  let before;
-  if (!revision && Array.isArray(payload) && pins2.length === 0) {
-    before = Math.min(stat2.birthtimeMs, stat2.mtimeMs, lstatSync(file + ".registered").mtimeMs);
-  } else if (prior && payload?.version === 2 && Number.isFinite(payload.retryBefore) && pins2.length < 64) {
-    before = Math.min(prior.before, payload.retryBefore);
-  } else return result2;
-  const next = successor(bytes);
-  const restored = effectiveLinks(config, dir, label2, legacyEmpty, next, { before, pins: pins2 });
-  if (restored !== config) return restored;
-  legacyEmpty?.(next, before);
-  return result2;
-}
-
-// src/onedrive-filename-index.ts
-var fold = (s) => s.normalize("NFC").toLocaleLowerCase("en-US");
-var stem = (s) => s.lastIndexOf(".") > 0 ? s.slice(0, s.lastIndexOf(".")) : s;
-var tokens = (s) => s.match(new RegExp("\\p{L}+|\\p{Nd}+", "gu")) ?? [];
-var accents = (s) => s.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "");
-var transliterate = (s) => accents(s.replaceAll("\xE4", "ae").replaceAll("\xF6", "oe").replaceAll("\xFC", "ue").replaceAll("\xDF", "ss").replaceAll("\xF8", "o").replaceAll("\xE6", "ae"));
-var digits = (s) => (s.match(new RegExp("\\p{Nd}+", "gu")) ?? []).join(":");
-function near(a, b) {
-  if (Math.abs(a.length - b.length) > 2) return false;
-  const x = [...a], y = [...b];
-  if (Math.min(x.length, y.length) < 4 || Math.abs(x.length - y.length) > 1) return false;
-  let i = 0;
-  while (i < x.length && x[i] === y[i]) i++;
-  if (x.length !== y.length)
-    return x.slice(i + Number(x.length > y.length)).join("") === y.slice(i + Number(y.length > x.length)).join("");
-  return x.slice(i + 1).join("") === y.slice(i + 1).join("") || x[i] === y[i + 1] && x[i + 1] === y[i] && x.slice(i + 2).join("") === y.slice(i + 2).join("");
-}
-function form(value, query) {
-  const words = tokens(value), stemWords = tokens(stem(value));
-  return {
-    words: query ? [...new Set(words)] : words,
-    joined: words.join(""),
-    stemWords,
-    stem: stemWords.join("")
-  };
-}
-function prepare(value, query = false) {
-  const plain = accents(value), alternate = transliterate(value);
-  const primary = form(plain, query);
-  return { value, numbers: digits(value), primary, alternate: plain === alternate ? primary : form(alternate, query) };
-}
-function matches(words, term, numbered) {
-  for (const word of words) {
-    if (word === term || term.length >= (numbered ? 4 : 3) && word.includes(term) && !new RegExp("^\\p{Nd}", "u").test(term)) return true;
-  }
-  return false;
-}
-var link = /^(?:s|es|n|en|er|e)$/;
-function compound(words, term) {
-  if (term.length < 6) return false;
-  for (let i = 1; i < words.length; i++) {
-    const left = words[i - 1], right = words[i];
-    const gap = term.length - left.length - right.length;
-    if (gap < 0 || gap > 2 || left.length < 3 || right.length < 3 || !term.startsWith(left) || !term.endsWith(right)) continue;
-    if (!gap || left.length >= 4 && right.length >= 4 && link.test(term.slice(left.length, -right.length)))
-      return true;
-  }
-  return false;
-}
-function contextual(name3, folder, query, numbered) {
-  const { words } = name3, wanted = query.words;
-  if (!wanted.length) return Infinity;
-  if (name3.joined === query.joined || name3.stem === query.joined) return 3;
-  let filename2 = 0, context = 0, missing4 = 0, unmatched = "";
-  for (const term of wanted) {
-    if (matches(words, term, numbered) || compound(name3.stemWords, term)) filename2++;
-    else if (matches(folder.words, term, numbered)) context++;
-    else {
-      if (term.length < 4 || new RegExp("^\\p{Nd}", "u").test(term)) return Infinity;
-      missing4++;
-      unmatched = term;
-    }
-  }
-  if (!missing4) {
-    if (!context) return 5;
-    if (!filename2) return 7;
-    return name3.stemWords.length === filename2 && name3.stemWords.every((word) => wanted.includes(word)) && new Set(name3.stemWords).size === filename2 ? 5.5 : 6;
-  }
-  if (missing4 === 1) {
-    if (unmatched.length >= 7 && name3.stemWords.some((word) => word.length >= 5 && unmatched.startsWith(word) && /^(?:en|er|es|ern)$/.test(unmatched.slice(word.length)))) return 9.5;
-    if (words.some((word) => !new RegExp("^\\p{Nd}", "u").test(word) && near(word, unmatched))) return 10;
-  }
-  const evidence = filename2 + context;
-  return evidence >= 2 ? 8 + Number(!filename2) + missing4 / wanted.length : Infinity;
-}
-function rank(name3, folder, query) {
-  const q = query.value;
-  if (name3.value === q) return 0;
-  if (query.numbers && query.numbers !== name3.numbers && query.numbers !== (folder.numbers && name3.numbers ? folder.numbers + ":" + name3.numbers : folder.numbers || name3.numbers)) return Infinity;
-  if (stem(name3.value) === q) return 1;
-  if (!query.numbers && name3.value.includes(q) && (q.length >= 4 || !query.primary.words.length)) return 2;
-  const score = contextual(name3.primary, folder.primary, query.primary, !!query.numbers);
-  if (name3.primary === name3.alternate && folder.primary === folder.alternate && query.primary === query.alternate)
-    return score;
-  return Math.min(score, contextual(name3.alternate, folder.alternate, query.alternate, !!query.numbers));
-}
-function post(map, key3, item2) {
-  const list = map.get(key3);
-  if (list) list.push(item2);
-  else map.set(key3, [item2]);
-}
-function fusedScore(words, pool, lengths) {
-  let score = Infinity;
-  for (const word of words) {
-    if (word.length < 8) continue;
-    for (const size of lengths) {
-      if (size > word.length - 4) continue;
-      const left = word.slice(0, size);
-      if (!pool.has(left)) continue;
-      for (let gap = 0; gap <= 2; gap++) {
-        const right = word.slice(size + gap);
-        if (right === left || !pool.has(right)) continue;
-        if (!gap) return 11.5;
-        if (link.test(word.slice(size, size + gap))) score = 12.5;
-      }
-    }
-  }
-  return score;
-}
-function filenameIndex(items) {
-  const names = /* @__PURE__ */ new Map(), stems = /* @__PURE__ */ new Map();
-  const grams = /* @__PURE__ */ new Map();
-  const frequency = /* @__PURE__ */ new Map();
-  const metadata = /* @__PURE__ */ new Map();
-  function parts2(value) {
-    let entry = metadata.get(value);
-    if (!entry) {
-      entry = prepare(fold(value));
-      metadata.set(value, entry);
-    }
-    return entry;
-  }
-  const files = items.filter((item2) => item2.kind === "file");
-  for (const item2 of files) {
-    const file = parts2(item2.name), name3 = file.value;
-    for (const word of new Set(file.primary.stemWords)) {
-      if (word.length >= 7) frequency.set(word, (frequency.get(word) ?? 0) + 1);
-    }
-    post(names, name3, item2);
-    post(stems, stem(name3), item2);
-    const seen = /* @__PURE__ */ new Set();
-    for (let i = 0; i < name3.length; i++) {
-      const gram = name3.slice(i, i + 3);
-      if (!seen.has(gram)) post(grams, gram, item2);
-      seen.add(gram);
-    }
-  }
-  return (mode2, query, path, filters, variants = []) => {
-    const q = fold(query), prefix = path ? path + "/" : "";
-    const ranked = mode2 === "filename_ranked";
-    const requiredDigits = ranked ? digits(q) : "";
-    const terms = ranked ? [.../* @__PURE__ */ new Set([q, ...variants.map(fold)])].filter((term) => !requiredDigits || digits(term) === requiredDigits).map((term) => prepare(term, true)) : [];
-    const pooled = terms.length > 1 && terms.every((t) => !t.numbers && !t.value.includes("/") && t.primary.words.every((w) => w.length >= 4)) ? new Set(terms.flatMap((t) => t.primary.words)) : void 0;
-    const lengths = pooled && new Set([...pooled].map((word) => word.length));
-    const anchors = /* @__PURE__ */ new Set();
-    if (pooled && pooled.size <= 32) {
-      const seen = /* @__PURE__ */ new Set();
-      const limit2 = Math.min(4, Math.ceil(files.length / 100));
-      for (const term of terms) {
-        if (term.primary.words.length < 2) continue;
-        for (const word of term.primary.words) {
-          if (seen.has(word) && (frequency.get(word) ?? Infinity) <= limit2) anchors.add(word);
-          seen.add(word);
-        }
-      }
-    }
-    const candidates = mode2 === "filename_exact" ? names.get(q) : mode2 === "filename_stem" ? stems.get(stem(q)) : mode2 === "filename_contains" && q.length >= 3 ? grams.get(q.slice(0, 3)) : files;
-    const hits = /* @__PURE__ */ new Map();
-    for (const item2 of candidates ?? []) {
-      const file = parts2(item2.name), name3 = file.value;
-      if (filters.fileExtensions && !filters.fileExtensions.some((ext) => name3.endsWith("." + ext)) || filters.fileExtension && !name3.endsWith("." + filters.fileExtension) || filters.modifiedAfter && item2.modifiedAt < Date.parse(filters.modifiedAfter) || filters.modifiedBefore && item2.modifiedAt >= Date.parse(filters.modifiedBefore) || mode2 === "filename_contains" && !name3.includes(q)) continue;
-      for (const alias of item2.aliases) {
-        if (!alias.startsWith(prefix) || filters.directOnly && alias.slice(prefix.length).includes("/")) continue;
-        let score = name3 === q ? 0 : 1;
-        if (ranked) {
-          score = Infinity;
-          const folder = parts2(alias.slice(0, Math.max(0, alias.lastIndexOf("/"))));
-          for (const term of terms) {
-            const candidate = term.value.includes("/") ? fold(alias) === term.value.replace(/^\//, "") ? -1 : Infinity : rank(file, folder, term);
-            score = Math.min(score, candidate);
-          }
-          if (!Number.isFinite(score) && pooled && !file.numbers) {
-            const anchor = file.primary.stemWords[0];
-            if (file.primary.stemWords.length === 1 && pooled.has(anchor) && !folder.numbers && accents(stem(file.value)) === anchor) {
-              const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
-              if (parent !== anchor && pooled.has(parent)) score = 13;
-            }
-            const stemWords = file.primary.stemWords;
-            if (stemWords.length === 2 && !folder.numbers && pooled.size <= 32) {
-              const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
-              if (pooled.has(parent) && !stemWords.includes(parent)) {
-                for (const term of pooled) {
-                  if (term !== parent && compound(stemWords, term)) {
-                    score = 13.5;
-                    break;
-                  }
-                }
-              }
-            }
-            let first;
-            for (const word of file.primary.stemWords) {
-              if (!pooled.has(word)) continue;
-              if (first && word !== first) {
-                score = 11;
-                break;
-              }
-              first = word;
-            }
-            if (first && !Number.isFinite(score)) {
-              const words = file.primary.stemWords;
-              for (let i = 1; i < words.length; i++) {
-                const left = words[i - 1], right = words[i];
-                if (left === first || right === first || left.length < 3 || right.length < 3) continue;
-                if (pooled.has(left + right) || pooled.size <= 32 && [...pooled].some((term) => term !== first && compound([left, right], term))) {
-                  score = 12;
-                  break;
-                }
-              }
-            }
-          }
-          if (!Number.isFinite(score) && pooled && lengths && !file.numbers)
-            score = fusedScore(file.primary.stemWords, pooled, lengths);
-          if (anchors.size && !file.numbers && !folder.numbers && score >= 7) {
-            const words = file.primary.stemWords;
-            if (words.some((word) => anchors.has(word))) {
-              if (Number.isFinite(score) && score !== 7) score = 6.5 + score / 100;
-              else if (words.length <= 3 && new Set(words).size === words.length)
-                score = Math.min(score, 14);
-            }
-          }
-          if (!Number.isFinite(score) && !(filters.includeRecentUnmatched && Number.isFinite(item2.modifiedAt))) continue;
-        }
-        const key3 = JSON.stringify([item2.identity.drive, item2.identity.item]);
-        const prior = hits.get(key3);
-        if (prior && (prior.score < score || prior.score === score && alias >= prior.path)) continue;
-        hits.set(key3, { item: item2, path: alias, score, key: key3 });
-      }
-    }
-    const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-    const ordered = [...hits.values()].sort((a, b) => {
-      if (filters.sortBy === "modified_desc") {
-        const time2 = (ms) => Number.isFinite(ms) ? ms : -Infinity;
-        const delta = time2(b.item.modifiedAt) - time2(a.item.modifiedAt);
-        if (delta) return delta;
-      }
-      return a.score - b.score || compare(a.path, b.path) || compare(a.key, b.key);
-    });
-    if (!filters.includeRecentUnmatched) return ordered;
-    const matches4 = ordered.filter((h) => Number.isFinite(h.score));
-    const recent = ordered.filter((h) => !Number.isFinite(h.score));
-    const size = Math.max(2, filters.pageSize ?? 5);
-    const out = [];
-    for (let m = 0, r = 0; m < matches4.length || r < recent.length; ) {
-      const n = Math.min(matches4.length - m, Math.max(Math.ceil(size / 2), size - (recent.length - r)));
-      out.push(...matches4.slice(m, m + n), ...recent.slice(r, r + size - n));
-      m += n;
-      r += size - n;
-    }
-    return out;
-  };
-}
-function discoveryEvidence(score, source2, filters) {
-  const match_type = score <= 0 ? "exact" : "lexical";
-  if (!filters.sortBy) return { match_type };
-  const shared2 = { match_source: source2, requires_content_verification: true };
-  return Number.isFinite(score) ? { ...shared2, match_type, match_reasons: [score <= 0 ? "exact" : "filename_or_path"], rank_cost: score } : { ...shared2, match_type: "recent_unmatched", match_reasons: ["modified_time_only"] };
-}
-
-// src/search-page-trail.ts
-import { createHash as createHash5 } from "node:crypto";
-function advanceLink(lane, next) {
-  if (!next) return;
-  const key3 = createHash5("sha256").update(next).digest("base64url");
-  const trail = lane.trail ??= [];
-  if (trail.includes(key3)) throw new Error("provider_page_loop");
-  if (trail.length >= 512) throw new Error("provider_page_limit");
-  trail.push(key3);
-}
-
-// src/onedrive-shortcuts.ts
-import { createHash as createHash7 } from "node:crypto";
-import { debuglog } from "node:util";
-
 // src/graph.ts
-import { createHash as createHash6 } from "node:crypto";
 var GRAPH = "https://graph.microsoft.com/v1.0";
 var MAX_JSON_BYTES = 512 * 1024;
 var DEFAULT_GRAPH_REQUEST_TIMEOUT_MS = 3e4;
@@ -1323,7 +362,7 @@ async function readBytes(response, maximum) {
 async function readDigest(response, maximum) {
   const length = Number(response.headers.get("content-length"));
   if (Number.isFinite(length) && length > maximum) throw new Error("provider_response_too_large");
-  const hash = createHash6("sha256");
+  const hash = createHash2("sha256");
   if (!response.body) return { bytes: 0, sha256: hash.digest("hex") };
   const reader = response.body.getReader();
   let total = 0;
@@ -2186,8 +1225,8 @@ async function driveRead(root3, relativePath, token2, mode2, maxBytes2, signal, 
   if (!contentTypeAllowed(mime) && !(mode2 === "digest" && target?.followedShortcut && mime.split(";", 1)[0].trim() === "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) throw new Error("unsupported_file_type");
   if (Number(metadata.size) > maxBytes2) throw new Error("file_too_large");
   if (mode2 === "digest") {
-    const digest5 = await graphDigestRequest(token2, target ? target.pathname + "/content" : drivePath(root3, relativePath, "/content"), maxBytes2, signal, fetchFn);
-    return { ok: true, operation: "read", item: target ? { ...safeDriveItem(root3, metadata), parent: null, relative_path: relativePath } : safeDriveItem(root3, metadata), bytes: digest5.bytes, mode: mode2, sha256: digest5.sha256 };
+    const digest6 = await graphDigestRequest(token2, target ? target.pathname + "/content" : drivePath(root3, relativePath, "/content"), maxBytes2, signal, fetchFn);
+    return { ok: true, operation: "read", item: target ? { ...safeDriveItem(root3, metadata), parent: null, relative_path: relativePath } : safeDriveItem(root3, metadata), bytes: digest6.bytes, mode: mode2, sha256: digest6.sha256 };
   }
   const bytes = await graphRequest(token2, target ? target.pathname + "/content" : drivePath(root3, relativePath, "/content"), { signal, response: "bytes", maxBytes: maxBytes2 }, fetchFn);
   const base = { ok: true, operation: "read", item: target ? { ...safeDriveItem(root3, metadata), parent: null, relative_path: relativePath } : safeDriveItem(root3, metadata), bytes: bytes.byteLength, mode: mode2 };
@@ -2265,7 +1304,7 @@ async function driveWriteSource(root3, relativePath, token2, source2, contentTyp
     const sourceFailure = {};
     let streamCompleted = source2.size === 0;
     async function* bodyChunks() {
-      const hash2 = createHash6("sha256");
+      const hash2 = createHash2("sha256");
       try {
         for (let offset = 0; offset < source2.size; ) {
           const chunk = await source2.readChunk(offset, Math.min(uploadChunkBytes, source2.size - offset));
@@ -2312,7 +1351,7 @@ async function driveWriteSource(root3, relativePath, token2, source2, contentTyp
     signal
   }, fetchFn);
   const uploadUrl = canonicalDriveUploadUrl(session?.uploadUrl);
-  const hash = createHash6("sha256");
+  const hash = createHash2("sha256");
   let chunks = 0;
   try {
     for (let offset = 0; offset < source2.size; ) {
@@ -2395,7 +1434,1228 @@ async function driveCreateFolder(root3, parentRelativePath, name3, conflictBehav
   return { ok: true, operation: "create_folder", item: safeDriveItem(root3, item2) };
 }
 
+// src/continuation.ts
+var CONTINUATION_TTL_MS = 5 * 60 * 1e3;
+var MAX_CONTINUATIONS = 1024;
+var MAX_CONTINUATION_STATE_BYTES = 4 * 1024 * 1024;
+var MAX_CONTINUATION_STORE_BYTES = 32 * 1024 * 1024;
+function normalizedValue(value) {
+  if (Array.isArray(value)) return value.map(normalizedValue);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== void 0).sort(([left], [right]) => left.localeCompare(right)).map(([key3, entry]) => [key3, normalizedValue(entry)]));
+  }
+  return value;
+}
+function normalizedCriteria(value) {
+  return JSON.stringify(normalizedValue(value));
+}
+var ContinuationStore = class {
+  constructor(ttlMs = CONTINUATION_TTL_MS, maximum = MAX_CONTINUATIONS, now = Date.now, maximumBytes = MAX_CONTINUATION_STORE_BYTES, maximumStateBytes = MAX_CONTINUATION_STATE_BYTES) {
+    this.ttlMs = ttlMs;
+    this.maximum = maximum;
+    this.now = now;
+    this.maximumBytes = maximumBytes;
+    this.maximumStateBytes = maximumStateBytes;
+    if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 || !Number.isSafeInteger(maximum) || maximum < 1 || !Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || !Number.isSafeInteger(maximumStateBytes) || maximumStateBytes < 1 || maximumStateBytes > maximumBytes) throw new Error("invalid_continuation_store");
+  }
+  ttlMs;
+  maximum;
+  now;
+  maximumBytes;
+  maximumStateBytes;
+  #records = /* @__PURE__ */ new Map();
+  #storedBytes = 0;
+  get size() {
+    this.prune();
+    return this.#records.size;
+  }
+  prune() {
+    const now = this.now();
+    for (const [handle, record4] of this.#records) if (record4.expiresAt <= now) this.#delete(handle);
+  }
+  #delete(handle) {
+    const record4 = this.#records.get(handle);
+    if (!record4) return;
+    this.#storedBytes -= record4.storageBytes;
+    this.#records.delete(handle);
+  }
+  #retain(handle, value) {
+    let storageBytes;
+    try {
+      storageBytes = Buffer.byteLength(JSON.stringify({ ...value, storageBytes: Number.MAX_SAFE_INTEGER }), "utf8");
+    } catch {
+      throw new Error("invalid_continuation");
+    }
+    if (storageBytes > this.maximumBytes) throw new Error("invalid_continuation");
+    while (this.#records.size >= this.maximum || this.#storedBytes + storageBytes > this.maximumBytes) {
+      const oldest = this.#records.keys().next().value;
+      if (oldest === void 0) throw new Error("invalid_continuation");
+      this.#delete(oldest);
+    }
+    this.#records.set(handle, { ...value, storageBytes });
+    this.#storedBytes += storageBytes;
+  }
+  issue(binding, providerNextLink, expectedPath, state) {
+    this.prune();
+    const canonical = canonicalProviderContinuation(providerNextLink, expectedPath, "invalid_provider_response");
+    if (state?.resultCount !== void 0 && (!Number.isSafeInteger(state.resultCount) || state.resultCount < 0)) throw new Error("invalid_continuation");
+    let handle;
+    do {
+      handle = `mgc1_${randomBytes(32).toString("base64url")}`;
+    } while (this.#records.has(handle));
+    const createdAt = this.now();
+    this.#retain(handle, { ...binding, providerNextLink: canonical, expectedPath, ...state ? { state: { ...state } } : {}, createdAt, expiresAt: createdAt + this.ttlMs });
+    return handle;
+  }
+  issueState(binding, expectedPath, state) {
+    this.prune();
+    let encoded;
+    try {
+      encoded = JSON.stringify(state);
+    } catch {
+      throw new Error("invalid_continuation");
+    }
+    if (!encoded || Buffer.byteLength(encoded, "utf8") > this.maximumStateBytes) throw new Error("invalid_continuation");
+    let handle;
+    do {
+      handle = `mgc1_${randomBytes(32).toString("base64url")}`;
+    } while (this.#records.has(handle));
+    const createdAt = this.now();
+    this.#retain(handle, { ...binding, expectedPath, state: structuredClone(state), createdAt, expiresAt: createdAt + this.ttlMs });
+    return handle;
+  }
+  verify(handle, binding) {
+    this.prune();
+    if (typeof handle !== "string" || !/^mgc1_[A-Za-z0-9_-]{43}$/.test(handle)) throw new Error("invalid_continuation");
+    const record4 = this.#records.get(handle);
+    if (!record4 || record4.expiresAt <= this.now()) {
+      if (record4) this.#delete(handle);
+      throw new Error("invalid_continuation");
+    }
+    for (const key3 of ["agentId", "service", "action", "resource", "criteria"]) {
+      if (record4[key3] !== binding[key3]) throw new Error("invalid_continuation");
+    }
+    return record4;
+  }
+  /** Claim only after authorization and binding checks, before any async work. */
+  consumeState(handle, binding, expectedPath) {
+    const state = this.continuationState(this.verify(handle, binding), expectedPath);
+    this.#delete(handle);
+    return state;
+  }
+  providerPath(record4, expectedPath) {
+    if (record4.expectedPath !== expectedPath) throw new Error("invalid_continuation");
+    if (record4.providerNextLink === void 0) throw new Error("invalid_continuation");
+    return canonicalProviderContinuation(record4.providerNextLink, expectedPath, "invalid_provider_response");
+  }
+  continuationState(record4, expectedPath) {
+    if (record4.expectedPath !== expectedPath || record4.providerNextLink !== void 0 || record4.state === void 0) throw new Error("invalid_continuation");
+    return structuredClone(record4.state);
+  }
+  resolve(handle, binding, expectedPath) {
+    return this.providerPath(this.verify(handle, binding), expectedPath);
+  }
+};
+
+// src/calendar-replay.ts
+var digest = (value) => createHash3("sha256").update(normalizedCriteria(value)).digest("hex");
+var attempts = /* @__PURE__ */ new Map();
+function calendarAttempt(scope, payload, reserve = true, now = Date.now()) {
+  const fingerprint2 = digest(payload);
+  const key3 = digest([scope, payload.transactionId ?? fingerprint2]);
+  for (const [k, item2] of attempts) if (!item2.pending && item2.expires <= now) attempts.delete(k);
+  const previous2 = attempts.get(key3);
+  if (previous2) {
+    if (previous2.payload !== fingerprint2) return { state: "mismatch" };
+    return { state: "existing", attempt: previous2, key: key3 };
+  }
+  if (!reserve) return { state: "absent" };
+  if (attempts.size >= 4096) return { state: "capacity" };
+  const attempt2 = { payload: fingerprint2, expires: now + 864e5, pending: true };
+  attempts.set(key3, attempt2);
+  return { state: "new", attempt: attempt2, key: key3 };
+}
+
+// src/outlook-availability.ts
+var minute = 6e4;
+var iso = (ms) => new Date(ms).toISOString();
+function schedulingWindow(start2, end, duration, buffer = 0) {
+  const instant = (s) => /(?:Z|[+-]\d\d:\d\d)$/.test(s) ? Date.parse(s) : NaN;
+  const from = instant(start2), until = instant(end);
+  if (!Number.isInteger(duration) || duration < 5 || duration > 1440 || duration % 5 || !Number.isInteger(buffer) || buffer < 0 || buffer > 120 || buffer % 5 || !Number.isFinite(until - from) || until - from < duration * minute || until - from > 7 * 864e5 || from % minute || until % minute) throw Error("invalid_calendar_window");
+  return { from, until, duration, buffer, start: from - buffer * minute, end: until + buffer * minute };
+}
+function calendarCoverage(items, incomplete) {
+  const entries = [];
+  const utc = (value) => value?.timeZone === "UTC" && typeof value.dateTime === "string" ? Date.parse(value.dateTime.replace(/Z?$/, "Z")) : NaN;
+  for (const item2 of items) {
+    if (item2?.isCancelled === true) continue;
+    const status = item2?.showAs ?? item2?.status;
+    const start2 = utc(item2?.start), end = utc(item2?.end);
+    if (!(end > start2)) {
+      incomplete = true;
+      continue;
+    }
+    entries.push({ start: start2, end, status });
+  }
+  return { entries, incomplete };
+}
+function guestCoverage(rows, address, optional, window) {
+  const matches4 = rows.filter((row2) => typeof row2?.scheduleId === "string" && row2.scheduleId.toLowerCase() === address.toLowerCase());
+  const row = matches4[0], view = row?.availabilityView;
+  const step = 5 * minute;
+  if (matches4.length !== 1 || row.error || !Array.isArray(row.scheduleItems) || typeof view !== "string" || view.length !== Math.ceil((window.end - window.start) / step) || !/^[01234]+$/.test(view))
+    return { entries: [], optional, incomplete: true };
+  const coverage = calendarCoverage(row.scheduleItems, false);
+  const codes = { free: "0", workingElsewhere: "0", tentative: "1", busy: "2", oof: "3" };
+  const merged = Array(view.length).fill("0");
+  for (const entry of coverage.entries) {
+    const code = codes[entry.status];
+    if (!code) continue;
+    const first = Math.max(0, Math.floor((entry.start - window.start) / step));
+    const last = Math.min(view.length, Math.ceil((entry.end - window.start) / step));
+    for (let i = first; i < last; i++) if (code > merged[i]) merged[i] = code;
+  }
+  for (let i = 0; i < view.length; i++) {
+    if (view[i] === merged[i]) continue;
+    const start2 = window.start + i * step;
+    coverage.entries.push({ start: start2, end: start2 + step, status: view[i] === "2" || view[i] === "3" ? "busy" : "unknown" });
+  }
+  return { ...coverage, optional };
+}
+function rankSlots(window, sources2, onsite = false, preferences = []) {
+  const preferred = new Set(preferences.map((value) => Date.parse(value)));
+  const options = [];
+  let excluded = 0;
+  for (let from = window.from; from + window.duration * minute <= window.until; from += 15 * minute) {
+    const until = from + window.duration * minute;
+    let blocked = false, tentative = false, unchecked = !sources2.length, optionalConflicts = 0;
+    for (const source2 of sources2) {
+      let missing4 = source2.incomplete, soft = false, hard = false;
+      for (const event of source2.entries) {
+        if (event.start >= until + window.buffer * minute || event.end <= from - window.buffer * minute) continue;
+        switch (event.status) {
+          case "busy":
+          case "oof":
+            hard = true;
+            break;
+          case "workingElsewhere":
+            hard ||= onsite;
+            break;
+          case "tentative":
+            soft = true;
+            break;
+          case "free":
+            break;
+          default:
+            missing4 = true;
+        }
+      }
+      if (source2.optional) optionalConflicts += Number(hard || soft || missing4);
+      else {
+        blocked ||= hard;
+        tentative ||= soft;
+        unchecked ||= missing4;
+      }
+    }
+    if (blocked) {
+      excluded++;
+      continue;
+    }
+    const status = unchecked ? "unchecked" : tentative ? "tentative" : "available";
+    options.push({ startDateTime: iso(from), endDateTime: iso(until), status, preferred: preferred.has(from), optionalConflicts });
+  }
+  const order = ["available", "tentative", "unchecked"];
+  options.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || Number(b.preferred) - Number(a.preferred) || a.optionalConflicts - b.optionalConflicts || a.startDateTime.localeCompare(b.startDateTime));
+  return { options: options.slice(0, 3), excluded, reserved: false };
+}
+function organizerWarnings(window, sources2) {
+  const warnings = [];
+  for (const source2 of sources2) {
+    if (source2.optional) continue;
+    let unknown = source2.incomplete;
+    for (const item2 of source2.entries) {
+      const start2 = Math.max(window.from, item2.start), end = Math.min(window.until, item2.end);
+      if (end <= start2 || item2.status === "free" || item2.status === "workingElsewhere") continue;
+      if (!["busy", "oof", "tentative"].includes(item2.status)) {
+        unknown = true;
+        continue;
+      }
+      warnings.push({ code: "calendar_overlap", role: "organizer", start: iso(start2), end: iso(end) });
+    }
+    if (unknown) warnings.push({ code: "availability_unknown", role: "organizer" });
+  }
+  return warnings;
+}
+
+// src/draft-review.ts
+import { createHash as createHash4 } from "node:crypto";
+function label(value, limit2 = 36) {
+  const raw = String(value);
+  const safe = raw.replace(/[^a-zA-Z0-9._+/@=-]/g, "_");
+  if (safe === raw && raw.length <= limit2) return raw;
+  const ref = createHash4("sha256").update(raw).digest("hex").slice(0, 16);
+  return safe.slice(0, limit2 - 26) + "~" + safe.slice(-8) + "#" + ref;
+}
+function draftReview(account, p, identity2, plan2) {
+  const target = "Account " + label(account) + "; draft " + label(p.messageId) + "; version " + label(p.expectedChangeKey);
+  if (plan2) return target + "; keep " + plan2.keep.length + ", add " + plan2.add.length + ", replace " + plan2.replace.length + ", remove " + plan2.remove.length + ". Check full preview binding: " + identity2 + ". Verify uploads before permanent removal. Partial changes may remain.";
+  const removal = target + "; permanently remove attachment " + label(p.attachmentId) + "; snapshot " + identity2.slice(0, 16);
+  if (p.action === "remove_attachment") return removal;
+  return removal + "; first upload and verify " + label(p.attachmentName, 48) + " (" + label(p.attachmentContentType) + ", " + p.sourceByteSize + " bytes), SHA-256 " + p.sourceSha256 + ". Both files may remain if removal fails.";
+}
+
+// src/draft-sync.ts
+import { createHash as createHash5 } from "node:crypto";
+
+// src/draft-inventory.ts
+import { isDeepStrictEqual } from "node:util";
+function draftInventory(rows) {
+  const inventory = /* @__PURE__ */ new Map();
+  for (const row of rows) {
+    const item2 = row;
+    if (!item2 || typeof item2.id !== "string" || !item2.id.trim() || inventory.has(item2.id))
+      throw new Error("invalid_provider_response");
+    inventory.set(item2.id, item2);
+  }
+  return inventory;
+}
+function withoutDraftFile(inventory, id4) {
+  const target = inventory.get(id4);
+  if (!target) throw new Error("attachment_not_found");
+  if (target["@odata.type"] !== "#microsoft.graph.fileAttachment" || target.isInline !== false || target.contentId || target.contentLocation)
+    throw new Error("protected_attachment");
+  const remaining = new Map(inventory);
+  remaining.delete(id4);
+  return remaining;
+}
+function verifyDraftInventory(expected, actual) {
+  if (!isDeepStrictEqual(expected, actual)) throw new Error("attachment_inventory_changed");
+}
+
+// src/draft-sync.ts
+function syncPlan(inventory, snapshot2, account, messageId, desired) {
+  const { keep, remove, uploads } = desired;
+  if (!Array.isArray(keep) || !Array.isArray(remove) || !Array.isArray(uploads) || keep.length > 512 || remove.length + uploads.length > 10 || inventory.size + uploads.length > 512)
+    throw Error("invalid_attachment_set");
+  const targets2 = /* @__PURE__ */ new Set();
+  const classify = (id4, destructive) => {
+    if (typeof id4 !== "string" || !inventory.has(id4) || targets2.has(id4)) throw Error("invalid_attachment_set");
+    if (destructive) {
+      if (id4 === "." || id4 === "..") throw Error("invalid_attachment_set");
+      withoutDraftFile(inventory, id4);
+    }
+    targets2.add(id4);
+  };
+  keep.forEach((id4) => classify(id4, false));
+  remove.forEach((id4) => classify(id4, true));
+  const keys = /* @__PURE__ */ new Set(), files = /* @__PURE__ */ new Set();
+  const ordered = [...uploads].map((u) => {
+    if (!u || typeof u.clientKey !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(u.clientKey) || keys.has(u.clientKey) || typeof u.sourceSha256 !== "string" || !/^[0-9a-f]{64}$/.test(u.sourceSha256) || !Number.isSafeInteger(u.sourceByteSize) || u.sourceByteSize < 1 || typeof u.attachmentName !== "string" || !u.attachmentName.trim() || typeof u.attachmentContentType !== "string" || !u.attachmentContentType.trim() || typeof u.attachmentMediaUri !== "string" || !u.attachmentMediaUri.startsWith("media://inbound/"))
+      throw Error("invalid_attachment_set");
+    const file = JSON.stringify([u.attachmentName, u.sourceSha256]);
+    if (files.has(file)) throw Error("invalid_attachment_set");
+    files.add(file);
+    keys.add(u.clientKey);
+    if (u.replaceId !== void 0) classify(u.replaceId, true);
+    return {
+      clientKey: u.clientKey,
+      replaceId: u.replaceId,
+      attachmentName: u.attachmentName,
+      attachmentContentType: u.attachmentContentType,
+      sourceSha256: u.sourceSha256,
+      sourceByteSize: u.sourceByteSize,
+      attachmentMediaUri: u.attachmentMediaUri
+    };
+  }).sort((a, b) => a.clientKey < b.clientKey ? -1 : 1);
+  if (targets2.size !== inventory.size) throw Error("invalid_attachment_set");
+  const publicUploads = ordered.map(({ attachmentMediaUri: _, ...info }) => info);
+  const plan2 = {
+    keep: [...keep].sort(),
+    remove: [...remove].sort(),
+    add: publicUploads.filter((u) => u.replaceId === void 0),
+    replace: publicUploads.filter((u) => u.replaceId !== void 0)
+  };
+  const binding = createHash5("sha256").update(JSON.stringify(["sync-v1", account, messageId, snapshot2, plan2, ordered])).digest("hex");
+  return { plan: plan2, binding, ordered };
+}
+
+// src/shortcut-upgrade.ts
+import { createHash as createHash7, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, hkdfSync, randomBytes as randomBytes3 } from "node:crypto";
+import { readFileSync, writeFileSync, lstatSync } from "node:fs";
+import { join as join2 } from "node:path";
+
+// src/credential-vault.ts
+import { createCipheriv, createDecipheriv, createHash as createHash6, createHmac, randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
+import { unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
+import { pinDirectory } from "@openclaw/fs-safe/durability";
+import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
+import { createSecretFileAtomic } from "@openclaw/fs-safe/secret";
+import { readSecureFile } from "@openclaw/fs-safe/secure-file";
+var VAULT_FORMAT = "openclaw-microsoft-graph-credential-vault";
+var VAULT_MAX_BYTES = 64 * 1024;
+var READ_TIMEOUT_MS = 5e3;
+var ENVELOPE_FIELDS = /* @__PURE__ */ new Set(["format", "version", "generation", "keyId", "algorithm", "nonce", "ciphertext", "tag"]);
+var CREDENTIAL_FIELDS = /* @__PURE__ */ new Set(["clientId", "refreshToken", "tenant", "scopes"]);
+var QUARANTINE_FORMAT = "openclaw-microsoft-graph-refresh-quarantine";
+var LEGACY_QUARANTINE_FIELDS = /* @__PURE__ */ new Set(["format", "version", "generation", "keyId", "vaultDigest", "reason", "createdAt", "mac"]);
+var REFRESH_STATE_FIELDS = /* @__PURE__ */ new Set(["format", "version", "generation", "keyId", "vaultDigest", "state", "createdAt", "updatedAt", "mac"]);
+var RECOVERY_FIELDS = /* @__PURE__ */ new Set([...REFRESH_STATE_FIELDS, "reason", "recoveryUsed"]);
+var REFRESH_STATE_ALL_FIELDS = /* @__PURE__ */ new Set([...LEGACY_QUARANTINE_FIELDS, ...RECOVERY_FIELDS]);
+var REFRESH_RECOVERY_COOLDOWN_MS = 6e4;
+function unavailable() {
+  return new Error("credential_vault_unavailable");
+}
+function missing(error) {
+  let current = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth += 1) {
+    const code = current.code;
+    if (code === "not-found" || code === "ENOENT") return true;
+    current = current.cause;
+  }
+  return false;
+}
+function strictBase64Url(value, bytes) {
+  if (typeof value !== "string" || !value || !/^[A-Za-z0-9_-]+$/.test(value)) throw unavailable();
+  const decoded = Buffer.from(value, "base64url");
+  if (decoded.toString("base64url") !== value || bytes !== void 0 && decoded.byteLength !== bytes) throw unavailable();
+  return decoded;
+}
+function decodeVaultKey(value) {
+  return strictBase64Url(value, 32);
+}
+function vaultKeyId(key3) {
+  if (key3.byteLength !== 32) throw unavailable();
+  return createHash6("sha256").update(key3).digest().subarray(0, 16).toString("base64url");
+}
+function vaultCredentialDirectory(stateDir) {
+  if (typeof stateDir !== "string" || !stateDir) throw unavailable();
+  return join(stateDir, "plugin-data", "microsoft-graph", "credentials");
+}
+function vaultCredentialPath(stateDir) {
+  return join(vaultCredentialDirectory(stateDir), "credential.vault.json");
+}
+function vaultQuarantinePath(stateDir) {
+  return join(vaultCredentialDirectory(stateDir), "credential.quarantine.json");
+}
+function sentinelPath(stateDir) {
+  return join(vaultCredentialDirectory(stateDir), ".initialized");
+}
+function digest2(raw) {
+  return createHash6("sha256").update(raw).digest("base64url");
+}
+function vaultRecordBinding(record4) {
+  const { generation: generation2, keyId } = record4.envelope;
+  const binding = createHash6("sha256").update(JSON.stringify({ generation: generation2, keyId, digest: record4.digest })).digest("base64url");
+  return { generation: generation2, keyId, digest: record4.digest, binding };
+}
+function scanStringEnd(raw, start2) {
+  for (let index = start2 + 1; index < raw.length; index += 1) {
+    if (raw[index] === "\\") {
+      index += 1;
+      continue;
+    }
+    if (raw[index] === '"') return index;
+    if (raw.charCodeAt(index) < 32) throw unavailable();
+  }
+  throw unavailable();
+}
+function parseStrictObject(raw, allowed) {
+  if (!raw || raw.length > VAULT_MAX_BYTES) throw unavailable();
+  const seen = /* @__PURE__ */ new Set();
+  let depth = 0;
+  for (let index = 0; index < raw.length; index += 1) {
+    const char = raw[index];
+    if (char === '"') {
+      const end = scanStringEnd(raw, index);
+      if (depth === 1) {
+        let next = end + 1;
+        while (/\s/.test(raw[next] ?? "")) next += 1;
+        if (raw[next] === ":") {
+          let key3;
+          try {
+            key3 = JSON.parse(raw.slice(index, end + 1));
+          } catch {
+            throw unavailable();
+          }
+          if (typeof key3 !== "string" || !allowed.has(key3) || seen.has(key3)) throw unavailable();
+          seen.add(key3);
+        }
+      }
+      index = end;
+      continue;
+    }
+    if (char === "{") depth += 1;
+    else if (char === "}") depth -= 1;
+    if (depth < 0 || depth > 1) throw unavailable();
+  }
+  if (depth !== 0) throw unavailable();
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw unavailable();
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw unavailable();
+  const keys = Object.keys(parsed);
+  if (keys.length !== seen.size || keys.some((key3) => !allowed.has(key3))) throw unavailable();
+  return parsed;
+}
+function parseVaultCredential(raw) {
+  const value = parseStrictObject(raw, CREDENTIAL_FIELDS);
+  if (Object.keys(value).length !== CREDENTIAL_FIELDS.size || typeof value.clientId !== "string" || value.clientId.length < 1 || value.clientId.length > 512 || typeof value.refreshToken !== "string" || value.refreshToken.length < 1 || value.refreshToken.length > 32 * 1024 || typeof value.tenant !== "string" || value.tenant.length < 1 || value.tenant.length > 512 || !Array.isArray(value.scopes) || value.scopes.length < 1 || value.scopes.length > 128 || value.scopes.some((scope) => typeof scope !== "string" || scope.length < 1 || scope.length > 512)) throw unavailable();
+  const scopes = [...new Set(value.scopes)];
+  if (!scopes.some((scope) => scope.toLowerCase() === "offline_access")) scopes.push("offline_access");
+  return { clientId: value.clientId, refreshToken: value.refreshToken, tenant: value.tenant, scopes };
+}
+function parseVaultEnvelope(raw) {
+  const value = parseStrictObject(raw, ENVELOPE_FIELDS);
+  if (Object.keys(value).length !== ENVELOPE_FIELDS.size || value.format !== VAULT_FORMAT || value.version !== 1 || !Number.isSafeInteger(value.generation) || Number(value.generation) < 1 || value.algorithm !== "A256GCM") throw unavailable();
+  strictBase64Url(value.keyId, 16);
+  strictBase64Url(value.nonce, 12);
+  strictBase64Url(value.tag, 16);
+  const ciphertext = strictBase64Url(value.ciphertext);
+  if (ciphertext.byteLength < 1 || ciphertext.byteLength > VAULT_MAX_BYTES) throw unavailable();
+  return value;
+}
+function canonicalCredential(credential) {
+  const parsed = parseVaultCredential(JSON.stringify(credential));
+  return JSON.stringify({ clientId: parsed.clientId, refreshToken: parsed.refreshToken, tenant: parsed.tenant, scopes: parsed.scopes });
+}
+function aad(envelope) {
+  return Buffer.from(`${VAULT_FORMAT}\0${1}\0${envelope.generation}\0A256GCM\0${envelope.keyId}`, "utf8");
+}
+function encryptVaultCredential(generation2, credential, keyValue, nonce = randomBytes2(12)) {
+  if (!Number.isSafeInteger(generation2) || generation2 < 1 || nonce.byteLength !== 12) throw unavailable();
+  const key3 = decodeVaultKey(keyValue);
+  const header = { generation: generation2, keyId: vaultKeyId(key3) };
+  const cipher = createCipheriv("aes-256-gcm", key3, nonce, { authTagLength: 16 });
+  cipher.setAAD(aad(header));
+  const ciphertext = Buffer.concat([cipher.update(canonicalCredential(credential), "utf8"), cipher.final()]);
+  return { format: VAULT_FORMAT, version: 1, generation: generation2, keyId: header.keyId, algorithm: "A256GCM", nonce: nonce.toString("base64url"), ciphertext: ciphertext.toString("base64url"), tag: cipher.getAuthTag().toString("base64url") };
+}
+function decryptVaultEnvelope(envelopeInput, keyValue) {
+  try {
+    const envelope = typeof envelopeInput === "string" ? parseVaultEnvelope(envelopeInput) : parseVaultEnvelope(JSON.stringify(envelopeInput));
+    const key3 = decodeVaultKey(keyValue);
+    if (envelope.keyId !== vaultKeyId(key3)) throw unavailable();
+    const decipher = createDecipheriv("aes-256-gcm", key3, strictBase64Url(envelope.nonce, 12), { authTagLength: 16 });
+    decipher.setAAD(aad(envelope));
+    decipher.setAuthTag(strictBase64Url(envelope.tag, 16));
+    return parseVaultCredential(Buffer.concat([decipher.update(strictBase64Url(envelope.ciphertext)), decipher.final()]).toString("utf8"));
+  } catch {
+    throw unavailable();
+  }
+}
+function serializeVaultEnvelope(envelope) {
+  return `${JSON.stringify(parseVaultEnvelope(JSON.stringify(envelope)))}
+`;
+}
+async function ensureVaultCredentialDirectory(stateDir) {
+  const directory = vaultCredentialDirectory(stateDir);
+  const sentinel = sentinelPath(stateDir);
+  const validSentinel = async () => {
+    try {
+      const existing = await readSecureFile({ filePath: sentinel, label: "Microsoft Graph credential vault directory sentinel", trust: { trustedDirs: [directory] }, io: { maxBytes: 128, timeoutMs: READ_TIMEOUT_MS } });
+      if (existing.buffer.toString("utf8") !== "openclaw-microsoft-graph-credential-vault\n" || process.platform !== "win32" && (existing.stat.mode & 511) !== 384) throw unavailable();
+      return true;
+    } catch (error) {
+      const code = error && typeof error === "object" ? error.code : void 0;
+      if (code === "insecure-permissions") throw new Error("credential_vault_permissions_insecure");
+      if (code === "permission-unverified" || code === "not-owned") throw new Error("credential_vault_permissions_unverified");
+      if (missing(error)) return false;
+      throw unavailable();
+    }
+  };
+  if (!await validSentinel()) {
+    try {
+      await createSecretFileAtomic({ rootDir: stateDir, filePath: sentinel, content: "openclaw-microsoft-graph-credential-vault\n", mode: 384, dirMode: 448, durable: true });
+    } catch {
+      if (!await validSentinel()) throw unavailable();
+    }
+  }
+  const pinned = await pinDirectory(directory, { label: "Microsoft Graph credential vault directory" });
+  try {
+    if (process.platform !== "win32" && (pinned.receipt.identity.mode & 511) !== 448) throw unavailable();
+    await pinned.assertCurrent();
+  } finally {
+    await pinned.close();
+  }
+}
+async function readVaultRaw(stateDir) {
+  const directory = vaultCredentialDirectory(stateDir);
+  const pinned = await pinDirectory(directory, { label: "Microsoft Graph credential vault directory" });
+  try {
+    if (process.platform !== "win32" && (pinned.receipt.identity.mode & 511) !== 448) throw unavailable();
+    const result2 = await readSecureFile({ filePath: vaultCredentialPath(stateDir), label: "Microsoft Graph credential vault", trust: { trustedDirs: [directory] }, io: { maxBytes: VAULT_MAX_BYTES, timeoutMs: READ_TIMEOUT_MS } });
+    if (process.platform !== "win32" && (result2.stat.mode & 511) !== 384) throw unavailable();
+    await pinned.assertCurrent();
+    return result2.buffer;
+  } finally {
+    await pinned.close();
+  }
+}
+async function readVaultCredential(stateDir, keyValue) {
+  try {
+    const raw = await readVaultRaw(stateDir);
+    const envelope = parseVaultEnvelope(raw.toString("utf8"));
+    return { envelope, credential: decryptVaultEnvelope(envelope, keyValue), digest: digest2(raw), raw };
+  } catch {
+    throw unavailable();
+  }
+}
+async function createVaultCredential(stateDir, credential, keyValue) {
+  const content = serializeVaultEnvelope(encryptVaultCredential(1, credential, keyValue));
+  try {
+    await createSecretFileAtomic({ rootDir: stateDir, filePath: vaultCredentialPath(stateDir), content, mode: 384, dirMode: 448, durable: true });
+    const record4 = await readVaultCredential(stateDir, keyValue);
+    if (record4.envelope.generation !== 1 || record4.digest !== digest2(Buffer.from(content))) throw unavailable();
+    return record4;
+  } catch {
+    throw new Error("credential_vault_write_failed");
+  }
+}
+async function acquireVaultLock(stateDir, operation) {
+  await ensureVaultCredentialDirectory(stateDir);
+  try {
+    return await acquireFileLock(vaultCredentialPath(stateDir), { managerKey: "microsoft-graph-credential-vault", staleMs: 5 * 6e4, timeoutMs: 1e3, retry: { retries: 20, factor: 1.2, minTimeout: 20, maxTimeout: 250, randomize: true }, staleRecovery: "fail-closed", payload: () => ({ pid: process.pid, operation, startedAt: (/* @__PURE__ */ new Date()).toISOString() }), compromiseCheckIntervalMs: 250 });
+  } catch {
+    throw new Error("credential_vault_locked");
+  }
+}
+function markerMac(marker2, keyValue) {
+  return createHmac("sha256", decodeVaultKey(keyValue)).update(JSON.stringify(marker2)).digest("base64url");
+}
+function parseMarker(raw, keyValue) {
+  const value = parseStrictObject(raw, REFRESH_STATE_ALL_FIELDS);
+  if (value.format !== QUARANTINE_FORMAT || typeof value.mac !== "string") throw unavailable();
+  if (value.version === 1) {
+    if (Object.keys(value).length !== LEGACY_QUARANTINE_FIELDS.size || Object.keys(value).some((field) => !LEGACY_QUARANTINE_FIELDS.has(field)) || !Number.isSafeInteger(value.generation) || Number(value.generation) < 1 || typeof value.keyId !== "string" || typeof value.vaultDigest !== "string" || value.reason !== "oauth_outcome_uncertain" || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt))) throw unavailable();
+    const marker3 = value;
+    const { mac: mac3, ...payload2 } = marker3;
+    if (!timingSafeEqual(strictBase64Url(mac3, 32), strictBase64Url(markerMac(payload2, keyValue), 32))) throw unavailable();
+    return { ...marker3, state: "quarantined", updatedAt: marker3.createdAt };
+  }
+  const fields3 = value.version === 3 ? RECOVERY_FIELDS : REFRESH_STATE_FIELDS;
+  if (value.version !== 2 && value.version !== 3 || Object.keys(value).length !== fields3.size || Object.keys(value).some((field) => !fields3.has(field)) || value.version === 3 && (!["oauth_pending", "oauth_uncertain", "publication", "exhausted"].includes(value.reason) || value.recoveryUsed !== 0 && value.recoveryUsed !== 1) || !Number.isSafeInteger(value.generation) || Number(value.generation) < 1 || typeof value.keyId !== "string" || typeof value.vaultDigest !== "string" || value.state !== "in_flight" && value.state !== "quarantined" || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt)) || typeof value.updatedAt !== "string" || !Number.isFinite(Date.parse(value.updatedAt))) throw unavailable();
+  const marker2 = value;
+  const { mac: mac2, ...payload } = marker2;
+  if (!timingSafeEqual(strictBase64Url(mac2, 32), strictBase64Url(markerMac(payload, keyValue), 32))) throw unavailable();
+  return marker2;
+}
+async function readMarker(stateDir, keyValue) {
+  const directory = vaultCredentialDirectory(stateDir);
+  const pinned = await pinDirectory(directory, { label: "Microsoft Graph credential vault directory" });
+  try {
+    let result2;
+    try {
+      result2 = await readSecureFile({ filePath: vaultQuarantinePath(stateDir), label: "Microsoft Graph refresh quarantine", trust: { trustedDirs: [directory] }, io: { maxBytes: 8 * 1024, timeoutMs: READ_TIMEOUT_MS } });
+    } catch (error) {
+      if (missing(error)) return void 0;
+      throw error;
+    }
+    if (process.platform !== "win32" && (result2.stat.mode & 511) !== 384) throw unavailable();
+    await pinned.assertCurrent();
+    return parseMarker(result2.buffer.toString("utf8"), keyValue);
+  } finally {
+    await pinned.close();
+  }
+}
+function markerPayload(record4, state, createdAt = (/* @__PURE__ */ new Date()).toISOString(), reason = "publication", recoveryUsed = 0) {
+  return { format: QUARANTINE_FORMAT, version: 3, generation: record4.envelope.generation, keyId: record4.envelope.keyId, vaultDigest: record4.digest, state, createdAt, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), reason, recoveryUsed };
+}
+function markerMatches(marker2, record4) {
+  return marker2.generation === record4.envelope.generation && marker2.keyId === record4.envelope.keyId && marker2.vaultDigest === record4.digest;
+}
+async function publishInitialMarker(stateDir, record4, keyValue, lock, hooks, reason = "publication") {
+  const payload = markerPayload(record4, "in_flight", void 0, reason);
+  const marker2 = { ...payload, mac: markerMac(payload, keyValue) };
+  try {
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    await createSecretFileAtomic({ rootDir: stateDir, filePath: vaultQuarantinePath(stateDir), content: `${JSON.stringify(marker2)}
+`, mode: 384, dirMode: 448, durable: true });
+    await hooks?.afterMarkerPublication?.("in_flight");
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    const published = await readMarker(stateDir, keyValue);
+    if (!published || published.version !== 3 || published.state !== "in_flight" || published.reason !== reason || published.recoveryUsed !== 0 || !markerMatches(published, record4)) throw unavailable();
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+  } catch (error) {
+    if (error instanceof Error && error.message === "credential_vault_locked") throw error;
+    throw new Error("credential_vault_write_failed");
+  }
+}
+async function transitionMarker(stateDir, record4, keyValue, lock, hooks, state, reason, recoveryUsed) {
+  const existing = await readMarker(stateDir, keyValue);
+  if (!existing) throw new Error("credential_vault_write_failed");
+  const payload = markerPayload(record4, state, existing.createdAt, reason, recoveryUsed ?? (existing.version === 3 ? existing.recoveryUsed : 0));
+  const marker2 = { ...payload, mac: markerMac(payload, keyValue) };
+  try {
+    await replaceFileAtomic({
+      filePath: vaultQuarantinePath(stateDir),
+      content: `${JSON.stringify(marker2)}
+`,
+      mode: 384,
+      dirMode: 448,
+      preserveExistingMode: false,
+      copyFallbackOnPermissionError: false,
+      destinationHardlinks: "reject",
+      syncTempFile: true,
+      syncParentDir: true,
+      beforeRename: async () => {
+        if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+        const observed = await readMarker(stateDir, keyValue);
+        if (JSON.stringify(observed) !== JSON.stringify(existing) || !markerMatches(existing, record4) || (await readVaultCredential(stateDir, keyValue)).digest !== record4.digest) throw unavailable();
+        await hooks?.beforeMarkerTransition?.();
+      }
+    });
+    await hooks?.afterMarkerPublication?.(state);
+    const published = await readMarker(stateDir, keyValue);
+    if (!published || published.version !== 3 || published.state !== state || published.reason !== reason || published.recoveryUsed !== payload.recoveryUsed || !markerMatches(published, record4)) throw unavailable();
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+  } catch (error) {
+    if (error instanceof Error && error.message === "credential_vault_locked") throw error;
+    throw new Error("credential_vault_write_failed");
+  }
+}
+async function clearMarker(stateDir, keyValue, lock) {
+  if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+  const pinned = await pinDirectory(vaultCredentialDirectory(stateDir), { label: "Microsoft Graph credential vault directory" });
+  try {
+    await pinned.assertCurrent();
+    await unlink(vaultQuarantinePath(stateDir));
+    await pinned.sync();
+    await pinned.assertCurrent();
+  } catch {
+    throw new Error("credential_vault_write_failed");
+  } finally {
+    await pinned.close();
+  }
+  if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+  if (await readMarker(stateDir, keyValue)) throw new Error("credential_vault_write_failed");
+}
+async function replaceRecord(stateDir, current, credential, keyValue, lock, hooks) {
+  if (current.envelope.generation >= Number.MAX_SAFE_INTEGER) throw new Error("credential_vault_write_failed");
+  const next = encryptVaultCredential(current.envelope.generation + 1, credential, keyValue);
+  const content = serializeVaultEnvelope(next);
+  const expected = digest2(Buffer.from(content));
+  try {
+    await replaceFileAtomic({ filePath: vaultCredentialPath(stateDir), content, mode: 384, dirMode: 448, preserveExistingMode: false, copyFallbackOnPermissionError: false, destinationHardlinks: "reject", syncTempFile: true, syncParentDir: true, beforeRename: async () => {
+      if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+      if (digest2(await readVaultRaw(stateDir)) !== current.digest) throw new Error("credential_vault_conflict");
+      await hooks?.beforePublication?.();
+    } });
+  } catch (error) {
+    if (error instanceof Error && ["credential_vault_locked", "credential_vault_conflict"].includes(error.message)) throw error;
+    throw new Error("credential_vault_write_failed");
+  }
+  try {
+    await hooks?.afterPublication?.();
+    const published = await readVaultCredential(stateDir, keyValue);
+    if (published.digest !== expected || published.envelope.generation !== next.generation || published.envelope.keyId !== next.keyId) throw unavailable();
+    return published;
+  } catch {
+    throw new Error("credential_vault_write_failed");
+  }
+}
+async function readVaultRecoveryBasis(stateDir, keyValue) {
+  const lock = await acquireVaultLock(stateDir, "prepare-reauthorization-recovery");
+  try {
+    const current = await readVaultCredential(stateDir, keyValue);
+    const marker2 = await readMarker(stateDir, keyValue);
+    if (!marker2) throw new Error("credential_vault_conflict_changed");
+    return { current, markerMac: marker2.mac };
+  } finally {
+    await lock.release().catch(() => void 0);
+  }
+}
+async function replaceVaultCredentialAfterReauthorization(stateDir, keyValue, expectedBinding, credential, recoveryMarkerMac) {
+  const lock = await acquireVaultLock(stateDir, "reauthorize");
+  try {
+    const current = await readVaultCredential(stateDir, keyValue);
+    if (vaultRecordBinding(current).binding !== expectedBinding) throw new Error("credential_vault_conflict_changed");
+    const marker2 = await readMarker(stateDir, keyValue);
+    if (recoveryMarkerMac === void 0 && marker2) throw new Error("credential_vault_conflict_quarantined");
+    if (recoveryMarkerMac !== void 0 && marker2?.mac !== recoveryMarkerMac) throw new Error("credential_vault_conflict_changed");
+    if (current.credential.clientId.toLowerCase() !== credential.clientId.toLowerCase() || current.credential.tenant.toLowerCase() !== credential.tenant.toLowerCase()) throw new Error("credential_vault_conflict_identity");
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    if (!marker2) await publishInitialMarker(stateDir, current, keyValue, lock);
+    try {
+      const published = await replaceRecord(stateDir, current, credential, keyValue, lock);
+      await clearMarker(stateDir, keyValue, lock);
+      return published;
+    } catch (error) {
+      const observed = await readVaultCredential(stateDir, keyValue).catch(() => void 0);
+      if (!marker2 && observed?.digest === current.digest && await lock.verifyStillHeld()) await clearMarker(stateDir, keyValue, lock);
+      throw error;
+    }
+  } finally {
+    await lock.release().catch(() => void 0);
+  }
+}
+async function refreshVaultCredential(params) {
+  params.signal?.throwIfAborted();
+  const lock = await acquireVaultLock(params.stateDir, "refresh");
+  try {
+    const current = await readVaultCredential(params.stateDir, params.key);
+    const existing = await readMarker(params.stateDir, params.key);
+    let recovering = false;
+    if (existing) {
+      if (existing.version !== 3 || existing.state !== "quarantined" || existing.reason !== "oauth_uncertain" || existing.recoveryUsed !== 0 || !markerMatches(existing, current)) throw new Error("credential_reauthorization_required");
+      if (Date.now() < Date.parse(existing.updatedAt) + REFRESH_RECOVERY_COOLDOWN_MS) throw new Error("credential_refresh_retry_later");
+    }
+    params.preflight?.(current.credential);
+    params.signal?.throwIfAborted();
+    if (existing) {
+      await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "in_flight", "oauth_pending", 1);
+      recovering = true;
+    } else await publishInitialMarker(params.stateDir, current, params.key, lock, params.testHooks, "oauth_pending");
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    if ((await readVaultCredential(params.stateDir, params.key)).digest !== current.digest) throw new Error("credential_vault_conflict");
+    if (params.signal?.aborted) {
+      if (!recovering) await clearMarker(params.stateDir, params.key, lock);
+      params.signal.throwIfAborted();
+    }
+    let result2;
+    try {
+      result2 = await params.exchange(current.credential, vaultRecordBinding(current));
+      await params.testHooks?.afterExchange?.();
+    } catch (error) {
+      if (recovering) {
+        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", "exhausted");
+        throw error;
+      }
+      if (error instanceof Error && ["authentication_failed", "credential_reauthorization_required", "credential_refresh_temporarily_unavailable"].includes(error.message)) {
+        if ((await readVaultCredential(params.stateDir, params.key)).digest !== current.digest) throw new Error("credential_vault_conflict");
+        await clearMarker(params.stateDir, params.key, lock);
+        throw error;
+      }
+      if (error instanceof Error && error.message === "credential_refresh_outcome_uncertain") {
+        try {
+          await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", recovering ? "exhausted" : "oauth_uncertain");
+        } catch (transitionError) {
+          if (transitionError instanceof Error && transitionError.message === "credential_vault_locked") throw transitionError;
+        }
+      }
+      throw error;
+    }
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    if (typeof result2.accessToken !== "string" || !result2.accessToken || result2.replacementRefreshToken !== void 0 && (!result2.replacementRefreshToken || result2.replacementRefreshToken.length > 32 * 1024)) {
+      try {
+        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "quarantined", recovering ? "exhausted" : "oauth_uncertain");
+      } catch (transitionError) {
+        if (transitionError instanceof Error && transitionError.message === "credential_vault_locked") throw transitionError;
+      }
+      throw new Error("credential_refresh_outcome_uncertain");
+    }
+    let durable = current;
+    if (result2.replacementRefreshToken !== void 0 && result2.replacementRefreshToken !== current.credential.refreshToken) {
+      try {
+        await transitionMarker(params.stateDir, current, params.key, lock, params.testHooks, "in_flight", "publication");
+        durable = await replaceRecord(params.stateDir, current, { ...current.credential, refreshToken: result2.replacementRefreshToken }, params.key, lock, params.testHooks);
+      } catch {
+        throw new Error("credential_refresh_outcome_uncertain");
+      }
+    }
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    const verified = await readVaultCredential(params.stateDir, params.key);
+    if (verified.digest !== durable.digest || verified.envelope.generation !== durable.envelope.generation || verified.envelope.keyId !== durable.envelope.keyId) throw new Error("credential_refresh_outcome_uncertain");
+    await clearMarker(params.stateDir, params.key, lock);
+    params.onDurableResult?.(result2, vaultRecordBinding(current), vaultRecordBinding(durable));
+    return result2.accessToken;
+  } finally {
+    await lock.release().catch(() => void 0);
+  }
+}
+async function clearVaultQuarantine(stateDir, keyValue, expectedBinding, apply) {
+  if (!apply) {
+    const current = await readVaultCredential(stateDir, keyValue);
+    const binding = vaultRecordBinding(current);
+    if (!expectedBinding || expectedBinding !== binding.binding || !await readMarker(stateDir, keyValue)) throw new Error("credential_vault_conflict");
+    return current;
+  }
+  const lock = await acquireVaultLock(stateDir, "recover-refresh");
+  try {
+    const current = await readVaultCredential(stateDir, keyValue);
+    const binding = vaultRecordBinding(current);
+    if (!expectedBinding || expectedBinding !== binding.binding || !await readMarker(stateDir, keyValue)) throw new Error("credential_vault_conflict");
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    const pinned = await pinDirectory(vaultCredentialDirectory(stateDir), { label: "Microsoft Graph credential vault directory" });
+    try {
+      await pinned.assertCurrent();
+      await unlink(vaultQuarantinePath(stateDir));
+      await pinned.sync();
+      await pinned.assertCurrent();
+    } finally {
+      await pinned.close();
+    }
+    if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
+    if (await readMarker(stateDir, keyValue)) throw new Error("credential_vault_write_failed");
+    return current;
+  } finally {
+    await lock.release().catch(() => void 0);
+  }
+}
+async function inspectVaultCredential(stateDir, keyValue) {
+  try {
+    const raw = await readVaultRaw(stateDir);
+    const envelope = parseVaultEnvelope(raw.toString("utf8"));
+    const digestValue = digest2(raw);
+    let quarantined = false;
+    if (keyValue !== void 0) {
+      decryptVaultEnvelope(envelope, keyValue);
+      quarantined = Boolean(await readMarker(stateDir, keyValue));
+    }
+    return { result: quarantined ? "quarantined" : "valid", generation: envelope.generation, keyId: envelope.keyId, digest: digestValue, binding: vaultRecordBinding({ envelope, digest: digestValue }).binding };
+  } catch (error) {
+    return missing(error) ? { result: "missing" } : { result: "unavailable" };
+  }
+}
+
+// src/shortcut-upgrade.ts
+function eligible(root3) {
+  return root3.include_descendants && root3.shortcut_bindings === void 0 && root3.permissions.read && (root3.permissions.write || root3.permissions.delete);
+}
+function store(dir, secret, root3, revision = "") {
+  const scope = createHash7("sha256").update(JSON.stringify([dir, root3.label, root3.drive_id, root3.item_id])).digest("hex");
+  const file = join2(vaultCredentialDirectory(dir), "links-" + scope + revision);
+  const key3 = hkdfSync("sha256", decodeVaultKey(secret), scope, "graph-links-v1" + revision, 32);
+  return { file, key: key3 };
+}
+function recordLinks(dir, secret, root3, pins2, revision = "", inventoryVersion = 1, retryBefore) {
+  if (!eligible(root3)) throw Error("access_denied");
+  const { file, key: key3 } = store(dir, secret, root3, revision);
+  const nonce = randomBytes3(12);
+  const cipher = createCipheriv2("aes-256-gcm", key3, nonce);
+  const body = Buffer.concat([cipher.update(JSON.stringify(inventoryVersion === 2 ? { version: 2, pins: pins2, retryBefore } : pins2)), cipher.final()]);
+  try {
+    writeFileSync(file + ".registered", "v1", { flag: "wx", mode: 384, flush: true });
+    writeFileSync(file, Buffer.concat([nonce, cipher.getAuthTag(), body]), { flag: "wx", mode: 384, flush: true });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+}
+function successor(bytes) {
+  return ".direct-" + createHash7("sha256").update(bytes).digest("hex");
+}
+function extendsLinks(previous2, pins2) {
+  for (const old of previous2) {
+    const current = pins2.find((pin) => pin.path === old.path);
+    if (!current || current.alias_drive_id !== old.alias_drive_id || current.alias_item_id !== old.alias_item_id || current.drive_id !== old.drive_id || current.item_id !== old.item_id)
+      throw Error("shortcut_target_changed");
+  }
+  return pins2.length > previous2.length;
+}
+function effectiveLinks(config, dir, label2, legacyEmpty, revision = "", prior) {
+  if (!dir || !config.policy || !config.credentialVaultKey) return config;
+  const policy = validatePolicy(config.policy);
+  const root3 = policy.services.onedrive.allowed_roots.find((r) => r.label === label2);
+  if (!root3 || !eligible(root3)) return config;
+  const { file, key: key3 } = store(dir, config.credentialVaultKey, root3, revision);
+  let bytes;
+  try {
+    const marker2 = lstatSync(file + ".registered");
+    if (!marker2.isFile() || marker2.size !== 2) throw Error("access_denied");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    try {
+      lstatSync(file);
+    } catch (missing4) {
+      if (missing4.code === "ENOENT") return config;
+      throw missing4;
+    }
+    throw Error("access_denied");
+  }
+  const stat2 = lstatSync(file);
+  if (!stat2.isFile() || stat2.size < 28 || stat2.size > 1024 * 1024) throw Error("access_denied");
+  bytes = readFileSync(file);
+  const decipher = createDecipheriv2("aes-256-gcm", key3, bytes.subarray(0, 12));
+  decipher.setAuthTag(bytes.subarray(12, 28));
+  const payload = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString());
+  const pins2 = payload?.version === 2 ? payload.pins : payload;
+  if (!Array.isArray(pins2)) throw Error("access_denied");
+  const copy = structuredClone(policy);
+  copy.services.onedrive.allowed_roots.find((r) => r.label === label2).shortcut_bindings = pins2;
+  const result2 = { ...config, policy: validatePolicy(copy) };
+  if (prior && !extendsLinks(prior.pins, pins2)) {
+    if (prior.pins.length === 0 && pins2.length === 0 && payload.version === 2 && !Object.hasOwn(payload, "retryBefore") && Object.keys(payload).length === 2) return result2;
+    throw Error("access_denied");
+  }
+  let before;
+  if (!revision && Array.isArray(payload) && pins2.length === 0) {
+    before = Math.min(stat2.birthtimeMs, stat2.mtimeMs, lstatSync(file + ".registered").mtimeMs);
+  } else if (prior && payload?.version === 2 && Number.isFinite(payload.retryBefore) && pins2.length < 64) {
+    before = Math.min(prior.before, payload.retryBefore);
+  } else return result2;
+  const next = successor(bytes);
+  const restored = effectiveLinks(config, dir, label2, legacyEmpty, next, { before, pins: pins2 });
+  if (restored !== config) return restored;
+  legacyEmpty?.(next, before);
+  return result2;
+}
+
+// src/onedrive-filename-index.ts
+var fold = (s) => s.normalize("NFC").toLocaleLowerCase("en-US");
+var stem = (s) => s.lastIndexOf(".") > 0 ? s.slice(0, s.lastIndexOf(".")) : s;
+var tokens = (s) => s.match(new RegExp("\\p{L}+|\\p{Nd}+", "gu")) ?? [];
+var accents = (s) => s.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "");
+var transliterate = (s) => accents(s.replaceAll("\xE4", "ae").replaceAll("\xF6", "oe").replaceAll("\xFC", "ue").replaceAll("\xDF", "ss").replaceAll("\xF8", "o").replaceAll("\xE6", "ae"));
+var digits = (s) => (s.match(new RegExp("\\p{Nd}+", "gu")) ?? []).join(":");
+function near(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return false;
+  const x = [...a], y = [...b];
+  if (Math.min(x.length, y.length) < 4 || Math.abs(x.length - y.length) > 1) return false;
+  let i = 0;
+  while (i < x.length && x[i] === y[i]) i++;
+  if (x.length !== y.length)
+    return x.slice(i + Number(x.length > y.length)).join("") === y.slice(i + Number(y.length > x.length)).join("");
+  return x.slice(i + 1).join("") === y.slice(i + 1).join("") || x[i] === y[i + 1] && x[i + 1] === y[i] && x.slice(i + 2).join("") === y.slice(i + 2).join("");
+}
+function form(value, query) {
+  const words = tokens(value), stemWords = tokens(stem(value));
+  return {
+    words: query ? [...new Set(words)] : words,
+    joined: words.join(""),
+    stemWords,
+    stem: stemWords.join("")
+  };
+}
+function prepare(value, query = false) {
+  const plain = accents(value), alternate = transliterate(value);
+  const primary = form(plain, query);
+  return { value, numbers: digits(value), primary, alternate: plain === alternate ? primary : form(alternate, query) };
+}
+function matches(words, term, numbered) {
+  for (const word of words) {
+    if (word === term || term.length >= (numbered ? 4 : 3) && word.includes(term) && !new RegExp("^\\p{Nd}", "u").test(term)) return true;
+  }
+  return false;
+}
+var link = /^(?:s|es|n|en|er|e)$/;
+function compound(words, term) {
+  if (term.length < 6) return false;
+  for (let i = 1; i < words.length; i++) {
+    const left = words[i - 1], right = words[i];
+    const gap = term.length - left.length - right.length;
+    if (gap < 0 || gap > 2 || left.length < 3 || right.length < 3 || !term.startsWith(left) || !term.endsWith(right)) continue;
+    if (!gap || left.length >= 4 && right.length >= 4 && link.test(term.slice(left.length, -right.length)))
+      return true;
+  }
+  return false;
+}
+function contextual(name3, folder, query, numbered) {
+  const { words } = name3, wanted = query.words;
+  if (!wanted.length) return Infinity;
+  if (name3.joined === query.joined || name3.stem === query.joined) return 3;
+  let filename2 = 0, context = 0, missing4 = 0, unmatched = "";
+  for (const term of wanted) {
+    if (matches(words, term, numbered) || compound(name3.stemWords, term)) filename2++;
+    else if (matches(folder.words, term, numbered)) context++;
+    else {
+      if (term.length < 4 || new RegExp("^\\p{Nd}", "u").test(term)) return Infinity;
+      missing4++;
+      unmatched = term;
+    }
+  }
+  if (!missing4) {
+    if (!context) return 5;
+    if (!filename2) return 7;
+    return name3.stemWords.length === filename2 && name3.stemWords.every((word) => wanted.includes(word)) && new Set(name3.stemWords).size === filename2 ? 5.5 : 6;
+  }
+  if (missing4 === 1) {
+    if (unmatched.length >= 7 && name3.stemWords.some((word) => word.length >= 5 && unmatched.startsWith(word) && /^(?:en|er|es|ern)$/.test(unmatched.slice(word.length)))) return 9.5;
+    if (words.some((word) => !new RegExp("^\\p{Nd}", "u").test(word) && near(word, unmatched))) return 10;
+  }
+  const evidence = filename2 + context;
+  return evidence >= 2 ? 8 + Number(!filename2) + missing4 / wanted.length : Infinity;
+}
+function rank(name3, folder, query) {
+  const q = query.value;
+  if (name3.value === q) return 0;
+  if (query.numbers && query.numbers !== name3.numbers && query.numbers !== (folder.numbers && name3.numbers ? folder.numbers + ":" + name3.numbers : folder.numbers || name3.numbers)) return Infinity;
+  if (stem(name3.value) === q) return 1;
+  if (!query.numbers && name3.value.includes(q) && (q.length >= 4 || !query.primary.words.length)) return 2;
+  const score = contextual(name3.primary, folder.primary, query.primary, !!query.numbers);
+  if (name3.primary === name3.alternate && folder.primary === folder.alternate && query.primary === query.alternate)
+    return score;
+  return Math.min(score, contextual(name3.alternate, folder.alternate, query.alternate, !!query.numbers));
+}
+function post(map, key3, item2) {
+  const list = map.get(key3);
+  if (list) list.push(item2);
+  else map.set(key3, [item2]);
+}
+function fusedScore(words, pool, lengths) {
+  let score = Infinity;
+  for (const word of words) {
+    if (word.length < 8) continue;
+    for (const size of lengths) {
+      if (size > word.length - 4) continue;
+      const left = word.slice(0, size);
+      if (!pool.has(left)) continue;
+      for (let gap = 0; gap <= 2; gap++) {
+        const right = word.slice(size + gap);
+        if (right === left || !pool.has(right)) continue;
+        if (!gap) return 11.5;
+        if (link.test(word.slice(size, size + gap))) score = 12.5;
+      }
+    }
+  }
+  return score;
+}
+function filenameIndex(items) {
+  const names = /* @__PURE__ */ new Map(), stems = /* @__PURE__ */ new Map();
+  const grams = /* @__PURE__ */ new Map();
+  const frequency = /* @__PURE__ */ new Map();
+  const metadata = /* @__PURE__ */ new Map();
+  function parts2(value) {
+    let entry = metadata.get(value);
+    if (!entry) {
+      entry = prepare(fold(value));
+      metadata.set(value, entry);
+    }
+    return entry;
+  }
+  const files = items.filter((item2) => item2.kind === "file");
+  for (const item2 of files) {
+    const file = parts2(item2.name), name3 = file.value;
+    for (const word of new Set(file.primary.stemWords)) {
+      if (word.length >= 7) frequency.set(word, (frequency.get(word) ?? 0) + 1);
+    }
+    post(names, name3, item2);
+    post(stems, stem(name3), item2);
+    const seen = /* @__PURE__ */ new Set();
+    for (let i = 0; i < name3.length; i++) {
+      const gram = name3.slice(i, i + 3);
+      if (!seen.has(gram)) post(grams, gram, item2);
+      seen.add(gram);
+    }
+  }
+  return (mode2, query, path, filters, variants = []) => {
+    const q = fold(query), prefix = path ? path + "/" : "";
+    const ranked = mode2 === "filename_ranked";
+    const requiredDigits = ranked ? digits(q) : "";
+    const terms = ranked ? [.../* @__PURE__ */ new Set([q, ...variants.map(fold)])].filter((term) => !requiredDigits || digits(term) === requiredDigits).map((term) => prepare(term, true)) : [];
+    const pooled = terms.length > 1 && terms.every((t) => !t.numbers && !t.value.includes("/") && t.primary.words.every((w) => w.length >= 4)) ? new Set(terms.flatMap((t) => t.primary.words)) : void 0;
+    const lengths = pooled && new Set([...pooled].map((word) => word.length));
+    const anchors = /* @__PURE__ */ new Set();
+    if (pooled && pooled.size <= 32) {
+      const seen = /* @__PURE__ */ new Set();
+      const limit2 = Math.min(4, Math.ceil(files.length / 100));
+      for (const term of terms) {
+        if (term.primary.words.length < 2) continue;
+        for (const word of term.primary.words) {
+          if (seen.has(word) && (frequency.get(word) ?? Infinity) <= limit2) anchors.add(word);
+          seen.add(word);
+        }
+      }
+    }
+    const candidates = mode2 === "filename_exact" ? names.get(q) : mode2 === "filename_stem" ? stems.get(stem(q)) : mode2 === "filename_contains" && q.length >= 3 ? grams.get(q.slice(0, 3)) : files;
+    const hits = /* @__PURE__ */ new Map();
+    for (const item2 of candidates ?? []) {
+      const file = parts2(item2.name), name3 = file.value;
+      if (filters.fileExtensions && !filters.fileExtensions.some((ext) => name3.endsWith("." + ext)) || filters.fileExtension && !name3.endsWith("." + filters.fileExtension) || filters.modifiedAfter && item2.modifiedAt < Date.parse(filters.modifiedAfter) || filters.modifiedBefore && item2.modifiedAt >= Date.parse(filters.modifiedBefore) || mode2 === "filename_contains" && !name3.includes(q)) continue;
+      for (const alias of item2.aliases) {
+        if (!alias.startsWith(prefix) || filters.directOnly && alias.slice(prefix.length).includes("/")) continue;
+        let score = name3 === q ? 0 : 1;
+        if (ranked) {
+          score = Infinity;
+          const folder = parts2(alias.slice(0, Math.max(0, alias.lastIndexOf("/"))));
+          for (const term of terms) {
+            const candidate = term.value.includes("/") ? fold(alias) === term.value.replace(/^\//, "") ? -1 : Infinity : rank(file, folder, term);
+            score = Math.min(score, candidate);
+          }
+          if (!Number.isFinite(score) && pooled && !file.numbers) {
+            const anchor = file.primary.stemWords[0];
+            if (file.primary.stemWords.length === 1 && pooled.has(anchor) && !folder.numbers && accents(stem(file.value)) === anchor) {
+              const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
+              if (parent !== anchor && pooled.has(parent)) score = 13;
+            }
+            const stemWords = file.primary.stemWords;
+            if (stemWords.length === 2 && !folder.numbers && pooled.size <= 32) {
+              const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
+              if (pooled.has(parent) && !stemWords.includes(parent)) {
+                for (const term of pooled) {
+                  if (term !== parent && compound(stemWords, term)) {
+                    score = 13.5;
+                    break;
+                  }
+                }
+              }
+            }
+            let first;
+            for (const word of file.primary.stemWords) {
+              if (!pooled.has(word)) continue;
+              if (first && word !== first) {
+                score = 11;
+                break;
+              }
+              first = word;
+            }
+            if (first && !Number.isFinite(score)) {
+              const words = file.primary.stemWords;
+              for (let i = 1; i < words.length; i++) {
+                const left = words[i - 1], right = words[i];
+                if (left === first || right === first || left.length < 3 || right.length < 3) continue;
+                if (pooled.has(left + right) || pooled.size <= 32 && [...pooled].some((term) => term !== first && compound([left, right], term))) {
+                  score = 12;
+                  break;
+                }
+              }
+            }
+          }
+          if (!Number.isFinite(score) && pooled && lengths && !file.numbers)
+            score = fusedScore(file.primary.stemWords, pooled, lengths);
+          if (anchors.size && !file.numbers && !folder.numbers && score >= 7) {
+            const words = file.primary.stemWords;
+            if (words.some((word) => anchors.has(word))) {
+              if (Number.isFinite(score) && score !== 7) score = 6.5 + score / 100;
+              else if (words.length <= 3 && new Set(words).size === words.length)
+                score = Math.min(score, 14);
+            }
+          }
+          if (!Number.isFinite(score) && !(filters.includeRecentUnmatched && Number.isFinite(item2.modifiedAt))) continue;
+        }
+        const key3 = JSON.stringify([item2.identity.drive, item2.identity.item]);
+        const prior = hits.get(key3);
+        if (prior && (prior.score < score || prior.score === score && alias >= prior.path)) continue;
+        hits.set(key3, { item: item2, path: alias, score, key: key3 });
+      }
+    }
+    const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+    const ordered = [...hits.values()].sort((a, b) => {
+      if (filters.sortBy === "modified_desc") {
+        const time2 = (ms) => Number.isFinite(ms) ? ms : -Infinity;
+        const delta = time2(b.item.modifiedAt) - time2(a.item.modifiedAt);
+        if (delta) return delta;
+      }
+      return a.score - b.score || compare(a.path, b.path) || compare(a.key, b.key);
+    });
+    if (!filters.includeRecentUnmatched) return ordered;
+    const matches4 = ordered.filter((h) => Number.isFinite(h.score));
+    const recent = ordered.filter((h) => !Number.isFinite(h.score));
+    const size = Math.max(2, filters.pageSize ?? 5);
+    const out = [];
+    for (let m = 0, r = 0; m < matches4.length || r < recent.length; ) {
+      const n = Math.min(matches4.length - m, Math.max(Math.ceil(size / 2), size - (recent.length - r)));
+      out.push(...matches4.slice(m, m + n), ...recent.slice(r, r + size - n));
+      m += n;
+      r += size - n;
+    }
+    return out;
+  };
+}
+function discoveryEvidence(score, source2, filters) {
+  const match_type = score <= 0 ? "exact" : "lexical";
+  if (!filters.sortBy) return { match_type };
+  const shared2 = { match_source: source2, requires_content_verification: true };
+  return Number.isFinite(score) ? { ...shared2, match_type, match_reasons: [score <= 0 ? "exact" : "filename_or_path"], rank_cost: score } : { ...shared2, match_type: "recent_unmatched", match_reasons: ["modified_time_only"] };
+}
+
 // src/onedrive-shortcuts.ts
+import { createHash as createHash8 } from "node:crypto";
+import { debuglog } from "node:util";
 var SELECT = "id,name,size,file,folder,webUrl,createdDateTime,lastModifiedDateTime,parentReference,remoteItem";
 var MAX_DEPTH = 48;
 var debug = debuglog("openclaw-onedrive-shortcuts");
@@ -2419,7 +2679,7 @@ function itemPath(ref) {
   return `/drives/${id(ref.drive)}/items/${id(ref.id)}`;
 }
 function routeKey(seen) {
-  return createHash7("sha256").update(JSON.stringify([...seen])).digest("base64url");
+  return createHash8("sha256").update(JSON.stringify([...seen])).digest("base64url");
 }
 function segment(name3) {
   return typeof name3 === "string" && name3.length <= 255 && !!name3 && !name3.includes("/") && name3 !== "." && normalizeSegment(name3);
@@ -3528,7 +3788,7 @@ async function searchOneDriveFolder(root3, path, search, filters, token2, limit2
             }];
           });
           const hits = filenameIndex(candidates)("filename_ranked", search.query, path, filters, ranking.variants);
-          const order = createHash7("sha256").update(JSON.stringify([
+          const order = createHash8("sha256").update(JSON.stringify([
             values.map((item2) => [item2.id, item2.name]),
             hits.map((hit) => [hit.path, hit.key, hit.score, hit.item.modifiedAt])
           ])).digest("base64url");
@@ -3688,7 +3948,7 @@ async function inspectDelete(root3, path, folder, token2, signal) {
     route: target.route,
     eTag,
     descendants: rows.length,
-    digest: createHash7("sha256").update(JSON.stringify(rows.sort())).digest("hex")
+    digest: createHash8("sha256").update(JSON.stringify(rows.sort())).digest("hex")
   };
 }
 
@@ -3714,12 +3974,12 @@ function summarizeCatalog(health, snapshot2, now = Date.now()) {
 }
 
 // src/onedrive-search-setup.ts
-import { createHash as createHash10, randomUUID } from "node:crypto";
+import { createHash as createHash11, randomUUID } from "node:crypto";
 import { lstatSync as lstatSync5, realpathSync as realpathSync3, renameSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname, join as join5 } from "node:path";
 
 // src/onedrive-search-storage.ts
-import { createHash as createHash9, randomBytes as randomBytes4 } from "node:crypto";
+import { createHash as createHash10, randomBytes as randomBytes5 } from "node:crypto";
 import {
   readdirSync,
   closeSync as closeSync2,
@@ -3737,7 +3997,7 @@ import {
 import { isAbsolute as isAbsolute2, join as join4 } from "node:path";
 
 // src/onedrive-catalog.ts
-import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, createHash as createHash8, createHmac as createHmac2, randomBytes as randomBytes3 } from "node:crypto";
+import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, createHash as createHash9, createHmac as createHmac2, randomBytes as randomBytes4 } from "node:crypto";
 import { closeSync, lstatSync as lstatSync2, openSync, realpathSync, unlinkSync } from "node:fs";
 import { isAbsolute, join as join3 } from "node:path";
 import { Type as Type2 } from "typebox";
@@ -3825,11 +4085,11 @@ function exists(path, directory = false) {
 function location({ directory, account, root: root3 }) {
   requireSafe(isAbsolute(directory) && realpathSync(directory) === directory && exists(directory, true));
   requireSafe(typeof account === "string" && account.trim() && typeof root3 === "string" && root3.trim());
-  const digest5 = createHash8("sha256").update(JSON.stringify([account, root3])).digest("hex");
-  const file = join3(directory, digest5 + ".sqlite");
+  const digest6 = createHash9("sha256").update(JSON.stringify([account, root3])).digest("hex");
+  const file = join3(directory, digest6 + ".sqlite");
   requireSafe(!exists(file + "-wal") && !exists(file + "-shm"));
   const journal = exists(file + "-journal");
-  return { file, journal, present: exists(file), digest: digest5 };
+  return { file, journal, present: exists(file), digest: digest6 };
 }
 function mac(key3, fields3) {
   requireSafe(Buffer.isBuffer(key3) && key3.length === 32);
@@ -3866,7 +4126,7 @@ function schema(db, marker2, create = false, readonly = false) {
 }
 function manageOneDriveCatalog(storage, operation) {
   try {
-    const { file, present, journal, digest: digest5 } = location(storage);
+    const { file, present, journal, digest: digest6 } = location(storage);
     if (operation === "disable" || operation === "purge") {
       if (present) unlinkSync(file);
       if (journal) unlinkSync(file + "-journal");
@@ -3874,7 +4134,7 @@ function manageOneDriveCatalog(storage, operation) {
     }
     if (!present && operation === "status" && !journal) return "disabled";
     requireSafe(storage.key);
-    const marker2 = mac(storage.key, ["enabled", digest5]).toString("hex");
+    const marker2 = mac(storage.key, ["enabled", digest6]).toString("hex");
     const create = operation === "enable" && !present && !journal;
     requireSafe(create || present);
     if (create) closeSync(openSync(file, "wx", 384));
@@ -3961,21 +4221,21 @@ function authenticatedSnapshot(scope, revision, secret, written, payload) {
 var sweepPositions = /* @__PURE__ */ new Map();
 function access(scope, update, published = false, expected) {
   try {
-    const { file, present, digest: digest5 } = location(scope);
+    const { file, present, digest: digest6 } = location(scope);
     if (!present) return;
     const { key: key3, agent, sessionGrant, principal: principal2, policyRevision, bindingRevision } = scope;
     requireSafe([agent, sessionGrant, principal2, policyRevision, bindingRevision].every((value) => typeof value === "string" && value.trim()));
-    const slot2 = mac(key3, ["slot", digest5, agent, sessionGrant]).toString("hex");
-    const stage = mac(key3, ["staging-v1", digest5, agent, sessionGrant]).toString("hex");
+    const slot2 = mac(key3, ["slot", digest6, agent, sessionGrant]).toString("hex");
+    const stage = mac(key3, ["staging-v1", digest6, agent, sessionGrant]).toString("hex");
     const revisionFor = (id4) => mac(key3, ["revision", id4, principal2, policyRevision, bindingRevision]).toString("hex");
     const now = Date.now();
     return transact(file, false, (db) => {
-      schema(db, mac(key3, ["enabled", digest5]).toString("hex"));
+      schema(db, mac(key3, ["enabled", digest6]).toString("hex"));
       for (const id4 of [slot2, stage]) db.prepare("DELETE FROM snapshots WHERE slot = ? AND (revision <> ? OR written <= ? OR written > ?)").run(id4, revisionFor(id4), now - day, now);
       const until = performance.now() + 25;
       const scan = db.prepare("SELECT rowid, written FROM snapshots WHERE rowid > ? ORDER BY rowid LIMIT 64");
       scan.setReadBigInts(true);
-      const rows = scan.all(sweepPositions.get(digest5) ?? 0n);
+      const rows = scan.all(sweepPositions.get(digest6) ?? 0n);
       const remove = db.prepare("DELETE FROM snapshots WHERE rowid = ?");
       let removed = 0;
       let position = 0n;
@@ -3988,10 +4248,10 @@ function access(scope, update, published = false, expected) {
         }
         if (removed >= 8 || performance.now() >= until) break;
       }
-      sweepPositions.delete(digest5);
+      sweepPositions.delete(digest6);
       if (position && (rows.length === 64 || position !== rows.at(-1)?.rowid)) {
         if (sweepPositions.size >= 256) sweepPositions.delete(sweepPositions.keys().next().value);
-        sweepPositions.set(digest5, position);
+        sweepPositions.set(digest6, position);
       }
       const forget = () => {
         db.prepare("DELETE FROM snapshots WHERE slot IN (?,?)").run(slot2, stage);
@@ -4011,7 +4271,7 @@ function access(scope, update, published = false, expected) {
         const destination = update.sync?.running ? stage : slot2;
         const revision = revisionFor(destination);
         const secret = mac(key3, ["snapshot", revision]);
-        const nonce = randomBytes3(12);
+        const nonce = randomBytes4(12);
         const cipher = createCipheriv3("aes-256-gcm", secret, nonce);
         cipher.setAAD(Buffer.from(String(now)));
         const payload = Buffer.concat([nonce, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
@@ -4096,7 +4356,7 @@ function privateDirectory(path) {
   check(info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 4095) === 448 && realpathSync2(path) === path);
 }
 function catalogId({ account, root: root3, agent }) {
-  return createHash9("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
+  return createHash10("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
 }
 function paths({ stateDir, account, root: root3, agent }) {
   check(isAbsolute2(stateDir) && [account, root3, agent].every((v) => typeof v === "string" && v.trim()));
@@ -4174,7 +4434,7 @@ function manageOneDriveSearchStorage(scope, action) {
       check(action === "enable");
       mkdirSync(directory, { mode: 448 });
       privateDirectory(directory);
-      const key4 = randomBytes4(32);
+      const key4 = randomBytes5(32);
       const sealed = tpmCredential("encrypt", id4, key4);
       const options = { flag: "wx", mode: 384, flush: true };
       if (sealed && sealed.length > 32 && tpmCredential("decrypt", id4, sealed)?.equals(key4)) {
@@ -4236,7 +4496,7 @@ function statusFields(health, diagnostic) {
 }
 var unavailable2 = (reason) => ({ status: "degraded", reason });
 function marker({ stateDir, account, agent, root: root3 }) {
-  const id4 = createHash10("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
+  const id4 = createHash11("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
   return join5(stateDir, "onedrive-search-" + id4);
 }
 function safeBase(base) {
@@ -4560,7 +4820,7 @@ function catalogWorker(list, revision, build2, authority, repair) {
 }
 
 // src/credential.ts
-import { createHash as createHash11 } from "node:crypto";
+import { createHash as createHash12 } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile);
@@ -4573,8 +4833,8 @@ var EXPIRES_IN_MAX_SECONDS = 86400;
 var accessTokenCache = /* @__PURE__ */ new Map();
 var accessTokenRefreshes = /* @__PURE__ */ new Map();
 function accessTokenCacheKey(credential, requestedScopes, durableIdentity) {
-  const refreshFingerprint = durableIdentity ?? createHash11("sha256").update(credential.refreshToken).digest("base64url");
-  return createHash11("sha256").update(JSON.stringify({
+  const refreshFingerprint = durableIdentity ?? createHash12("sha256").update(credential.refreshToken).digest("base64url");
+  return createHash12("sha256").update(JSON.stringify({
     tenant: credential.tenant.toLowerCase(),
     clientId: credential.clientId,
     scopes: [...new Set(requestedScopes.map((scope) => scope.toLowerCase()))].sort(),
@@ -4714,7 +4974,7 @@ function exchangePrincipal(credential, payload, requested) {
     if (![uid, utid].every((v) => typeof v === "string" && id4.test(v) && /[1-9a-f]/i.test(v))) return;
     const grants = [...new Set(payload.scope.toLowerCase().split(/\s+/).filter(Boolean))].sort();
     if (!requested.every((scope) => grants.includes(scope.toLowerCase()))) return;
-    return createHash11("sha256").update(JSON.stringify([
+    return createHash12("sha256").update(JSON.stringify([
       "ms-client-v1",
       credential.clientId,
       credential.tenant.toLowerCase(),
@@ -4886,7 +5146,7 @@ async function tokenForAuthorizedOperation(params) {
 import { debuglog as debuglog2 } from "node:util";
 
 // src/onedrive-agents-instructions.ts
-import { createHash as createHash12, createHmac as createHmac3, randomBytes as randomBytes5, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { createHash as createHash13, createHmac as createHmac3, randomBytes as randomBytes6, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 var ONEDRIVE_AGENTS_MAX_DEPTH = 16;
 var ONEDRIVE_AGENTS_MAX_REQUESTS = ONEDRIVE_AGENTS_MAX_DEPTH + 1;
 var ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES = 3;
@@ -4947,7 +5207,7 @@ function decodeInstruction(relativePath, bytes) {
     relativePath,
     content,
     bytes: bytes.byteLength,
-    sha256: createHash12("sha256").update(bytes).digest("hex")
+    sha256: createHash13("sha256").update(bytes).digest("hex")
   };
 }
 async function mapBounded(values, limit2, action) {
@@ -5020,7 +5280,7 @@ var OneDriveAgentsSessionCache = class {
     if (entries.some((entry) => !entry)) return "discover";
     const chain = entries.flatMap((entry) => entry.present ? [{ relativePath: entry.relativePath, bytes: entry.bytes, sha256: entry.sha256 }] : []);
     if (params.acknowledgement !== void 0) {
-      const chainHash = createHash12("sha256").update(JSON.stringify(chain)).digest("hex");
+      const chainHash = createHash13("sha256").update(JSON.stringify(chain)).digest("hex");
       return receiptMatches(receiptForChain(root3, chainHash), params.acknowledgement) ? "ready" : "invalid";
     }
     return chain.every((entry) => root3.acknowledgedEntries.has(`${entry.relativePath}\0${entry.sha256}`)) ? "ready" : "discover";
@@ -5090,7 +5350,7 @@ var OneDriveAgentsSessionCache = class {
       closed: false,
       abortController: new AbortController(),
       acknowledgedEntries: /* @__PURE__ */ new Set(),
-      receiptKey: randomBytes5(32)
+      receiptKey: randomBytes6(32)
     };
     this.roots.set(key3, created);
     this.scheduleExpiry(created);
@@ -5181,7 +5441,7 @@ var OneDriveAgentsSessionCache = class {
     const outputBytes = resolved.reduce((total, { entry }) => total + (entry.present ? entry.bytes : 0), 0);
     if (outputBytes > ONEDRIVE_AGENTS_MAX_OUTPUT_BYTES) throw new Error("instruction_output_too_large");
     const chain = resolved.flatMap(({ entry }) => entry.present ? [{ relativePath: entry.relativePath, bytes: entry.bytes, sha256: entry.sha256 }] : []);
-    const chainHash = createHash12("sha256").update(JSON.stringify(chain)).digest("hex");
+    const chainHash = createHash13("sha256").update(JSON.stringify(chain)).digest("hex");
     const expectedReceipt = receiptForChain(root3, chainHash);
     if (acknowledgement !== void 0) {
       if (!receiptMatches(expectedReceipt, acknowledgement)) {
@@ -5219,7 +5479,7 @@ var OneDriveAgentsSessionCache = class {
 var oneDriveAgentsSessionCache = new OneDriveAgentsSessionCache();
 
 // src/onedrive-catalog-search.ts
-import { createHash as createHash13, createHmac as createHmac4 } from "node:crypto";
+import { createHash as createHash14, createHmac as createHmac4 } from "node:crypto";
 
 // src/onedrive-sync.ts
 function check2(condition) {
@@ -5711,7 +5971,7 @@ function bindOneDriveCatalogSearch(api, bindings) {
 function attachCatalogHost(api, proxy, stateDir) {
   hosts.set(proxy, hosts.get(api) ?? { bindings: [], busy: /* @__PURE__ */ new Set(), stateDir });
 }
-var sessionSlot = (scope) => digest2([scope.stateDir, scope.account, scope.agent, scope.root]);
+var sessionSlot = (scope) => digest3([scope.stateDir, scope.account, scope.agent, scope.root]);
 function catalogSession(api, scope) {
   return hosts.get(api)?.sessions?.get(sessionSlot(scope));
 }
@@ -5734,7 +5994,7 @@ function catalogMode(api, account, agent, root3) {
   const stateDir = hosts.get(api)?.stateDir?.();
   return stateDir && agent ? searchMode({ stateDir, account: account ?? "@legacy", agent, root: root3 }) : "legacy";
 }
-var digest2 = (value) => createHash13("sha256").update(JSON.stringify(value)).digest("hex");
+var digest3 = (value) => createHash14("sha256").update(JSON.stringify(value)).digest("hex");
 function confirmedFeeds(directory, key3, account, root3, agent) {
   try {
     const bytes = protectedBytes(directory + ".subtree-v1", 65 * 256);
@@ -5824,7 +6084,7 @@ async function catalogSearch(api, request) {
       const direct = anchor;
       local = {
         items: [...direct.items, ...base.items],
-        generation: digest2(["joint-v1", direct.generation, base.generation]),
+        generation: digest3(["joint-v1", direct.generation, base.generation]),
         current: () => direct.current() && base.current()
       };
       if (request.cursor?.generation === local.generation)
@@ -5862,7 +6122,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
   if (!binding || !token2) return;
   const currentBinding = () => {
     if (!installed) return host.bindings.includes(binding);
-    return binding.current?.() === true && digest2(confirmedFeeds(binding.directory, binding.key, account, root3, agent)) === digest2(binding.subtreeFeeds);
+    return binding.current?.() === true && digest3(confirmedFeeds(binding.directory, binding.key, account, root3, agent)) === digest3(binding.subtreeFeeds);
   };
   const lock = JSON.stringify([account, root3.label]);
   const readers = host.maintenanceWaiters?.get(lock);
@@ -5989,13 +6249,13 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       policyRevision: request.policyDigest,
       directPath: direct ? path : void 0,
       linkedChildrenOnly: dynamic && !direct,
-      sessionGrant: dynamic && !direct ? digest2([binding.sessionGrant, "linked-children-v1", account, agent, root3.label, pins2.map((pin) => pin.path)]) : request.automatic && !direct ? digest2([binding.sessionGrant, "metadata-v1", account, agent, root3.label]) : digest2([
+      sessionGrant: dynamic && !direct ? digest3([binding.sessionGrant, "linked-children-v1", account, agent, root3.label, pins2.map((pin) => pin.path)]) : request.automatic && !direct ? digest3([binding.sessionGrant, "metadata-v1", account, agent, root3.label]) : digest3([
         binding.sessionGrant,
         sessionId,
         request.sessionKey,
         ...direct ? ["direct-v1", anchor, path] : []
       ]),
-      bindingRevision: digest2([
+      bindingRevision: digest3([
         "coverage-v2",
         root3,
         binding.subtreeFeeds,
@@ -6064,8 +6324,8 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
         if (pins2.some((p) => p.path === path2 && p.alias_drive_id === source2.drive && p.alias_item_id === source2.item && p.drive_id === target.drive && p.item_id === target.item)) return feed;
       }
     };
-    const preview = request.automatic && !direct && (pins2.length || dynamic || !capable(anchor.drive, anchor.item)) ? { ...scope, sessionGrant: digest2([scope.sessionGrant, pins2.length && !dynamic ? "partial-pins-v1" : "partial-children-v1"]) } : void 0;
-    const generationOf = (snapshot2) => digest2([
+    const preview = request.automatic && !direct && (pins2.length || dynamic || !capable(anchor.drive, anchor.item)) ? { ...scope, sessionGrant: digest3([scope.sessionGrant, pins2.length && !dynamic ? "partial-pins-v1" : "partial-children-v1"]) } : void 0;
+    const generationOf = (snapshot2) => digest3([
       account,
       agent,
       scope.sessionGrant,
@@ -6166,7 +6426,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     const checkpoint = () => {
       const progress = loadCatalogProgress(scope);
       if (progress?.sync?.running && progress.sync.started <= Date.now() && Date.now() - progress.sync.started < catalogFreshMs)
-        return digest2([generationOf(progress), localSnapshot?.generation]);
+        return digest3([generationOf(progress), localSnapshot?.generation]);
     };
     const prior = dynamic && !direct ? cursor2?.linked : void 0;
     if (prior && (!resumable || prior.checkpoint && prior.checkpoint !== checkpoint() || localSnapshot && !localSnapshot.current())) return;
@@ -6189,7 +6449,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       return;
     }
     if (!direct && path && !pins2.some((pin) => pin.path === path) && !data.items.some((item2) => item2.kind === "folder" && item2.aliases.includes(path) && item2.identity.drive === folderRef?.drive && item2.identity.item === folderRef.id)) return;
-    const context = digest2([
+    const context = digest3([
       account,
       agent,
       scope.sessionGrant,
@@ -6201,7 +6461,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     const matches4 = (snapshot2) => !!snapshot2 && !!fresh() && authorized() && (snapshot2.items === data.items && snapshot2.targets === data.targets || generationOf(snapshot2) === generation2);
     const current = () => authorized() && matches4(readOneDriveCatalog(reader));
     const projected = localSnapshot ? [...localSnapshot.items, ...data.items] : data.items;
-    const pageGeneration = localSnapshot ? digest2(["joint-v1", localSnapshot.generation, generation2]) : generation2;
+    const pageGeneration = localSnapshot ? digest3(["joint-v1", localSnapshot.generation, generation2]) : generation2;
     if (capture && (captureOnly || !cursor2 || cursor2.generation !== pageGeneration)) {
       capture({ window: localWindow, items: projected, generation: pageGeneration, current: () => current() && (!localSnapshot || localSnapshot.current()) });
       return;
@@ -6277,7 +6537,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       request.filters,
       request.variants
     );
-    const hits = seen.size ? candidates.filter((hit) => !seen.has(digest2(hit.key))) : candidates;
+    const hits = seen.size ? candidates.filter((hit) => !seen.has(digest3(hit.key))) : candidates;
     timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
     if (!hits.length && (deterministic || !managed && (discovery || request.mode === "filename_ranked") || installed && discovery && !request.variants && request.mode === "filename_exact")) {
       if (!cursor2 && !direct && !path && deterministic && request.mode === "filename_exact" && !request.filters.directOnly && request.automatic && !localSnapshot && current())
@@ -6285,7 +6545,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       if (!cursor2 && !managed) request.snapshotMiss?.();
       return;
     }
-    const order = digest2(hits.map((hit) => [hit.key, hit.path, hit.score]));
+    const order = digest3(hits.map((hit) => [hit.key, hit.path, hit.score]));
     if (paging && paging.order !== order) return;
     const offset = paging?.offset ?? 0;
     const items = [];
@@ -6345,7 +6605,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     const exhausted = pending && advance ? slices >= 32 ? "slice_limit" : seen.size + hits.length >= 5e3 ? "result_tracking_limit" : void 0 : void 0;
     let linkedProgress;
     if (!timedOut && !exhausted && (pending || !advance && prior)) {
-      if (advance) for (const hit of hits) seen.add(digest2(hit.key));
+      if (advance) for (const hit of hits) seen.add(digest3(hit.key));
       linkedProgress = { checkpoint: pending, seen: [...seen], slices, advance };
     }
     const more = !timedOut && (!advance || !!linkedProgress);
@@ -6991,7 +7251,7 @@ ${filename2 === "excel" ? excelProgram(script3) : "exec(" + JSON.stringify(scrip
 }
 
 // src/documents.ts
-import { createHash as createHash16, randomBytes as randomBytes6, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
+import { createHash as createHash17, randomBytes as randomBytes7, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 import { constants as constants4 } from "node:fs";
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -7008,7 +7268,7 @@ import { saveMediaStream as saveMediaStream2 } from "openclaw/plugin-sdk/media-s
 
 // src/stage-workspace-file.ts
 import { execFile as execFile2 } from "node:child_process";
-import { createHash as createHash15, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash16, randomUUID as randomUUID2 } from "node:crypto";
 import { constants as constants3 } from "node:fs";
 import { lstat, mkdir, open as open2, readFile as readFile2, readdir, readlink, realpath, statfs } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -7017,7 +7277,7 @@ import { root as secureRoot } from "@openclaw/fs-safe";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 
 // src/attachment-download.ts
-import { createHash as createHash14 } from "node:crypto";
+import { createHash as createHash15 } from "node:crypto";
 var MAX_SAFE_FILENAME_BYTES = 180;
 function fail(message) {
   throw new Error(message);
@@ -7105,7 +7365,7 @@ async function downloadOneDriveFile(options) {
   const name3 = sanitizeAttachmentName(metadata.name);
   const contentType2 = sanitizeAttachmentMime(metadata.file.mimeType ?? "application/octet-stream");
   const response = await graphStreamRequest(options.token, target ? target.pathname + "/content" : drivePath(options.root, options.relativePath, "/content"), { signal: options.signal }, fetchFn);
-  const hash = createHash14("sha256");
+  const hash = createHash15("sha256");
   let streamedBytes = 0;
   async function* source2() {
     if (!response.body && metadata.size !== 0) fail("invalid_provider_response");
@@ -7218,7 +7478,7 @@ async function downloadOutlookFileAttachment(options) {
   const name3 = sanitizeAttachmentName(item2.name);
   const contentType2 = sanitizeAttachmentMime(item2.contentType);
   const response = await graphStreamRequest(options.token, `${base}/$value`, { signal: options.signal }, fetchFn);
-  const hash = createHash14("sha256");
+  const hash = createHash15("sha256");
   async function* hashingSource() {
     for await (const chunk of boundedResponseBody(response, item2.size, options.maxBytes, options.readIdleTimeoutMs)) {
       hash.update(chunk);
@@ -7277,7 +7537,7 @@ async function exportMessageMime(options) {
   return withTransfer("download", async (save) => {
     guard();
     const response = await graphStreamRequest(token2, base + "/$value", { signal, messageMime: true }, fetchFn);
-    const hash = createHash14("sha256");
+    const hash = createHash15("sha256");
     let bytes = 0, complete = false;
     async function* source2() {
       for await (const chunk of boundedResponseBody(response, 1, maxBytes2, readIdleTimeoutMs)) {
@@ -7364,7 +7624,7 @@ async function processStart(pid) {
   if (fields3?.length && fields3.length > 19 && /^\d+$/.test(fields3[19])) return fields3[19];
   if (process.platform !== "darwin" || !Number.isSafeInteger(pid) || pid <= 0) return void 0;
   const value = await systemText("/bin/ps", ["-o", "lstart=", "-p", String(pid)]);
-  return value ? createHash15("sha256").update(`darwin:${value}`).digest("hex") : void 0;
+  return value ? createHash16("sha256").update(`darwin:${value}`).digest("hex") : void 0;
 }
 function validProcessStart(value) {
   return typeof value === "string" && (/^\d+$/.test(value) || /^[0-9a-f]{64}$/.test(value));
@@ -7924,7 +8184,7 @@ async function stageUploadStream(source2, workspaceDir, contentType2 = "applicat
         releaseLocal();
       };
     }
-    const hash = createHash15("sha256");
+    const hash = createHash16("sha256");
     let count2 = 0;
     async function* chunks() {
       for await (const chunk of source2.chunks()) {
@@ -8390,7 +8650,7 @@ var documentSchema = Type4.Object(
 var validate = compileToolParameterCheck(documentSchema);
 var validConfig = compileToolParameterCheck(documentConfig);
 function pairVersion(inputs, pins2) {
-  return digest3(JSON.stringify(pins2.map(({ drive, id: id4, etag }, i) => [inputs[i].documentId, drive, id4, etag])));
+  return digest4(JSON.stringify(pins2.map(({ drive, id: id4, etag }, i) => [inputs[i].documentId, drive, id4, etag])));
 }
 var MiB = 1024 ** 2;
 function contentType(name3) {
@@ -8434,7 +8694,7 @@ function contentType(name3) {
   }
   return formats[ext] || workspaceFileContentType(name3);
 }
-var digest3 = (data) => createHash16("sha256").update(data).digest("hex");
+var digest4 = (data) => createHash17("sha256").update(data).digest("hex");
 function requireValid2(value) {
   if (!value) throw new Error("invalid_document_request");
 }
@@ -8463,7 +8723,7 @@ async function packagedLauncher(uid) {
     const file = await trustedFile(runner2, uid);
     requireValid2(file.nlink === 1 && file.size <= 64 * 1024);
     const bytes = await fs.readFile(runner2, { flag: constants4.O_RDONLY | constants4.O_NOFOLLOW });
-    requireValid2(digest3(bytes) === runnerSha256);
+    requireValid2(digest4(bytes) === runnerSha256);
     return "/usr/bin/env -i /usr/bin/node " + runner2;
   } catch {
     throw new Error("invalid_document_packaged_launcher");
@@ -8491,7 +8751,7 @@ function owner(config, context, account) {
   context.assertInvocationCurrent();
   return {
     session: context.sessionId,
-    scope: digest3(
+    scope: digest4(
       JSON.stringify([
         context.sessionId,
         context.sessionKey,
@@ -8510,7 +8770,7 @@ function register(binding, source2, hash, pin) {
   requireValid2(
     sources.size < 512 && source2.sizeBytes > 0 && source2.sizeBytes <= 16 * MiB && source2.uri.startsWith("media://inbound/") && /^[a-f0-9]{64}$/.test(hash)
   );
-  const documentId = randomBytes6(32).toString("hex");
+  const documentId = randomBytes7(32).toString("hex");
   sources.set(documentId, {
     ...binding,
     pin,
@@ -8552,7 +8812,7 @@ function previewEvidence(task) {
   if (!["replace_text", "set_values", "append_rows"].includes(intent.action)) return {};
   const { drive, id: id4, etag } = task.pins[0];
   return {
-    sourceVersion: digest3(JSON.stringify([drive, id4, etag])),
+    sourceVersion: digest4(JSON.stringify([drive, id4, etag])),
     preservation: intent.action === "replace_text" ? "Selected text and package checks only; no visual or pagination guarantee." : "Selected cell and package checks only; no recalculation or display guarantee.",
     ...intent.action === "replace_text" ? { requestedText: { before: intent.find, after: intent.replacement } } : {}
   };
@@ -8690,7 +8950,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
           requireValid2(!word || !task.verify);
           requireValid2(jobs.has(p.jobId) && job.expires > Date.now());
           context.assertInvocationCurrent();
-          if (buffers.length) requireValid2(digest3(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
+          if (buffers.length) requireValid2(digest4(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
           return refusal;
         }
       }
@@ -8699,7 +8959,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
         if (!result2.changed) {
           requireValid2(jobs.has(p.jobId) && job.expires > Date.now());
           context.assertInvocationCurrent();
-          requireValid2(digest3(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
+          requireValid2(digest4(buffers[0]) === sources.get(task.inputs[0].documentId)?.hash);
           return { ok: true, result: result2, noOp: true, ...previewEvidence(task) };
         }
       }
@@ -8727,9 +8987,9 @@ async function processDocument(config, context, account, p, read, signal, rechec
             sizeBytes: saved.size,
             mimeType: contentType(name3)
           };
-          const hash = digest3(b);
+          const hash = digest4(b);
           requireValid2(
-            saved.size === b.length && digest3(await read(source2.uri, void 0, b.length)) === hash
+            saved.size === b.length && digest4(await read(source2.uri, void 0, b.length)) === hash
           );
           signal?.throwIfAborted();
           context.assertInvocationCurrent();
@@ -8761,7 +9021,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
           if (!destination) return { ...summary, preview: true, ...previewEvidence(task) };
           for (const [key3, c] of copies) if (c.expires <= Date.now()) copies.delete(key3);
           requireValid2(copies.size < 128);
-          const routineId = randomBytes6(32).toString("hex");
+          const routineId = randomBytes7(32).toString("hex");
           copies.set(routineId, {
             ...binding,
             replaceOriginal: replaceOriginal2,
@@ -8858,7 +9118,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
     signal?.throwIfAborted();
     context.assertInvocationCurrent();
     const b = await read(e.source.uri, void 0, e.source.sizeBytes);
-    requireValid2(b.length === e.source.sizeBytes && digest3(b) === e.hash);
+    requireValid2(b.length === e.source.sizeBytes && digest4(b) === e.hash);
     inputs.push({ name: name3, data: b.toString("base64") });
   }
   const uid = process.getuid?.();
@@ -8871,12 +9131,12 @@ async function processDocument(config, context, account, p, read, signal, rechec
   );
   const bytes = Buffer.from(
     JSON.stringify({
-      nonce: randomBytes6(32).toString("hex"),
+      nonce: randomBytes7(32).toString("hex"),
       image: config.documentRuntime.image,
       job: { inputs, code: p.code, outputs: p.outputs }
     }) + "\n"
   );
-  const id4 = digest3(bytes);
+  const id4 = digest4(bytes);
   const server = createServer({ allowHalfOpen: true }, (socket) => {
     const j = jobs.get(id4);
     socket.on("error", () => socket.destroy());
@@ -8925,7 +9185,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
         fail2(new Error("invalid_document_transport"));
       });
       server.maxConnections = 4;
-      server.listen(dir + "/graph-" + digest3(id4), ok);
+      server.listen(dir + "/graph-" + digest4(id4), ok);
     });
     server.unref();
     signal?.throwIfAborted();
@@ -9004,20 +9264,20 @@ function searchResults(page3, indexed, accountId) {
 }
 
 // src/onedrive-request-trace.ts
-import { createHash as createHash17, createHmac as createHmac5, randomBytes as randomBytes7 } from "node:crypto";
+import { createHash as createHash18, createHmac as createHmac5, randomBytes as randomBytes8 } from "node:crypto";
 import { readFileSync as readFileSync2 } from "node:fs";
-var generation = randomBytes7(12).toString("hex");
+var generation = randomBytes8(12).toString("hex");
 var keySymbol = /* @__PURE__ */ Symbol.for("@baumus/graph/onedrive-request-trace-key/v1");
 var globals2 = globalThis;
 var build;
 var loadedAt = Date.now();
 function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = fetch) {
   const match = process.env.OPENCLAW_GRAPH_TRACE_FOLDER_SHA256;
-  if (!match || Date.now() - loadedAt > 30 * 6e4 || match !== createHash17("sha256").update(JSON.stringify([account ?? null, root3, parent])).digest("hex")) return fetchFn;
-  const key3 = globals2[keySymbol] ??= randomBytes7(32);
+  if (!match || Date.now() - loadedAt > 30 * 6e4 || match !== createHash18("sha256").update(JSON.stringify([account ?? null, root3, parent])).digest("hex")) return fetchFn;
+  const key3 = globals2[keySymbol] ??= randomBytes8(32);
   const fingerprint2 = (kind, value) => createHmac5("sha256", key3).update(kind + "\0" + value).digest("hex").slice(0, 24);
   const correlation = fingerprint2("folder", match);
-  const call = randomBytes7(12).toString("hex");
+  const call = randomBytes8(12).toString("hex");
   let remaining = 20;
   const wrapped = async (input, init) => {
     let details;
@@ -9045,7 +9305,7 @@ function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = 
     const emit = (status) => {
       if (!details || Date.now() - loadedAt > 30 * 6e4) return;
       try {
-        build ??= createHash17("sha256").update(readFileSync2(new URL(import.meta.url))).digest("hex");
+        build ??= createHash18("sha256").update(readFileSync2(new URL(import.meta.url))).digest("hex");
         log(JSON.stringify({ event: "microsoft_graph_onedrive_target_trace", operation, correlation, call, build, generation, ...details, status }));
       } catch {
       }
@@ -9063,15 +9323,15 @@ function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = 
 }
 
 // src/onedrive-shortcut-target-cache.ts
-import { createHash as createHash18, randomUUID as randomUUID5 } from "node:crypto";
+import { createHash as createHash19, randomUUID as randomUUID5 } from "node:crypto";
 import { link as link2, mkdir as mkdir2, open as open3, unlink as unlink2, writeFile } from "node:fs/promises";
 import { constants as constants5 } from "node:fs";
 import { join as join9 } from "node:path";
 function shortcutCacheFile(stateDir, scope) {
-  return join9(stateDir, "onedrive-shortcut-targets-v1", createHash18("sha256").update(JSON.stringify(scope)).digest("hex"));
+  return join9(stateDir, "onedrive-shortcut-targets-v1", createHash19("sha256").update(JSON.stringify(scope)).digest("hex"));
 }
 async function shortcutTargetKnown(file, identity2) {
-  const expected = createHash18("sha256").update(identity2).digest("hex");
+  const expected = createHash19("sha256").update(identity2).digest("hex");
   let handle;
   try {
     handle = await open3(file, constants5.O_RDONLY | constants5.O_NOFOLLOW | constants5.O_NONBLOCK);
@@ -9093,7 +9353,7 @@ async function rememberShortcutTarget(file, identity2) {
   if (await shortcutTargetKnown(file, identity2)) return;
   const temp = file + "." + randomUUID5();
   await mkdir2(join9(file, ".."), { recursive: true, mode: 448 });
-  await writeFile(temp, createHash18("sha256").update(identity2).digest("hex"), { mode: 384, flag: "wx" });
+  await writeFile(temp, createHash19("sha256").update(identity2).digest("hex"), { mode: 384, flag: "wx" });
   try {
     try {
       await link2(temp, file);
@@ -9107,7 +9367,7 @@ async function rememberShortcutTarget(file, identity2) {
 }
 
 // src/onedrive-mutation.ts
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 async function resolveMutationRoute(root3, relative2, kind, token2, signal, fetchFn = fetch) {
   const path = normalizeRelativePath(relative2);
   const pins2 = root3.shortcut_bindings ?? [];
@@ -9244,7 +9504,7 @@ async function moveVerified(root3, path, source2, destination, changes, token2, 
   };
 }
 function moveFingerprint(identity2) {
-  return createHash19("sha256").update(identity2).digest("hex");
+  return createHash20("sha256").update(identity2).digest("hex");
 }
 async function previewMoves(root3, sources2, directory, token2, signal, fetchFn = fetch) {
   if (!Array.isArray(sources2) || !sources2.length || sources2.length > 4) throw Error("invalid_destination");
@@ -9580,130 +9840,6 @@ function describeParameters(schema2) {
   if (schema2.items) describeParameters(schema2.items);
 }
 
-// src/continuation.ts
-import { randomBytes as randomBytes8 } from "node:crypto";
-var CONTINUATION_TTL_MS = 5 * 60 * 1e3;
-var MAX_CONTINUATIONS = 1024;
-var MAX_CONTINUATION_STATE_BYTES = 4 * 1024 * 1024;
-var MAX_CONTINUATION_STORE_BYTES = 32 * 1024 * 1024;
-function normalizedValue(value) {
-  if (Array.isArray(value)) return value.map(normalizedValue);
-  if (value !== null && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== void 0).sort(([left], [right]) => left.localeCompare(right)).map(([key3, entry]) => [key3, normalizedValue(entry)]));
-  }
-  return value;
-}
-function normalizedCriteria(value) {
-  return JSON.stringify(normalizedValue(value));
-}
-var ContinuationStore = class {
-  constructor(ttlMs = CONTINUATION_TTL_MS, maximum = MAX_CONTINUATIONS, now = Date.now, maximumBytes = MAX_CONTINUATION_STORE_BYTES, maximumStateBytes = MAX_CONTINUATION_STATE_BYTES) {
-    this.ttlMs = ttlMs;
-    this.maximum = maximum;
-    this.now = now;
-    this.maximumBytes = maximumBytes;
-    this.maximumStateBytes = maximumStateBytes;
-    if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 || !Number.isSafeInteger(maximum) || maximum < 1 || !Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || !Number.isSafeInteger(maximumStateBytes) || maximumStateBytes < 1 || maximumStateBytes > maximumBytes) throw new Error("invalid_continuation_store");
-  }
-  ttlMs;
-  maximum;
-  now;
-  maximumBytes;
-  maximumStateBytes;
-  #records = /* @__PURE__ */ new Map();
-  #storedBytes = 0;
-  get size() {
-    this.prune();
-    return this.#records.size;
-  }
-  prune() {
-    const now = this.now();
-    for (const [handle, record4] of this.#records) if (record4.expiresAt <= now) this.#delete(handle);
-  }
-  #delete(handle) {
-    const record4 = this.#records.get(handle);
-    if (!record4) return;
-    this.#storedBytes -= record4.storageBytes;
-    this.#records.delete(handle);
-  }
-  #retain(handle, value) {
-    let storageBytes;
-    try {
-      storageBytes = Buffer.byteLength(JSON.stringify({ ...value, storageBytes: Number.MAX_SAFE_INTEGER }), "utf8");
-    } catch {
-      throw new Error("invalid_continuation");
-    }
-    if (storageBytes > this.maximumBytes) throw new Error("invalid_continuation");
-    while (this.#records.size >= this.maximum || this.#storedBytes + storageBytes > this.maximumBytes) {
-      const oldest = this.#records.keys().next().value;
-      if (oldest === void 0) throw new Error("invalid_continuation");
-      this.#delete(oldest);
-    }
-    this.#records.set(handle, { ...value, storageBytes });
-    this.#storedBytes += storageBytes;
-  }
-  issue(binding, providerNextLink, expectedPath, state) {
-    this.prune();
-    const canonical = canonicalProviderContinuation(providerNextLink, expectedPath, "invalid_provider_response");
-    if (state?.resultCount !== void 0 && (!Number.isSafeInteger(state.resultCount) || state.resultCount < 0)) throw new Error("invalid_continuation");
-    let handle;
-    do {
-      handle = `mgc1_${randomBytes8(32).toString("base64url")}`;
-    } while (this.#records.has(handle));
-    const createdAt = this.now();
-    this.#retain(handle, { ...binding, providerNextLink: canonical, expectedPath, ...state ? { state: { ...state } } : {}, createdAt, expiresAt: createdAt + this.ttlMs });
-    return handle;
-  }
-  issueState(binding, expectedPath, state) {
-    this.prune();
-    let encoded;
-    try {
-      encoded = JSON.stringify(state);
-    } catch {
-      throw new Error("invalid_continuation");
-    }
-    if (!encoded || Buffer.byteLength(encoded, "utf8") > this.maximumStateBytes) throw new Error("invalid_continuation");
-    let handle;
-    do {
-      handle = `mgc1_${randomBytes8(32).toString("base64url")}`;
-    } while (this.#records.has(handle));
-    const createdAt = this.now();
-    this.#retain(handle, { ...binding, expectedPath, state: structuredClone(state), createdAt, expiresAt: createdAt + this.ttlMs });
-    return handle;
-  }
-  verify(handle, binding) {
-    this.prune();
-    if (typeof handle !== "string" || !/^mgc1_[A-Za-z0-9_-]{43}$/.test(handle)) throw new Error("invalid_continuation");
-    const record4 = this.#records.get(handle);
-    if (!record4 || record4.expiresAt <= this.now()) {
-      if (record4) this.#delete(handle);
-      throw new Error("invalid_continuation");
-    }
-    for (const key3 of ["agentId", "service", "action", "resource", "criteria"]) {
-      if (record4[key3] !== binding[key3]) throw new Error("invalid_continuation");
-    }
-    return record4;
-  }
-  /** Claim only after authorization and binding checks, before any async work. */
-  consumeState(handle, binding, expectedPath) {
-    const state = this.continuationState(this.verify(handle, binding), expectedPath);
-    this.#delete(handle);
-    return state;
-  }
-  providerPath(record4, expectedPath) {
-    if (record4.expectedPath !== expectedPath) throw new Error("invalid_continuation");
-    if (record4.providerNextLink === void 0) throw new Error("invalid_continuation");
-    return canonicalProviderContinuation(record4.providerNextLink, expectedPath, "invalid_provider_response");
-  }
-  continuationState(record4, expectedPath) {
-    if (record4.expectedPath !== expectedPath || record4.providerNextLink !== void 0 || record4.state === void 0) throw new Error("invalid_continuation");
-    return structuredClone(record4.state);
-  }
-  resolve(handle, binding, expectedPath) {
-    return this.providerPath(this.verify(handle, binding), expectedPath);
-  }
-};
-
 // src/search-progress.ts
 function searchEvidence(record4) {
   if (record4.error === "onedrive_agents_instructions_required" || typeof record4.error === "string" && record4.error.startsWith("onedrive_agents_instructions_required:") || record4.error === "instruction_acknowledgement_invalid")
@@ -9830,7 +9966,7 @@ async function searchSlice(read, saved, signal, indexed, limit2) {
 }
 
 // src/index.ts
-import { createHash as createHash25, createHmac as createHmac6, randomBytes as randomBytes9 } from "node:crypto";
+import { createHash as createHash26, createHmac as createHmac6, randomBytes as randomBytes9 } from "node:crypto";
 import { resolve as resolve3 } from "node:path";
 import { Type as Type5 } from "typebox";
 import { root as secureRoot2 } from "@openclaw/fs-safe";
@@ -9918,7 +10054,7 @@ async function openSandboxSnapshot(sandbox, relativePath, maxBytes2, signal) {
 }
 
 // src/sandbox-download.ts
-import { createHash as createHash20, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash21, randomUUID as randomUUID6 } from "node:crypto";
 import { basename as basename3, dirname as dirname3 } from "node:path";
 import { root as root2 } from "@openclaw/fs-safe";
 import { resolveMediaBufferPath } from "openclaw/plugin-sdk/media-store";
@@ -9993,7 +10129,7 @@ async function stageDownloadedCopy(context, requested, artifact, sha256, signal)
     const dir = await root2(dirname3(path), { hardlinks: "reject", symlinks: "reject" });
     opened = await dir.open(basename3(path), { hardlinks: "reject", symlinks: "reject" });
     if (!opened.stat.isFile() || opened.stat.size !== artifact.sizeBytes) throw new Error("sandbox_copy_failed");
-    const hash = createHash20("sha256");
+    const hash = createHash21("sha256");
     started = true;
     await run("start", 0);
     for (let offset = 0; offset < artifact.sizeBytes; ) {
@@ -10020,7 +10156,7 @@ async function stageDownloadedCopy(context, requested, artifact, sha256, signal)
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 
 // src/service-health.ts
-import { createHash as createHash21 } from "node:crypto";
+import { createHash as createHash22 } from "node:crypto";
 var cache = /* @__PURE__ */ new Map();
 var flights = /* @__PURE__ */ new Map();
 var unavailable3 = (reason) => ({ status: "unavailable", reason, evidence: "observed_request_failure" });
@@ -10094,7 +10230,7 @@ async function automaticServiceHealth(params) {
     if (Date.now() - started >= budget) return unavailable3("diagnostic_timeout");
     if (!record4.credential.scopes.some((s) => s.toLowerCase() === "servicehealth.read.all")) return noGrant();
     if (["consumers", "common"].includes(record4.credential.tenant.toLowerCase())) return { status: "unsupported", reason: "organizational_tenant_required", evidence: "observed_request_failure" };
-    const key3 = createHash21("sha256").update(JSON.stringify([params.stateDir, record4.envelope.keyId, record4.envelope.generation, record4.digest, params.service])).digest("hex");
+    const key3 = createHash22("sha256").update(JSON.stringify([params.stateDir, record4.envelope.keyId, record4.envelope.generation, record4.digest, params.service])).digest("hex");
     const hit = cache.get(key3);
     if (hit && hit.until > Date.now()) return hit.value;
     const current = flights.get(key3);
@@ -10151,7 +10287,7 @@ function failureCategory(code, status) {
 
 // src/credential-cli.ts
 import { ensureDirectoryWithinRoot } from "@openclaw/fs-safe/advanced";
-import { createHash as createHash22, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
+import { createHash as createHash23, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename as basename4, isAbsolute as isAbsolute3 } from "node:path";
@@ -10473,7 +10609,7 @@ function resolveHostCliInvocation(execPath = process.execPath, argv = process.ar
 }
 function sameCredential(left, right) {
   const canonical = (value) => JSON.stringify({ clientId: value.clientId, refreshToken: value.refreshToken, tenant: value.tenant, scopes: value.scopes });
-  return timingSafeEqual4(createHash22("sha256").update(canonical(left)).digest(), createHash22("sha256").update(canonical(right)).digest());
+  return timingSafeEqual4(createHash23("sha256").update(canonical(left)).digest(), createHash23("sha256").update(canonical(right)).digest());
 }
 function requiredPolicyScopes(policy) {
   const required = /* @__PURE__ */ new Set();
@@ -10875,7 +11011,7 @@ Use the SAME Microsoft account as the existing connection. Open ${started.verifi
 import { ensureDirectoryWithinRoot as ensureDirectoryWithinRoot2 } from "@openclaw/fs-safe/advanced";
 
 // src/config-activation.ts
-import { createHash as createHash23, randomUUID as randomUUID8 } from "node:crypto";
+import { createHash as createHash24, randomUUID as randomUUID8 } from "node:crypto";
 import { join as join10 } from "node:path";
 import { readSecureFile as readSecureFile2 } from "@openclaw/fs-safe/secure-file";
 import { createSecretFileAtomic as createSecretFileAtomic2 } from "@openclaw/fs-safe/secret";
@@ -11017,18 +11153,18 @@ function planPolicyToolReconciliation(policy, entries, globalDeny = [], preserve
 }
 
 // src/config-activation.ts
-var digest4 = (v) => createHash23("sha256").update(canonicalPolicy(v)).digest("hex");
-var policyHash = (v) => digest4(validatePolicy(v));
+var digest5 = (v) => createHash24("sha256").update(canonicalPolicy(v)).digest("hex");
+var policyHash = (v) => digest5(validatePolicy(v));
 var configEntry = (s) => s.config.plugins?.entries?.["microsoft-graph"]?.config;
 var savedPolicy = (s, accountId) => accountId === void 0 ? configEntry(s)?.policy : configEntry(s)?.accounts?.[accountId];
 function sourceHash(s, accountId) {
   const plugins = s.parsed?.plugins;
   const config = plugins?.entries?.["microsoft-graph"]?.config;
   const policy = accountId === void 0 ? config?.policy : config?.accounts?.[accountId];
-  return digest4({ ...accountId === void 0 ? {} : { accountId, accountsInclude: config?.accounts?.$include ?? null }, pluginsInclude: plugins?.$include ?? null, policyInclude: policy && typeof policy === "object" && "$include" in policy ? policy.$include : null });
+  return digest5({ ...accountId === void 0 ? {} : { accountId, accountsInclude: config?.accounts?.$include ?? null }, pluginsInclude: plugins?.$include ?? null, policyInclude: policy && typeof policy === "object" && "$include" in policy ? policy.$include : null });
 }
 function toolsHash(s, required) {
-  return digest4({ deny: s.config.tools?.deny ?? [], agents: Object.fromEntries(Object.keys(required).map((id4) => [id4, s.config.agents?.entries?.[id4] ?? null])) });
+  return digest5({ deny: s.config.tools?.deny ?? [], agents: Object.fromEntries(Object.keys(required).map((id4) => [id4, s.config.agents?.entries?.[id4] ?? null])) });
 }
 var workflow = "graph-outlook-workflows";
 function syncWorkflow(s, plan2, desired, managed) {
@@ -11041,7 +11177,7 @@ function syncWorkflow(s, plan2, desired, managed) {
     const list = entry.skills;
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(agent) || !Array.isArray(list) || !list.length || !list.every((name3) => typeof name3 === "string") || !Array.isArray(authored?.[agent]?.skills) || JSON.stringify(authored[agent].skills) !== JSON.stringify(list)) continue;
     const owned = Object.hasOwn(managed, agent);
-    if (owned ? managed[agent] !== digest4(list) : list.includes(workflow)) continue;
+    if (owned ? managed[agent] !== digest5(list) : list.includes(workflow)) continue;
     const issue = plan2.drift[agent];
     const wanted = !issue?.reason && (desired[agent] ?? []).some((name3) => /^outlook_(calendar|mail)_(read|write)$/.test(name3) && !issue?.blocked.includes(name3));
     if (wanted === list.includes(workflow)) continue;
@@ -11049,7 +11185,7 @@ function syncWorkflow(s, plan2, desired, managed) {
     if (!skills.length) continue;
     const patch = plan2.patch[agent] ??= { tools: {} };
     patch.skills = skills;
-    checks[agent] = digest4(skills);
+    checks[agent] = digest5(skills);
   }
   return checks;
 }
@@ -11073,7 +11209,7 @@ var ActivationJournal = class {
     this.projectHash = projectHash;
     this.accountId = accountId;
     if (!owner3) throw Error("activation_identity_required");
-    this.ownerHash = digest4({ authority: "operator.admin", owner: owner3 });
+    this.ownerHash = digest5({ authority: "operator.admin", owner: owner3 });
     this.directory = join10(stateDir, "plugin-data", "microsoft-graph", "activation", ...accountId === void 0 ? [] : ["accounts", accountId]);
     this.file = join10(this.directory, "pending.json");
   }
@@ -11183,7 +11319,7 @@ var ActivationJournal = class {
       if (activeHash !== record4.targetHash || policyHash(savedPolicy(s, this.accountId)) !== record4.targetHash || !oneDriveToolExposureSaved(s.config.agents?.entries, record4.expected)) throw Error("activation_conflict");
       for (const [agent, expected] of Object.entries(record4.skillChecks ?? {})) {
         const skills = s.config.agents?.entries?.[agent]?.skills;
-        if (!skills || digest4(skills) !== expected) throw Error("activation_conflict");
+        if (!skills || digest5(skills) !== expected) throw Error("activation_conflict");
         record4.managed ??= {};
         if (skills.includes(workflow)) record4.managed[agent] = expected;
         else delete record4.managed[agent];
@@ -11196,7 +11332,7 @@ var ActivationJournal = class {
 };
 
 // src/config-ui-rpc.ts
-import { createHash as createHash24 } from "node:crypto";
+import { createHash as createHash25 } from "node:crypto";
 function activationOwner(client) {
   if (typeof client?.authenticatedUserId === "string" && client.authenticatedUserId.trim()) return `user:${client.authenticatedUserId}`;
   const deviceId = client?.connect?.device?.id;
@@ -11228,10 +11364,10 @@ function registerConfigurationUiMethods(api, config, stateDir) {
 }
 function registerConfigurationHandlers(api, config, stateDir) {
   const activeVersion = api.version ?? null;
-  const digest5 = (value) => createHash24("sha256").update(canonicalPolicy(validatePolicy(value))).digest("hex");
+  const digest6 = (value) => createHash25("sha256").update(canonicalPolicy(validatePolicy(value))).digest("hex");
   let activePolicyHash;
   try {
-    if (config?.policy) activePolicyHash = digest5(config.policy);
+    if (config?.policy) activePolicyHash = digest6(config.policy);
   } catch {
   }
   api.registerGatewayMethod("microsoft-graph.configuration.activation", async ({ params, respond, client, context, accountId }) => {
@@ -11267,7 +11403,7 @@ function registerConfigurationHandlers(api, config, stateDir) {
       const serialized = JSON.stringify(params.policy);
       if (serialized.length > 256e3) throw new Error("invalid_rpc_parameters");
       const policy = validatePolicy(params.policy);
-      respond(true, { valid: true, requiredScopes: requiredPolicyScopes(policy), policyHash: digest5(policy) });
+      respond(true, { valid: true, requiredScopes: requiredPolicyScopes(policy), policyHash: digest6(policy) });
     } catch {
       respond(false, void 0, { code: "INVALID_REQUEST", message: "Invalid Microsoft Graph policy" });
     }
@@ -11652,100 +11788,6 @@ function prependReplyHtml(history2, fragment) {
   const merged = history2.slice(0, offset) + fragment + history2.slice(offset);
   if (Buffer.byteLength(merged, "utf8") > MAX_REPLY_HISTORY_BYTES) throw new Error("reply_history_too_large");
   return merged;
-}
-
-// src/outlook-availability.ts
-var minute = 6e4;
-var iso = (ms) => new Date(ms).toISOString();
-function schedulingWindow(start2, end, duration, buffer = 0) {
-  const instant = (s) => /(?:Z|[+-]\d\d:\d\d)$/.test(s) ? Date.parse(s) : NaN;
-  const from = instant(start2), until = instant(end);
-  if (!Number.isInteger(duration) || duration < 5 || duration > 1440 || duration % 5 || !Number.isInteger(buffer) || buffer < 0 || buffer > 120 || buffer % 5 || !Number.isFinite(until - from) || until - from < duration * minute || until - from > 7 * 864e5 || from % minute || until % minute) throw Error("invalid_calendar_window");
-  return { from, until, duration, buffer, start: from - buffer * minute, end: until + buffer * minute };
-}
-function calendarCoverage(items, incomplete) {
-  const entries = [];
-  const utc = (value) => value?.timeZone === "UTC" && typeof value.dateTime === "string" ? Date.parse(value.dateTime.replace(/Z?$/, "Z")) : NaN;
-  for (const item2 of items) {
-    if (item2?.isCancelled === true) continue;
-    const status = item2?.showAs ?? item2?.status;
-    const start2 = utc(item2?.start), end = utc(item2?.end);
-    if (!(end > start2)) {
-      incomplete = true;
-      continue;
-    }
-    entries.push({ start: start2, end, status });
-  }
-  return { entries, incomplete };
-}
-function guestCoverage(rows, address, optional, window) {
-  const matches4 = rows.filter((row2) => typeof row2?.scheduleId === "string" && row2.scheduleId.toLowerCase() === address.toLowerCase());
-  const row = matches4[0], view = row?.availabilityView;
-  const step = 5 * minute;
-  if (matches4.length !== 1 || row.error || !Array.isArray(row.scheduleItems) || typeof view !== "string" || view.length !== Math.ceil((window.end - window.start) / step) || !/^[01234]+$/.test(view))
-    return { entries: [], optional, incomplete: true };
-  const coverage = calendarCoverage(row.scheduleItems, false);
-  const codes = { free: "0", workingElsewhere: "0", tentative: "1", busy: "2", oof: "3" };
-  const merged = Array(view.length).fill("0");
-  for (const entry of coverage.entries) {
-    const code = codes[entry.status];
-    if (!code) continue;
-    const first = Math.max(0, Math.floor((entry.start - window.start) / step));
-    const last = Math.min(view.length, Math.ceil((entry.end - window.start) / step));
-    for (let i = first; i < last; i++) if (code > merged[i]) merged[i] = code;
-  }
-  for (let i = 0; i < view.length; i++) {
-    if (view[i] === merged[i]) continue;
-    const start2 = window.start + i * step;
-    coverage.entries.push({ start: start2, end: start2 + step, status: view[i] === "2" || view[i] === "3" ? "busy" : "unknown" });
-  }
-  return { ...coverage, optional };
-}
-function rankSlots(window, sources2, onsite = false, preferences = []) {
-  const preferred = new Set(preferences.map((value) => Date.parse(value)));
-  const options = [];
-  let excluded = 0;
-  for (let from = window.from; from + window.duration * minute <= window.until; from += 15 * minute) {
-    const until = from + window.duration * minute;
-    let blocked = false, tentative = false, unchecked = !sources2.length, optionalConflicts = 0;
-    for (const source2 of sources2) {
-      let missing4 = source2.incomplete, soft = false, hard = false;
-      for (const event of source2.entries) {
-        if (event.start >= until + window.buffer * minute || event.end <= from - window.buffer * minute) continue;
-        switch (event.status) {
-          case "busy":
-          case "oof":
-            hard = true;
-            break;
-          case "workingElsewhere":
-            hard ||= onsite;
-            break;
-          case "tentative":
-            soft = true;
-            break;
-          case "free":
-            break;
-          default:
-            missing4 = true;
-        }
-      }
-      if (source2.optional) optionalConflicts += Number(hard || soft || missing4);
-      else {
-        blocked ||= hard;
-        tentative ||= soft;
-        unchecked ||= missing4;
-      }
-    }
-    if (blocked) {
-      excluded++;
-      continue;
-    }
-    const status = unchecked ? "unchecked" : tentative ? "tentative" : "available";
-    options.push({ startDateTime: iso(from), endDateTime: iso(until), status, preferred: preferred.has(from), optionalConflicts });
-  }
-  const order = ["available", "tentative", "unchecked"];
-  options.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || Number(b.preferred) - Number(a.preferred) || a.optionalConflicts - b.optionalConflicts || a.startDateTime.localeCompare(b.startDateTime));
-  return { options: options.slice(0, 3), excluded, reserved: false };
 }
 
 // src/eml-filing.ts
@@ -12645,7 +12687,7 @@ async function openProtectedMediaUploadSource(sourceMediaUri, workspaceDir) {
       if (bytesRead !== maximumBytes) throw new Error("invalid_source_media_uri");
       return buffer;
     };
-    const hash = createHash25("sha256");
+    const hash = createHash26("sha256");
     for (let offset = 0; offset < initial.size; ) {
       const chunk = await readChunk(offset, Math.min(4 * 1024 * 1024, initial.size - offset));
       hash.update(chunk);
@@ -12684,7 +12726,7 @@ var TOOL_GUIDANCE = {
   onedrive_create_folder: "Create a folder below authorized rootLabel/parentRelativePath. Discover parent first. Native warning approval is required unless policy permits bypass; inspect returned path before further writes.",
   onedrive_delete: "Delete a file or, with folder=true, a folder including all descendants at one exact rootLabel/relativePath only when both root and caller-agent policy permit delete. Discover and inspect target first. Native critical allow-once approval is the default; timeoutMs should cover the 120-second prompt. Read back on uncertain outcome.",
   outlook_calendar_read: "For availability use find_slots; report gaps and tentative separately, not as free. A suggestion reserves nothing. Read own or policy-authorized calendar. Start with list_calendars for exact calendarId, then list_events or search_events, get_event, get_schedule, or attachments. Follow continuation; narrow date range if capped. Downloads return private media.",
-  outlook_calendar_write: "For an explicitly authorized booking use create with expectedOptionalConflicts from find_slots and identical calendars, guests, buffers and onsite requirements. Never bypass a changed result. Create/update/multiwrite/respond/attach/delete an event. Discover calendarId/eventId with calendar_read. Native approval is the default for critical respond/delete and normally warning mutations. Multiwrite is non-atomic; inspect per-operation outcomes and read back before retry. Include timeoutMs up to 600000 for approval and work.",
+  outlook_calendar_write: "Fixed time: check organizer overlap first, ask once in chat if overlapping, wait for yes then direct create without expectedOptionalConflicts. Guest availability is advisory. For a free-slot booking use create with expectedOptionalConflicts from find_slots and identical calendars, guests, buffers and onsite requirements. Never bypass a changed result. Create/update/multiwrite/respond/attach/delete an event. Discover calendarId/eventId with calendar_read. Native approval is the default for critical respond/delete and normally warning mutations. Multiwrite is non-atomic; inspect per-operation outcomes and read back before retry. Include timeoutMs up to 600000 for approval and work.",
   outlook_mail_read: "Read own mailbox. Start with list_folders to obtain folderId, list/search messages to obtain messageId, then get_message or attachments. export_message requires messageId and its current expectedChangeKey for private Graph MIME. delta_messages manually reads change metadata for one exact folder ID within the existing Outlook read scope; explicit Delta folder restrictions still apply. Follow continuation and narrow capped searches; attachment downloads return private media.",
   outlook_mail_write: "Wording only means no write. Use expectedChangeKey from get_message for reply/forward/revise/send. Respect Reply-To and inspect recipients, attachments and quoted history before forwarding via forward_draft with a confirmed destination. Edit existing Outlook drafts in place: use update_draft with the draft\u2019s own messageId and bodyHtml or bodyText to replace its body. Do not delete, recreate, or send a draft to revise it. Also creates, replies, forwards, copies, moves, marks, attaches, sends or deletes own mail. To draft an answer to a specific email, resolve its messageId with mail_read and use reply_draft; use reply_all_draft only when all recipients are intended. Use create_draft only for a new, independent message. If the original email is ambiguous or cannot be found, ask the user instead of creating a standalone draft. Native critical allow-once approval is the default for send/delete; other writes normally need warning approval. Send acceptance is not delivery; inspect Sent Items before retry. Include timeoutMs up to 600000.",
   outlook_contacts_read: "Read only your own default Outlook contacts. list_contacts pages through the collection; search_contacts scans at most 500 records and reports incomplete results; get_contact requires an exact contactId. Includes all v1.0 contact properties: birthday, homePhones, all names, email slots, work/family details, notes, categories, addresses, and read-only metadata; also fixed native fax numbers. Photo and arbitrary extensions are separate relationships, not supported contact fields. Search or list before writing, and ask if a person is ambiguous.",
@@ -13810,7 +13852,7 @@ function mutationApprovalText(toolName, rawParams) {
     title: "Prepare offline document Python",
     description: [
       "Offline only, separate native exec. Inspect full code in tool request before approval. No Graph write.",
-      "Code SHA-256: " + createHash25("sha256").update(String(params.code)).digest("hex"),
+      "Code SHA-256: " + createHash26("sha256").update(String(params.code)).digest("hex"),
       ...["inputs", "outputs"].map((field) => {
         const list = params[field];
         if (!Array.isArray(list)) return field + ": invalid";
@@ -14176,7 +14218,7 @@ var plugin = defineToolPlugin({
         } : {};
         const filters = { ...options, ...fileName === void 0 ? {} : { fileName: fileName.normalize("NFC").toLowerCase() }, ...directOnly ? { directOnly: true } : {}, fileExtension: fileExtension?.toLowerCase(), modifiedAfter, modifiedBefore };
         const max = boundedLimit(limit2, 5);
-        const policyDigest = createHash25("sha256").update(normalizedCriteria(config.policy)).digest("hex");
+        const policyDigest = createHash26("sha256").update(normalizedCriteria(config.policy)).digest("hex");
         const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel2, criteriaFor({ policyDigest, searchMode: searchMode2, requestedMode: mode2, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel: rootLabel2, location: location2, search_strategy, findAll, relativePath, query, variants, mode: mode2, exhaustive, limit: limit2, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...path ? { relativePath: path, ...filters } : {}, query: search.query, mode: ranked ? mode2 : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac6("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation2) continuationStore.verify(continuation2, binding);
@@ -14221,7 +14263,7 @@ var plugin = defineToolPlugin({
             const selected = selectAccount(live, account);
             authorizeRoot(validatePolicy(selected.policy), agent, rootLabel2, "read");
             const effective = folderAccess(selected, agent, "onedrive_search", rootLabel2);
-            return createHash25("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
+            return createHash26("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
           };
           if (!current()) throw Error("access_denied");
           let snapshotMiss = false;
@@ -14595,7 +14637,7 @@ var plugin = defineToolPlugin({
             throw Object.assign(new Error(errorCode(error)), { writeAttempted: false });
           }
           const data = await readProtectedMediaSource(copy.sourceMediaUri, void 0, copy.sourceByteSize);
-          if (data.length !== copy.sourceByteSize || createHash25("sha256").update(data).digest("hex") !== copy.sourceSha256)
+          if (data.length !== copy.sourceByteSize || createHash26("sha256").update(data).digest("hex") !== copy.sourceSha256)
             throw new Error("invalid_source_fingerprint");
           let accepted;
           const report = await dispatch(
@@ -14724,7 +14766,7 @@ var plugin = defineToolPlugin({
           const [pin] = change.pins;
           const target = { rootLabel: rootLabel2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 };
           const data = await readProtectedMediaSource(change.sourceMediaUri, void 0, change.sourceByteSize);
-          if (data.length !== change.sourceByteSize || createHash25("sha256").update(data).digest("hex") !== change.sourceSha256)
+          if (data.length !== change.sourceByteSize || createHash26("sha256").update(data).digest("hex") !== change.sourceSha256)
             throw new Error("invalid_source_fingerprint");
           let accepted;
           const report = await dispatch(state, change.operationId, async () => {
@@ -14862,7 +14904,7 @@ var plugin = defineToolPlugin({
         });
       }, config, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "outlook_calendar_read", label: "Outlook Calendar Read", optional: true, description: "Bounded default or explicitly authorized calendar reads, selected stable event fields, event search, free/busy, attachment metadata, and direct file downloads.", parameters: calendarReadSchema, factory: ({ config, toolContext, api }) => concrete("outlook_calendar_read", calendarReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => calendarRead(config, toolContext.agentId, params, signal, toolContext)) }),
-      accountTool({ name: "outlook_calendar_write", label: "Outlook Calendar Write", optional: true, description: "Create, update, or non-atomically multiwrite stable Microsoft Graph v1.0 event settings, respond, attach private media up to 150 MB, or delete. Multiwrite is capped at 100 operations, ordered, and chunked into Graph batches of 20. Warning-level actions use configurable native approval; critical actions default to native allow-once approval.", parameters: calendarWriteSchema, factory: ({ config, toolContext, api }) => concrete("outlook_calendar_write", calendarWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => calendarWrite(config, toolContext.agentId, toolContext.workspaceDir, params, signal), void 0, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
+      accountTool({ name: "outlook_calendar_write", label: "Outlook Calendar Write", optional: true, description: "Create, update, or non-atomically multiwrite stable Microsoft Graph v1.0 event settings, respond, attach private media up to 150 MB, or delete. Multiwrite is capped at 100 operations, ordered, and chunked into Graph batches of 20. Warning-level actions use configurable native approval; critical actions default to native allow-once approval.", parameters: calendarWriteSchema, factory: ({ config, toolContext, api }) => concrete("outlook_calendar_write", calendarWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => calendarWrite(config, toolContext.agentId, toolContext.workspaceDir, params, signal, toolContext.sessionId), void 0, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "outlook_mail_read", label: "Outlook Mail Read", optional: true, description: "Bounded own-mailbox message reads, KQL/filter search, selected stable message fields, attachment metadata, and direct file downloads.", parameters: mailReadSchema, factory: ({ config, toolContext, api }) => concrete("outlook_mail_read", mailReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => mailRead(config, toolContext.agentId, params, signal, toolContext, (account, wasBound) => {
         toolContext.assertInvocationCurrent?.();
         const live = api.pluginConfig;
@@ -15385,7 +15427,7 @@ async function prepareAttachmentWritePlan(p, workspaceDir, type, maxBytes2) {
   if (p.attachmentMediaUri === void 0) throw new Error("invalid_attachment");
   const content = await readProtectedMediaSource(p.attachmentMediaUri, workspaceDir, maxBytes2);
   const fingerprint2 = sourceFingerprint(p);
-  if (fingerprint2 && (fingerprint2.sourceByteSize !== content.length || fingerprint2.sourceSha256 !== createHash25("sha256").update(content).digest("hex"))) throw new Error("invalid_source_fingerprint");
+  if (fingerprint2 && (fingerprint2.sourceByteSize !== content.length || fingerprint2.sourceSha256 !== createHash26("sha256").update(content).digest("hex"))) throw new Error("invalid_source_fingerprint");
   return attachmentWritePlan(p, type, maxBytes2, content);
 }
 function boundedAttachmentSummary(item2, expected) {
@@ -15599,7 +15641,8 @@ async function checkAvailability(token2, plan2, signal) {
     for (const guest of plan2.guests) sources2.push(guestCoverage(rows, guest, plan2.optional.includes(guest), plan2.window));
   }
   const ranked = rankSlots(plan2.window, sources2, plan2.onsite, plan2.preferences);
-  return { ok: true, action: "find_slots", ...ranked, timeZone: plan2.zone, options: ranked.options.map((slot2) => ({
+  const warnings = plan2.window.until - plan2.window.from === plan2.window.duration * 6e4 ? organizerWarnings(plan2.window, sources2.slice(0, plan2.calendars.length)) : [];
+  return { ok: true, action: "find_slots", warnings, ...ranked, timeZone: plan2.zone, options: ranked.options.map((slot2) => ({
     ...slot2,
     localStart: dt(slot2.startDateTime, plan2.zone),
     localEnd: dt(slot2.endDateTime, plan2.zone)
@@ -15897,7 +15940,7 @@ function planCalendarMultiwrite(operations) {
     const body = calendarEventPayload(operation);
     if (kind === "create") {
       if (!body.subject || !body.start || !body.end || operation.eventId !== void 0) throw new Error("invalid_event_payload");
-      const transactionId = typeof operation.transactionId === "string" ? operation.transactionId : `openclaw-msgraph-v2-${createHash25("sha256").update(JSON.stringify([operation.operationId, operation.calendarId ?? null, body])).digest("hex")}`;
+      const transactionId = typeof operation.transactionId === "string" ? operation.transactionId : `openclaw-msgraph-v2-${createHash26("sha256").update(JSON.stringify([operation.operationId, operation.calendarId ?? null, body])).digest("hex")}`;
       body.transactionId = transactionId;
       return { operationId: operation.operationId, kind, calendarId: operation.calendarId, transactionId, body, path: calendarCollectionPath(operation.calendarId) };
     }
@@ -15987,7 +16030,7 @@ function planCalendarWrite(p) {
   const operation = p.action === "create" ? "create" : p.action === "respond" ? "respond" : p.action === "attach" ? "attach" : p.action === "delete" ? "delete" : "update";
   return { id: id4, eventPlan, operation };
 }
-async function calendarWrite(config, agentId, workspaceDir, p, signal) {
+async function calendarWrite(config, agentId, workspaceDir, p, signal, sessionId) {
   const { multiwritePlans, eventPlan, operation } = planCalendarWrite(p);
   if (multiwritePlans) {
     const authorizations = [...new Map(multiwritePlans.map((plan2) => [`${plan2.kind}\0${plan2.calendarId ?? "me"}`, { operation: plan2.kind, resource: plan2.calendarId ?? "me" }])).values()];
@@ -15998,17 +16041,92 @@ async function calendarWrite(config, agentId, workspaceDir, p, signal) {
   if (booking) authorizeAvailability(config, agentId, booking);
   return withService(config, agentId, "calendar", operation, "calendar_write", signal, async (token2, bounded2) => {
     if (p.action === "create" || p.action === "update") {
-      if (booking) {
+      if (p.action === "update" || eventPlan?.recurrence) {
+        const item3 = await graphRequest(token2, p.action === "create" ? calendarCollectionPath(p.calendarId) : calendarEventPath(p.calendarId, p.eventId), { method: p.action === "create" ? "POST" : "PATCH", body: eventPlan, signal: bounded2 });
+        return verifiedEventReceipt(p.action, eventPlan, item3);
+      }
+      const scope = [agentId, sessionId, accountContext.getStore(), p.calendarId ?? null];
+      if (booking && calendarAttempt(scope, eventPlan, false).state === "absent") {
+        const stop = (error, reason, evidence = {}) => ({
+          ok: false,
+          action: "create",
+          error,
+          reason,
+          ...evidence,
+          writeAttempted: false,
+          nextAction: "Not booked. Refresh find_slots; do not bypass the recheck."
+        });
         let slot2;
         try {
           [slot2] = (await checkAvailability(token2, booking, bounded2)).options;
         } catch {
-          return { ok: false, action: p.action, error: "availability_changed", writeAttempted: false };
+          return stop("availability_check_failed", "provider_failure");
         }
-        if (slot2?.status !== "available" || slot2.optionalConflicts !== p.expectedOptionalConflicts)
-          return { ok: false, action: p.action, error: "availability_changed", writeAttempted: false, nextAction: "Not booked. Refresh find_slots before choosing again." };
+        if (!slot2) return stop("availability_changed", "no_eligible_slot");
+        if (slot2.status === "unchecked") return stop("availability_unknown", "incomplete_required_coverage");
+        if (slot2.status !== "available") return stop("availability_tentative", "tentative_required_coverage");
+        if (slot2.optionalConflicts !== p.expectedOptionalConflicts)
+          return stop("availability_changed", "optional_count_changed", {
+            expectedOptionalConflicts: p.expectedOptionalConflicts,
+            observedOptionalConflicts: slot2.optionalConflicts
+          });
       }
-      const item2 = await graphRequest(token2, p.action === "create" ? calendarCollectionPath(p.calendarId) : calendarEventPath(p.calendarId, p.eventId), { method: p.action === "create" ? "POST" : "PATCH", body: eventPlan, signal: bounded2 });
+      const replay = calendarAttempt(scope, eventPlan);
+      if (replay.state === "absent") throw Error("invalid_event_payload");
+      if (replay.state === "capacity" || replay.state === "mismatch")
+        return { ok: false, action: "create", writeAttempted: false, error: "calendar_replay_" + replay.state };
+      const { attempt: attempt2, key: key3 } = replay;
+      const unknown = {
+        ok: false,
+        action: "create",
+        error: "mutation_outcome_unknown",
+        operationRef: key3,
+        nextAction: "Inspect the target calendar before retrying. Do not resubmit automatically."
+      };
+      if (replay.state === "existing") {
+        if (attempt2.pending) return unknown;
+        try {
+          authorizeOperation(validatePolicy(config.policy), agentId, "calendar", "read", p.calendarId ?? "me");
+          const headers = { Prefer: 'outlook.timezone="UTC"' };
+          let id4 = attempt2.id;
+          if (!id4) {
+            const start2 = calendarWindowDateTime(p.startDateTime, p.startTimeZone ?? p.timeZone ?? "UTC");
+            const end = calendarWindowDateTime(p.endDateTime, p.endTimeZone ?? p.timeZone ?? "UTC");
+            const query = calendarViewQuery(start2, end, "UTC", MAX_RESULTS);
+            query.set("$select", "id,transactionId");
+            const page3 = await graphRequest(token2, calendarViewPath(p.calendarId) + "?" + query, { signal: bounded2, headers });
+            if (!Array.isArray(page3?.value) || page3["@odata.nextLink"]) return unknown;
+            const matches4 = page3.value.filter((row) => row?.transactionId === (eventPlan.transactionId ?? key3));
+            if (matches4.length !== 1 || typeof matches4[0].id !== "string") return unknown;
+            id4 = matches4[0].id;
+          }
+          if (!id4) return unknown;
+          const saved = await graphRequest(token2, calendarEventPath(p.calendarId, id4), { signal: bounded2, headers });
+          if (saved?.id !== id4 || saved.transactionId !== (eventPlan.transactionId ?? key3)) return unknown;
+          const expected = {
+            ...eventPlan,
+            start: dt(calendarWindowDateTime(p.startDateTime, p.startTimeZone ?? p.timeZone ?? "UTC"), "UTC"),
+            end: dt(calendarWindowDateTime(p.endDateTime, p.endTimeZone ?? p.timeZone ?? "UTC"), "UTC")
+          };
+          const receipt2 = verifiedEventReceipt("create", expected, saved);
+          if (!receipt2.verification.matched) return unknown;
+          attempt2.id = id4;
+          return { ...receipt2, recovered: true, operationRef: key3 };
+        } catch {
+          return unknown;
+        }
+      }
+      let item2;
+      try {
+        item2 = await graphRequest(token2, calendarCollectionPath(p.calendarId), {
+          method: "POST",
+          body: { ...eventPlan, transactionId: eventPlan.transactionId ?? key3 },
+          signal: bounded2
+        });
+        if (typeof item2?.id === "string") attempt2.id = item2.id;
+      } finally {
+        attempt2.pending = false;
+      }
       if (booking) {
         try {
           if (!item2?.id) throw Error("invalid_provider_response");
@@ -16019,7 +16137,7 @@ async function calendarWrite(config, agentId, workspaceDir, p, signal) {
           return { ...verifiedEventReceipt("create", eventPlan, void 0), event: { id: item2?.id }, warning: "booking_readback_failed" };
         }
       }
-      return verifiedEventReceipt(p.action, eventPlan, item2);
+      return { ...verifiedEventReceipt(p.action, eventPlan, item2), operationRef: key3 };
     }
     if (p.action === "respond") {
       await graphRequest(token2, `${calendarEventPath(p.calendarId, p.eventId)}/${p.response}`, { method: "POST", body: { comment: p.comment ?? "", sendResponse: p.sendResponse !== false }, response: "none", signal: bounded2 });
@@ -16229,9 +16347,9 @@ async function inspectDraftFiles(token2, signal, messageId, key3) {
   const check3 = await graphRequest(token2, path + "?$select=id,isDraft,changeKey", { signal });
   if (check3?.id !== messageId || check3.isDraft !== true || check3.changeKey !== draft.changeKey) throw Error("item_conflict");
   const { changeKey, "@odata.etag": etag, ...fields3 } = draft;
-  const digest5 = (input) => createHash25("sha256").update(normalizedCriteria(input)).digest("hex");
-  const content = digest5(fields3);
-  return { path, inventory, content, changeKey, identity: digest5([content, changeKey, [...inventory].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]) };
+  const digest6 = (input) => createHash26("sha256").update(normalizedCriteria(input)).digest("hex");
+  const content = digest6(fields3);
+  return { path, inventory, content, changeKey, identity: digest6([content, changeKey, [...inventory].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]) };
 }
 async function inspectRemoval(token2, signal, p) {
   const state = await inspectDraftFiles(token2, signal, p.messageId, p.expectedChangeKey);
@@ -16352,7 +16470,7 @@ async function replaceDraftFile(config, token2, signal, p, plan2, identity2) {
     const meta = await graphRequest(token2, path + draftFileMetadataQuery, { signal });
     withoutDraftFile(draftInventory([meta]), newAttachmentId);
     const bytes = await graphRequest(token2, path + "/$value", { signal, response: "bytes", maxBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
-    if (createHash25("sha256").update(Buffer.from(bytes)).digest("hex") !== p.sourceSha256)
+    if (createHash26("sha256").update(Buffer.from(bytes)).digest("hex") !== p.sourceSha256)
       return partial("attachment_digest_mismatch");
     const result2 = await removeDraftFile(token2, signal, { ...p, action: "remove_attachment", expectedChangeKey: after.changeKey }, after.identity);
     if (!result2.ok) return partial("attachment_removal_unverified");
@@ -16413,7 +16531,7 @@ async function reconcileDraft(config, token2, signal, p, workspaceDir, identity2
       const meta = await graphRequest(token2, path + draftFileMetadataQuery, { signal });
       withoutDraftFile(draftInventory([meta]), id4);
       const bytes = await graphRequest(token2, path + "/$value", { signal, response: "bytes", maxBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
-      if (createHash25("sha256").update(Buffer.from(bytes)).digest("hex") !== file.sourceSha256)
+      if (createHash26("sha256").update(Buffer.from(bytes)).digest("hex") !== file.sourceSha256)
         throw Error("attachment_digest_mismatch");
       const checked = await inspectDraftFiles(token2, signal, p.messageId, after.changeKey);
       if (checked.identity !== after.identity) throw Error("item_conflict");
@@ -17344,7 +17462,7 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
         const clip = clipShortcutApprovalField;
         const scope2 = folderDelete ? "Recycle folder and ALL contents (" + folderDelete.descendants + " descendants)." : "Delete file.";
         const link3 = pin ? " Linked original: " + clip(pin.path, 48) + " (drive " + clip(pin.drive_id, 32, true) + ", folder " + clip(pin.item_id, 32, true) + ")." : "";
-        const ref = createHash25("sha256").update(JSON.stringify([accountId, params.rootLabel, path, pin])).digest("hex").slice(0, 16);
+        const ref = createHash26("sha256").update(JSON.stringify([accountId, params.rootLabel, path, pin])).digest("hex").slice(0, 16);
         approval2.description = "Action: delete. Target: OneDrive root " + clip(approvalDisplayValue(params.rootLabel, "unknown"), 32) + ", path " + clip(path.replace(/[\x00-\x1f\x7f]/g, " "), 120, true) + ". Risk: " + scope2 + link3 + " Connection: " + clip(accountId ?? "default", 32) + ". Ref: " + ref + ".";
       } else if (accountId) {
         approval2.description += " Connection: " + accountId + ".";
@@ -17648,7 +17766,7 @@ plugin.register = (api) => {
         }
       })) throw Error("access_denied");
       const config = accountContext.run(accountId, () => folderAccess(selected, agent, "onedrive_search", rootLabel2));
-      const policyDigest = createHash25("sha256").update(normalizedCriteria(config.policy)).digest("hex");
+      const policyDigest = createHash26("sha256").update(normalizedCriteria(config.policy)).digest("hex");
       return { accountId, config, policyDigest, location: location2 };
     };
     const serviceApi = api;
