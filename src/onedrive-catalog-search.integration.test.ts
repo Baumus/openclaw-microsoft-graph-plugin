@@ -2256,6 +2256,11 @@ it("finds live dynamic folder aliases in a named trusted automatic catalog and r
   vi.useFakeTimers();
   try {
     f.service().start();
+    const cold = await f.run({accountId:"work", rootLabel:f.root.label, location:undefined,
+      mode:"filename_exact", query:"Absent446.pdf", findAll:false});
+    expect(cold.coverage.catalog_status).toBe("unavailable");
+    expect(cold.coverage.catalog_no_match).toBeUndefined();
+    expect(f.calls.filter(p => p.endsWith("/children"))).toEqual([]);
     await vi.advanceTimersByTimeAsync(3000);
     const query = { ...ranked, accountId: "work", rootLabel: f.root.label, location: undefined, relativePath: "Shared" };
     expect(await f.run(query)).toMatchObject({ ranking_available: true, freshness: "catalog_snapshot",
@@ -2263,6 +2268,11 @@ it("finds live dynamic folder aliases in a named trusted automatic catalog and r
     expect(f.root.shortcut_bindings).toBeUndefined();
     expect(await f.run({ ...query, relativePath: undefined })).toMatchObject({ ranking_available: true,
       coverage: { shortcut_coverage: "verified_partial" }, items: [{relative_path: "Mirror/" + f.files[0].name}] });
+    f.calls.length = 0;
+    const miss = await f.run({accountId:"work", rootLabel:f.root.label, location:undefined, mode:"filename_exact", query:"Absent446.pdf", findAll:false});
+    expect(miss.coverage.catalog_status).toBe("partial");
+    expect(miss.coverage.catalog_no_match).toBeUndefined();
+    expect(f.calls.filter(p => p.endsWith("/children"))).toEqual([]);
     f.edges[0].remoteItem.id = "changed";
     expect((await f.run(query)).items ?? []).toHaveLength(0);
   } finally { await f.service().stop(); vi.useRealTimers(); }
@@ -3107,3 +3117,100 @@ it.each(["empty","blocked","throttle","sibling","revoked","changed","accounts","
       }
     } finally { await f.close(); }
   });
+
+it.each([false, true])("446: dates a deterministic fast miss without listing folders (linked=%s)", async linked => {
+  const f = fixture(true, linked, true);
+  provision(f, linked ? ["A", "B"] : ["A"]);
+  const params = { mode: "filename_exact", findAll: false };
+  await f.run(params);
+  f.calls.length = 0;
+  const result = await f.run({ ...params, query: "Absent446.pdf", search_strategy: "fast" });
+  expect(result).toMatchObject({ items: [], scan_complete: false, coverage: {
+    inventory_complete: false, catalog_status: "synced", catalog_as_of: expect.any(String),
+    catalog_no_match: true,
+  } });
+  expect(f.calls.some(p => p.endsWith("/children") || p.includes("/search("))).toBe(false);
+});
+
+it("446: children-only search never certifies absence", async () => {
+  const f = fixture(true, false, true);
+  const params = { mode: "filename_exact", findAll: false };
+  await f.run(params);
+  const result = await f.run({ ...params, query: "Absent446.pdf", search_strategy: "fast" });
+  expect(result.coverage.catalog_status).toBe("partial");
+  expect(result.coverage.catalog_no_match).toBeUndefined();
+});
+
+it("446: expired checkpoint is stale, never a dated negative", async () => {
+  const f = fixture(true, false, true);
+  provision(f, ["A"]);
+  const params = { mode: "filename_exact", findAll: false };
+  await f.run(params);
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 300000);
+  const result = await f.run({ ...params, query: "Absent446.pdf", search_strategy: "fast" });
+  expect(result.coverage.catalog_status).toBe("stale");
+  expect(result.coverage.catalog_no_match).toBeUndefined();
+});
+
+it("446: worker-backed ordinary cold miss does not enumerate", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, false, true, undefined, true);
+  try {
+    f.service().start();
+    const result = await f.run({mode:"filename_exact",query:"Absent446.pdf",findAll:false});
+    expect(f.calls.filter(p => p.endsWith("/children") || p.endsWith("/delta"))).toEqual([]);
+    expect(result.coverage.catalog_status).toBe("unavailable");
+    expect(result.coverage.catalog_no_match).toBeUndefined();
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});
+
+it("446: worker-backed synchronized miss agrees across strategies", async () => {
+  vi.useFakeTimers();
+  const f = fixture(true, true, true, undefined, true);
+  provision(f, ["A","B"]);
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    for (const search_strategy of [undefined,"fast","reliable"]) {
+      f.calls.length = 0;
+      const result = await f.run({mode:"filename_exact",query:"Absent446.pdf",findAll:false,search_strategy});
+      expect(result.coverage).toMatchObject({catalog_status:"synced",catalog_no_match:true});
+      expect(f.calls.filter(p => p.endsWith("/children") || p.endsWith("/delta") || p.includes("/search("))).toEqual([]);
+    }
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});
+
+it.runIf(process.env.GRAPH_SCOPED_BENCH === "1")("453: mixed worker catalog benchmark", async () => {
+  const {setTimeout: delay} = await import("node:timers/promises");
+  const {performance: clock} = await import("node:perf_hooks");
+  vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout","setInterval","clearInterval"]});
+  const f = fixture(true, false, true, undefined, true);
+  provision(f, ["A"]);
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    const original = globalThis.fetch;
+    let calls = 0;
+    vi.stubGlobal("fetch", async (input: any, init: any) => {
+      calls++;
+      await delay(5);
+      if (decodeURIComponent(String(input)).includes("/search(")) return Response.json({value:[]});
+      return original(input,init);
+    });
+    const samples = {hit: [] as number[], miss: [] as number[]};
+    const totals = {hit: 0, miss: 0};
+    const timers = vi.getTimerCount();
+    for (let i=0;i<100;i++) for (const kind of ["hit","miss"] as const) {
+      calls=0;
+      const start = clock.now();
+      const page = await f.run({mode:"filename_exact",query:kind==="hit" ? f.files[0].name : "Absent446.pdf",findAll:false});
+      samples[kind].push(clock.now()-start);
+      totals[kind]+=calls;
+      expect(page.items.map((row:any)=>row.id)).toEqual(kind==="hit"?["f0"]:[]);
+      if (kind==="miss" && process.env.GRAPH_SCOPED_BASE !== "1") expect(page.coverage.catalog_no_match).toBe(true);
+    }
+    for (const kind of ["hit","miss"] as const) console.log("SCOPED",kind,JSON.stringify({
+      files:f.files.length, delayMs:5, n:100, p95:samples[kind].sort((a,b)=>a-b)[94], calls:totals[kind], timerDelta:vi.getTimerCount()-timers
+    }));
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+},120000);

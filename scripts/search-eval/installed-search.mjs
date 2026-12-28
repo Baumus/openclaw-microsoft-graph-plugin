@@ -136,6 +136,17 @@ async function run() {
     assert(verified > 0);
     assert.equal(scans, confirmed && initial ? 1 : 0);
     assert.equal(listings, !confirmed && initial ? 1 : 0);
+    const beforeMiss = [scans, listings];
+    const miss = (await tool.execute("search", {location:"Documents", mode:"filename_exact",
+      query:"Absent446.pdf", findAll:false, search_strategy:"fast"})).details;
+    assert.deepEqual(miss.items, []);
+    assert.deepEqual([scans, listings], beforeMiss);
+    assert.equal(miss.scan_complete, false);
+    assert.equal(miss.coverage.inventory_complete, false);
+    assert.equal(miss.coverage.catalog_status, confirmed ? "synced" : "partial");
+    assert.equal(miss.coverage.catalog_no_match, confirmed ? true : undefined);
+    if (confirmed) assert(Number.isFinite(Date.parse(miss.coverage.catalog_as_of)));
+    else assert.equal(miss.coverage.catalog_as_of, undefined);
     const ready = await rpc("status");
     assert.equal(ready.status, confirmed ? "ready" : "degraded");
     evidence = { phase, ready, scans, listings, verified, liveDefault: initial, reused: !initial };

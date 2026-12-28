@@ -1,0 +1,59 @@
+# Scoped filename evidence (#446)
+
+A synchronized negative is a statement about a catalog, not about live inventory.
+Only report it when coverage.catalog_no_match is true. Include the requested scope,
+filters and coverage.catalog_as_of (UTC). No implication of global uniqueness.
+Live metadata verification still applies to every returned candidate.
+
+## Evidence and bounds
+
+- onedrive-sync.ts persists complete targets only after the round ends, excluding
+  incomplete projections and children walks. A unit timestamp is sampled when
+  work begins, not the wall time of the last response. Use the minimum of those
+  observations for completed feeds. Never advance the claim from a pending page.
+- onedrive-catalog-search.ts checks current grants, binding and freshness. A
+  supported explicit mount set requires checkpoints for all contributing feeds.
+  Requiring the entire partition can conservatively withhold a narrower answer.
+  A timestamp in the future or age >= 300000 ms is not fresh.
+- Local drive roots with unknown shortcut discovery and trusted children walks
+  remain partial. Parent delta and observed aliases do not certify remote coverage.
+  A previously searched linked index can suppress redundant discovery for an
+  empty partial answer only. It cannot grant access, verify a hit or date a miss.
+- Stale or unavailable: do not infer absence. Check background health, narrow
+  to a known path or wait for a successful refresh. Explicit exhaustive scans
+  are separate. Respect acknowledgement and retry deadlines on every page.
+- onedrive-catalog.ts caps each serialized snapshot at 16 MiB before encryption,
+  not the database as a whole. On access, requested current/staging slots with
+  changed revision, future write or age >= 24 h are removed first. The incidental
+  sweep reads up to 64 rows, stopping at eight removals or 25 ms. This is not a
+  wall-clock deletion guarantee for an idle store. No separate negative store.
+- Regression anchors: catalog-worker.test.ts (provider deadlines, queue and stop),
+  catalog-revocation.test.ts (startup purge, pending page cancellation, failed
+  purge fence, sibling isolation), onedrive-catalog-search.integration.test.ts
+  (410, restart, alias retarget, acknowledgement and 446 cases).
+
+## Reproduce the controlled comparison
+
+Run GRAPH_SCOPED_BENCH=1 npm test -- src/onedrive-catalog-search.integration.test.ts
+-t '453: mixed' as one command. For 2c87ca2 append just the benchmark test to
+that revision's fixture and additionally set GRAPH_SCOPED_BASE=1. Use isolated
+empty OpenClaw state. The eight-file workload alternates 100 hits with 100
+misses at 5 ms simulated transport delay. Report p95 and total calls per case.
+Do not interpret component timings as Microsoft service guarantees.
+
+## Private RC acceptance (separate operator step)
+
+1. Record approved commit, archive SHA-256, installed version and previous archive
+   digest privately. Verify both archives, preserve prior config and validate
+   restoration in isolation before activation. Stop on mismatch or missing approval.
+2. With the existing agent and unchanged grants, replay the nine prior hit checks.
+   Compare exact drive/item sets, including last page and resumed searches.
+   Never log names, IDs, paths, credentials or cursors publicly.
+3. Check absent synthetic names in a normal scope, two authorized linked scopes
+   and their union. Record status, timestamp, call counts and live completeness
+   separately. Unknown discovery, inaccessible targets and stale or missing feeds
+   must not certify absence. A partial response is not a passed dated-miss case.
+4. Stop on identity drift, false evidence, unexpected enumeration or lost hits.
+   Restore the verified prior package and configuration through the supported
+   host installer, reload as required, verify version and repeat the hit controls.
+   Publish only sanitized counts and limitations; leave unmet criteria open.
