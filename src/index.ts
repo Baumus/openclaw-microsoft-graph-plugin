@@ -575,11 +575,13 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
         ? record.match_satisfied === true
           ? "Matches are not proof of uniqueness. Continue with the same criteria and cursor only if more results are needed. Before selecting a document, narrow the folder or ask for the exact path if ambiguous."
           : "Continue with the same criteria and cursor; this is not a confirmed miss. Do not restart unchanged. Alternatively narrow the folder without the cursor or use directOnly:true for immediate children."
-        : incomplete
+        : incomplete || evidence.coverage?.inventory_complete === false
           ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent. A match is not proof of uniqueness; narrow the folder or ask for the exact path."
           : record.match_satisfied === true
             ? "Search completed with matches under the supplied criteria. Consider all pages; if multiple documents fit, ask for the exact path before download. Never select the first by default."
-            : "No match under the supplied criteria in the checked search scope; this does not prove the file is absent. Try filename_exact in the expected folder or onedrive_list."
+            : evidence.coverage?.inventory_complete === true
+              ? "No matching filename in this fully enumerated scope under these filters. Do not generalize beyond this scope."
+              : "No match under the supplied criteria in the checked search scope; this does not prove the file is absent. Try filename_exact in the expected folder or onedrive_list."
     : undefined;
   const writeStatus = !mutation ? undefined
     : operations && operations.some(op => !op.ok) ? "uncertain"
@@ -593,7 +595,7 @@ export function lifecycleResult(toolName: string, value: unknown): unknown {
     : writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write."
     : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record.draftCreated
       ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : undefined;
-  return { ...record, ...evidence, ...(writeStatus ? { writeStatus, safeToRetry: false } : {}), phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: filingAction ?? documentAction ?? recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation ? record.httpStatus === 423 || conflict || uncertain || record.action === "send_draft" || record.action === "multiwrite" || record.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...(record.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}), ...(record.items && Array.isArray(record.items) && record.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record.match_satisfied !== true) } : {}) };
+  return { ...record, ...evidence, ...(writeStatus ? { writeStatus, safeToRetry: false } : {}), phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: filingAction ?? documentAction ?? recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation ? record.httpStatus === 423 || conflict || uncertain || record.action === "send_draft" || record.action === "multiwrite" || record.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...(record.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}), ...(record.items && Array.isArray(record.items) && record.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || (record.match_satisfied !== true && evidence.coverage?.inventory_complete === true)) } : {}) };
 }
 function result(value: unknown, toolName?: string) { const details = toolName ? lifecycleResult(toolName, value) : value; return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details }; }
 function errorCode(error: unknown): string {
@@ -2557,7 +2559,7 @@ const plugin = defineToolPlugin({
           };
           if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog)) {
             const rootPin = root.agents_instructions === "trusted" ? instructionRootPin(root) : undefined;
-            if (ranked && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey &&
+            if ((ranked || discovery) && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey &&
                 toolContext.sessionId && (searchMode === "managed" || searchMode === "legacy") &&
                 localCatalogRoot(root, account) && rootPin && !bounded.aborted &&
                 oneDriveAgentsSessionCache.cachedAcknowledgement({
@@ -2601,7 +2603,7 @@ const plugin = defineToolPlugin({
             if (cached) return { ok: true, operation: "search", root_label: rootLabel,
               ...searchPage(cached), ...accountScopedParams({ location }) };
             if (searchState?.catalog) return { ok: true, operation: "search", root_label: rootLabel,
-              items: [], truncated: false, scan_complete: false, match_satisfied: searchState.catalog.offset > 0,
+              items: [], truncated: false, scan_complete: false, match_satisfied: !!searchState.catalog.matched,
               coverage: { status: "partial", terminal_reason: "catalog_changed" } };
           }
           if (search_strategy === "fast") return { ok: true, operation: "search", root_label: rootLabel,

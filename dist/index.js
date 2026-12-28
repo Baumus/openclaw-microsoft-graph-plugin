@@ -6422,15 +6422,23 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       return;
     }
     if (request.catalogOnly && status !== "fresh") return;
-    const resumable = dynamic && !direct && !request.catalogOnly && request.mode === "filename_ranked";
+    const resumable = dynamic && !direct && !request.catalogOnly && (request.mode === "filename_ranked" || discovery);
     const checkpoint = () => {
       const progress = loadCatalogProgress(scope);
       if (progress?.sync?.running && progress.sync.started <= Date.now() && Date.now() - progress.sync.started < catalogFreshMs)
         return digest3([generationOf(progress), localSnapshot?.generation]);
     };
-    const prior = dynamic && !direct ? cursor2?.linked : void 0;
-    if (prior && (!resumable || prior.checkpoint && prior.checkpoint !== checkpoint() || localSnapshot && !localSnapshot.current())) return;
-    const paging = prior?.advance ? void 0 : cursor2;
+    let prior = dynamic && !direct ? cursor2?.linked : void 0;
+    if (prior && (!resumable || localSnapshot && !localSnapshot.current())) return;
+    let paging = prior?.advance ? void 0 : cursor2;
+    const recoverable = dynamic && !path && !direct && !request.catalogOnly && !!cursor2?.delivered && !cursor2.rebased;
+    let rebased = cursor2?.rebased;
+    if (prior?.checkpoint && prior.checkpoint !== checkpoint()) {
+      if (!recoverable) return;
+      rebased = true;
+      prior = void 0;
+      paging = void 0;
+    }
     let pending = prior?.checkpoint;
     if (status !== "fresh" && !paging) {
       const refreshed = await syncOneDriveCatalog(scope, { token: token2, signal, ...dynamic ? { preview, pages: 8 } : {}, recoverCheckpoint: mode2 === "managed" });
@@ -6466,7 +6474,12 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       capture({ window: localWindow, items: projected, generation: pageGeneration, current: () => current() && (!localSnapshot || localSnapshot.current()) });
       return;
     }
-    if (paging && paging.generation !== pageGeneration) return;
+    if (paging && paging.generation !== pageGeneration) {
+      if (!recoverable) return;
+      rebased = true;
+      paging = void 0;
+      pending = resumable ? checkpoint() : void 0;
+    }
     if (localSnapshot && !localSnapshot.current()) return;
     if (managed && !authorized()) return;
     if (host.cached?.generation !== generation2) {
@@ -6529,7 +6542,8 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     const lookup = performance.now();
     timing("stage=prepare ms=%d", Math.round(lookup - started));
     const find = localSnapshot ? filenameIndex(projected) : host.cached.find;
-    const seen = new Set(prior?.seen);
+    const delivered = new Set(cursor2?.delivered);
+    const seen = rebased ? delivered : new Set(prior?.seen);
     const candidates = find(
       discovery ? "filename_ranked" : request.mode,
       request.query,
@@ -6539,15 +6553,15 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     );
     const hits = seen.size ? candidates.filter((hit) => !seen.has(digest3(hit.key))) : candidates;
     timing("stage=lookup ms=%d", Math.round(performance.now() - lookup));
-    if (!hits.length && (deterministic || !managed && (discovery || request.mode === "filename_ranked") || installed && discovery && !request.variants && request.mode === "filename_exact")) {
+    if (!hits.length && !pending && !rebased && (deterministic || !managed && (discovery || request.mode === "filename_ranked") || installed && discovery && !request.variants && request.mode === "filename_exact")) {
       if (!cursor2 && !direct && !path && deterministic && request.mode === "filename_exact" && !request.filters.directOnly && request.automatic && !localSnapshot && current())
         request.omission?.(generation2, Math.min(...data.targets.map((t) => t.observedAt)));
       if (!cursor2 && !managed) request.snapshotMiss?.();
       return;
     }
-    const order = digest3(hits.map((hit) => [hit.key, hit.path, hit.score]));
+    const order = digest3((rebased ? candidates : hits).map((hit) => [hit.key, hit.path, hit.score]));
     if (paging && paging.order !== order) return;
-    const offset = paging?.offset ?? 0;
+    const offset = rebased ? 0 : paging?.offset ?? 0;
     const items = [];
     const page3 = hits.slice(offset, offset + request.limit + 1);
     if (managed && request.automatic && !direct) {
@@ -6601,14 +6615,16 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     }
     const next = offset + items.length;
     const advance = next === hits.length;
-    const slices = (prior?.slices ?? 1) + (prior?.advance ? 1 : 0);
-    const exhausted = pending && advance ? slices >= 32 ? "slice_limit" : seen.size + hits.length >= 5e3 ? "result_tracking_limit" : void 0 : void 0;
+    const slices = (cursor2?.linked?.slices ?? 1) + (prior?.advance ? 1 : 0);
+    const exhausted = rebased && delivered.size + items.length >= 5e3 && (!advance || pending) ? "result_tracking_limit" : pending && advance ? slices >= 32 ? "slice_limit" : seen.size + hits.length >= 5e3 ? "result_tracking_limit" : void 0 : void 0;
     let linkedProgress;
     if (!timedOut && !exhausted && (pending || !advance && prior)) {
       if (advance) for (const hit of hits) seen.add(digest3(hit.key));
       linkedProgress = { checkpoint: pending, seen: [...seen], slices, advance };
     }
-    const more = !timedOut && (!advance || !!linkedProgress);
+    const track = dynamic && !path && !direct && !request.catalogOnly && (!cursor2 || !!cursor2.delivered);
+    if (track) for (const hit of page3.slice(0, items.length)) delivered.add(digest3(hit.key));
+    const more = !timedOut && !exhausted && (!advance || !!linkedProgress);
     const partial = timedOut || installed || discovery;
     const hasChildren = installed && data.targets.some(({ identity: identity2 }) => !capable(identity2.drive, identity2.item));
     return {
@@ -6616,7 +6632,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       verification: "live_metadata",
       scan_complete: !partial && !more,
       truncated: more,
-      match_satisfied: next > 0 || seen.size > 0,
+      match_satisfied: items.length > 0 || !!cursor2?.matched || seen.size > 0,
       ...discovery || request.mode === "filename_ranked" ? {
         ranking_available: true,
         match_basis: "filename_and_path",
@@ -6631,7 +6647,14 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
         scope: "catalog_snapshot",
         ...partial && !more ? { terminal_reason: timedOut ? "verification_timeout" : exhausted ?? (hasChildren ? "children_snapshot" : deterministic ? "filename_snapshot" : "ranked_discovery") } : {}
       },
-      ...more ? { continuationState: { catalog: { generation: pageGeneration, offset: next, order, linked: linkedProgress } } } : {}
+      ...more ? { continuationState: { catalog: {
+        matched: items.length > 0 || !!cursor2?.matched || seen.size > 0,
+        ...track && delivered.size <= 5e3 ? { delivered: [...delivered], rebased } : {},
+        generation: pageGeneration,
+        offset: next,
+        order,
+        linked: linkedProgress
+      } } } : {}
     };
   } catch (error) {
     const delay = error?.retryAfterMs;
@@ -12303,10 +12326,10 @@ function lifecycleResult(toolName, value) {
   const nextAction = code === "invalid_document_output_validation" ? "Local output validation failed. No remote write. Check file readability, format and active content." : code === "invalid_document_worker_reply" ? "Local worker returned no data. Check execution and input; no remote write." : record4.draftCreated === true && !ok ? "Read the exact created draft before retrying content insertion; do not recreate it." : toolName === "outlook_contacts_write" && record4.appliedButUnverified === true ? "The contact write was accepted but fax readback failed. Read the exact contact before any retry; do not repeat the completed write." : !ok && record4.action === "multiwrite" ? "Inspect each operation and read back uncertain targets before retrying only unapplied operations." : !ok ? code === "credential_scope_missing" ? "Ask the operator to inspect credential status in the Control UI and follow its guided reauthorization; do not retry unchanged." : code === "credential_refresh_retry_later" ? "OAuth refresh had an uncertain outcome; no Graph request was sent. Wait at least 60 seconds before a fresh authorized operation; recovery is bounded to one attempt. Do not automatically replay data writes." : code === "credential_refresh_temporarily_unavailable" ? "Microsoft token endpoint is temporarily unavailable; no Graph request was sent. Wait before a fresh authorized operation; do not automatically replay data writes." : code === "credential_reauthorization_required" || code === "credential_refresh_outcome_uncertain" ? "Credential refresh is blocked. Ask the operator to inspect credential status and arrange reviewed recovery; do not retry unchanged." : code === "authentication_failed" ? "Ask the operator to inspect credential status, account, and tenant before considering reauthorization; do not retry unchanged." : providerAuthorizationFailure ? `${uncertain ? "Read back the exact target before retrying; the remote outcome is unknown. " : ""}Ask the operator to check policy, Microsoft consent, account, and tenant; use guided Control UI reauthorization only if consent is missing.` : uncertain ? "Read back the exact target before retrying; the remote outcome is unknown." : code === "access_denied" ? "Call microsoft_graph_capabilities with {} to discover this caller's effective roots/actions. Use only an exact returned rootLabel, never an agent ID, folder name, or path inferred as a label. Local access_denied does not prove Microsoft consent failure or a UI contradiction. If the required root/action is absent or discovery is unavailable, ask the operator to review access; do not guess labels, widen rights, or retry unchanged." : code.startsWith("approval_context_") ? "Request a new exact call and native approval; the previous approval cannot be reused." : code === "shortcut_target_changed" ? "The verified shortcut destination changed. Do not retry; ask the operator to review and configure the intended target." : code === "workspace_file_unavailable" ? "Use an existing regular file relative to this agent workspace; links and host-absolute paths are not accepted." : code === "workspace_file_changed" ? "Finish writing the file, then make a fresh call; no OneDrive write was attempted." : code === "workspace_context_unavailable" ? "This tool needs a trusted agent workspace context; ask the OpenClaw operator to check the tool route." : code === "exactly_one_source_required" ? "Pass exactly one of sourceWorkspacePath or sourceMediaUri." : "Correct the request or prerequisite, then make a fresh call." : incomplete && record4.action === "multiwrite" ? "Inspect per-operation outcomes and read back unverified targets before retrying." : record4.cleanupWarning === STAGING_CLEANUP_DEFERRED ? "The action result is preserved; staged-file cleanup is queued for retry. Do not repeat a completed write." : incomplete ? record4.continuation ? "Repeat the same criteria with continuation for the next page." : "Narrow the query or time range; completeness is not proven." : mutation2 && toolName === "outlook_mail_write" && record4.action === "send_draft" ? "Graph accepted the send request; delivery is not proven. Inspect Sent Items before any retry." : "No further action required.";
   const readRecovery = !ok && toolName === "onedrive_read" ? code === "item_not_found" || record4.httpStatus === 404 ? "Not found or unavailable at this path; deletion is not established. Verify the exact path without widening scope." : code === "onedrive_agents_instructions_required" ? "Use onedrive_agents_instructions separately for the parent directory and acknowledge before retrying." : code === "provider_throttled" ? "Respect Retry-After before retrying the same path. Availability is unknown." : void 0 : void 0;
   const evidence = toolName === "onedrive_search" ? searchEvidence(record4) : {};
-  const scopedSearchAction = evidence.next_action === "acknowledge" ? "Read the required onedrive_agents_instructions and acknowledge them before proceeding." : ok && toolName === "onedrive_search" ? record4.search_recovery === "verify_metadata" ? "For a known exact root-relative path, use onedrive_read with mode metadata in the same authorized account, root and folder. Do not retry a denied request." : record4.search_recovery === "try_literal_filename" ? "Incomplete coverage, not a confirmed miss. Start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, no variants or cursor. Respect folder instructions." : record4.continuation_reason === "provider_throttled" && record4.continuation ? "Microsoft throttled this search. If further results are needed, wait before continuing with the same criteria and cursor; do not restart." : record4.continuation ? record4.match_satisfied === true ? "Matches are not proof of uniqueness. Continue with the same criteria and cursor only if more results are needed. Before selecting a document, narrow the folder or ask for the exact path if ambiguous." : "Continue with the same criteria and cursor; this is not a confirmed miss. Do not restart unchanged. Alternatively narrow the folder without the cursor or use directOnly:true for immediate children." : incomplete ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent. A match is not proof of uniqueness; narrow the folder or ask for the exact path." : record4.match_satisfied === true ? "Search completed with matches under the supplied criteria. Consider all pages; if multiple documents fit, ask for the exact path before download. Never select the first by default." : "No match under the supplied criteria in the checked search scope; this does not prove the file is absent. Try filename_exact in the expected folder or onedrive_list." : void 0;
+  const scopedSearchAction = evidence.next_action === "acknowledge" ? "Read the required onedrive_agents_instructions and acknowledge them before proceeding." : ok && toolName === "onedrive_search" ? record4.search_recovery === "verify_metadata" ? "For a known exact root-relative path, use onedrive_read with mode metadata in the same authorized account, root and folder. Do not retry a denied request." : record4.search_recovery === "try_literal_filename" ? "Incomplete coverage, not a confirmed miss. Start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, no variants or cursor. Respect folder instructions." : record4.continuation_reason === "provider_throttled" && record4.continuation ? "Microsoft throttled this search. If further results are needed, wait before continuing with the same criteria and cursor; do not restart." : record4.continuation ? record4.match_satisfied === true ? "Matches are not proof of uniqueness. Continue with the same criteria and cursor only if more results are needed. Before selecting a document, narrow the folder or ask for the exact path if ambiguous." : "Continue with the same criteria and cursor; this is not a confirmed miss. Do not restart unchanged. Alternatively narrow the folder without the cursor or use directOnly:true for immediate children." : incomplete || evidence.coverage?.inventory_complete === false ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent. A match is not proof of uniqueness; narrow the folder or ask for the exact path." : record4.match_satisfied === true ? "Search completed with matches under the supplied criteria. Consider all pages; if multiple documents fit, ask for the exact path before download. Never select the first by default." : evidence.coverage?.inventory_complete === true ? "No matching filename in this fully enumerated scope under these filters. Do not generalize beyond this scope." : "No match under the supplied criteria in the checked search scope; this does not prove the file is absent. Try filename_exact in the expected folder or onedrive_list." : void 0;
   const writeStatus = !mutation2 ? void 0 : operations && operations.some((op) => !op.ok) ? "uncertain" : !ok ? conflict ? "conflict" : uncertain || record4.draftCreated ? "uncertain" : "failed" : "accepted";
   const recovery = code === "attachment_removed_draft_changed" ? "Attachment absent but draft verification failed. Inspect the remaining files and message; do not repeat." : code === "availability_changed" ? "Not booked. Refresh find_slots; do not bypass the recheck." : toolName === "outlook_calendar_write" && record4.appliedButUnverified ? "Read the exact event on the target calendar; never repeat creation." : toolName === "outlook_mail_write" && ok && typeof record4.action === "string" && record4.action.endsWith("_draft") && record4.action !== "send_draft" ? "Saved, not sent. Verify the same draft with get_message including full HTML, recipients, subject, changeKey and list_attachments before sending." : writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write." : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record4.draftCreated ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : void 0;
-  return { ...record4, ...evidence, ...writeStatus ? { writeStatus, safeToRetry: false } : {}, phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: filingAction ?? documentAction ?? recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation2 ? record4.httpStatus === 423 || conflict || uncertain || record4.action === "send_draft" || record4.action === "multiwrite" || record4.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...record4.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}, ...record4.items && Array.isArray(record4.items) && record4.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record4.match_satisfied !== true) } : {} };
+  return { ...record4, ...evidence, ...writeStatus ? { writeStatus, safeToRetry: false } : {}, phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: filingAction ?? documentAction ?? recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation2 ? record4.httpStatus === 423 || conflict || uncertain || record4.action === "send_draft" || record4.action === "multiwrite" || record4.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...record4.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}, ...record4.items && Array.isArray(record4.items) && record4.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record4.match_satisfied !== true && evidence.coverage?.inventory_complete === true) } : {} };
 }
 function result(value, toolName) {
   const details = toolName ? lifecycleResult(toolName, value) : value;
@@ -14284,7 +14307,7 @@ var plugin = defineToolPlugin({
           };
           if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog)) {
             const rootPin = root3.agents_instructions === "trusted" ? instructionRootPin(root3) : void 0;
-            if (ranked && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey && toolContext.sessionId && (searchMode2 === "managed" || searchMode2 === "legacy") && localCatalogRoot(root3, account) && rootPin && !bounded2.aborted && oneDriveAgentsSessionCache.cachedAcknowledgement({
+            if ((ranked || discovery) && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey && toolContext.sessionId && (searchMode2 === "managed" || searchMode2 === "legacy") && localCatalogRoot(root3, account) && rootPin && !bounded2.aborted && oneDriveAgentsSessionCache.cachedAcknowledgement({
               sessionId: toolContext.sessionId,
               agentId: agent,
               rootPin,
@@ -14377,7 +14400,7 @@ var plugin = defineToolPlugin({
               items: [],
               truncated: false,
               scan_complete: false,
-              match_satisfied: searchState.catalog.offset > 0,
+              match_satisfied: !!searchState.catalog.matched,
               coverage: { status: "partial", terminal_reason: "catalog_changed" }
             };
           }

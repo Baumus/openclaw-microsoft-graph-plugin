@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.15
+
+- Recover global OneDrive filename discovery across a concurrent linked refresh and distinguish scoped absence from incomplete coverage (#439, #440).
+
 ## 3.54.0-rc.7.14
 
 - Separate fixed-time chat consent from guarded calendar booking, explain rechecks and reconcile single-event retries (#437).

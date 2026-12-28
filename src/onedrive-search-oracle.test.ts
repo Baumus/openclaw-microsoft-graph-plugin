@@ -481,3 +481,64 @@ it("430: distinguish an empty catalog preview from an enumerated no-match", asyn
     expect(full).toMatchObject({ok:true, items:[], scan_complete:true, coverage:{inventory_complete:true}});
   } finally { await f.close(); }
 });
+
+it.each(["filename_ranked","auto","filename_exact"])("439: full name across refresh on third call (%s)", async mode => {
+  const f = await linkedRecall({query:"ORBIT-2026-final", prime:false, reverse:true});
+  try {
+    const params = {mode,query:f.query+".pdf",limit:1};
+    const rows:string[][]=[];
+    let continuation:string|undefined;
+    for(let i=1;i<=16;i++) {
+      if(i===3) await f.search({query:f.query});
+      const page=await f.run({...params,continuation});
+      expect(page.coverage?.terminal_reason).not.toBe("catalog_changed");
+      expect(page.ok).toBe(true);
+      for(const row of page.items) rows.push([row.id,row.relative_path]);
+      continuation=page.continuation;
+      if(!continuation) break;
+    }
+    expect(continuation).toBeUndefined();
+    expect(f.trace.length).toBeLessThanOrEqual(256);
+    const reference=await inventory(f);
+    const exact=reference.filter(([,path])=>path.split("/").at(-1)===params.query);
+    expect(exact).toHaveLength(3);
+    expect(rows.filter(([,path])=>path.split("/").at(-1)===params.query).sort()).toEqual(exact.sort());
+    // Discovery also matches the token-equivalent notes file.
+    expect(rows.sort()).toEqual(mode==="filename_exact" ? exact : reference.sort());
+  } finally {await f.close();}
+});
+
+it("439: never disclose a revoked linked target after concurrent refresh", async()=>{
+  const f=await linkedRecall({prime:false,reverse:true});
+  try {
+    const params={query:f.query+".pdf",limit:1};
+    const first=await f.run(params);
+    const second=await f.run({...params,continuation:first.continuation});
+    expect(second.continuation).toBeTruthy();
+    await f.search({});
+    f.revoke();
+    const last=await f.run({...params,continuation:second.continuation});
+    expect(JSON.stringify(last)).not.toMatch(/hit-work|notes.pdf/);
+    expect(last.coverage?.inventory_complete).not.toBe(true);
+    expect(last.noResults).not.toBe(true);
+  } finally {await f.close();}
+});
+
+it("439: repeated catalog churn terminates without a false negative", async()=>{
+  const f=await linkedRecall({prime:false,reverse:true});
+  try {
+    const params={query:f.query+".pdf",limit:1};
+    const first=await f.run(params);
+    const second=await f.run({...params,continuation:first.continuation});
+    await f.search({});
+    const third=await f.run({...params,continuation:second.continuation});
+    expect(third.continuation).toBeTruthy();
+    f.change();
+    await vi.advanceTimersByTimeAsync(301000);
+    await f.search({});
+    const last=await f.run({...params,continuation:third.continuation});
+    expect(last).toMatchObject({scan_complete:false,noResults:false,coverage:{inventory_complete:false,terminal_reason:"catalog_changed"}});
+    expect(last.continuation).toBeUndefined();
+    expect(last.nextAction).toMatch(/narrow|scope|folder/i);
+  } finally {await f.close();}
+});
