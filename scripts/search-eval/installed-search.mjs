@@ -58,7 +58,7 @@ async function run() {
   }
   const entryUrl = pathToFileURL(join(archive, "dist/index.js")).href;
   const bench = !lifecycle && benchmark(split, mode, root);
-  let requests = 0;
+  let requests = 0, oauth = 0;
   let listings = 0, scans = 0, graph = 0, verified = 0, unexpected = 0, launches = 0;
   channel("child_process").subscribe(() => launches++);
   globalThis.fetch = async (input, init = {}) => {
@@ -66,6 +66,7 @@ async function run() {
     const url = new URL(input.url ?? input);
     if (url.href === "https://login.microsoftonline.com/common/oauth2/v2.0/token") {
       assert.equal(new URLSearchParams(init.body).get("refresh_token"), "fixture-only");
+      oauth++;
       if (bench) await bench.oauth();
       return Response.json({ access_token: "fixture-access", expires_in: 3600 });
     }
@@ -111,7 +112,7 @@ async function run() {
   const { default: entry } = await import(entryUrl);
   let setup, tool;
   const noop = () => {};
-  // #454: real packaged worker, no caller sessions and no trusted host lease.
+  // #454: no caller session; OAuth fixture lacks verified principal and scopes.
   if (linked && initial) {
     for (const optIn of [false, true]) {
       const connection = structuredClone(policy);
@@ -137,7 +138,12 @@ async function run() {
         await new Promise(resolve => setTimeout(resolve, 1500));
       } finally { await service.stop(); }
       assert(resolutions > before, "no startup reconciliation observed");
-      assert.equal(requests, 0, "unauthorized startup provider access");
+      assert.equal(requests, optIn ? 1 : 0, "unexpected startup request count");
+      assert.equal(oauth, optIn ? 1 : 0, "identity bootstrap requires opt-in");
+      assert.equal(graph, 0, "Graph access before verified identity");
+      assert.equal(unexpected, 0, "unknown startup request");
+      assert(!readdirSync(stateDir).includes("microsoft-graph-connections"),
+        "partition created before verified identity");
     }
   }
   entry.register({
