@@ -2611,7 +2611,7 @@ const plugin = defineToolPlugin({
               bounded.throwIfAborted();
               if (!current()) throw Error("access_denied");
             }
-            const cached = await catalogSearch(api, {
+            const cached = await catalogSearch(api, {connectionCatalog: config.policy?.connectionCatalog === true,
               account, agent, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey,
               root, token, signal: bounded, path, query: search.query, variants, mode: ranked ? mode : search.mode,
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
@@ -6022,7 +6022,7 @@ plugin.register = (api) => {
       const yieldAt = performance.now() + (config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS) / 2;
       return accountContext.run(accountId, () => withDrive(config,scope.agent,scope.root,"read",abort,async (root,token,signal): Promise<CatalogHealth> => {
         let health: CatalogHealth = {state:"failed"};
-        await catalogSearch(registrationApi,{account:accountId,agent:scope.agent,root,token,signal,
+        await catalogSearch(registrationApi,{connectionCatalog: config.policy?.connectionCatalog === true,account:accountId,agent:scope.agent,root,token,signal,
           path:"",query:"",mode:"filename_contains",filters:{},limit:1,policyDigest,current,discovery:true,
           exhaustive:false,automatic:true,yieldAt,maintenance:value=>{health=value;}});
         return health;
@@ -6032,7 +6032,7 @@ plugin.register = (api) => {
       const repair = {hint,repaired:false};
       await accountContext.run(accountId, () => withDrive(config,scope.agent,scope.root,"read",abort,async (root,token,signal) => {
         if (!current()) return;
-        await catalogSearch(registrationApi,{account:accountId,agent:scope.agent,root,token,signal,
+        await catalogSearch(registrationApi,{connectionCatalog: config.policy?.connectionCatalog === true,account:accountId,agent:scope.agent,root,token,signal,
           path:"",query:"",mode:"filename_contains",filters:{},limit:1,policyDigest,current,discovery:true,
           exhaustive:false,automatic:true,repair,maintenance:()=>{}});
       },()=>{if (!current()) throw Error("access_denied");}));
@@ -6084,7 +6084,7 @@ plugin.register = (api) => {
           return withDrive(config, agent, rootLabel, "read", undefined,
           async (root, token, signal) => {
             let health: CatalogHealth = { state: "failed" };
-            await catalogSearch(registrationApi, {
+            await catalogSearch(registrationApi, {connectionCatalog: config.policy?.connectionCatalog === true,
               account: accountId, agent, ...session, root, token, signal, path: "", query: "",
               mode: "filename_contains", filters: {}, limit: 1, policyDigest, current,
               discovery: true, exhaustive: false, probe: value => { health = value; },
