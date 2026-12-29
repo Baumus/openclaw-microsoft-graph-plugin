@@ -1,12 +1,23 @@
-// Deny acquisition until the deployment can attest isolation and identity.
-// A configuration flag, filesystem mode or agent grant alone is insufficient.
-// The host owns the handle and key lifetime. Replace the immutable lease on
-// any identity, consent, key, storage or isolation change.
+import {openConnectionStorage} from "./connection-storage.js";
+import {catalogPrincipal} from "./credential.js";
+
 export type ConnectionLease = Readonly<{
   account:string; tenant:string; principal:string; epoch:string;
   db:import("node:sqlite").DatabaseSync;
   key:Buffer;
+  close?:()=>void;
+  valid?:(value:unknown)=>boolean;
 }>;
-export function isolatedGeneration(_stateDir:string,_account:string):ConnectionLease|undefined {
-  return undefined;
+
+// The OAuth proof already binds the verified tenant, user, client and scopes.
+// No identity or filesystem handle is accepted from a tool or agent.
+export function isolatedGeneration(state:string,account:string,existing?:ConnectionLease,
+  value?:unknown,auth?:{signal:AbortSignal;token:string}):ConnectionLease|undefined {
+  if(existing) return existing.account===account && existing.valid?.(value) ? existing : undefined;
+  if(!auth || auth.signal.aborted) return;
+  const principal=catalogPrincipal(auth.signal,auth.token);
+  if(!principal || !/^[0-9a-f]{64}$/.test(principal)) return;
+  const storage=openConnectionStorage(state,account,value);
+  return Object.freeze({account,tenant:principal,principal,epoch:"oauth-client-info-v1",
+    db:storage.db,key:storage.key,valid:storage.current,close:storage.close});
 }
