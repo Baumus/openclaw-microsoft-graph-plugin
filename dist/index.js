@@ -1,3 +1,96 @@
+// src/connection-paths.ts
+function logicalFiles(root3, source2, allowed, budget = 1e5) {
+  const files = [];
+  let complete = true;
+  const stack = [{ target: root3, folder: root3.item, prefix: "", ancestors: /* @__PURE__ */ new Set() }];
+  const indexes = /* @__PURE__ */ new Map();
+  while (stack.length) {
+    const { target, folder, prefix, ancestors } = stack.pop();
+    const node = JSON.stringify([target.drive, folder]);
+    if (ancestors.has(node)) continue;
+    const chain = new Set(ancestors).add(node);
+    const key4 = JSON.stringify([target.drive, target.item]);
+    let index = indexes.get(key4);
+    if (!index) {
+      const rows = source2(target);
+      if (!rows) {
+        complete = false;
+        continue;
+      }
+      index = /* @__PURE__ */ new Map();
+      for (const row of rows) {
+        if (--budget < 0) return { files, complete: false, exhausted: true };
+        const children2 = index.get(row.parent) ?? [];
+        children2.push(row);
+        index.set(row.parent, children2);
+      }
+      indexes.set(key4, index);
+    }
+    for (const row of index.get(folder) ?? []) {
+      if (--budget < 0) return { files, complete: false, exhausted: true };
+      if (!row.name || row.name === "." || row.name === ".." || /[\\/\x00]/.test(row.name)) {
+        complete = false;
+        continue;
+      }
+      const path = prefix + row.name;
+      if (!allowed(path, row)) continue;
+      if (row.folder) stack.push({ target: row.target ?? target, folder: row.target?.item ?? row.id, prefix: path + "/", ancestors: chain });
+      else files.push({ driveId: target.drive, itemId: row.id, path });
+    }
+  }
+  return { files, complete };
+}
+
+// src/connection-retention.ts
+function retainedRows(views, source2) {
+  const feeds = /* @__PURE__ */ new Map();
+  const accepted = /* @__PURE__ */ new Set();
+  const owners = /* @__PURE__ */ new Set();
+  let budget = 4e6;
+  try {
+    for (const view of views) {
+      if (--budget < 0) throw Error("projection_limit");
+      const traversal = logicalFiles(view.root, (target) => {
+        const id4 = JSON.stringify([target.drive, target.item]);
+        let rows = feeds.get(id4);
+        if (!rows) {
+          const supplied = source2(target);
+          if (!supplied) return;
+          rows = [];
+          for (const row of supplied) {
+            if (--budget < 0 || owners.has(row)) throw Error("invalid_source");
+            owners.add(row);
+            rows.push(row);
+          }
+          feeds.set(id4, rows);
+        }
+        budget -= rows.length;
+        if (budget < 0) throw Error("projection_limit");
+        return rows;
+      }, (path, row) => {
+        if (--budget < 0) throw Error("projection_limit");
+        if (view.allowed(path, row) !== true) return false;
+        accepted.add(row);
+        return true;
+      }, budget);
+      if (traversal.exhausted) throw Error("projection_limit");
+    }
+    return accepted;
+  } catch {
+    throw Error("retention_projection_failed");
+  }
+}
+function retentionViews(roots) {
+  return roots.filter((r) => r.permissions.read && r.drive_id && r.item_id && Object.values(r.agents).some((agent) => agent.permissions.read === true)).map((r) => ({
+    root: { drive: r.drive_id, item: r.item_id },
+    allowed: (path, row) => {
+      if (!r.include_descendants && path.includes("/")) return false;
+      if (row.target) return r.include_descendants && r.path === "/" && r.shortcut_bindings === void 0;
+      return true;
+    }
+  }));
+}
+
 // src/graph.ts
 import { createHash as createHash2 } from "node:crypto";
 
@@ -3326,49 +3419,6 @@ async function confirmedFolder(target, request, signal, current) {
 // src/connection-queue.ts
 import { randomUUID } from "node:crypto";
 
-// src/connection-paths.ts
-function logicalFiles(root3, source2, allowed, budget = 1e5) {
-  const files = [];
-  let complete = true;
-  const stack = [{ target: root3, folder: root3.item, prefix: "", ancestors: /* @__PURE__ */ new Set() }];
-  const indexes = /* @__PURE__ */ new Map();
-  while (stack.length) {
-    const { target, folder, prefix, ancestors } = stack.pop();
-    const node = JSON.stringify([target.drive, folder]);
-    if (ancestors.has(node)) continue;
-    const chain = new Set(ancestors).add(node);
-    const key4 = JSON.stringify([target.drive, target.item]);
-    let index = indexes.get(key4);
-    if (!index) {
-      const rows = source2(target);
-      if (!rows) {
-        complete = false;
-        continue;
-      }
-      index = /* @__PURE__ */ new Map();
-      for (const row of rows) {
-        if (--budget < 0) return { files, complete: false };
-        const children2 = index.get(row.parent) ?? [];
-        children2.push(row);
-        index.set(row.parent, children2);
-      }
-      indexes.set(key4, index);
-    }
-    for (const row of index.get(folder) ?? []) {
-      if (--budget < 0) return { files, complete: false };
-      if (!row.name || row.name === "." || row.name === ".." || /[\\/\x00]/.test(row.name)) {
-        complete = false;
-        continue;
-      }
-      const path = prefix + row.name;
-      if (!allowed(path, row)) continue;
-      if (row.folder) stack.push({ target: row.target ?? target, folder: row.target?.item ?? row.id, prefix: path + "/", ancestors: chain });
-      else files.push({ driveId: target.drive, itemId: row.id, path });
-    }
-  }
-  return { files, complete };
-}
-
 // src/onedrive-catalog.ts
 import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHash as createHash4, createHmac as createHmac2, randomBytes as randomBytes2 } from "node:crypto";
 import { closeSync, lstatSync, openSync, realpathSync, unlinkSync } from "node:fs";
@@ -3808,7 +3858,7 @@ var FeedFailure = class extends Error {
   retryAt;
 };
 var key = (t) => JSON.stringify([t.drive, t.item]);
-function connectionQueue(roots, current, load, store2, children2) {
+function connectionQueue(roots, current, load, store2, children2, retention, authority) {
   const probes = /* @__PURE__ */ new Set();
   const scans = /* @__PURE__ */ new Map();
   if (roots.length > 1024) throw Error("target_limit");
@@ -3828,13 +3878,17 @@ function connectionQueue(roots, current, load, store2, children2) {
   const rootIds = [...new Set(roots.map(key))].sort();
   if (saved?.data) {
     const state = JSON.parse(saved.data.toString("utf8"));
-    if (state.format !== 1 || JSON.stringify(state.roots) !== JSON.stringify(rootIds) || !Array.isArray(state.feeds) || state.feeds.length > 1024) throw Error("invalid_generation");
-    for (const [id4, checkpoint, rows] of state.feeds) {
-      if (typeof id4 !== "string" || typeof checkpoint !== "string" || !checkpoint || !Array.isArray(rows) || snapshots.has(id4) || dormant.has(id4)) throw Error("invalid_generation");
-      if (localOnly.has(id4)) continue;
-      (rootIds.includes(id4) ? snapshots : dormant).set(id4, { revision: String(version3), successMs: 0, checkpoint, rows: new Map(rows) });
+    if (retention && (!authority || state.authority !== authority)) {
+      persist();
+    } else {
+      if (state.format !== 1 || JSON.stringify(state.roots) !== JSON.stringify(rootIds) || !Array.isArray(state.feeds) || state.feeds.length > 1024) throw Error("invalid_generation");
+      for (const [id4, checkpoint, rows] of state.feeds) {
+        if (typeof id4 !== "string" || typeof checkpoint !== "string" || !checkpoint || !Array.isArray(rows) || snapshots.has(id4) || dormant.has(id4)) throw Error("invalid_generation");
+        if (localOnly.has(id4)) continue;
+        (rootIds.includes(id4) ? snapshots : dormant).set(id4, { revision: String(version3), successMs: 0, checkpoint, rows: new Map(rows) });
+      }
+      revision = version3;
     }
-    revision = version3;
   }
   function persist() {
     if (!store2) return;
@@ -3843,7 +3897,7 @@ function connectionQueue(roots, current, load, store2, children2) {
       const s = snapshots.get(id4);
       return s?.checkpoint ? [[id4, s.checkpoint, [...s.rows]]] : [];
     });
-    const data = Buffer.from(JSON.stringify({ format: 1, roots: rootIds, feeds }));
+    const data = Buffer.from(JSON.stringify({ format: 1, roots: rootIds, authority, feeds }));
     if (!store2.publish(version3, data)) throw Error("stale_generation");
     version3++;
     invalid2 = false;
@@ -3914,7 +3968,13 @@ function connectionQueue(roots, current, load, store2, children2) {
           for (const [k, s] of snapshots) if (k !== id4) total += s.rows.size;
           if (total > 25e4) throw Error("partition_limit");
           for (const row of rows.values()) if (row.target && unique.add(key(row.target)).size > 1024) throw Error("target_limit");
-          snapshots.set(id4, { revision: String(++revision), rows, checkpoint, successMs });
+          const before = rows.size;
+          if (retention) {
+            const accepted = retainedRows(retention, (t) => key(t) === id4 ? rows.values() : snapshots.get(key(t))?.rows.values());
+            for (const [item2, row] of rows) if (!accepted.has(row)) rows.delete(item2);
+          }
+          const mixed = rows.size !== before;
+          snapshots.set(id4, { revision: String(++revision), rows, checkpoint: mixed ? void 0 : checkpoint, successMs: mixed ? 0 : successMs });
           failed.delete(id4);
           confirmed.add(id4);
           reconcile();
@@ -12747,6 +12807,9 @@ function catalogAuthority(policy, agent) {
     allowed_roots: drive.allowed_roots.map((root3) => ({ ...root3, agents: agent && Object.hasOwn(root3.agents, agent) ? { [agent]: root3.agents[agent] } : {} }))
   } } };
 }
+function retentionAuthority(policy) {
+  return [catalogAuthority(policy), policy.services.onedrive.allowed_roots.map((r) => retentionViews([r]).length > 0)];
+}
 function searchPolicyDigest(config, agent) {
   const policy = config.policy?.connectionCatalog === true && agent ? catalogAuthority(validatePolicy(config.policy), agent) : config.policy;
   return createHash26("sha256").update(normalizedCriteria(policy)).digest("hex");
@@ -18775,10 +18838,10 @@ plugin.register = (api) => {
         retirePartition(id4);
         return Date.now() + 1e4;
       }
-      const generation2 = JSON.stringify([dir, lease.tenant, lease.principal, lease.epoch, catalogAuthority(policy)]);
+      const generation2 = JSON.stringify([dir, lease.tenant, lease.principal, lease.epoch, retentionAuthority(policy)]);
       const current = () => {
         const c = api.pluginConfig;
-        return c.enabled === true && Object.hasOwn(c.accounts ?? {}, id4) && c.accounts?.[id4]?.connectionCatalog === true && stateResolver(process.env) === dir && !c.retiredAccountIds?.[id4] && isolatedGeneration(dir, id4) === lease && lease.account === id4 && JSON.stringify([dir, lease.tenant, lease.principal, lease.epoch, catalogAuthority(validatePolicy(selectAccount(c, id4).policy))]) === generation2;
+        return c.enabled === true && Object.hasOwn(c.accounts ?? {}, id4) && c.accounts?.[id4]?.connectionCatalog === true && stateResolver(process.env) === dir && !c.retiredAccountIds?.[id4] && isolatedGeneration(dir, id4) === lease && lease.account === id4 && JSON.stringify([dir, lease.tenant, lease.principal, lease.epoch, retentionAuthority(validatePolicy(selectAccount(c, id4).policy))]) === generation2;
       };
       if (partitions.get(id4)?.generation !== generation2 || partitions.get(id4)?.lease !== lease) {
         retirePartition(id4);
@@ -18816,9 +18879,11 @@ plugin.register = (api) => {
           current,
           async (target, cursor2, signal) => checkpointPage(target, await request(resumeFeedUrl(target, cursor2), signal)),
           store2,
-          request
+          request,
+          retentionViews(policy.services.onedrive.allowed_roots),
+          createHash26("sha256").update(generation2).digest("hex")
         );
-        partitions.set(id4, { generation: generation2, lease, pass, close: store2.close, retire: store2.retire });
+        partitions.set(id4, { generation: generation2, lease, current, pass, close: store2.close, retire: store2.retire });
       }
       const active = partitions.get(id4);
       const next = await active.pass(abort).catch((error) => {
@@ -18906,7 +18971,7 @@ plugin.register = (api) => {
       for (const [id4, partition] of partitions) {
         let valid2 = false;
         try {
-          valid2 = enabled.includes(id4) && isolatedGeneration(stateResolver(process.env), id4) === partition.lease;
+          valid2 = enabled.includes(id4) && partition.current();
         } catch {
         }
         if (!valid2) retirePartition(id4);

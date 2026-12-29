@@ -1,3 +1,4 @@
+import {retentionViews} from "./connection-retention.js";
 import {exactConnectionHits} from "./connection-hits.js";
 import { generationStore } from "./connection-store.js";
 import { isolatedGeneration } from "./connection-host.js";
@@ -161,6 +162,9 @@ function catalogAuthority(policy:GraphPolicy,agent?:string) {
   return {...policy,services:{...policy.services,onedrive:{...drive,
     allowed_roots:drive.allowed_roots.map(root=>({...root,agents:
       agent && Object.hasOwn(root.agents,agent) ? {[agent]:root.agents[agent]} : {}}))}}};
+}
+function retentionAuthority(policy:GraphPolicy) {
+  return [catalogAuthority(policy),policy.services.onedrive.allowed_roots.map(r=>retentionViews([r]).length>0)];
 }
 function searchPolicyDigest(config:RuntimeConfig,agent:string|undefined){
   const policy=config.policy?.connectionCatalog===true && agent
@@ -5947,7 +5951,7 @@ plugin.register = (api) => {
       }
       return {stateDir, scopes};
     };
-    const partitions = new Map<string,{generation:string; close:()=>void; retire:()=>void; lease:NonNullable<ReturnType<typeof isolatedGeneration>>; pass:ReturnType<typeof connectionQueue>}>();
+    const partitions = new Map<string,{generation:string; close:()=>void; retire:()=>void; lease:NonNullable<ReturnType<typeof isolatedGeneration>>; current:()=>boolean; pass:ReturnType<typeof connectionQueue>}>();
     let turn = 0;
     // Provider embargoes outlive volatile views, including service stop/start.
     const retryUntil = new Map<string,number>();
@@ -5972,12 +5976,12 @@ plugin.register = (api) => {
       const policy = validatePolicy(config.policy);
       const lease = isolatedGeneration(dir,id);
       if (!lease || lease.account!==id) { retirePartition(id); return Date.now()+10000; }
-      const generation = JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,catalogAuthority(policy)]);
+      const generation = JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,retentionAuthority(policy)]);
       const current = () => {
         const c = api.pluginConfig as RuntimeConfig;
         return c.enabled===true && Object.hasOwn(c.accounts ?? {},id) && c.accounts?.[id]?.connectionCatalog===true && stateResolver(process.env)===dir && !c.retiredAccountIds?.[id] &&
           isolatedGeneration(dir,id)===lease && lease.account===id &&
-          JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,catalogAuthority(validatePolicy(selectAccount(c,id).policy))])===generation;
+          JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,retentionAuthority(validatePolicy(selectAccount(c,id).policy))])===generation;
       };
       if (partitions.get(id)?.generation !== generation || partitions.get(id)?.lease !== lease) {
         retirePartition(id);
@@ -6009,8 +6013,9 @@ plugin.register = (api) => {
         const store=generationStore(lease.db,lease.key,lease,current);
         const pass=connectionQueue(roots,current,async(target,cursor,signal)=>
           checkpointPage(target,await request(resumeFeedUrl(target,cursor),signal)),
-          store,request);
-        partitions.set(id,{generation,lease,pass,close:store.close, retire:store.retire});
+          store,request,retentionViews(policy.services.onedrive.allowed_roots),
+          createHash("sha256").update(generation).digest("hex"));
+        partitions.set(id,{generation,lease,current,pass,close:store.close, retire:store.retire});
       }
       const active = partitions.get(id)!;
       const next = await active.pass(abort).catch(error=>{
@@ -6059,7 +6064,7 @@ plugin.register = (api) => {
       for (const [id,partition] of partitions) {
         let valid = false;
         try {
-          valid = enabled.includes(id) && isolatedGeneration(stateResolver(process.env),id) === partition.lease;
+          valid = enabled.includes(id) && partition.current();
         } catch { /* Missing host evidence revokes the existing view. */ }
         if (!valid) retirePartition(id);
       }

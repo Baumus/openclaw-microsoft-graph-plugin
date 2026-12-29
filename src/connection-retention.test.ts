@@ -1,0 +1,95 @@
+import {expect,it} from "vitest";
+import {retainedRows, type RetentionView} from "./connection-retention.js";
+function retainableFeeds(views:RetentionView[],source:(target:typeof a)=>import("./connection-feed.js").FeedItem[]) {
+  const feeds=new Map<string,import("./connection-feed.js").FeedItem[]>();
+  const accepted=retainedRows(views,t=>{
+    const rows=source(t);
+    feeds.set(JSON.stringify([t.drive,t.item]),rows);
+    return rows;
+  });
+  return new Set([...feeds].filter(([,rows])=>rows.every(row=>accepted.has(row))).map(([id])=>id));
+}
+const a={drive:"a",item:"root"}, b={drive:"b",item:"linked"};
+const file=(id:string,parent="root")=>({id,name:id,parent,folder:false});
+const link={...file("alias"),folder:true,target:b};
+const source=(t:typeof a)=>t.drive==="a"?[file("one"),file("two"),link]:[file("three","linked")];
+it("unions complete routes, not grants on individual path segments",()=>{
+  const first={root:a,allowed:(p:string)=>p==="one"||p==="alias"};
+  const second={root:a,allowed:(p:string)=>p==="two"||p==="alias/three"};
+  expect([...retainableFeeds([first,second],source)]).toEqual([JSON.stringify(["a","root"])]);
+  expect(retainableFeeds([first,second,{root:a,allowed:()=>true}],source).size).toBe(2);
+  expect(retainableFeeds([first],source).size).toBe(0);
+});
+it("never restores a checkpoint over omitted siblings or orphan rows",()=>{
+  const view={root:a,allowed:(p:string)=>p!=="private"};
+  for(const row of [file("private"),file("orphan","gone")]){
+    expect(retainableFeeds([view],()=>[file("one"),row]).size).toBe(0);
+  }
+  expect(retainableFeeds([],source).size).toBe(0);
+});
+
+import {connectionQueue} from "./connection-queue.js";
+import {generationStore} from "./connection-store.js";
+import {DatabaseSync} from "node:sqlite";
+it("omits a mixed feed and its cursor from actual persisted state",async()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const store=generationStore(db,Buffer.alloc(32,1),{account:"a",tenant:"t",principal:"p",epoch:"e"},()=>true);
+    const run=connectionQueue([a],()=>true,async()=>({
+      changes:[file("one"),file("private")],checkpoint:"secret-cursor"
+    }),store,undefined,[{root:a,allowed:path=>path==="one"}]);
+    await run(new AbortController().signal);
+    expect(JSON.parse(store.read()!.data!.toString()).feeds).toEqual([]);
+    store.close();
+  } finally {db.close();}
+});
+
+import {retentionViews} from "./connection-retention.js";
+it("keeps a root only while at least one configured reader remains",()=>{
+  const grant={permissions:{read:true}};
+  const root={label:"docs",path:"/",drive_id:"a",item_id:"root",include_descendants:true,
+    permissions:{read:true,write:false,delete:false},agents:{one:grant,two:grant}};
+  expect(retainableFeeds(retentionViews([root]),source).size).toBe(2);
+  expect(retainableFeeds(retentionViews([{...root,agents:{two:grant}}]),source).size).toBe(2);
+  expect(retainableFeeds(retentionViews([{...root,agents:{}}]),source).size).toBe(0);
+  expect(retainableFeeds(retentionViews([{...root,shortcut_bindings:[]}]),source).size).toBe(0);
+});
+
+it("drops excess rows in memory and invalidates incomplete Delta bases",async()=>{
+  const run=connectionQueue([a],()=>true,async()=>({
+    changes:[file("one"),file("private")],checkpoint:"end"
+  }),undefined,undefined,[{root:a,allowed:path=>path==="one"}]);
+  await run(new AbortController().signal);
+  const result=await run.candidates(a,{current:()=>true,preflight:async()=>true,
+    allowed:()=>true,revalidate:async()=>true},()=>true,10);
+  expect(result.files.map(f=>f.path)).toEqual(["one"]);
+  expect(run.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+});
+
+it("purges revoked data on restart before a failing provider can refresh",async()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const store=generationStore(db,Buffer.alloc(32,1),{account:"a",tenant:"t",principal:"p",epoch:"e"},()=>true);
+    const signal=new AbortController().signal;
+    await connectionQueue([a],()=>true,async()=>({changes:[file("private")],checkpoint:"old"}),
+      store,undefined,[{root:a,allowed:()=>true}],"before")(signal);
+    const feeds=()=>JSON.parse(store.read()!.data!.toString()).feeds;
+    expect(feeds()).toHaveLength(1);
+    const cursors:unknown[]=[];
+    const restarted=connectionQueue([a],()=>true,async(_,cursor)=>{
+      cursors.push(cursor);
+      throw Error("offline");
+    },store,undefined,[],"after");
+    expect(feeds()).toEqual([]);
+    await expect(restarted(signal)).rejects.toThrow("offline");
+    expect(cursors).toEqual([undefined]);
+    expect(feeds()).toEqual([]);
+    store.close();
+  } finally {db.close();}
+});
+
+it("retains a large feed across overlapping views",()=>{
+  const rows=Array.from({length:60000},(_,i)=>file(String(i)));
+  const views=[{root:a,allowed:()=>true},{root:a,allowed:()=>true}];
+  expect(retainedRows(views,()=>rows).size).toBe(rows.length);
+});

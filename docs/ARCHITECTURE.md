@@ -499,7 +499,7 @@ Native draft attachment prompts fit the 512-character host limit. Long or unsafe
 Owner decision (2026-12-29): session-independent acquisition of required
 metadata beyond individual agent grants is approved within existing Microsoft
 permissions only. Disclosure remains agent-scoped. No broader Graph reads until
-verified host isolation and separate operator opt-in per connection. Existing
+separate operator opt-in per connection and verified account identity. Existing
 installs stay unchanged. A query or agent grant cannot switch modes. The reason
 for separating acquisition from disclosure is to keep shortcut discovery current
 without crawling at query time or borrowing a caller session.
@@ -510,7 +510,23 @@ bodies, instruction processing, arbitrary routes or external writes. Partition
 encrypted SQLite metadata by connection, tenant/principal and authority epoch.
 Use one feed per physical drive within that partition; retain logical routes
 separately. Fence publication on current authority. Never expose raw storage,
-WAL, backups or diagnostic exports to agents. Refuse mode if isolation is uncertain.
+WAL, backups or diagnostic exports through plugin interfaces.
+
+### Operator trust boundary (variant C, 2026-12-29)
+
+The shared index runs inside the existing trusted Gateway. As in the
+[OpenClaw trust model](https://docs.openclaw.ai/gateway/security/trust-model),
+agent tool permissions are not OS isolation. A shell with Gateway-equivalent
+rights may read or alter local state, including keys and metadata outside
+that agent’s tool grants. Encryption at rest does not prevent this. Operators
+decide who receives those rights; do not enable shared acquisition if those
+principals cannot be trusted with the connection-wide metadata. No sandbox,
+separate service, Core modification or shell policy change is required.
+
+This replaces only the requirement to attest separation from privileged
+shells. Keep private storage out of workspaces, restrict file permissions,
+protect backups and keys, and refuse acquisition on uncertain identity,
+consent or storage integrity. Shell access never authorizes a plugin call.
 
 Before any agent-visible selection, ranking, counts, hints or cursor formation,
 derive the caller view using current account, root, actions, exclusions, shortcut
@@ -521,7 +537,7 @@ drift. Revoking a caller removes that view immediately, not other valid views.
 Provider loss or account replacement quarantines affected generations and late
 results; purge under the existing retention policy.
 
-Migration: start a new isolated generation, never promote legacy snapshots or
+Migration: start a new logically partitioned generation, never promote legacy snapshots or
 session acknowledgements. Rollback: disable connection acquisition, fence in-flight
 work, quarantine the partition and resume legacy mode from its own valid evidence
 only. Never grant an agent access to the connection catalog as a fallback.
