@@ -109,7 +109,7 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
   }
   reconcile();
   let busy = false;
-  let throttledUntil=0;
+  let throttledUntil=store?.retryAt() ?? 0;
   const run = async (signal:AbortSignal) => {
     if (busy) throw Error("busy_partition");
     busy = true;
@@ -198,7 +198,10 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
             due.set(id,0);
             return Date.now();
           }
-          if (e instanceof FeedFailure && e.status===429) throttledUntil=e.retryAt;
+          if (e instanceof FeedFailure && e.status===429) {
+            throttledUntil=e.retryAt;
+            store?.defer(throttledUntil);
+          }
           due.set(id,e instanceof FeedFailure ? e.retryAt : Date.now()+30000);
           throw e;
         }
@@ -210,6 +213,7 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
   };
   // Private to the host: callers cannot choose a physical feed as a new root.
   return Object.assign(run,{
+    needsReload:()=>invalid,
     // Host-only: a miss over the entire reachable tree implies a miss in
     // any narrower authorized projection. Never disclose a hit or its path.
     proveMiss(root:Target, authorized:()=>boolean, allowed:(path:string,row:FeedItem)=>boolean, match:(path:string)=>boolean, onStale?:()=>void) {

@@ -3086,6 +3086,7 @@ function generationStore(db, key4, binding, current) {
     AFTER INSERT ON connection_v1 BEGIN
       DELETE FROM connection_empty_fence WHERE id=NEW.id;
     END`);
+  db.exec("CREATE TABLE IF NOT EXISTS connection_retry (id BLOB PRIMARY KEY, deadline INTEGER NOT NULL) STRICT");
   const aad2 = (rev, written) => Buffer.concat([partition, Buffer.from(JSON.stringify([rev, written]))]);
   const expire = () => {
     fence();
@@ -3099,6 +3100,20 @@ function generationStore(db, key4, binding, current) {
   };
   return {
     close,
+    retryAt() {
+      fence();
+      const until = Number(db.prepare("SELECT deadline FROM connection_retry WHERE id=?").get(partition)?.deadline ?? 0);
+      if (!Number.isSafeInteger(until) || until < 0) throw Error("invalid_deadline");
+      if (until && until <= Date.now())
+        db.prepare("DELETE FROM connection_retry WHERE id=? AND deadline=?").run(partition, until);
+      return until;
+    },
+    defer(until) {
+      fence();
+      if (!Number.isSafeInteger(until) || until < 0) throw Error("invalid_deadline");
+      db.prepare(`INSERT INTO connection_retry VALUES (?,?)
+        ON CONFLICT(id) DO UPDATE SET deadline=max(deadline,excluded.deadline)`).run(partition, until);
+    },
     // Bound at creation. Never accept a caller-supplied partition on revocation.
     retire() {
       close();
@@ -3872,7 +3887,7 @@ function connectionQueue(roots, current, load, store2, children2) {
   }
   reconcile();
   let busy = false;
-  let throttledUntil = 0;
+  let throttledUntil = store2?.retryAt() ?? 0;
   const run = async (signal) => {
     if (busy) throw Error("busy_partition");
     busy = true;
@@ -3961,7 +3976,10 @@ function connectionQueue(roots, current, load, store2, children2) {
             due.set(id4, 0);
             return Date.now();
           }
-          if (e instanceof FeedFailure && e.status === 429) throttledUntil = e.retryAt;
+          if (e instanceof FeedFailure && e.status === 429) {
+            throttledUntil = e.retryAt;
+            store2?.defer(throttledUntil);
+          }
           due.set(id4, e instanceof FeedFailure ? e.retryAt : Date.now() + 3e4);
           throw e;
         }
@@ -3974,6 +3992,7 @@ function connectionQueue(roots, current, load, store2, children2) {
     }
   };
   return Object.assign(run, {
+    needsReload: () => invalid2,
     // Host-only: a miss over the entire reachable tree implies a miss in
     // any narrower authorized projection. Never disclose a hit or its path.
     proveMiss(root3, authorized, allowed, match, onStale) {
@@ -18791,7 +18810,12 @@ plugin.register = (api) => {
         );
         partitions.set(id4, { generation: generation2, lease, pass, close: store2.close, retire: store2.retire });
       }
-      const next = await partitions.get(id4).pass(abort).catch((error) => {
+      const active = partitions.get(id4);
+      const next = await active.pass(abort).catch((error) => {
+        if (active.pass.needsReload() && partitions.get(id4) === active) {
+          active.close();
+          partitions.delete(id4);
+        }
         if (!(error instanceof FeedFailure) || error.status !== 429) throw error;
         retryUntil.set(id4, error.retryAt);
         return error.retryAt;

@@ -6006,7 +6006,14 @@ plugin.register = (api) => {
           store,request);
         partitions.set(id,{generation,lease,pass,close:store.close, retire:store.retire});
       }
-      const next = await partitions.get(id)!.pass(abort).catch(error=>{
+      const active = partitions.get(id)!;
+      const next = await active.pass(abort).catch(error=>{
+        // A failed CAS (including expiry) poisons the writer. Never rebase
+        // staged rows or retire a newer publication; reopen from storage.
+        if (active.pass.needsReload() && partitions.get(id)===active) {
+          active.close();
+          partitions.delete(id);
+        }
         if (!(error instanceof FeedFailure) || error.status!==429) throw error;
         retryUntil.set(id,error.retryAt);
         return error.retryAt;
