@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.54.0-rc.7.19
+
+- Add an opt-in connection catalog for OneDrive filename searches across dynamically discovered shortcuts. Recheck reader access and verify hits live. Keep folder-only snapshots partial; a dated catalog miss is not proof of live absence (#446).
+- Bind stored generations to authenticated connection identities and retire obsolete payloads across restarts. Privileged host operators remain trusted (#468).
+
 ## 3.54.0-rc.7.18
 
 - Report inconclusive catalog searches as catalog evidence, not live enumeration (#446).
