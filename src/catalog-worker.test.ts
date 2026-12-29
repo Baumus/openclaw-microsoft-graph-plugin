@@ -140,3 +140,25 @@ it("431: initial lookup starts only its queued scope once and respects backoff a
     expect(calls).toEqual(["root"]);
   } finally { await worker.service.stop(); vi.useRealTimers(); }
 });
+
+it("449: one timer starts host maintenance without scopes, aborts on stop and respects retry time", async () => {
+  vi.useFakeTimers();
+  let aborted = false;
+  const pass = vi.fn(async (signal: AbortSignal) => {
+    await new Promise<void>(resolve => signal.addEventListener("abort", () => { aborted = true; resolve(); }, {once:true}));
+    return Date.now() + 30000;
+  });
+  const worker = catalogWorker(()=>[],()=>"rev",async()=>({state:"failed"}),undefined,undefined,pass);
+  try {
+    worker.service.start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(pass).toHaveBeenCalledTimes(1);
+    await worker.service.stop();
+    expect(aborted).toBe(true);
+    worker.service.start();
+    await vi.advanceTimersByTimeAsync(29000);
+    expect(pass).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(pass).toHaveBeenCalledTimes(2);
+  } finally { await worker.service.stop(); vi.useRealTimers(); }
+});

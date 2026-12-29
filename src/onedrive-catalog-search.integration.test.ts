@@ -1,3 +1,4 @@
+import * as credentialProof from "./credential.js";
 import { accountStateDir } from "./accounts.js";
 import { vaultCredentialDirectory } from "./credential-vault.js";
 import { effectiveLinks, recordLinks } from "./shortcut-upgrade.js";
@@ -14,6 +15,24 @@ import { normalizedCriteria } from "./continuation.js";
 import { oneDriveAgentsSessionCache as instructions, ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS } from "./onedrive-agents-instructions.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 
+const publishedFeed = vi.hoisted(()=>vi.fn());
+vi.mock(import("./connection-feed.js"),async importOriginal=>{
+  const original=await importOriginal();
+  return {...original,stageFeed:(host,base)=>original.stageFeed({...host,commit:(...args)=>{
+    const accepted=host.commit(...args);
+    if(accepted) publishedFeed();
+    return accepted;
+  }},base)};
+});
+import { DatabaseSync } from "node:sqlite";
+const isolated = vi.hoisted(()=>vi.fn<typeof import("./connection-host.js").isolatedGeneration>());
+function syntheticLease(){
+  vi.spyOn(credentialProof,"catalogPrincipal").mockImplementation((_signal,token)=>token==="test-only" ? "fixture" : undefined);
+  const db=new DatabaseSync(":memory:");
+  isolated.mockReturnValue(Object.freeze({account:"work",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  return db;
+}
+vi.mock("./connection-host.js",()=>({isolatedGeneration:isolated}));
 const tpm = vi.hoisted(() => vi.fn<(action: string, id: string, input: Buffer) => Buffer | undefined>());
 vi.mock("./onedrive-search-tpm.js", () => ({ tpmCredential: tpm }));
 vi.mock("./credential.js", async actual => ({
@@ -24,6 +43,7 @@ const dirs: string[] = [];
 afterEach(() => {
   instructions.clear();
   tpm.mockReset();
+  isolated.mockReset();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -98,6 +118,7 @@ function fixture(enabled = true, aliases = false, installed = false,
     }
     throw Error("unexpected request");
   });
+  let otherFactory:any;
   let tool: any, downloadTool: any, listTool: any, instructionTool: any;
   const context = { agentId: binding.agent, sessionId: binding.sessionId, sessionKey: "fixture-key" };
   let setup: any;
@@ -117,7 +138,7 @@ function fixture(enabled = true, aliases = false, installed = false,
       ? { policy, ...(!legacy.policyOnly && { accounts: { legacy: policy } }) } : { accounts: { work: policy } }) },
     registerTool(factory: any) {
       const t = (typeof factory === "function" ? factory : factory.create)(context);
-      if (t.name === "onedrive_search") tool = t;
+      if (t.name === "onedrive_search") {tool = t; otherFactory=factory;}
       if (t.name === "onedrive_list") listTool = t;
       if (t.name === "onedrive_agents_instructions") instructionTool = t;
       if (t.name === "onedrive_download") downloadTool = t;
@@ -135,7 +156,12 @@ function fixture(enabled = true, aliases = false, installed = false,
   })).details;
   const list = async (params: object) => (await listTool.execute("list", { rootLabel: root.label, ...params })).details;
   const acknowledge = async (params: object) => (await instructionTool.execute("instructions", { rootLabel: root.label, ...params })).details;
-  return { list, acknowledge, logger: api.logger, service: () => service, config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
+  const otherSearch=async(params:object)=>{
+    const ctx={agentId:"other",sessionId:"second-session",sessionKey:"second-key"};
+    const other=typeof otherFactory==="function"?otherFactory(ctx):otherFactory.create(ctx);
+    return (await other.execute("search",params)).details;
+  };
+  return { otherSearch, list, acknowledge, logger: api.logger, service: () => service, config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
 
 function upgradedFolder(aliases: boolean) {
@@ -3329,3 +3355,659 @@ it.each(["hit", "synced-miss", "overdue", "inaccessible-link", "missing-catalog"
     const wide = await measure(32);
     expect(wide).toEqual(small);
   }, 30_000);
+
+it("449: sessionless connection sync discovers unpinned aliases before the first search", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, undefined, true);
+  f.root.path = "/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const db=syntheticLease();
+  Object.assign(f.config.accounts!.work!, { connectionCatalog: true });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(publishedFeed).toHaveBeenCalled();
+    expect(db.prepare("SELECT rev FROM connection_v1").get()?.rev).toBeGreaterThanOrEqual(2);
+    const feeds = f.calls.filter(path => path.endsWith("/delta"));
+    expect(feeds.some(path => path.startsWith("/drives/A/"))).toBe(true);
+    expect(feeds.some(path => path.startsWith("/drives/B/"))).toBe(true);
+    expect(f.calls.some(path => path.endsWith("/content"))).toBe(false);
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});
+
+it("449: opt-in alone cannot start acquisition without host isolation", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!, {connectionCatalog:true});
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(isolated).toHaveBeenCalled();
+    expect(f.calls.filter(path=>path.endsWith("/delta"))).toEqual([]);
+  } finally {
+    await f.service().stop();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["token","response"])("449: revocation during %s fences in-flight work",async phase=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  const db=syntheticLease();
+  const account=Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const original=fetch;
+  publishedFeed.mockClear();
+  let revoked=false;
+  const revoke=()=>{ revoked=true; account.connectionCatalog=false; };
+  if(phase==="token") vi.mocked(tokenForAuthorizedOperation).mockImplementationOnce(async()=>{
+    await Promise.resolve(); revoke(); return "test-only";
+  });
+  else vi.stubGlobal("fetch",async(input:string)=>{
+    const result=await original(input);
+    if(input.includes("/delta")) revoke();
+    return result;
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(revoked).toBe(true);
+    expect(publishedFeed).not.toHaveBeenCalled();
+    expect(f.deltaQueries).toHaveLength(phase==="token"?0:1);
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["wrong-account","replaced"])("449: fences a %s host lease before publication",async fault=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const lease=isolated("synthetic","work")!;
+  publishedFeed.mockClear();
+  let changed=false;
+  if(fault==="wrong-account") isolated.mockReturnValue({...lease,account:"other"});
+  else vi.mocked(tokenForAuthorizedOperation).mockImplementationOnce(async()=>{
+    changed=true;
+    isolated.mockReturnValue(undefined);
+    return "test-only";
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(changed).toBe(fault==="replaced");
+    expect(f.deltaQueries).toHaveLength(0);
+    expect(publishedFeed).not.toHaveBeenCalled();
+    if(changed) expect(db.prepare("SELECT count(*) AS n FROM connection_v1").get()?.n).toBe(0);
+    else expect(db.prepare("SELECT name FROM sqlite_master WHERE name='connection_v1'").get()).toBeUndefined();
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});
+it("449: registered exact miss changes from partial to synced without fixed mounts",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  let release!:()=>void;
+  const paused=new Promise<void>(resolve=>{release=resolve;});
+  let waiting=false;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(input.includes("/drives/B/items/b/delta")){
+      waiting=true;
+      await paused;
+    }
+    return original(input);
+  });
+  const search=async()=>{
+    f.calls.length=0;
+    const result=await f.run({location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:"Absent446.pdf",findAll:false});
+    expect.soft(f.calls.filter(p=>p.endsWith("/children")||p.endsWith("/delta")||p.includes("/search("))).toEqual([]);
+    expect(result.error).toBeUndefined();
+    return result.coverage;
+  };
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(waiting).toBe(true);
+    const before=await search();
+    expect.soft(before?.catalog_status).toBe("partial");
+    expect.soft(before?.catalog_no_match).not.toBe(true);
+    release();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(db.prepare("SELECT rev FROM connection_v1").get()?.rev).toBeGreaterThanOrEqual(2);
+    const synced=await search();
+    expect(synced).toMatchObject({catalog_status:"synced",catalog_no_match:true,catalog_as_of:expect.any(String)});
+    const hit=await f.run({location:undefined,accountId:"work",rootLabel:f.root.label,
+      mode:"filename_exact",query:"MÜLLER-007.txt",findAll:false});
+    expect(hit.error).toBeUndefined();
+    expect(hit.coverage?.catalog_no_match).not.toBe(true);
+    vi.setSystemTime(Date.parse(synced.catalog_as_of)+300000);
+    const expired=await search();
+    expect(expired?.catalog_status).toBe("stale");
+    expect(expired?.catalog_no_match).not.toBe(true);
+    expect(expired?.catalog_as_of).toBeUndefined();
+  } finally {
+    release();
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});
+
+it("451: revoking one reader preserves another session's dated miss",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  f.root.agents.other=structuredClone(f.root.agents["fixture-reader"]);
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  vi.stubGlobal("fetch",async(input:string)=>input.includes("AGENTS.md")
+    ? Response.json({error:{code:"itemNotFound"}},{status:404}) : original(input));
+  const params={location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:"Absent446.pdf",findAll:false};
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    const before=await f.run(params);
+    expect(before.coverage).toMatchObject({catalog_status:"synced",catalog_no_match:true,catalog_as_of:expect.any(String)});
+    expect((await f.otherSearch(params)).error).toBeUndefined();
+    const rev=db.prepare("SELECT rev FROM connection_v1").get()?.rev;
+    f.calls.length=0;
+    delete f.root.agents.other;
+    expect(await f.otherSearch(params)).toMatchObject({ok:false,error:"access_denied"});
+    expect(f.calls).toEqual([]);
+    const after=await f.run(params);
+    expect(after.coverage).toMatchObject({catalog_status:"synced",catalog_no_match:true,catalog_as_of:before.coverage.catalog_as_of});
+    expect(db.prepare("SELECT rev FROM connection_v1").get()?.rev).toBe(rev);
+    expect(f.calls.filter(p=>p.endsWith("/delta")||p.endsWith("/children"))).toEqual([]);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+it("451: positive dynamic alias search",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  f.root.agents.other=structuredClone(f.root.agents["fixture-reader"]);
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  vi.stubGlobal("fetch",async(input:string)=>input.includes("AGENTS.md")
+    ? Response.json({error:{code:"itemNotFound"}},{status:404}) : original(input));
+  const params={location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:"MÜLLER-007.txt",findAll:false};
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    f.calls.length=0;
+    const before=await f.run(params);
+    expect(before.error).toBeUndefined();
+    expect(before.coverage?.catalog_no_match).not.toBe(true);
+    expect(f.calls.filter(p=>p.endsWith("/delta")||p.endsWith("/children"))).toEqual([]);
+    expect(before.items.map((row:any)=>row.relative_path)).toEqual(expect.arrayContaining([expect.stringMatching(/^(Shared|Mirror)\/Müller-007\.txt$/)]));
+    f.move();
+    const moved=await f.run(params);
+    expect(moved.items).toEqual([]);
+    expect(moved.coverage?.catalog_no_match).not.toBe(true);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+it("451: physical pages",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  f.root.agents.other=structuredClone(f.root.agents["fixture-reader"]);
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  const local={id:"local",name:"Müller-007.txt",file:{},eTag:"v1",
+    lastModifiedDateTime:"2026-03-01T00:00:00Z",parentReference:{driveId:"A",id:"a"}};
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const path=decodeURIComponent(new URL(input).pathname);
+    if(path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(path.endsWith("/drives/A/items/a:/"+local.name+":")) return Response.json(local);
+    const response=await original(input);
+    if(!path.match(/\/drives\/A\/items\/a\/delta$/)) return response;
+    const body=await response.json();
+    return Response.json({...body,value:[...body.value,local]});
+  });
+  const params={location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:"MÜLLER-007.txt",findAll:false,limit:1};
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    f.calls.length=0;
+    const first=await f.run(params);
+    expect(first.truncated).toBe(true);
+    expect(first.continuation).toEqual(expect.any(String));
+    const second=await f.run({...params,continuation:first.continuation});
+    expect(second.truncated).toBe(false);
+    expect(second.continuation).toBeUndefined();
+    expect([first.items.length,second.items.length]).toEqual([1,1]);
+    expect([...first.items,...second.items].flatMap(row=>row.alias_paths).sort())
+      .toEqual(["Mirror/Müller-007.txt","Müller-007.txt","Shared/Müller-007.txt"]);
+    const next=await f.run(params);
+    f.root.agents["fixture-reader"].permissions.read=false;
+    const denied=await f.run({...params,continuation:next.continuation});
+    expect(denied.error).toBeTruthy();
+    expect(denied.items).toBeUndefined();
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+
+it("451: limit one",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  f.root.agents.other=structuredClone(f.root.agents["fixture-reader"]);
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  vi.stubGlobal("fetch",async(input:string)=>input.includes("AGENTS.md")
+    ? Response.json({error:{code:"itemNotFound"}},{status:404}) : original(input));
+  const params={location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:"MÜLLER-007.txt",findAll:false,limit:1};
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    f.calls.length=0;
+    const before=await f.run(params);
+    expect(before.error).toBeUndefined();
+    expect(before.coverage?.catalog_no_match).not.toBe(true);
+    expect(f.calls.filter(p=>p.endsWith("/delta")||p.endsWith("/children"))).toEqual([]);
+    expect(before.items).toHaveLength(1);
+    const paths = ["Mirror/Müller-007.txt", "Shared/Müller-007.txt"];
+    expect(before.items[0].alias_paths).toEqual(paths);
+    expect(paths).toContain(before.items[0].relative_path);
+    expect(before.truncated).toBe(false);
+    expect(before.scan_complete).toBe(false);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+it("451: nested alias",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  f.root.agents.other=structuredClone(f.root.agents["fixture-reader"]);
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    const path=decodeURIComponent(new URL(input).pathname);
+    if(!path.includes("/drives/B/items/")) return original(input);
+    const leaf=await (await original(input.split("/items/")[0]+"/items/b:/Müller-007.txt:")).json();
+    const rows=["Folder","Sub",leaf.name].map((name,i)=>({
+      ...leaf,id:["dir","sub",leaf.id][i],name,parentReference:{driveId:"B",id:["b","dir","sub"][i]},
+      ...(i===2?{}:{file:undefined,folder:{}}),
+    }));
+    if(path.endsWith("/delta")) return Response.json({value:rows,"@odata.deltaLink":input.split("?")[0]+"?token=done"});
+    for(const row of rows) if(path.endsWith("/"+row.name+":")) return Response.json(row);
+    return original(input);
+  });
+  const params={location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:"MÜLLER-007.txt",findAll:false};
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    f.calls.length=0;
+    const before=await f.run(params);
+    expect(before.error).toBeUndefined();
+    expect(before.coverage?.catalog_no_match).not.toBe(true);
+    expect(f.calls.filter(p=>p.endsWith("/delta")||p.endsWith("/children"))).toEqual([]);
+    expect(before.items).toHaveLength(1);
+    const paths = ["Mirror/Folder/Sub/Müller-007.txt", "Shared/Folder/Sub/Müller-007.txt"];
+    expect(before.items[0].alias_paths).toEqual(paths);
+    expect(paths).toContain(before.items[0].relative_path);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+import {connectionCatalogOracle,referenceFiles} from "./fixtures/connection-catalog-oracle.js";
+it("453: registered nested final hit after 65 shortcuts",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  const {root,pages}=connectionCatalogOracle(65,"initial",true);
+  Object.assign(f.root,{path:"/",drive_id:root.driveId,item_id:root.itemId,agents_instructions:"trusted"});
+  delete f.root.shortcut_bindings;
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const paths:string[]=[];
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const u=new URL(input);
+    const path=decodeURIComponent(u.pathname);
+    paths.push(path);
+    const miss=()=>Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(path.includes("AGENTS.md")) return miss();
+    const m=path.match(/\/drives\/([^/]+)\/items\/([^/:]+)(.*)$/);
+    if(!m) throw Error("unexpected request");
+    const [,drive,id,suffix]=m;
+    const rows=[...pages.values()].flatMap(p=>p.value).filter(r=>r.parentReference.driveId===drive)
+      .map(r=>({...r,eTag:"v1",lastModifiedDateTime:"2026-03-01T00:00:00Z"}));
+    if(suffix==="/children") return Response.json({value:rows.filter(r=>r.parentReference.id===id)});
+    if(suffix==="/delta"){
+      if(u.searchParams.has("done")) return Response.json({value:[],"@odata.deltaLink":input});
+      const start=Number(u.searchParams.get("offset")??0);
+      const next=start+4;
+      const base=u.origin+u.pathname;
+      return Response.json({value:rows.slice(start,next),...(next<rows.length?
+        {"@odata.nextLink":base+"?offset="+next}:{"@odata.deltaLink":base+"?done=1"})});
+    }
+    if(!suffix) return Response.json({id,eTag:"v1",lastModifiedDateTime:"2026-03-01T00:00:00Z",name:"Library",folder:{},parentReference:{driveId:drive,id:"parent"}});
+    const row=rows.find(r=>r.parentReference.id===id && suffix===":/"+r.name+":");
+    return row?Response.json(row):miss();
+  });
+  const query="Needle-site-64.txt";
+  const expected=referenceFiles(root,pages).filter(r=>r.path.endsWith("/"+query));
+  try {
+    f.service().start();
+    const search=()=>f.run({location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query,findAll:false});
+    await vi.advanceTimersByTimeAsync(300000);
+    const start=paths.length;
+    const early=await search();
+    expect(early.error).toBeUndefined();
+    expect(early.coverage?.catalog_no_match).not.toBe(true);
+    expect(paths.slice(start).filter(p=>/\/(children|delta)$/.test(p))).toEqual([]);
+    await vi.advanceTimersByTimeAsync(200000);
+    const feeds=paths.filter(p=>p.endsWith("/delta"));
+    expect(new Set(feeds).size).toBe(129);
+    const maintenance=feeds.length;
+    paths.length=0;
+    const result=await search();
+    expect(result.error).toBeUndefined();
+    expect(expected).toHaveLength(1);
+    console.log({maintenance,foreground:paths.length});
+    expect(paths.filter(p=>/\/(children|delta)$/.test(p))).toEqual([]);
+    expect(result.items.map((row:any)=>row.relative_path)).toEqual(expected.map(row=>row.path));
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+},30000);
+it("452: service restart fences dated misses until linked checkpoint reconfirmation",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  const feeds:string[]=[];
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const url=new URL(input);
+    if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(url.pathname.endsWith("/delta")) feeds.push(url.pathname+url.search);
+    return original(input);
+  });
+  const search=async()=> (await f.run({location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:"Absent446.pdf",findAll:false})).coverage;
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(await search()).toMatchObject({catalog_status:"synced",catalog_no_match:true});
+    await f.service().stop();
+    feeds.length=0;
+    f.service().start();
+    expect.soft((await search())?.catalog_no_match).not.toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect.soft((await search())?.catalog_no_match).not.toBe(true);
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(feeds.filter(p=>p.endsWith("?token=done")).slice(0,2)).toEqual(["/v1.0/drives/A/items/a/delta?token=done","/v1.0/drives/B/items/b/delta?token=done"]);
+    expect(await search()).toMatchObject({catalog_status:"synced",catalog_no_match:true});
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+it("452: 429 Retry-After survives service restart",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  const attempts:number[]=[];
+  vi.stubGlobal("fetch",async(input:string)=>{
+    if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(new URL(input).pathname.endsWith("/delta")){
+      attempts.push(Date.now());
+      if(attempts.length===1) return Response.json({},{status:429,headers:{"Retry-After":"600"}});
+    }
+    return original(input);
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(attempts).toHaveLength(1);
+    await f.service().stop();
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(attempts[0]+600000-Date.now()-1);
+    expect(attempts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(attempts[1]).toBeGreaterThanOrEqual(attempts[0]+600000);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+
+it.each([403,410])("R005: linked delta %i invalidates established absence",async status=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  let fail=false, failures=0;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const url=new URL(input);
+    if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(fail && url.pathname.endsWith("/drives/B/items/b/delta")){
+      failures++;
+      return Response.json({error:{code:status===410?"resyncRequired":"accessDenied"}},{status});
+    }
+    return original(input);
+  });
+  const search=async()=> (await f.run({location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:"Absent446.pdf",findAll:false})).coverage;
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(await search()).toMatchObject({catalog_status:"synced",catalog_no_match:true});
+    fail=true;
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(failures).toBeGreaterThan(0);
+    const after=await search();
+    expect(after?.catalog_no_match).not.toBe(true);
+    expect(after?.catalog_as_of).toBeUndefined();
+    expect(after?.catalog_status).not.toBe("synced");
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+
+it("R005: replaced account cannot reuse established absence",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  vi.stubGlobal("fetch",async(input:string)=>input.includes("AGENTS.md")
+    ? Response.json({error:{code:"itemNotFound"}},{status:404}) : original(input));
+  const search=async()=> (await f.run({location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:"Absent446.pdf",findAll:false})).coverage;
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(await search()).toMatchObject({catalog_status:"synced",catalog_no_match:true});
+    const lease=isolated("synthetic","work")!;
+    isolated.mockReturnValue({...lease,account:"other"});
+    const after=await search();
+    expect(after?.catalog_no_match).not.toBe(true);
+    expect(after?.catalog_as_of).toBeUndefined();
+    expect(after?.catalog_status).not.toBe("synced");
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+
+it("R005: disjoint roots isolate results and reject reuse of another reader's hit",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  const second={...structuredClone(f.root),label:"second",drive_id:"C",item_id:"c",
+    agents:{other:structuredClone(f.root.agents["fixture-reader"])}};
+  f.config.accounts!.work!.services.onedrive.allowed_roots.push(second);
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  let added=false, requests=0;
+  const file={...f.files[0],id:"second-file",parentReference:{driveId:"C",id:"c"}};
+  vi.stubGlobal("fetch",async(input:string)=>{
+    requests++; const u=new URL(input);
+    if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(!u.pathname.includes("/drives/C/")) return original(input);
+    if(u.pathname.endsWith("/children")) return Response.json({value:added?[file]:[]});
+    if(u.pathname.endsWith("/delta")) return Response.json({value:added?[file]:[{...file,id:"initial",name:"Initial.txt"}],
+      "@odata.deltaLink":u.origin+u.pathname+"?token=done"});
+    if(u.pathname.endsWith("/items/c")) return Response.json({eTag:"v1",lastModifiedDateTime:"2026-03-01T00:00:00Z",id:"c",name:"Second",folder:{},parentReference:{driveId:"C",id:"parent"}});
+    if(decodeURIComponent(u.pathname).endsWith(":/"+file.name+":") && added) return Response.json(file);
+    throw Error("unexpected second request");
+  });
+  const params={location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:file.name,findAll:false};
+  const other={...params,rootLabel:second.label};
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(20000);
+    const before=await f.run(params);
+    expect(before.error).toBeUndefined();
+    expect(before.items.length).toBeGreaterThan(0);
+    expect.soft((await f.otherSearch(other)).coverage).toMatchObject({catalog_no_match:true});
+    added=true;
+    await vi.advanceTimersByTimeAsync(120000);
+    const result=await f.otherSearch(other);
+    expect(result.items.map((row:any)=>row.relative_path)).toContain(file.name);
+    expect(await f.run(params)).toEqual(before);
+    f.calls.length=0;
+    const prior=requests;
+    expect(await f.run({...other,driveId:"C",itemId:file.id})).toMatchObject({ok:false});
+    expect(await f.run(other)).toMatchObject({ok:false,error:"access_denied"});
+    expect(await f.otherSearch(params)).toMatchObject({ok:false,error:"access_denied"});
+    expect(await f.download({...result.items[0],accountId:"work",root_label:second.label})).toMatchObject({ok:false,error:"access_denied"});
+    expect(f.calls).toEqual([]);
+    expect(requests).toBe(prior);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+it("452: late Delta response cannot publish through a stopped worker",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  let intercepted=false;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(!intercepted && new URL(input).pathname.endsWith("/delta")){
+      intercepted=true;
+      await gate;
+    }
+    return original(input);
+  });
+  const count=()=>db.prepare("SELECT count(*) AS n FROM connection_v1 WHERE payload IS NOT NULL").get()?.n;
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(intercepted).toBe(true);
+    expect(count()).toBe(0);
+    const stopping=f.service().stop();
+    release();
+    await stopping;
+    expect(count()).toBe(0);
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(count()).toBe(1);
+    const result=await f.run({location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:"Absent446.pdf",findAll:false});
+    expect(result.coverage).toMatchObject({catalog_status:"synced",catalog_no_match:true});
+  } finally {release();await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+
+it("452: retire revoked lease during provider embargo",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  let fail=false, failures=0;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const url=new URL(input);
+    if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(fail && url.pathname.endsWith("/drives/B/items/b/delta")){
+      failures++;
+      return Response.json({}, {status:429,headers:{"Retry-After":"600"}});
+    }
+    return original(input);
+  });
+  const count=()=>db.prepare("SELECT count(*) AS n FROM connection_v1 WHERE payload IS NOT NULL").get()?.n;
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    fail=true;
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(failures).toBe(1);
+    expect(count()).toBe(1);
+    isolated.mockReturnValue(undefined);
+    await vi.advanceTimersByTimeAsync(31000);
+    expect(count()).toBe(0);
+    expect(failures).toBe(1);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+
+it.each([undefined,"another-user"])("452: no acquisition with invalid identity %s",async proof=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const identity=vi.mocked(credentialProof.catalogPrincipal).mockReturnValue(proof);
+  const original=globalThis.fetch;
+  let pages=0;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    if(new URL(input).pathname.endsWith("/delta")) pages++;
+    return original(input);
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(identity).toHaveBeenCalledWith(expect.any(AbortSignal),"test-only");
+    expect(pages).toBe(0);
+    expect(db.prepare("SELECT count(*) AS n FROM connection_v1 WHERE payload IS NOT NULL").get()?.n).toBe(0);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});

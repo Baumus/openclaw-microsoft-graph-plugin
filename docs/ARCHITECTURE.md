@@ -493,3 +493,35 @@ If a fresh page opens while plugin RPCs are unavailable during native drain, int
 The sync_attachments operation requires explicit read, update, remove_attachment, replace_attachment and sync_attachments grants on the selected mail account. Preview uses read access and cannot mutate. A plan hash binds the account, draft ID, version, content, inventory, directives and staged fingerprints; it is not permission. Apply requires a fresh matching preview binding and native critical allow-once, even with general prompts disabled. Revalidate before execution and between writes. Verify all uploads by identity and downloaded digest before removing any originals. Graph does not provide atomicity across these requests; edits can race the last check. On drift or uncertainty stop, compare receipts against a fresh inventory and never roll back destructively.
 
 Native draft attachment prompts fit the 512-character host limit. Long or unsafe labels show a sanitized prefix and suffix with # and the first 16 hex digits of SHA-256 over the original UTF-8 value. Compare sync counts and the complete binding with the read-only preview before approving; deny if the target or plan cannot be identified. Display references never replace full execution inputs.
+
+## Approved connection catalog boundary (#446, Solution B)
+
+Owner decision (2026-12-29): session-independent acquisition of required
+metadata beyond individual agent grants is approved within existing Microsoft
+permissions only. Disclosure remains agent-scoped. No broader Graph reads until
+verified host isolation and separate operator opt-in per connection. Existing
+installs stay unchanged. A query or agent grant cannot switch modes. The reason
+for separating acquisition from disclosure is to keep shortcut discovery current
+without crawling at query time or borrowing a caller session.
+
+The existing bounded host worker may use only enabled connection sources and
+reachable links, current Microsoft identity and existing scopes. No document
+bodies, instruction processing, arbitrary routes or external writes. Partition
+encrypted SQLite metadata by connection, tenant/principal and authority epoch.
+Use one feed per physical drive within that partition; retain logical routes
+separately. Fence publication on current authority. Never expose raw storage,
+WAL, backups or diagnostic exports to agents. Refuse mode if isolation is uncertain.
+
+Before any agent-visible selection, ranking, counts, hints or cursor formation,
+derive the caller view using current account, root, actions, exclusions, shortcut
+policy, equivalent paths, containment and instruction preflight. Revalidate live
+identity, ancestry, target and access before disclosure (including direct reads,
+downloads and downstream handles); fence async results and continuations against
+drift. Revoking a caller removes that view immediately, not other valid views.
+Provider loss or account replacement quarantines affected generations and late
+results; purge under the existing retention policy.
+
+Migration: start a new isolated generation, never promote legacy snapshots or
+session acknowledgements. Rollback: disable connection acquisition, fence in-flight
+work, quarantine the partition and resume legacy mode from its own valid evidence
+only. Never grant an agent access to the connection catalog as a fallback.
