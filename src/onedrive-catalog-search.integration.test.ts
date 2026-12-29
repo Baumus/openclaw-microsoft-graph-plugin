@@ -4070,3 +4070,50 @@ it.each([undefined,"another-user"])("452: no acquisition with invalid identity %
     expect(db.prepare("SELECT count(*) AS n FROM connection_v1 WHERE payload IS NOT NULL").get()?.n).toBe(0);
   } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
 });
+
+it.each([false,true])("449: pinned local folder snapshot excludes unbound links (shortcut=%s)",async shortcut=>{
+  vi.useFakeTimers();
+  const f=fixture(false,shortcut,true,undefined,true);
+  Object.assign(f.root,{path:"/Library",agents_instructions:"trusted"});
+  delete f.root.shortcut_bindings;
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const provider=globalThis.fetch;
+  vi.stubGlobal("fetch",async(input:string)=>decodeURIComponent(new URL(input).pathname)==="/v1.0/drives/A/items/a:/AGENTS.md:/content"
+    ? Response.json({error:{code:"itemNotFound"}},{status:404}) : provider(input));
+  const db=syntheticLease();
+  const params={location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:f.files[0]!.name,findAll:false};
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(f.calls).toContain("/drives/A/items/a/children");
+    expect(f.calls.every(p=>["/drives/A/items/a","/drives/A/items/a/children"].includes(p))).toBe(true);
+    f.calls.length=0;
+    const result=await f.run(params);
+    if(shortcut) expect(result).toMatchObject({ok:true,items:[]});
+    else expect(result).toMatchObject({items:[{id:"f0"}],scan_complete:false,coverage:{catalog_status:"partial"}});
+    const miss=await f.run({...params,query:"absent.txt"});
+    expect(miss).toMatchObject({ok:true,items:[],scan_complete:false});
+    expect(miss.coverage?.catalog_no_match).not.toBe(true);
+    expect(miss.coverage?.catalog_status).not.toBe("synced");
+    expect(f.calls.some(p=>p.includes("/drives/B/") || /\/(children|delta)$/.test(p))).toBe(false);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+
+it.each([403,501,200])("449: unconfirmed pinned folder (%i) never enumerates",async status=>{
+  vi.useFakeTimers();
+  const f=fixture(false,false,true,undefined,true);
+  Object.assign(f.root,{path:"/Library",agents_instructions:"trusted"});
+  delete f.root.shortcut_bindings;
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const paths:string[]=[];
+  vi.stubGlobal("fetch",async(input:string)=>{
+    paths.push(new URL(input).pathname);
+    return Response.json({id:"wrong",parentReference:{driveId:"A"},folder:{}},{status});
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(45000);
+    expect([...new Set(paths)]).toEqual(["/v1.0/drives/A/items/a"]);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});

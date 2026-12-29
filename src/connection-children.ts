@@ -53,7 +53,7 @@ export function folderSnapshot(root:Target,current:()=>boolean,
 }
 
 // A denied collection is not evidence that the item itself is readable.
-// Probe only a previously discovered linked folder, never a caller URL.
+// Probe only a policy anchor or discovered linked folder, never a caller URL.
 export async function confirmedFolder(target:Target,request:(url:string,s:AbortSignal)=>Promise<unknown>,
   signal:AbortSignal,current:()=>boolean) {
   if(!current() || signal.aborted) return false;

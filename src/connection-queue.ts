@@ -21,7 +21,7 @@ type Snapshot = {revision:string; checkpoint?:string; successMs:number; rows:Map
 const key = (t:Target) => JSON.stringify([t.drive,t.item]);
 
 // One partition per immutable connection generation. No agent-facing API.
-export function connectionQueue(roots:Target[], current:()=>boolean,
+export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current:()=>boolean,
   load:(target:Target,cursor:string|undefined,signal:AbortSignal)=>Promise<FeedPage>,
   store?:ReturnType<typeof import("./connection-store.js").generationStore>,
   children?:(url:string,signal:AbortSignal)=>Promise<unknown>) {
@@ -40,6 +40,7 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
   const saved = store?.read();
   let version = saved?.revision ?? 0;
   let invalid = false;
+  const localOnly = new Set(roots.filter(r=>r.localOnly).map(key));
   const rootIds = [...new Set(roots.map(key))].sort();
   if (saved?.data) {
     const state = JSON.parse(saved.data.toString("utf8"));
@@ -49,6 +50,7 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
     for (const [id,checkpoint,rows] of state.feeds) {
       if (typeof id!=="string" || typeof checkpoint!=="string" || !checkpoint ||
           !Array.isArray(rows) || snapshots.has(id) || dormant.has(id)) throw Error("invalid_generation");
+      if (localOnly.has(id)) continue; // Never import Delta rows into a local-only folder.
       (rootIds.includes(id)?snapshots:dormant).set(id,{revision:String(version),successMs:0,checkpoint,rows:new Map(rows)});
     }
     revision=version;
@@ -150,7 +152,7 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
         }, prior ?? {revision:"0"});
         due.delete(id);
         try {
-          if(probes.delete(id) && children) {
+          if((probes.delete(id) || (localOnly.has(id) && !scan)) && children) {
             if(await confirmedFolder(target,children,signal,current)) {
               scans.set(id,folderSnapshot(target,current,children));
               due.set(id,0);
@@ -158,7 +160,7 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
           } else if(scan) {
             const rows=await scan(signal);
             if(rows) {
-              if(!publish(rows,undefined,0)) throw Error("obsolete_snapshot");
+              if(!publish(localOnly.has(id) ? rows.filter(row=>!row.target) : rows,undefined,0)) throw Error("obsolete_snapshot");
               scans.delete(id);
             }
             due.set(id,rows ? Date.now()+120000 : 0);
@@ -172,7 +174,7 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
         } catch (e) {
           scans.delete(id);
           failed.add(id);
-          if(!scan && children && e instanceof FeedFailure && e.status===501 && current()) {
+          if(!localOnly.has(id) && !scan && children && e instanceof FeedFailure && e.status===501 && current()) {
             pending.delete(id);
             confirmed.delete(id);
             snapshots.delete(id);
