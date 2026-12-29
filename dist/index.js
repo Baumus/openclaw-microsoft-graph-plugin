@@ -7013,9 +7013,10 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
         request.sessionKey,
         ...direct ? ["direct-v1", anchor, path] : []
       ]),
+      // Retain the pre-pilot binding across upgrade and rollback unless opted in.
       bindingRevision: digest3([
         "coverage-v2",
-        { ...root3, agents: { [agent]: root3.agents[agent] } },
+        request.connectionCatalog === true ? { ...root3, agents: { [agent]: root3.agents[agent] } } : root3,
         binding.subtreeFeeds,
         ...dynamic ? ["observed-v1", pins2] : [],
         ...direct ? ["direct-v1", anchor, path] : []
@@ -15107,6 +15108,7 @@ var plugin = defineToolPlugin({
               if (!current()) throw Error("access_denied");
             }
             const cached = await catalogSearch(api, {
+              connectionCatalog: config.policy?.connectionCatalog === true,
               account,
               agent,
               sessionId: toolContext.sessionId,
@@ -18805,6 +18807,7 @@ plugin.register = (api) => {
       return accountContext.run(accountId, () => withDrive(config, scope.agent, scope.root, "read", abort, async (root3, token2, signal) => {
         let health = { state: "failed" };
         await catalogSearch(registrationApi, {
+          connectionCatalog: config.policy?.connectionCatalog === true,
           account: accountId,
           agent: scope.agent,
           root: root3,
@@ -18835,6 +18838,7 @@ plugin.register = (api) => {
       await accountContext.run(accountId, () => withDrive(config, scope.agent, scope.root, "read", abort, async (root3, token2, signal) => {
         if (!current()) return;
         await catalogSearch(registrationApi, {
+          connectionCatalog: config.policy?.connectionCatalog === true,
           account: accountId,
           agent: scope.agent,
           root: root3,
@@ -18926,6 +18930,7 @@ plugin.register = (api) => {
             async (root3, token2, signal) => {
               let health = { state: "failed" };
               await catalogSearch(registrationApi, {
+                connectionCatalog: config.policy?.connectionCatalog === true,
                 account: accountId,
                 agent,
                 ...session,

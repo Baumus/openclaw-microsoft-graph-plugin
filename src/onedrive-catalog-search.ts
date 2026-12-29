@@ -116,6 +116,7 @@ function localBinding(host: Host, account: string, root: AllowedRoot, agent: str
 const timing = debuglog("openclaw-onedrive-catalog");
 
 type CatalogRequest = {
+  connectionCatalog?: boolean;
   agent?: string; account?: string; sessionId?: string; sessionKey?: string;
   policyDigest: string; current: () => boolean;
   yieldAt?: number;
@@ -369,7 +370,9 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       linkedChildrenOnly: dynamic && !direct,
       sessionGrant: dynamic && !direct ? digest([binding.sessionGrant, "linked-children-v1", account, agent, root.label, pins.map(pin => pin.path)]) : request.automatic && !direct ? digest([binding.sessionGrant,"metadata-v1",account,agent,root.label]) : digest([binding.sessionGrant, sessionId, request.sessionKey,
         ...(direct ? ["direct-v1", anchor, path] : [])]),
-      bindingRevision: digest(["coverage-v2", {...root,agents:{[agent]:root.agents[agent]}}, binding.subtreeFeeds,
+      // Retain the pre-pilot binding across upgrade and rollback unless opted in.
+      bindingRevision: digest(["coverage-v2", request.connectionCatalog === true
+        ? {...root,agents:{[agent]:root.agents[agent]}} : root, binding.subtreeFeeds,
         ...(dynamic ? ["observed-v1", pins] : []),
         ...(direct ? ["direct-v1", anchor, path] : [])]),
       authorized(snapshot?: CatalogSnapshot) {
