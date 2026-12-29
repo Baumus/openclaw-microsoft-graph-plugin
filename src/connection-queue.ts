@@ -1,3 +1,4 @@
+import {retainedRows,type RetentionView} from "./connection-retention.js";
 import {confirmedFolder,folderSnapshot} from "./connection-children.js";
 import { randomUUID } from "node:crypto";
 import { logicalFiles } from "./connection-paths.js";
@@ -24,7 +25,7 @@ const key = (t:Target) => JSON.stringify([t.drive,t.item]);
 export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current:()=>boolean,
   load:(target:Target,cursor:string|undefined,signal:AbortSignal)=>Promise<FeedPage>,
   store?:ReturnType<typeof import("./connection-store.js").generationStore>,
-  children?:(url:string,signal:AbortSignal)=>Promise<unknown>) {
+  children?:(url:string,signal:AbortSignal)=>Promise<unknown>, retention?:readonly RetentionView[]) {
   const probes=new Set<string>();
   const scans=new Map<string,ReturnType<typeof folderSnapshot>>();
   if(roots.length>1024) throw Error("target_limit");
@@ -137,6 +138,16 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
             if(total>250000) throw Error("partition_limit");
             for(const row of rows.values()) if(row.target && unique.add(key(row.target)).size>1024) throw Error("target_limit");
             snapshots.set(id,{revision:String(++revision),rows,checkpoint,successMs});
+            if(retention) {
+              const before=rows.size;
+              const accepted=retainedRows(retention,t=>snapshots.get(key(t))?.rows.values());
+              for(const [item,row] of rows) if(!accepted.has(row)) rows.delete(item);
+              const snapshot=snapshots.get(id)!;
+              if(rows.size!==before) {
+                snapshot.checkpoint=undefined;
+                snapshot.successMs=0;
+              }
+            }
             failed.delete(id);
             confirmed.add(id);
             reconcile();
