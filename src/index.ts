@@ -5958,8 +5958,7 @@ plugin.register = (api) => {
     const retirePartition=(id:string)=>{
       const previous=partitions.get(id);
       if(!previous) return;
-      previous.retire();
-      partitions.delete(id);
+      try { previous.retire(); } finally { partitions.delete(id); previous.lease.close?.(); }
     };
     const connectionMaintenance = async (abort:AbortSignal) => {
       const live = api.pluginConfig as RuntimeConfig;
@@ -5974,17 +5973,36 @@ plugin.register = (api) => {
       if (embargo!==undefined) return accounts.length>1 ? Date.now()+1000 : embargo;
       const config = selectAccount(live,id);
       const policy = validatePolicy(config.policy);
-      const lease = isolatedGeneration(dir,id);
+      const previous=partitions.get(id);
+      let candidate=isolatedGeneration(dir,id,previous?.lease,config.credentialVaultKey);
+      if(!candidate && !previous && config.credentialVaultKey && !abort.aborted) {
+        const requestTimeoutMs=config.requestTimeoutMs ?? 5000;
+        const signal=deadlineSignal(abort,requestTimeoutMs,requestTimeoutMs);
+        const authority=JSON.stringify(retentionAuthority(policy));
+        const token=await accountContext.run(id,()=>withConcurrency(config.maxConcurrent ?? 4,()=>
+          tokenForAuthorizedOperation({config,policy,allowedScopes:SCOPES.onedrive_read,
+            signal,stateDir:stateDirForVault(),requestTimeoutMs})));
+        const active=api.pluginConfig as RuntimeConfig;
+        if(signal.aborted || abort.aborted || active.enabled!==true || active.retiredAccountIds?.[id] ||
+           active.accounts?.[id]?.connectionCatalog!==true || stateResolver(process.env)!==dir ||
+           partitions.has(id)) return Date.now()+10000;
+        const selected=selectAccount(active,id);
+        if(selected.credentialVaultKey!==config.credentialVaultKey ||
+           JSON.stringify(retentionAuthority(validatePolicy(selected.policy)))!==authority) return Date.now()+10000;
+        candidate=isolatedGeneration(dir,id,undefined,config.credentialVaultKey,{signal,token});
+      }
+      const lease=candidate;
       if (!lease || lease.account!==id) { retirePartition(id); return Date.now()+10000; }
       const generation = JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,retentionAuthority(policy)]);
       const current = () => {
         const c = api.pluginConfig as RuntimeConfig;
         return c.enabled===true && Object.hasOwn(c.accounts ?? {},id) && c.accounts?.[id]?.connectionCatalog===true && stateResolver(process.env)===dir && !c.retiredAccountIds?.[id] &&
-          isolatedGeneration(dir,id)===lease && lease.account===id &&
+          isolatedGeneration(dir,id,lease,selectAccount(c,id).credentialVaultKey)===lease && lease.account===id &&
           JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,retentionAuthority(validatePolicy(selectAccount(c,id).policy))])===generation;
       };
       if (partitions.get(id)?.generation !== generation || partitions.get(id)?.lease !== lease) {
         retirePartition(id);
+        if(previous && previous.lease===lease && lease.close) return Date.now()+1000;
         const roots = policy.services.onedrive.allowed_roots.filter(r=>r.permissions.read && r.drive_id && r.item_id &&
           (r.path==="/" || (r.include_descendants && r.agents_instructions==="trusted" && !r.shortcut_bindings)))
           .map(r=>({drive:r.drive_id!,item:r.item_id!,localOnly:r.path!=="/"}));
@@ -6010,12 +6028,14 @@ plugin.register = (api) => {
             }
             return boundedFeedBody(response,Math.min(4194304,config.maxReadBytes ?? 4194304));
           }));
+        try {
         const store=generationStore(lease.db,lease.key,lease,current);
         const pass=connectionQueue(roots,current,async(target,cursor,signal)=>
           checkpointPage(target,await request(resumeFeedUrl(target,cursor),signal)),
           store,request,retentionViews(policy.services.onedrive.allowed_roots),
           createHash("sha256").update(generation).digest("hex"));
         partitions.set(id,{generation,lease,current,pass,close:store.close, retire:store.retire});
+        } catch(error) { lease.close?.(); throw error; }
       }
       const active = partitions.get(id)!;
       const next = await active.pass(abort).catch(error=>{
@@ -6023,6 +6043,7 @@ plugin.register = (api) => {
         // staged rows or retire a newer publication; reopen from storage.
         if (active.pass.needsReload() && partitions.get(id)===active) {
           active.close();
+          active.lease.close?.();
           partitions.delete(id);
         }
         if (!(error instanceof FeedFailure) || error.status!==429) throw error;
@@ -6069,7 +6090,7 @@ plugin.register = (api) => {
         if (!valid) retirePartition(id);
       }
       return enabled.length > 0;
-    }, () => { for(const partition of partitions.values()) partition.close(); partitions.clear(); }) : undefined;
+    }, () => { for(const partition of partitions.values()) { partition.close(); partition.lease.close?.(); } partitions.clear(); }) : undefined;
     if (worker) {
       serviceApi.registerService!(worker.service);
       catalogWorkers.set(registrationApi,worker);

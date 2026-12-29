@@ -90,15 +90,26 @@ export function generationStore(db:DatabaseSync, key:Buffer, binding:Binding, cu
       const body=Buffer.concat([cipher.update(data),cipher.final()]);
       const payload=Buffer.concat([nonce,cipher.getAuthTag(),body]);
       fence();
-      // A missing catalog row starts at zero unless retirement fenced it.
-      // Compare the revision and publish in the same SQLite statement.
-      return db.prepare(`INSERT INTO connection_v1
-        SELECT ?,?,?,? WHERE ? = COALESCE(
-          (SELECT rev FROM connection_v1 WHERE id=?),
-          (SELECT 1 FROM connection_empty_fence WHERE id=?), 0)
-        ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,
-          written=excluded.written,payload=excluded.payload`)
-        .run(partition,base+1,written,payload,base,partition,partition).changes===1;
+      // Serialize the final host identity/epoch check with publication, even
+      // for a first writer without an existing revision tombstone.
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        fence();
+        // A missing catalog row starts at zero unless retirement fenced it.
+        // Compare the revision and publish in the same SQLite statement.
+        const published=db.prepare(`INSERT INTO connection_v1
+          SELECT ?,?,?,? WHERE ? = COALESCE(
+            (SELECT rev FROM connection_v1 WHERE id=?),
+            (SELECT 1 FROM connection_empty_fence WHERE id=?), 0)
+          ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,
+            written=excluded.written,payload=excluded.payload`)
+          .run(partition,base+1,written,payload,base,partition,partition).changes===1;
+        db.exec("COMMIT");
+        return published;
+      } catch(error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
     }
   };
 }
