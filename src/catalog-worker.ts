@@ -10,7 +10,13 @@ type Job = { repairs: Map<string, Pending>; lastAttempt?: number; queuedAt: numb
 const slot = (s: SearchScope) => JSON.stringify([s.stateDir,s.account,s.agent,s.root]);
 export function catalogWorker(list: () => SearchScope[], revision: (scope: SearchScope) => string,
   build: (scope: SearchScope, signal: AbortSignal, current: () => boolean) => Promise<CatalogHealth>,
-  authority?: () => {stateDir: string; scopes: SearchScope[]} | undefined, repair?: Repair) {
+  authority?: () => {stateDir: string; scopes: SearchScope[]} | undefined, repair?: Repair,
+  connectionPass?: (signal: AbortSignal) => Promise<number>,
+  connectionEnabled: () => boolean = () => true,
+  clearConnectionViews?: () => void) {
+  let connectionController: AbortController | undefined;
+  let connectionDue = 0;
+  let preferScope = false;
   const jobs = new Map<string, Job>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active: Promise<void> | undefined;
@@ -66,6 +72,21 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
   async function tick(initial?: SearchScope) {
     if (!safeReconcile()) return;
     const job = initial ? jobs.get(slot(initial)) : [...jobs.values()].filter(j => eligible(j) <= Date.now()).sort((a,b)=>eligible(a)-eligible(b))[0];
+    if (!initial && connectionPass && connectionEnabled() && Date.now() >= connectionDue && (!preferScope || !job)) {
+      const controller = new AbortController();
+      connectionController = controller;
+      preferScope = true;
+      try {
+        const deadline = await connectionPass(controller.signal);
+        connectionDue = Number.isFinite(deadline) ? Math.max(Date.now() + 1000, deadline) : Date.now() + 60000;
+      } catch {
+        connectionDue = Date.now() + 60000;
+      } finally {
+        connectionController = undefined;
+      }
+      return;
+    }
+    if (!initial) preferScope = false;
     if (!job || (initial && (job.health.state !== "queued" || job.lastAttempt !== undefined || eligible(job) > Date.now()))) return;
     const {scope, controller} = job;
     const current = () => {
@@ -127,6 +148,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
         clearTimeout(timer);
         timer = undefined;
         let next = uncertain ? 1000 : 15000;
+        if (connectionPass && connectionEnabled()) next = Math.min(next, connectionDue - Date.now());
         for (const job of jobs.values()) next = Math.min(next, eligible(job) - Date.now());
         schedule(Math.max(1000,next));
       });
@@ -135,8 +157,9 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
     timer.unref?.();
   }
   return {
-    service: { id:"microsoft-graph-onedrive-catalog", start() { running = true; schedule(); },
-      async stop() { running = false; clearTimeout(timer); timer = undefined; for (const j of jobs.values()) cancel(j.scope); await active; } },
+    isRunning:()=>running,
+    service: { id:"microsoft-graph-onedrive-catalog", start() { if (!running && clearConnectionViews) connectionDue = 0; running = true; schedule(); },
+      async stop() { running = false; clearConnectionViews?.(); connectionController?.abort(); clearTimeout(timer); timer = undefined; for (const j of jobs.values()) cancel(j.scope); await active; } },
     cancel(scope: SearchScope) {
       cancel(scope);
       clearTimeout(timer);

@@ -58,9 +58,11 @@ async function run() {
   }
   const entryUrl = pathToFileURL(join(archive, "dist/index.js")).href;
   const bench = !lifecycle && benchmark(split, mode, root);
+  let requests = 0;
   let listings = 0, scans = 0, graph = 0, verified = 0, unexpected = 0, launches = 0;
   channel("child_process").subscribe(() => launches++);
   globalThis.fetch = async (input, init = {}) => {
+    requests++;
     const url = new URL(input.url ?? input);
     if (url.href === "https://login.microsoftonline.com/common/oauth2/v2.0/token") {
       assert.equal(new URLSearchParams(init.body).get("refresh_token"), "fixture-only");
@@ -109,6 +111,35 @@ async function run() {
   const { default: entry } = await import(entryUrl);
   let setup, tool;
   const noop = () => {};
+  // #454: real packaged worker, no caller sessions and no trusted host lease.
+  if (linked && initial) {
+    for (const optIn of [false, true]) {
+      const connection = structuredClone(policy);
+      // Exclude the legacy per-agent worker; connection sync must not depend on grants.
+      connection.services.onedrive.allowed_roots[0].agents = {};
+      delete connection.services.onedrive.allowed_roots[0].shortcut_bindings;
+      connection.services.onedrive.allowed_roots[0].path = "/";
+      if (optIn) connection.connectionCatalog = true;
+      let service, resolutions = 0;
+      entry.register({
+        runtime: { state: { resolveStateDir: () => { resolutions++; return stateDir; } } },
+        pluginConfig: { enabled: true, credentialVaultKey, accounts: {work: connection} },
+        registerGatewayMethod: noop, registerTool: noop, on: noop,
+        logger: {info:noop, warn:noop, error:noop},
+        registerService(candidate) {
+          if (candidate.id === "microsoft-graph-onedrive-catalog") service = candidate;
+        },
+      });
+      assert(service, "packaged catalog service missing");
+      const before = resolutions;
+      try {
+        await service.start();
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      } finally { await service.stop(); }
+      assert(resolutions > before, "no startup reconciliation observed");
+      assert.equal(requests, 0, "unauthorized startup provider access");
+    }
+  }
   entry.register({
     runtime: { state: { resolveStateDir: () => stateDir } },
     pluginConfig: { enabled: true, credentialVaultKey, accounts: { work: policy } },
