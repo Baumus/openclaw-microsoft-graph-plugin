@@ -1,9 +1,3 @@
-// src/calendar-replay.ts
-import { createHash as createHash3 } from "node:crypto";
-
-// src/continuation.ts
-import { randomBytes } from "node:crypto";
-
 // src/graph.ts
 import { createHash as createHash2 } from "node:crypto";
 
@@ -11,11 +5,11 @@ import { createHash as createHash2 } from "node:crypto";
 import { createHash } from "node:crypto";
 function advanceLink(lane, next) {
   if (!next) return;
-  const key3 = createHash("sha256").update(next).digest("base64url");
+  const key4 = createHash("sha256").update(next).digest("base64url");
   const trail = lane.trail ??= [];
-  if (trail.includes(key3)) throw new Error("provider_page_loop");
+  if (trail.includes(key4)) throw new Error("provider_page_loop");
   if (trail.length >= 512) throw new Error("provider_page_limit");
-  trail.push(key3);
+  trail.push(key4);
 }
 
 // src/policy.ts
@@ -71,6 +65,7 @@ var GraphPolicyServicesSchema = Type.Object({
 }, { additionalProperties: false });
 var serviceApprovalSchema = Type.Optional(Type.Object({ onedrive: Type.Optional(Type.Boolean()), calendar: Type.Optional(Type.Boolean()), mail: Type.Optional(Type.Boolean()), contacts: Type.Optional(Type.Boolean()), todo: Type.Optional(Type.Boolean()) }, { additionalProperties: false }));
 var GraphPolicySchema = Type.Object({
+  connectionCatalog: Type.Optional(Type.Boolean()),
   version: Type.Literal(2),
   rules: Type.Object({ default: Type.Literal("deny"), warningApprovalsByService: serviceApprovalSchema, criticalApprovalsByService: serviceApprovalSchema }, { additionalProperties: false }),
   services: GraphPolicyServicesSchema
@@ -792,12 +787,12 @@ async function graphContinuationRequest(token2, continuation2, pathname, signal,
     throw new Error("invalid_provider_response");
   }
 }
-function drivePage(root3, payload, limit2, prefix) {
+function drivePage(root3, payload, limit3, prefix) {
   const values = Array.isArray(payload?.value) ? payload.value : [];
-  const items = values.slice(0, limit2).map((item2) => safeDriveItem(root3, item2));
+  const items = values.slice(0, limit3).map((item2) => safeDriveItem(root3, item2));
   const rawNext = payload?.["@odata.nextLink"];
   const providerNextLink = rawNext === void 0 ? void 0 : canonicalProviderContinuation(rawNext, prefix, "invalid_provider_response");
-  return { items, truncated: values.length > limit2 || providerNextLink !== void 0, ...values.length <= limit2 && providerNextLink ? { providerNextLink } : {} };
+  return { items, truncated: values.length > limit3 || providerNextLink !== void 0, ...values.length <= limit3 && providerNextLink ? { providerNextLink } : {} };
 }
 var DRIVE_SEARCH_PROVIDER_PAGES = 4;
 var DRIVE_SEARCH_ANCESTRY_DEPTH = 64;
@@ -898,10 +893,10 @@ async function searchItemInsideRoot(root3, item2, token2, proof, signal, fetchFn
   }
   return false;
 }
-async function driveSearchPage(root3, payload, limit2, prefix, token2, proof, signal, fetchFn, excludeRemoteItems = false) {
+async function driveSearchPage(root3, payload, limit3, prefix, token2, proof, signal, fetchFn, excludeRemoteItems = false) {
   if (!Array.isArray(payload?.value)) throw new Error("invalid_provider_response");
   const values = payload.value;
-  if (values.length > limit2) throw new Error("invalid_provider_response");
+  if (values.length > limit3) throw new Error("invalid_provider_response");
   const contained = [];
   for (const item2 of values) if ((!excludeRemoteItems || item2?.remoteItem == null && (item2?.parentReference?.driveId === void 0 || item2.parentReference.driveId === root3.drive_id)) && await searchItemInsideRoot(root3, item2, token2, proof, signal, fetchFn)) contained.push(item2);
   const items = contained.map((item2) => {
@@ -914,15 +909,15 @@ async function driveSearchPage(root3, payload, limit2, prefix, token2, proof, si
   const providerNextLink = rawNext === void 0 ? void 0 : providerContinuationUrl(rawNext, prefix, "invalid_provider_response");
   return { items, truncated: providerNextLink !== void 0, ...providerNextLink ? { providerNextLink } : {}, scanned: values.length };
 }
-async function driveList(root3, relativePath, token2, limit2, signal, fetchFn = fetch) {
+async function driveList(root3, relativePath, token2, limit3, signal, fetchFn = fetch) {
   const prefix = drivePath(root3, relativePath, "/children");
-  const payload = await graphRequest(token2, `${prefix}?$top=${limit2}&$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
-  return drivePage(root3, payload, limit2, prefix);
+  const payload = await graphRequest(token2, `${prefix}?$top=${limit3}&$select=${encodeURIComponent(DRIVE_SELECT)}`, { signal }, fetchFn);
+  return drivePage(root3, payload, limit3, prefix);
 }
-async function driveListContinuation(root3, relativePath, token2, limit2, continuation2, signal, fetchFn = fetch) {
+async function driveListContinuation(root3, relativePath, token2, limit3, continuation2, signal, fetchFn = fetch) {
   const prefix = drivePath(root3, relativePath, "/children");
   const payload = await graphRequest(token2, continuationPath(continuation2, prefix), { signal }, fetchFn);
-  return drivePage(root3, payload, limit2, prefix);
+  return drivePage(root3, payload, limit3, prefix);
 }
 function driveSearchPath(root3, query) {
   const escaped = query.replaceAll("'", "''");
@@ -994,7 +989,7 @@ function skippableExactDescendantError(error) {
   if (!(error instanceof Error)) return false;
   return error.message === "invalid_provider_response" || error.message === "item_not_found" || error.message === "provider_unavailable" || (graphHttpErrorStatus(error) ?? 0) >= 500 || error.message === "provider_access_denied" && error.providerStatus === 403;
 }
-async function exactFilenameFallback(root3, search, token2, limit2, inputState, signal, fetchFn, budgets) {
+async function exactFilenameFallback(root3, search, token2, limit3, inputState, signal, fetchFn, budgets) {
   const maxPages = Math.max(1, Math.min(budgets.pages ?? DRIVE_EXACT_FALLBACK_PAGES, 32));
   const maxItems = Math.max(1, Math.min(budgets.items ?? DRIVE_EXACT_FALLBACK_ITEMS, 1e3));
   const maxStateIds = Math.max(10, Math.min(budgets.stateIds ?? DRIVE_EXACT_FALLBACK_STATE_IDS, 1e4));
@@ -1016,7 +1011,7 @@ async function exactFilenameFallback(root3, search, token2, limit2, inputState, 
   const carried = new Set(resumed ? [state.current?.folderId, ...state.queue] : []);
   const proof = ancestryProof(budgets);
   const routes = /* @__PURE__ */ new Map([[root3.item_id, ""]]);
-  for (const item2 of state.pendingItems.splice(0, limit2)) {
+  for (const item2 of state.pendingItems.splice(0, limit3)) {
     signal?.throwIfAborted();
     try {
       if (!resumed) items.push(item2);
@@ -1034,7 +1029,7 @@ async function exactFilenameFallback(root3, search, token2, limit2, inputState, 
   let pages2 = 0;
   let scanned = 0;
   let timedOut = false;
-  while (state.current && pages2 < maxPages && scanned < maxItems && items.length < limit2) {
+  while (state.current && pages2 < maxPages && scanned < maxItems && items.length < limit3) {
     const folderId = state.current.folderId;
     const prefix = childrenByIdPath(root3, folderId);
     const pageTop = Math.max(1, maxItems - scanned);
@@ -1081,7 +1076,7 @@ async function exactFilenameFallback(root3, search, token2, limit2, inputState, 
       if (item2?.file !== void 0 && typeof item2?.name === "string" && filenameMatches(item2.name, search.query, search.mode) && !seenItems.has(id4)) {
         seenItems.add(id4);
         const safeItem = { ...safeDriveItem(root3, item2), relative_path };
-        if (items.length < limit2) items.push(safeItem);
+        if (items.length < limit3) items.push(safeItem);
         else state.pendingItems.push(safeItem);
         if (!search.exhaustive) {
           const scanComplete = state.scanIncomplete !== true && providerNextLink === void 0 && index === values.length - 1 && state.queue.length === 0;
@@ -1118,7 +1113,7 @@ async function exactFilenameFallback(root3, search, token2, limit2, inputState, 
     scanned
   };
 }
-async function driveSearchScoped(root3, query, token2, limit2, inputState, signal, fetchFn = fetch, budgets = {}, mode2, exhaustive = false) {
+async function driveSearchScoped(root3, query, token2, limit3, inputState, signal, fetchFn = fetch, budgets = {}, mode2, exhaustive = false) {
   const search = normalizeDriveSearch(query, mode2, exhaustive);
   const maxStateIds = Math.max(10, Math.min(budgets.stateIds ?? DRIVE_EXACT_FALLBACK_STATE_IDS, 1e4));
   const state = inputState === void 0 ? void 0 : validateSearchState(inputState, maxStateIds);
@@ -1126,7 +1121,7 @@ async function driveSearchScoped(root3, query, token2, limit2, inputState, signa
   if (state && state.kind !== (indexed ? "provider" : "exact_fallback")) throw new Error("invalid_continuation");
   if (!indexed) {
     if (state?.kind === "provider") throw new Error("invalid_continuation");
-    return exactFilenameFallback(root3, search, token2, limit2, state, signal, fetchFn, budgets);
+    return exactFilenameFallback(root3, search, token2, limit3, state, signal, fetchFn, budgets);
   }
   const pathname = driveSearchPath(root3, search.query);
   const proof = ancestryProof(budgets);
@@ -1137,8 +1132,8 @@ async function driveSearchScoped(root3, query, token2, limit2, inputState, signa
   const seen = new Set(state?.kind === "provider" ? state.returnedIds : []);
   let providerPages = 0;
   do {
-    const payload = nextLink ? await graphContinuationRequest(token2, nextLink, pathname, signal, fetchFn) : await graphRequest(token2, `${pathname}?$top=${limit2}&$select=${encodeURIComponent(budgets.excludeRemoteItems ? DRIVE_SELECT + ",remoteItem" : DRIVE_SELECT)}`, { signal }, fetchFn);
-    page3 = await driveSearchPage(root3, payload, limit2, pathname, token2, proof, signal, fetchFn, budgets.excludeRemoteItems);
+    const payload = nextLink ? await graphContinuationRequest(token2, nextLink, pathname, signal, fetchFn) : await graphRequest(token2, `${pathname}?$top=${limit3}&$select=${encodeURIComponent(budgets.excludeRemoteItems ? DRIVE_SELECT + ",remoteItem" : DRIVE_SELECT)}`, { signal }, fetchFn);
+    page3 = await driveSearchPage(root3, payload, limit3, pathname, token2, proof, signal, fetchFn, budgets.excludeRemoteItems);
     page3.items = page3.items.filter(({ id: id4 }) => {
       if (!validStateId(id4) || seen.has(id4)) return false;
       seen.add(id4);
@@ -1434,7 +1429,2415 @@ async function driveCreateFolder(root3, parentRelativePath, name3, conflictBehav
   return { ok: true, operation: "create_folder", item: safeDriveItem(root3, item2) };
 }
 
+// src/onedrive-filename-index.ts
+var fold = (s) => s.normalize("NFC").toLocaleLowerCase("en-US");
+var stem = (s) => s.lastIndexOf(".") > 0 ? s.slice(0, s.lastIndexOf(".")) : s;
+var tokens = (s) => s.match(new RegExp("\\p{L}+|\\p{Nd}+", "gu")) ?? [];
+var accents = (s) => s.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "");
+var transliterate = (s) => accents(s.replaceAll("\xE4", "ae").replaceAll("\xF6", "oe").replaceAll("\xFC", "ue").replaceAll("\xDF", "ss").replaceAll("\xF8", "o").replaceAll("\xE6", "ae"));
+var digits = (s) => (s.match(new RegExp("\\p{Nd}+", "gu")) ?? []).join(":");
+function near(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return false;
+  const x = [...a], y = [...b];
+  if (Math.min(x.length, y.length) < 4 || Math.abs(x.length - y.length) > 1) return false;
+  let i = 0;
+  while (i < x.length && x[i] === y[i]) i++;
+  if (x.length !== y.length)
+    return x.slice(i + Number(x.length > y.length)).join("") === y.slice(i + Number(y.length > x.length)).join("");
+  return x.slice(i + 1).join("") === y.slice(i + 1).join("") || x[i] === y[i + 1] && x[i + 1] === y[i] && x.slice(i + 2).join("") === y.slice(i + 2).join("");
+}
+function form(value, query) {
+  const words = tokens(value), stemWords = tokens(stem(value));
+  return {
+    words: query ? [...new Set(words)] : words,
+    joined: words.join(""),
+    stemWords,
+    stem: stemWords.join("")
+  };
+}
+function prepare(value, query = false) {
+  const plain = accents(value), alternate = transliterate(value);
+  const primary = form(plain, query);
+  return { value, numbers: digits(value), primary, alternate: plain === alternate ? primary : form(alternate, query) };
+}
+function matches(words, term, numbered) {
+  for (const word of words) {
+    if (word === term || term.length >= (numbered ? 4 : 3) && word.includes(term) && !new RegExp("^\\p{Nd}", "u").test(term)) return true;
+  }
+  return false;
+}
+var link = /^(?:s|es|n|en|er|e)$/;
+function compound(words, term) {
+  if (term.length < 6) return false;
+  for (let i = 1; i < words.length; i++) {
+    const left = words[i - 1], right = words[i];
+    const gap = term.length - left.length - right.length;
+    if (gap < 0 || gap > 2 || left.length < 3 || right.length < 3 || !term.startsWith(left) || !term.endsWith(right)) continue;
+    if (!gap || left.length >= 4 && right.length >= 4 && link.test(term.slice(left.length, -right.length)))
+      return true;
+  }
+  return false;
+}
+function contextual(name3, folder, query, numbered) {
+  const { words } = name3, wanted = query.words;
+  if (!wanted.length) return Infinity;
+  if (name3.joined === query.joined || name3.stem === query.joined) return 3;
+  let filename2 = 0, context = 0, missing4 = 0, unmatched = "";
+  for (const term of wanted) {
+    if (matches(words, term, numbered) || compound(name3.stemWords, term)) filename2++;
+    else if (matches(folder.words, term, numbered)) context++;
+    else {
+      if (term.length < 4 || new RegExp("^\\p{Nd}", "u").test(term)) return Infinity;
+      missing4++;
+      unmatched = term;
+    }
+  }
+  if (!missing4) {
+    if (!context) return 5;
+    if (!filename2) return 7;
+    return name3.stemWords.length === filename2 && name3.stemWords.every((word) => wanted.includes(word)) && new Set(name3.stemWords).size === filename2 ? 5.5 : 6;
+  }
+  if (missing4 === 1) {
+    if (unmatched.length >= 7 && name3.stemWords.some((word) => word.length >= 5 && unmatched.startsWith(word) && /^(?:en|er|es|ern)$/.test(unmatched.slice(word.length)))) return 9.5;
+    if (words.some((word) => !new RegExp("^\\p{Nd}", "u").test(word) && near(word, unmatched))) return 10;
+  }
+  const evidence = filename2 + context;
+  return evidence >= 2 ? 8 + Number(!filename2) + missing4 / wanted.length : Infinity;
+}
+function rank(name3, folder, query) {
+  const q = query.value;
+  if (name3.value === q) return 0;
+  if (query.numbers && query.numbers !== name3.numbers && query.numbers !== (folder.numbers && name3.numbers ? folder.numbers + ":" + name3.numbers : folder.numbers || name3.numbers)) return Infinity;
+  if (stem(name3.value) === q) return 1;
+  if (!query.numbers && name3.value.includes(q) && (q.length >= 4 || !query.primary.words.length)) return 2;
+  const score = contextual(name3.primary, folder.primary, query.primary, !!query.numbers);
+  if (name3.primary === name3.alternate && folder.primary === folder.alternate && query.primary === query.alternate)
+    return score;
+  return Math.min(score, contextual(name3.alternate, folder.alternate, query.alternate, !!query.numbers));
+}
+function post(map, key4, item2) {
+  const list = map.get(key4);
+  if (list) list.push(item2);
+  else map.set(key4, [item2]);
+}
+function fusedScore(words, pool, lengths) {
+  let score = Infinity;
+  for (const word of words) {
+    if (word.length < 8) continue;
+    for (const size of lengths) {
+      if (size > word.length - 4) continue;
+      const left = word.slice(0, size);
+      if (!pool.has(left)) continue;
+      for (let gap = 0; gap <= 2; gap++) {
+        const right = word.slice(size + gap);
+        if (right === left || !pool.has(right)) continue;
+        if (!gap) return 11.5;
+        if (link.test(word.slice(size, size + gap))) score = 12.5;
+      }
+    }
+  }
+  return score;
+}
+function filenameIndex(items) {
+  const names = /* @__PURE__ */ new Map(), stems = /* @__PURE__ */ new Map();
+  const grams = /* @__PURE__ */ new Map();
+  const frequency = /* @__PURE__ */ new Map();
+  const metadata = /* @__PURE__ */ new Map();
+  function parts2(value) {
+    let entry = metadata.get(value);
+    if (!entry) {
+      entry = prepare(fold(value));
+      metadata.set(value, entry);
+    }
+    return entry;
+  }
+  const files = items.filter((item2) => item2.kind === "file");
+  for (const item2 of files) {
+    const file = parts2(item2.name), name3 = file.value;
+    for (const word of new Set(file.primary.stemWords)) {
+      if (word.length >= 7) frequency.set(word, (frequency.get(word) ?? 0) + 1);
+    }
+    post(names, name3, item2);
+    post(stems, stem(name3), item2);
+    const seen = /* @__PURE__ */ new Set();
+    for (let i = 0; i < name3.length; i++) {
+      const gram = name3.slice(i, i + 3);
+      if (!seen.has(gram)) post(grams, gram, item2);
+      seen.add(gram);
+    }
+  }
+  return (mode2, query, path, filters, variants = []) => {
+    const q = fold(query), prefix = path ? path + "/" : "";
+    const ranked = mode2 === "filename_ranked";
+    const requiredDigits = ranked ? digits(q) : "";
+    const terms = ranked ? [.../* @__PURE__ */ new Set([q, ...variants.map(fold)])].filter((term) => !requiredDigits || digits(term) === requiredDigits).map((term) => prepare(term, true)) : [];
+    const pooled = terms.length > 1 && terms.every((t) => !t.numbers && !t.value.includes("/") && t.primary.words.every((w) => w.length >= 4)) ? new Set(terms.flatMap((t) => t.primary.words)) : void 0;
+    const lengths = pooled && new Set([...pooled].map((word) => word.length));
+    const anchors = /* @__PURE__ */ new Set();
+    if (pooled && pooled.size <= 32) {
+      const seen = /* @__PURE__ */ new Set();
+      const limit3 = Math.min(4, Math.ceil(files.length / 100));
+      for (const term of terms) {
+        if (term.primary.words.length < 2) continue;
+        for (const word of term.primary.words) {
+          if (seen.has(word) && (frequency.get(word) ?? Infinity) <= limit3) anchors.add(word);
+          seen.add(word);
+        }
+      }
+    }
+    const candidates = mode2 === "filename_exact" ? names.get(q) : mode2 === "filename_stem" ? stems.get(stem(q)) : mode2 === "filename_contains" && q.length >= 3 ? grams.get(q.slice(0, 3)) : files;
+    const hits = /* @__PURE__ */ new Map();
+    for (const item2 of candidates ?? []) {
+      const file = parts2(item2.name), name3 = file.value;
+      if (filters.fileExtensions && !filters.fileExtensions.some((ext) => name3.endsWith("." + ext)) || filters.fileExtension && !name3.endsWith("." + filters.fileExtension) || filters.modifiedAfter && item2.modifiedAt < Date.parse(filters.modifiedAfter) || filters.modifiedBefore && item2.modifiedAt >= Date.parse(filters.modifiedBefore) || mode2 === "filename_contains" && !name3.includes(q)) continue;
+      for (const alias of item2.aliases) {
+        if (!alias.startsWith(prefix) || filters.directOnly && alias.slice(prefix.length).includes("/")) continue;
+        let score = name3 === q ? 0 : 1;
+        if (ranked) {
+          score = Infinity;
+          const folder = parts2(alias.slice(0, Math.max(0, alias.lastIndexOf("/"))));
+          for (const term of terms) {
+            const candidate = term.value.includes("/") ? fold(alias) === term.value.replace(/^\//, "") ? -1 : Infinity : rank(file, folder, term);
+            score = Math.min(score, candidate);
+          }
+          if (!Number.isFinite(score) && pooled && !file.numbers) {
+            const anchor = file.primary.stemWords[0];
+            if (file.primary.stemWords.length === 1 && pooled.has(anchor) && !folder.numbers && accents(stem(file.value)) === anchor) {
+              const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
+              if (parent !== anchor && pooled.has(parent)) score = 13;
+            }
+            const stemWords = file.primary.stemWords;
+            if (stemWords.length === 2 && !folder.numbers && pooled.size <= 32) {
+              const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
+              if (pooled.has(parent) && !stemWords.includes(parent)) {
+                for (const term of pooled) {
+                  if (term !== parent && compound(stemWords, term)) {
+                    score = 13.5;
+                    break;
+                  }
+                }
+              }
+            }
+            let first;
+            for (const word of file.primary.stemWords) {
+              if (!pooled.has(word)) continue;
+              if (first && word !== first) {
+                score = 11;
+                break;
+              }
+              first = word;
+            }
+            if (first && !Number.isFinite(score)) {
+              const words = file.primary.stemWords;
+              for (let i = 1; i < words.length; i++) {
+                const left = words[i - 1], right = words[i];
+                if (left === first || right === first || left.length < 3 || right.length < 3) continue;
+                if (pooled.has(left + right) || pooled.size <= 32 && [...pooled].some((term) => term !== first && compound([left, right], term))) {
+                  score = 12;
+                  break;
+                }
+              }
+            }
+          }
+          if (!Number.isFinite(score) && pooled && lengths && !file.numbers)
+            score = fusedScore(file.primary.stemWords, pooled, lengths);
+          if (anchors.size && !file.numbers && !folder.numbers && score >= 7) {
+            const words = file.primary.stemWords;
+            if (words.some((word) => anchors.has(word))) {
+              if (Number.isFinite(score) && score !== 7) score = 6.5 + score / 100;
+              else if (words.length <= 3 && new Set(words).size === words.length)
+                score = Math.min(score, 14);
+            }
+          }
+          if (!Number.isFinite(score) && !(filters.includeRecentUnmatched && Number.isFinite(item2.modifiedAt))) continue;
+        }
+        const key4 = JSON.stringify([item2.identity.drive, item2.identity.item]);
+        const prior = hits.get(key4);
+        if (prior && (prior.score < score || prior.score === score && alias >= prior.path)) continue;
+        hits.set(key4, { item: item2, path: alias, score, key: key4 });
+      }
+    }
+    const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+    const ordered = [...hits.values()].sort((a, b) => {
+      if (filters.sortBy === "modified_desc") {
+        const time2 = (ms) => Number.isFinite(ms) ? ms : -Infinity;
+        const delta = time2(b.item.modifiedAt) - time2(a.item.modifiedAt);
+        if (delta) return delta;
+      }
+      return a.score - b.score || compare(a.path, b.path) || compare(a.key, b.key);
+    });
+    if (!filters.includeRecentUnmatched) return ordered;
+    const matches4 = ordered.filter((h) => Number.isFinite(h.score));
+    const recent = ordered.filter((h) => !Number.isFinite(h.score));
+    const size = Math.max(2, filters.pageSize ?? 5);
+    const out = [];
+    for (let m = 0, r = 0; m < matches4.length || r < recent.length; ) {
+      const n = Math.min(matches4.length - m, Math.max(Math.ceil(size / 2), size - (recent.length - r)));
+      out.push(...matches4.slice(m, m + n), ...recent.slice(r, r + size - n));
+      m += n;
+      r += size - n;
+    }
+    return out;
+  };
+}
+function discoveryEvidence(score, source2, filters) {
+  const match_type = score <= 0 ? "exact" : "lexical";
+  if (!filters.sortBy) return { match_type };
+  const shared2 = { match_source: source2, requires_content_verification: true };
+  return Number.isFinite(score) ? { ...shared2, match_type, match_reasons: [score <= 0 ? "exact" : "filename_or_path"], rank_cost: score } : { ...shared2, match_type: "recent_unmatched", match_reasons: ["modified_time_only"] };
+}
+
+// src/onedrive-shortcuts.ts
+import { createHash as createHash3 } from "node:crypto";
+import { debuglog } from "node:util";
+var SELECT = "id,name,size,file,folder,webUrl,createdDateTime,lastModifiedDateTime,parentReference,remoteItem";
+var MAX_DEPTH = 48;
+var debug = debuglog("openclaw-onedrive-shortcuts");
+async function shortcutRequest(stage, token2, pathname, signal, fetchFn, inventory = false) {
+  try {
+    return await graphRequest(token2, pathname, { signal, ...inventory ? { headers: { Prefer: "Include-Feature=AddToOneDrive" } } : {} }, fetchFn);
+  } catch (error) {
+    const status = graphHttpErrorStatus(error);
+    if (status !== void 0) debug("stage=%s http_status=%d", stage, status);
+    throw error;
+  }
+}
+function followsOneDriveShortcuts(root3) {
+  return root3.include_descendants && (root3.shortcut_bindings !== void 0 || root3.path === "/");
+}
+function id(value) {
+  if (value === "." || value === "..") throw new Error("invalid_provider_response");
+  return safeId(value);
+}
+function itemPath(ref) {
+  return `/drives/${id(ref.drive)}/items/${id(ref.id)}`;
+}
+function routeKey(seen) {
+  return createHash3("sha256").update(JSON.stringify([...seen])).digest("base64url");
+}
+function segment(name3) {
+  return typeof name3 === "string" && name3.length <= 255 && !!name3 && !name3.includes("/") && name3 !== "." && normalizeSegment(name3);
+}
+function normalizeSegment(name3) {
+  try {
+    return normalizeRelativePath(name3) === name3;
+  } catch {
+    return false;
+  }
+}
+function describe(root3, item2, relative_path) {
+  const projected = safeDriveItem(root3, item2);
+  return { ...projected, parent: null, relative_path };
+}
+function resolveShortcutRead(root3, path, token2, signal, fetchFn, includeEtag) {
+  return resolveOneDriveShortcutPath(
+    root3,
+    path,
+    token2,
+    signal,
+    fetchFn,
+    void 0,
+    void 0,
+    void 0,
+    false,
+    includeEtag,
+    void 0,
+    void 0,
+    true
+  );
+}
+async function resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn = fetch, edge, folderMemo, preview, requireWriteBinding = false, includeEtag = false, prefixIdentities, pendingAncestors, recoverReadLeaf = false) {
+  const parts2 = path ? path.split("/") : [];
+  if (parts2.length > MAX_DEPTH || !parts2.every(segment)) throw new Error("invalid_relative_path");
+  let ref = { drive: root3.drive_id, id: root3.item_id };
+  let metadata;
+  let canonicalName;
+  let followedShortcut = false;
+  const pinned = root3.shortcut_bindings !== void 0;
+  if (pinned && parts2.length === 0) {
+    metadata = await shortcutRequest("alias_metadata", token2, itemPath(ref) + "?$select=" + SELECT, signal, fetchFn);
+    if (metadata?.id !== ref.id || metadata.parentReference?.driveId !== ref.drive || !metadata.folder || metadata.remoteItem != null)
+      throw new Error("invalid_provider_response");
+    canonicalName = metadata.name;
+  }
+  const seen = new Set(prefixIdentities);
+  seen.add(itemPath(ref));
+  const load = async (stage, pathname, index) => {
+    signal?.throwIfAborted();
+    if (stage === "alias_metadata" && folderMemo?.has(pathname)) return folderMemo.get(pathname);
+    const select = includeEtag === "metadata" ? ITEM_METADATA_SELECT : SELECT + (pinned || includeEtag ? ",eTag" : "");
+    const read = () => shortcutRequest(stage, token2, `${pathname}?$select=${select}`, signal, fetchFn);
+    let value;
+    if (pendingAncestors && index < parts2.length - 1) {
+      const key4 = JSON.stringify([parts2.slice(0, index + 1), stage, pathname, select]);
+      let pending = pendingAncestors.get(key4);
+      if (!pending) {
+        pending = read().finally(() => pendingAncestors.delete(key4));
+        pendingAncestors.set(key4, pending);
+      }
+      value = await pending;
+    } else value = await read();
+    if (includeEtag === "metadata") {
+      if (value?.remoteItem == null) validateMetadataIdentity(value);
+      else if (value.package != null || typeof value.name !== "string" || !value.name.trim()) throw new Error("invalid_provider_response");
+      if (stage === "remote_target_metadata" && value.parentReference?.driveId !== ref.drive) throw new Error("invalid_provider_response");
+    }
+    if (stage === "alias_metadata" && value?.folder && value.remoteItem == null && (folderMemo?.size ?? 0) < 256)
+      folderMemo?.set(pathname, value);
+    return value;
+  };
+  for (const [index, part] of parts2.entries()) {
+    if (edge?.ancestors && index === parts2.length - 1 && routeKey(seen) !== edge.ancestors)
+      throw new Error("invalid_continuation");
+    try {
+      metadata = await load("alias_metadata", `${itemPath(ref)}:/${encodeURIComponent(part)}:`, index);
+    } catch (error) {
+      if (!recoverReadLeaf || !followedShortcut || index !== parts2.length - 1 || graphHttpErrorStatus(error) !== 404)
+        throw error;
+      const prefix = itemPath(ref) + "/children";
+      let url = prefix + "?$top=200&$select=" + SELECT;
+      let candidate;
+      for (let page3 = 0; ; page3++) {
+        if (page3 >= 10) throw error;
+        const result2 = await shortcutRequest("target_children", token2, url, signal, fetchFn);
+        if (!Array.isArray(result2?.value) || result2.value.length > 200) throw new Error("invalid_provider_response");
+        for (const child of result2.value) {
+          if (child?.name !== part) continue;
+          if (candidate || child.parentReference?.driveId !== ref.drive || child.parentReference.id !== ref.id || child.remoteItem != null || !child.file || child.folder || child.package) throw error;
+          id(child.id);
+          candidate = child.id;
+        }
+        const next = result2["@odata.nextLink"];
+        if (next == null) break;
+        url = canonicalProviderContinuation(next, prefix);
+      }
+      if (!candidate) throw error;
+      metadata = await load("alias_metadata", itemPath({ drive: ref.drive, id: candidate }), index);
+      if (metadata?.id !== candidate || metadata.name !== part || metadata.remoteItem != null || !metadata.file || metadata.folder || metadata.package) throw error;
+    }
+    if (metadata?.parentReference?.id !== ref.id || metadata.parentReference.driveId !== ref.drive) throw new Error("invalid_provider_response");
+    if (pinned && metadata.name !== part) throw new Error("item_not_found");
+    const logical = parts2.slice(0, index + 1).join("/");
+    const pin = root3.shortcut_bindings?.find((binding) => binding.path === logical);
+    const previewHere = preview && index === parts2.length - 1;
+    if (pin && metadata.remoteItem == null) throw new Error("item_not_found");
+    if (previewHere && metadata.remoteItem == null) throw new Error("not_folder");
+    if (edge && index === parts2.length - 1) {
+      const remote = metadata.remoteItem;
+      const remotePath = remote == null ? void 0 : itemPath({ drive: remote.parentReference?.driveId, id: remote.id });
+      if (metadata.id !== edge.id || remotePath !== edge.remote) throw new Error("invalid_continuation");
+    }
+    ref = { drive: ref.drive, id: metadata.id };
+    if (seen.has(itemPath(ref))) throw new Error("invalid_provider_response");
+    seen.add(itemPath(ref));
+    while (metadata.remoteItem != null) {
+      followedShortcut = true;
+      if (requireWriteBinding && !pin) throw new Error("access_denied_shortcut_binding_required");
+      if (!followsOneDriveShortcuts(root3)) throw new Error("item_not_found");
+      const remote = metadata.remoteItem;
+      const alias = ref;
+      ref = { drive: remote.parentReference?.driveId, id: remote.id };
+      const observed = { path: logical, alias_drive_id: alias.drive, alias_item_id: alias.id, drive_id: ref.drive, item_id: ref.id };
+      if (pinned && !previewHere && (!pin || pin.alias_drive_id !== alias.drive || pin.alias_item_id !== alias.id || pin.drive_id !== ref.drive || pin.item_id !== ref.id)) throw new Error("item_not_found");
+      const target = itemPath(ref);
+      if (seen.has(target) || seen.size >= MAX_DEPTH * 2) throw new Error("invalid_provider_response");
+      seen.add(target);
+      metadata = await load("remote_target_metadata", target, index);
+      if (metadata?.id !== ref.id || metadata.parentReference?.driveId && metadata.parentReference.driveId !== ref.drive) throw new Error("invalid_provider_response");
+      if (pinned) {
+        if (metadata.parentReference?.driveId !== ref.drive || !metadata.folder || metadata.remoteItem != null) throw new Error("invalid_provider_response");
+        if (previewHere) preview(observed, metadata);
+      }
+    }
+    if (!metadata?.folder && (index < parts2.length - 1 || !metadata?.file)) throw new Error("item_not_found");
+    canonicalName = metadata?.name;
+    metadata = { ...metadata, name: part };
+  }
+  return { metadata, pathname: itemPath(ref), ref, canonicalName, followedShortcut, route: routeKey(seen), seen };
+}
+async function children(root3, cursor2, token2, limit3, signal, fetchFn = fetch, folderMemo, prefixIdentities, inventory = false) {
+  const target = await resolveOneDriveShortcutPath(root3, cursor2.path, token2, signal, fetchFn, cursor2.edge, folderMemo, void 0, false, false, prefixIdentities);
+  if (target.metadata && !target.metadata.folder) throw new Error("not_folder");
+  const prefix = target.pathname + "/children";
+  if (cursor2.parent !== void 0 && cursor2.parent !== prefix) throw new Error("invalid_continuation");
+  const payload = await shortcutRequest(
+    cursor2.path ? "target_children" : "root_children",
+    token2,
+    cursor2.next ? canonicalProviderContinuation(cursor2.next, prefix) : `${prefix}?$top=${limit3}&$select=${SELECT}`,
+    signal,
+    fetchFn,
+    inventory
+  );
+  if (!Array.isArray(payload?.value) || payload.value.length > limit3) throw new Error("invalid_provider_response");
+  const next = payload["@odata.nextLink"];
+  const parsed = payload.value;
+  const values = parsed.map((item2) => item2?.parentReference?.id === target.ref.id && item2.parentReference.driveId === target.ref.drive ? item2 : null);
+  const receivedRemoteItemFacets = !cursor2.path && debug.enabled ? parsed.filter((item2) => item2?.remoteItem != null).length : 0;
+  return { values, parsed, target, receivedRemoteItemFacets, prefix, next: next === void 0 ? void 0 : canonicalProviderContinuation(next, prefix, "invalid_provider_response") };
+}
+async function catalogMounts(root3, token2, signal, fetchFn, path, ready) {
+  const edges = /* @__PURE__ */ new Map();
+  const candidate = { ...root3, shortcut_bindings: [] };
+  let cursor2 = { path: "" };
+  for (let pageNumber = 0; ; pageNumber++) {
+    if (pageNumber >= 128) throw Error("shortcut_preview_limit");
+    const page3 = await children(candidate, cursor2, token2, 100, signal, fetchFn, void 0, void 0, true);
+    for (const row of page3.values) {
+      if (!row) throw Error("invalid_provider_response");
+      if (!row.remoteItem?.folder) continue;
+      if (!segment(row.name) || edges.has(row.name) || edges.size >= 64) throw Error("invalid_provider_response");
+      edges.set(row.name, { id: row.id, remote: itemPath({ drive: row.remoteItem.parentReference?.driveId, id: row.remoteItem.id }) });
+    }
+    if (!page3.next) break;
+    cursor2 = { path: "", next: page3.next, parent: page3.prefix };
+  }
+  const excluded = /* @__PURE__ */ new Set();
+  if (!path && ready) {
+    for (const [name3, edge] of edges) if (!ready(name3)) excluded.add(edge.remote);
+  }
+  const selected = edges.get(path.split("/")[0]);
+  const pins2 = [];
+  for (const [name3, edge] of edges) {
+    if (excluded.has(edge.remote) || path && edge.remote !== selected?.remote) continue;
+    await resolveOneDriveShortcutPath(candidate, name3, token2, signal, fetchFn, edge, void 0, (pin) => pins2.push(pin));
+  }
+  return pins2.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+async function previewOneDriveShortcutTree(root3, token2, signal, fetchFn = fetch, scope = "tree", before, onPartial) {
+  let skipped = 0;
+  const pins2 = [];
+  const candidate = { ...root3, shortcut_bindings: pins2 };
+  const directories = [""];
+  const paths2 = new Set(directories);
+  const memo = /* @__PURE__ */ new Map();
+  let pages2 = 0;
+  for (const path of directories) {
+    let cursor2 = { path };
+    do {
+      signal?.throwIfAborted();
+      if (++pages2 > 128) throw new Error("shortcut_preview_limit");
+      const page3 = await children(candidate, cursor2, token2, 100, signal, fetchFn, memo, void 0, true);
+      for (const item2 of page3.values) {
+        if (!item2) throw new Error("invalid_provider_response");
+        if (!item2.folder && !item2.remoteItem?.folder) continue;
+        if (!segment(item2.name)) throw new Error("invalid_provider_response");
+        const logical = path ? path + "/" + item2.name : item2.name;
+        if (logical.length > 1024 || logical.split("/").length > MAX_DEPTH || paths2.has(logical) || directories.length >= 128)
+          throw new Error("shortcut_preview_limit");
+        if (item2.remoteItem != null) {
+          if (pins2.length + skipped >= 64) throw new Error("shortcut_preview_limit");
+          if (before !== void 0) {
+            const created = item2.createdDateTime, modified = item2.lastModifiedDateTime;
+            if (typeof created !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(created) || typeof modified !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(modified) || !(Date.parse(created) <= Date.parse(modified) && Date.parse(modified) < Math.floor(before / 1e3) * 1e3)) {
+              if (scope !== "direct") throw Error("shortcut_upgrade_unverified");
+              paths2.add(logical);
+              skipped++;
+              continue;
+            }
+          }
+          let observed;
+          await resolveOneDriveShortcutPath(candidate, logical, token2, signal, fetchFn, {
+            id: item2.id,
+            remote: itemPath({ drive: item2.remoteItem.parentReference?.driveId, id: item2.remoteItem.id })
+          }, memo, (pin) => {
+            observed = pin;
+          });
+          if (!observed) throw new Error("invalid_provider_response");
+          pins2.push(observed);
+        }
+        paths2.add(logical);
+        if (scope === "tree") directories.push(logical);
+      }
+      cursor2 = { path, parent: page3.prefix, next: page3.next };
+    } while (cursor2.next);
+  }
+  if (skipped) {
+    if (!pins2.length) throw Error("shortcut_upgrade_unverified");
+    onPartial?.();
+  }
+  return pins2;
+}
+function discover(root3, cursor2, page3) {
+  const values = [];
+  const pins2 = /* @__PURE__ */ new Map();
+  const observed = new Set(cursor2.observed);
+  const prefix = cursor2.path ? cursor2.path + "/" : "";
+  const direct = /* @__PURE__ */ new Map();
+  const ancestors = /* @__PURE__ */ new Set();
+  for (const pin of root3.shortcut_bindings ?? []) {
+    if (!pin.path.startsWith(prefix)) continue;
+    const [name3, nested] = pin.path.slice(prefix.length).split("/");
+    if (nested) ancestors.add(prefix + name3);
+    else direct.set(pin.path, pin);
+  }
+  let incomplete = false, missingFacet = 0, parentMismatch = 0, omitted = 0, conflicts = 0;
+  for (const [i, raw] of page3.parsed.entries()) {
+    const item2 = page3.values[i];
+    const path = segment(raw?.name) ? prefix + raw.name : void 0;
+    const pin = path && direct.get(path);
+    if (pin) {
+      if (!item2) parentMismatch++;
+      if (raw.remoteItem == null) missingFacet++;
+      const remote = raw.remoteItem;
+      if (raw.id != null && raw.id !== pin.alias_item_id || remote?.id != null && remote.id !== pin.item_id || remote?.parentReference?.driveId != null && remote.parentReference.driveId !== pin.drive_id) {
+        pins2.delete(pin.path);
+        conflicts++;
+        incomplete = true;
+      } else if (!observed.has(pin.path)) pins2.set(pin.path, pin);
+      observed.add(pin.path);
+      continue;
+    }
+    if (root3.shortcut_bindings && raw?.remoteItem != null) continue;
+    if (!item2 || !path) {
+      if (!item2) parentMismatch++;
+      incomplete = true;
+      continue;
+    }
+    if (item2.folder && ancestors.has(path)) observed.add(path);
+    values.push(item2);
+  }
+  if (!page3.next) {
+    for (const pin of direct.values()) {
+      if (observed.has(pin.path)) continue;
+      pins2.set(pin.path, pin);
+      omitted++;
+    }
+    for (const path of ancestors) if (!observed.has(path) && !direct.has(path)) incomplete = true;
+  }
+  if (root3.shortcut_bindings && debug.enabled)
+    debug(
+      "stage=discovery policy=explicit_exclusion local=%d candidates=%d omitted=%d missing_facet=%d parent_mismatch=%d conflict=%d",
+      values.length,
+      pins2.size,
+      omitted,
+      missingFacet,
+      parentMismatch,
+      conflicts
+    );
+  return { values, pins: [...pins2.values()], incomplete, observed: [...observed] };
+}
+function legacyEdge(item2) {
+  id(item2.id);
+  return { id: item2.id, remote: itemPath({ drive: item2.remoteItem.parentReference?.driveId, id: item2.remoteItem.id }) };
+}
+function childEdge(item2, target) {
+  const edge = item2.remoteItem ? legacyEdge(item2) : { id: item2.id };
+  return { ...edge, ancestors: target.route };
+}
+function pinEdge(pin) {
+  return { id: pin.alias_item_id, remote: itemPath({ drive: pin.drive_id, id: pin.item_id }) };
+}
+async function listOneDriveShortcuts(root3, path, token2, limit3, state, signal, fetchFn = fetch) {
+  const bindings = root3.shortcut_bindings === void 0 ? void 0 : JSON.stringify(root3.shortcut_bindings);
+  const cursor2 = state ?? {};
+  if (state && cursor2.bindings !== bindings) throw new Error("invalid_continuation");
+  const entries = [];
+  const files = new Set(cursor2.files);
+  let incomplete = !!cursor2.incomplete;
+  let continuationState;
+  let failed = 0;
+  let pins2;
+  if (cursor2.pending) {
+    pins2 = cursor2.pending.map((name3) => {
+      const pin = root3.shortcut_bindings?.find((binding) => binding.path === name3);
+      if (!pin || name3.split("/").slice(0, -1).join("/") !== path) throw new Error("invalid_continuation");
+      return pin;
+    });
+  } else {
+    const request = { ...cursor2, path };
+    const page3 = await children(root3, request, token2, limit3, signal, fetchFn);
+    if (cursor2.route && cursor2.route !== page3.target.route) throw new Error("invalid_continuation");
+    const discovery = discover(root3, request, page3);
+    incomplete ||= discovery.incomplete;
+    for (const item2 of discovery.values) {
+      if (!item2.remoteItem) {
+        if (item2.file) {
+          const key4 = itemPath({ drive: page3.target.ref.drive, id: item2.id });
+          if (files.has(key4)) continue;
+          files.add(key4);
+        }
+        entries.push(item2);
+        continue;
+      }
+      try {
+        const relative2 = [path, item2.name].filter(Boolean).join("/");
+        const target = await resolveOneDriveShortcutPath(root3, relative2, token2, signal, fetchFn, childEdge(item2, page3.target));
+        if (!(item2.remoteItem.file ? target.metadata.file : target.metadata.folder) || target.metadata.parentReference?.driveId !== target.ref.drive)
+          throw new Error("invalid_provider_response");
+        if (target.metadata.file) {
+          if (files.has(target.pathname)) continue;
+          files.add(target.pathname);
+        }
+        entries.push(target.metadata);
+      } catch (error) {
+        if (signal?.aborted || !disconnectedBranch(error)) throw error;
+        failed++;
+        incomplete = true;
+      }
+    }
+    pins2 = discovery.pins;
+    if (page3.next) continuationState = { bindings, route: page3.target.route, files: [...files], parent: page3.prefix, next: page3.next, observed: discovery.observed };
+    if (!bindings && !path && debug.enabled) debug(
+      "stage=root_listing received=%d remote_item_facets=%d filtered=%d",
+      page3.values.length,
+      page3.receivedRemoteItemFacets,
+      page3.values.length - entries.length
+    );
+  }
+  const capacity = limit3 - entries.length;
+  for (const pin of pins2.slice(0, capacity)) {
+    try {
+      const target = await resolveOneDriveShortcutPath(root3, pin.path, token2, signal, fetchFn, pinEdge(pin));
+      entries.push(target.metadata);
+    } catch (error) {
+      if (signal?.aborted || !disconnectedBranch(error)) throw error;
+      failed++;
+      incomplete = true;
+    }
+  }
+  if (pins2.length > capacity) continuationState = { bindings, pending: pins2.slice(capacity).map((pin) => pin.path) };
+  if (continuationState?.files && files.size >= 5e3) {
+    incomplete = true;
+    continuationState = void 0;
+  }
+  if (continuationState) continuationState.incomplete = incomplete;
+  if (bindings && debug.enabled) debug("stage=list_projection projected=%d resolution_failure=%d", entries.length, failed);
+  const complete = !!bindings && !incomplete && !continuationState;
+  return {
+    items: entries.map((item2) => describe(root3, { ...item2.remoteItem ?? {}, ...item2, file: item2.file ?? item2.remoteItem?.file, folder: item2.folder ?? item2.remoteItem?.folder }, [path, item2.name].filter(Boolean).join("/"))),
+    truncated: !!continuationState || incomplete,
+    completeness: complete ? "complete" : "partial",
+    ...continuationState ? { continuationState } : {}
+  };
+}
+function matches2(name3, search) {
+  const fold2 = (value) => value.normalize("NFC").toLocaleLowerCase("en-US");
+  const stem2 = (value) => value.lastIndexOf(".") > 0 ? value.slice(0, value.lastIndexOf(".")) : value;
+  const n = fold2(name3), q = fold2(search.query);
+  if (search.mode === "filename_exact") return n === q;
+  if (search.mode === "filename_stem") return stem2(n) === stem2(q);
+  return n.includes(q);
+}
+function indexPathParts(value, expectedDrive) {
+  if (typeof value !== "string" || value.length > 4096) return;
+  const match = /^(?:\/drives\/([^/]+))?\/root:(?:\/(.*))?$/.exec(value);
+  if (!match) return;
+  try {
+    if (expectedDrive !== void 0 && match[1] && decodeURIComponent(match[1]) !== expectedDrive) return;
+    const parts2 = match[2] ? match[2].split("/").map(decodeURIComponent) : [];
+    return parts2.every(segment) ? parts2 : void 0;
+  } catch {
+    return;
+  }
+}
+async function verifyTargetHit(target, hit, aliasPath, token2, signal, fetchFn) {
+  if (hit?.remoteItem != null || hit?.parentReference?.driveId !== target.ref.drive || !segment(hit?.name) || !hit.id) return;
+  let folders = [];
+  if (hit.parentReference.id !== target.ref.id) {
+    const base = indexPathParts(target.metadata?.parentReference?.path);
+    const name3 = target.canonicalName;
+    const parent = indexPathParts(hit.parentReference.path);
+    if (!parent) {
+      if (hit.parentReference.path != null) return;
+      const seen = /* @__PURE__ */ new Set();
+      let parentId = hit.parentReference.id;
+      while (parentId !== target.ref.id) {
+        if (!parentId || seen.has(parentId) || seen.size >= MAX_DEPTH - 1) return;
+        seen.add(parentId);
+        let folder;
+        try {
+          folder = await shortcutRequest(
+            "target_hit_verification",
+            token2,
+            `${itemPath({ drive: target.ref.drive, id: parentId })}?$select=${SELECT}`,
+            signal,
+            fetchFn
+          );
+        } catch (error) {
+          if (signal?.aborted || !disconnectedBranch(error)) throw error;
+          return;
+        }
+        if (folder?.id !== parentId || !folder.folder || folder.remoteItem != null || !segment(folder.name) || folder.parentReference?.driveId !== target.ref.drive) return;
+        folders.unshift(folder.name);
+        parentId = folder.parentReference.id;
+      }
+    } else if (base && segment(name3)) {
+      const prefix = [...base, name3];
+      if (parent.length <= prefix.length || !prefix.every((part, i) => part === parent[i])) return;
+      folders = parent.slice(prefix.length);
+    } else {
+      if (!parent.length) return;
+      folders = parent;
+    }
+  }
+  const parts2 = [...folders, hit.name];
+  const relativePath = [aliasPath, ...parts2].filter(Boolean).join("/");
+  if (relativePath.length > 1024 || relativePath.split("/").length > MAX_DEPTH) return;
+  let ref = target.ref;
+  const ancestry = new Set(target.seen);
+  let metadata;
+  for (const [i, part] of parts2.entries()) {
+    metadata = await shortcutRequest("target_hit_verification", token2, `${itemPath(ref)}:/${encodeURIComponent(part)}:?$select=${SELECT}`, signal, fetchFn);
+    if (metadata?.remoteItem != null || metadata?.name !== part || metadata?.parentReference?.id !== ref.id || metadata.parentReference.driveId !== ref.drive || i < parts2.length - 1 && !metadata.folder) return;
+    ref = { drive: ref.drive, id: metadata.id };
+    if (ancestry.has(itemPath(ref))) return;
+    ancestry.add(itemPath(ref));
+  }
+  if (ref.id !== hit.id || metadata.parentReference.id !== hit.parentReference.id || !metadata.file && !metadata.folder) return;
+  id(ref.id);
+  return { metadata, relativePath, key: itemPath(ref) };
+}
+function localIndexFolders(root3, parent) {
+  if (!parent?.id) return;
+  const direct = parent.id === root3.item_id;
+  if (direct && parent.path === null) return [];
+  const parts2 = indexPathParts(parent.path, root3.drive_id);
+  const prefix = root3.path === "/" ? [] : root3.path.slice(1).split("/");
+  if (!parts2 || !prefix.every((name3, i) => parts2[i] === name3)) return;
+  if (direct !== (parts2.length === prefix.length)) return;
+  return parts2.slice(prefix.length);
+}
+async function localIndexItems(root3, page3, state, token2, signal, fetchFn) {
+  const verified = [];
+  for (const item2 of page3.items) {
+    const folders = item2.parent?.path == null && "relative_path" in item2 && item2.relative_path ? item2.relative_path.split("/").slice(0, -1) : localIndexFolders(root3, item2.parent);
+    if (!folders || !segment(item2.name)) {
+      state.incomplete = true;
+      continue;
+    }
+    const path = [...folders, item2.name].join("/");
+    if (path.length > 1024 || folders.length >= MAX_DEPTH) {
+      state.incomplete = true;
+      continue;
+    }
+    try {
+      const fresh = await resolveOneDriveShortcutPath({ ...root3, shortcut_bindings: [] }, path, token2, signal, fetchFn);
+      if (fresh.ref.id !== item2.id || fresh.metadata.parentReference.id !== item2.parent?.id) {
+        state.incomplete = true;
+        continue;
+      }
+      verified.push(describe(root3, fresh.metadata, path));
+    } catch (error) {
+      if (signal?.aborted || !disconnectedBranch(error)) throw error;
+      state.incomplete = true;
+    }
+  }
+  return verified;
+}
+var unavailableBranch = (error) => error instanceof Error && [
+  "item_not_found",
+  "not_folder",
+  "provider_access_denied",
+  "invalid_provider_response",
+  "invalid_resource_id",
+  "invalid_continuation",
+  "provider_error_400",
+  "provider_error_405",
+  "provider_error_501"
+].includes(error.message);
+function withinBounds(state, path, capacity = 256) {
+  const reason = path.length > 1024 ? "path_limit" : path.split("/").length > MAX_DEPTH ? "depth_limit" : state.queue.length >= capacity ? "queue_limit" : void 0;
+  if (!reason) return true;
+  state.incomplete = true;
+  state.terminal ??= reason;
+  return false;
+}
+function disconnectedBranch(error) {
+  const status = graphHttpErrorStatus(error);
+  return unavailableBranch(error) || status !== void 0 && status >= 500 || error instanceof Error && error.message === "provider_unavailable";
+}
+async function searchShortcutIndex(root3, search, token2, limit3, state, signal, fetchFn) {
+  if (!followsOneDriveShortcuts(root3) || state && state.kind !== "shortcut_index") throw new Error("invalid_continuation");
+  const current = state ?? { kind: "shortcut_index", queue: [{ path: "" }], incomplete: false, seen: [], targets: [] };
+  const seen = new Set(current.seen), targets2 = new Set(current.targets);
+  const items = [];
+  const remember = (key4) => {
+    if (seen.has(key4)) return false;
+    if (seen.size >= 5e3) throw new Error("search_budget_exhausted");
+    seen.add(key4);
+    return true;
+  };
+  const shortcutPending = !!current.active || current.queue.length > 0;
+  if (!current.localDone && !(current.shortcutTurn && shortcutPending)) {
+    const page3 = await driveSearchScoped(root3, search.query, token2, limit3, current.localState, signal, fetchFn, { excludeRemoteItems: true }, "full_text");
+    for (const item2 of await localIndexItems(root3, page3, current, token2, signal, fetchFn)) if (item2.id && remember(itemPath({ drive: root3.drive_id, id: item2.id }))) items.push(item2);
+    current.localState = page3.continuationState;
+    current.localDone = !page3.continuationState;
+    current.shortcutTurn = true;
+    debug("stage=local_index_page returned=%d pending=%d", items.length, Number(!current.localDone));
+  } else {
+    current.shortcutTurn = false;
+    for (let pages2 = 0; pages2 < 8 && (current.active || current.queue.length) && items.length < limit3; pages2++) {
+      const cursor2 = current.active ?? current.queue.shift();
+      try {
+        signal?.throwIfAborted();
+        if (cursor2.edge?.remote && !cursor2.discover) {
+          const target = await resolveOneDriveShortcutPath(root3, cursor2.path, token2, signal, fetchFn, cursor2.edge);
+          if (!target.metadata?.folder) throw new Error("not_folder");
+          if (cursor2.parent && cursor2.parent !== target.pathname) throw new Error("invalid_continuation");
+          if (!current.active && targets2.has(target.pathname)) {
+            current.queue.push({ path: cursor2.path, edge: cursor2.edge, discover: true });
+            continue;
+          }
+          if (!current.active && targets2.size >= 256) {
+            current.incomplete = true;
+            current.terminal ??= "target_limit";
+            continue;
+          }
+          debug("stage=target_index_query");
+          const prefix = driveSearchPath({ ...root3, drive_id: target.ref.drive, item_id: target.ref.id }, search.query);
+          const payload = await shortcutRequest("target_index", token2, cursor2.next ? canonicalProviderContinuation(cursor2.next, prefix) : `${prefix}?$top=${limit3}&$select=${SELECT}`, signal, fetchFn);
+          if (!Array.isArray(payload?.value) || payload.value.length > limit3) throw new Error("invalid_provider_response");
+          const next = payload["@odata.nextLink"] === void 0 ? void 0 : canonicalProviderContinuation(payload["@odata.nextLink"], prefix, "invalid_provider_response");
+          advanceLink(cursor2, next);
+          if (!next) targets2.add(target.pathname);
+          let verifiedCount = 0;
+          for (const hit of payload.value) {
+            let verified;
+            try {
+              verified = await verifyTargetHit(target, hit, cursor2.path, token2, signal, fetchFn);
+            } catch (error) {
+              if (signal?.aborted || !unavailableBranch(error)) throw error;
+            }
+            if (!verified) {
+              current.incomplete = true;
+              continue;
+            }
+            verifiedCount++;
+            if (remember(verified.key)) items.push(describe(root3, verified.metadata, verified.relativePath));
+          }
+          debug(
+            "stage=target_index_page received=%d verified=%d rejected=%d returned=%d pending=%d",
+            payload.value.length,
+            verifiedCount,
+            payload.value.length - verifiedCount,
+            items.length,
+            Number(!!next)
+          );
+          current.active = next ? { ...cursor2, parent: target.pathname, next } : void 0;
+          if (!next && current.queue.length < 256) current.queue.push({ path: cursor2.path, edge: cursor2.edge, parent: target.pathname + "/children", discover: true });
+          else if (!next) {
+            current.incomplete = true;
+            current.terminal ??= "queue_limit";
+          }
+          break;
+        }
+        const page3 = await children(root3, cursor2, token2, 50, signal, fetchFn);
+        advanceLink(cursor2, page3.next);
+        if (page3.next) current.queue.push({ ...cursor2, parent: page3.prefix, next: page3.next });
+        for (const item2 of page3.values) {
+          if (!segment(item2?.name)) {
+            current.incomplete = true;
+            continue;
+          }
+          if (!item2.folder && item2.remoteItem == null) continue;
+          const path = [cursor2.path, item2.name].filter(Boolean).join("/");
+          if (!withinBounds(current, path)) continue;
+          try {
+            id(item2.id);
+            current.queue.push({ path, edge: childEdge(item2, page3.target) });
+          } catch {
+            current.incomplete = true;
+          }
+        }
+      } catch (error) {
+        if (!cursor2.path || signal?.aborted || !disconnectedBranch(error)) throw error;
+        current.incomplete = true;
+        current.active = void 0;
+      }
+    }
+  }
+  current.seen = [...seen];
+  current.targets = [...targets2];
+  const pending = !current.localDone || !!current.active || current.queue.length > 0;
+  return {
+    items,
+    completeness: "partial",
+    match_basis: "provider_index",
+    truncated: pending,
+    scan_complete: !pending && !current.incomplete,
+    ...!pending && current.incomplete ? { coverage: { terminal_reason: current.terminal ?? "coverage_gap" } } : {},
+    match_satisfied: seen.size > 0,
+    ...pending ? { continuationState: current } : {}
+  };
+}
+async function searchOneDriveShortcuts(root3, search, token2, limit3, state, signal, fetchFn = fetch) {
+  if (search.mode === "full_text") return searchShortcutIndex(root3, search, token2, limit3, state, signal, fetchFn);
+  const current = state ?? { queue: [{ path: "" }], incomplete: false };
+  const { queue } = current;
+  let incomplete = current.incomplete;
+  const seen = new Set(current.seen);
+  const providerPending = search.mode === "provider" && !current.providerDone;
+  if (providerPending && (!current.walkTurn || !queue.length)) {
+    current.walkTurn = true;
+    const provider = await driveSearchScoped(root3, search.query, token2, limit3, current.providerState, signal, fetchFn, { excludeRemoteItems: true }, "provider");
+    const local = await localIndexItems(root3, provider, current, token2, signal, fetchFn);
+    incomplete = current.incomplete;
+    const items2 = local.filter((item2) => {
+      if (!item2.id) return false;
+      const key4 = itemPath({ drive: root3.drive_id, id: item2.id });
+      if (seen.has(key4)) return false;
+      seen.add(key4);
+      return true;
+    });
+    current.providerDone = !provider.continuationState;
+    current.providerState = provider.continuationState;
+    current.seen = [...seen];
+    current.matched ||= items2.length > 0;
+    const pending = !current.providerDone || queue.length > 0;
+    return {
+      items: items2,
+      truncated: pending,
+      scan_complete: !pending && !incomplete,
+      match_satisfied: !!current.matched,
+      ...!pending && incomplete ? { coverage: { terminal_reason: current.terminal ?? "coverage_gap" } } : {},
+      ...pending ? { continuationState: current } : {}
+    };
+  }
+  current.walkTurn = false;
+  const items = [];
+  for (let pages2 = 0; pages2 < 8 && queue.length && items.length < limit3; pages2++) {
+    signal?.throwIfAborted();
+    const cursor2 = queue.shift();
+    let page3;
+    try {
+      page3 = await children(root3, cursor2, token2, 50, signal, fetchFn);
+    } catch (error) {
+      if (!cursor2.path || signal?.aborted || !disconnectedBranch(error)) throw error;
+      incomplete = true;
+      continue;
+    }
+    for (let i = cursor2.offset ?? 0; i < page3.values.length; i++) {
+      const item2 = page3.values[i];
+      if (!segment(item2?.name)) {
+        incomplete = true;
+        continue;
+      }
+      const path = [cursor2.path, item2.name].filter(Boolean).join("/");
+      if (!withinBounds(current, path, Infinity)) {
+        incomplete = true;
+        continue;
+      }
+      const facet = item2.remoteItem ?? item2;
+      if (item2.remoteItem && !facet.file) {
+        try {
+          const edge = childEdge(item2, page3.target);
+          if (matches2(item2.name, search)) {
+            const target = await resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn, edge);
+            if (!target.metadata.folder || target.metadata.parentReference?.driveId !== target.ref.drive)
+              throw new Error("invalid_provider_response");
+            items.push(describe(root3, target.metadata, path));
+          }
+          if (withinBounds(current, path, 255)) queue.push({ path, edge });
+          else incomplete = true;
+        } catch (error) {
+          if (signal?.aborted || !disconnectedBranch(error)) throw error;
+          incomplete = true;
+        }
+      } else if (facet.folder) {
+        if (withinBounds(current, path, 255)) queue.push({ path, edge: childEdge(item2, page3.target) });
+        else incomplete = true;
+      }
+      if ((!item2.remoteItem || facet.file) && matches2(item2.name, search)) {
+        try {
+          const linked = item2.remoteItem ? await resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn, childEdge(item2, page3.target)) : void 0;
+          const key4 = linked?.pathname ?? itemPath({ drive: page3.target.ref.drive, id: item2.id });
+          if (!seen.has(key4)) {
+            seen.add(key4);
+            items.push(describe(root3, linked?.metadata ?? item2, path));
+          }
+        } catch (error) {
+          if (signal?.aborted || !disconnectedBranch(error)) throw error;
+          incomplete = true;
+        }
+      }
+      if (items.length >= limit3) {
+        if (i + 1 < page3.values.length) queue.unshift({ ...cursor2, parent: page3.prefix, offset: i + 1 });
+        else if (page3.next) {
+          advanceLink(cursor2, page3.next);
+          queue.push({ ...cursor2, parent: page3.prefix, next: page3.next, offset: 0 });
+        }
+        break;
+      }
+    }
+    if (items.length < limit3 && page3.next) {
+      advanceLink(cursor2, page3.next);
+      queue.push({ ...cursor2, parent: page3.prefix, next: page3.next, offset: 0 });
+    }
+  }
+  current.seen = [...seen];
+  current.incomplete = incomplete;
+  current.matched ||= items.length > 0;
+  return {
+    items,
+    completeness: "partial",
+    truncated: providerPending || queue.length > 0,
+    scan_complete: !providerPending && !incomplete && queue.length === 0,
+    ...!providerPending && !queue.length && incomplete ? { coverage: { terminal_reason: current.terminal ?? "coverage_gap" } } : {},
+    match_satisfied: !!current.matched,
+    ...providerPending || queue.length ? { continuationState: current } : {}
+  };
+}
+var MAX_FOLDER_INDEX_FALLBACK_PAGES = 192;
+var MAX_FOLDER_INDEX_STEPS_PER_CALL = 64;
+var FOLDER_INDEX_SOFT_MS = 12e3;
+async function searchOneDriveFolder(root3, path, search, filters, token2, limit3, state, signal, fetchFn = fetch, childIndexConcurrency = 2) {
+  const metrics = /* @__PURE__ */ new Map();
+  const started = performance.now();
+  const measured = (phase) => !debug.enabled ? fetchFn : async (input, init) => {
+    const bucket = metrics.get(phase) ?? { requests: 0, ms: 0 };
+    metrics.set(phase, bucket);
+    const start2 = performance.now();
+    bucket.requests++;
+    try {
+      return await fetchFn(input, init);
+    } finally {
+      bucket.ms += performance.now() - start2;
+    }
+  };
+  try {
+    return await run();
+  } finally {
+    if (debug.enabled) {
+      for (const [phase, { requests, ms }] of metrics) {
+        debug("stage=scoped_search phase=%s requests=%d fetch_ms=%d", phase, requests, Math.round(ms));
+      }
+      debug("stage=scoped_search total_ms=%d", Math.round(performance.now() - started));
+    }
+  }
+  async function run() {
+    if (!root3.include_descendants) throw new Error("access_denied");
+    const target = await resolveOneDriveShortcutPath(root3, path, token2, signal, measured("resolve"));
+    if ((path || root3.shortcut_bindings !== void 0) && !target.metadata?.folder) throw new Error("not_folder");
+    const saved = state;
+    const bindings = root3.shortcut_bindings === void 0 ? void 0 : JSON.stringify(root3.shortcut_bindings);
+    if (saved && (saved.bindings !== bindings || saved.target !== target.pathname || saved.route !== target.route)) throw new Error("invalid_continuation");
+    const current = saved ? structuredClone(saved) : { target: target.pathname, route: target.route, bindings, seen: [], incomplete: false, queue: [{ path: "" }] };
+    const seen = new Set(current.seen);
+    const folderMemo = /* @__PURE__ */ new Map();
+    const stopAt = performance.now() + FOLDER_INDEX_SOFT_MS;
+    let retryAfterMs;
+    const throttle = (error) => {
+      retryAfterMs = Math.max(retryAfterMs ?? 0, error.retryAfterMs ?? 1e3);
+      stopReason = "provider_throttled";
+    };
+    let stopReason = "results_returned";
+    current.indexDone ??= current.fallbackPages !== void 0;
+    const items = [];
+    const indexed = search.mode === "provider" || search.mode === "full_text";
+    const pinned = root3.shortcut_bindings !== void 0;
+    const qualify = (relative2) => [path, relative2].filter(Boolean).join("/");
+    const narrowed = { ...root3, drive_id: target.ref.drive, item_id: target.ref.id };
+    const prefixIdentities = pinned ? void 0 : target.seen;
+    const legacy = !pinned && followsOneDriveShortcuts(root3);
+    const logical = pinned || legacy;
+    const walkRoot = pinned ? root3 : narrowed;
+    const walkCursor = (cursor2) => pinned ? { ...cursor2, path: qualify(cursor2.path) } : cursor2;
+    const walkResolve = (cursor2) => resolveOneDriveShortcutPath(
+      walkRoot,
+      walkCursor(cursor2).path,
+      token2,
+      signal,
+      measured("child_resolve"),
+      cursor2.edge,
+      pinned ? void 0 : folderMemo,
+      void 0,
+      false,
+      false,
+      prefixIdentities
+    );
+    const permitted = (item2, relative2) => {
+      if (!segment(item2?.name) || !segment(item2.id)) return false;
+      const pin = root3.shortcut_bindings?.find((binding) => binding.path === qualify(relative2));
+      return item2.remoteItem != null ? legacy : !pin;
+    };
+    const branchFailed = (cursor2, error) => {
+      if (!cursor2.edge?.remote) return disconnectedBranch(error);
+      if (!disconnectedBranch(error)) return false;
+      debug("stage=discovery resolution_failure=%d", 1);
+      return true;
+    };
+    const enqueuePins = (pins2, ancestors) => {
+      if (filters.directOnly) return;
+      for (const pin of pins2) {
+        if (!withinBounds(current, pin.path, 254)) continue;
+        current.queue.push({ path: path ? pin.path.slice(path.length + 1) : pin.path, edge: { ...pinEdge(pin), ancestors } });
+      }
+    };
+    const enqueueChild = (item2, relative2, parent) => {
+      try {
+        const edge = childEdge(item2, parent);
+        if (edge.remote && parent.seen.has(edge.remote)) {
+          current.incomplete = true;
+          return;
+        }
+        current.queue.push({ path: relative2, edge });
+      } catch {
+        current.incomplete = true;
+      }
+    };
+    const accept = (item2, relativePath, key4, score) => {
+      if (!item2.file || seen.has(key4)) return;
+      if (filters.fileName !== void 0 && item2.name.normalize("NFC").toLowerCase() !== filters.fileName) return;
+      if (filters.fileExtensions && !filters.fileExtensions.some((ext) => item2.name.toLowerCase().endsWith("." + ext))) return;
+      if (filters.fileExtension && !item2.name.toLowerCase().endsWith("." + filters.fileExtension)) return;
+      if (filters.modifiedAfter || filters.modifiedBefore) {
+        const ms = Date.parse(item2.lastModifiedDateTime);
+        if (!Number.isFinite(ms)) {
+          current.incomplete = true;
+          return;
+        }
+        if (filters.modifiedAfter && ms < Date.parse(filters.modifiedAfter) || filters.modifiedBefore && ms >= Date.parse(filters.modifiedBefore)) return;
+      }
+      seen.add(key4);
+      filters.onFile?.(item2, relativePath);
+      items.push({
+        ...describe(root3, item2, relativePath),
+        ...score === void 0 ? {} : discoveryEvidence(score, "live", filters)
+      });
+    };
+    const indexPage = async (scope, scopePath, phase, next, onHint) => {
+      const prefix = driveSearchPath({ ...narrowed, drive_id: scope.ref.drive, item_id: scope.ref.id }, search.query);
+      const top = Math.min(limit3, 20);
+      const payload = await shortcutRequest("target_index", token2, next ? canonicalProviderContinuation(next, prefix) : `${prefix}?$top=${top}&$select=${SELECT}`, signal, measured(phase));
+      if (!Array.isArray(payload?.value) || payload.value.length > top) throw new Error("invalid_provider_response");
+      const hits = [];
+      let incomplete = false;
+      for (const hit of payload.value) {
+        signal?.throwIfAborted();
+        if (filters.directOnly && hit?.parentReference?.id !== scope.ref.id) continue;
+        if (onHint && !filters.liveRank && (!segment(hit?.name) || !matches2(hit.name, { ...search, mode: "filename_exact" }))) continue;
+        let verified;
+        try {
+          verified = await verifyTargetHit(scope, hit, scopePath, token2, signal, measured("hit_verify"));
+        } catch (error) {
+          if (signal?.aborted || !unavailableBranch(error)) throw error;
+        }
+        if (!verified) {
+          incomplete = true;
+          continue;
+        }
+        if (pinned) {
+          try {
+            const fresh = await resolveOneDriveShortcutPath(root3, verified.relativePath, token2, signal, measured("hit_verify"));
+            if (fresh.pathname !== verified.key) {
+              incomplete = true;
+              continue;
+            }
+          } catch (error) {
+            if (signal?.aborted || !unavailableBranch(error)) throw error;
+            incomplete = true;
+            continue;
+          }
+        }
+        if (onHint) {
+          onHint(verified);
+          if (items.length) return { hits, incomplete, next: void 0 };
+        } else hits.push(verified);
+      }
+      return { hits, incomplete, next: payload["@odata.nextLink"] === void 0 ? void 0 : canonicalProviderContinuation(payload["@odata.nextLink"], prefix, "invalid_provider_response") };
+    };
+    const commitPage = (page3) => {
+      current.incomplete ||= page3.incomplete;
+      for (const hit of page3.hits) accept(hit.metadata, hit.relativePath, hit.key);
+      return page3.next;
+    };
+    const fallbackPending = () => current.fallbackPages !== void 0 && current.queue.length > 0;
+    const fallbackLimitReached = () => fallbackPending() && current.fallbackPages >= MAX_FOLDER_INDEX_FALLBACK_PAGES;
+    if (indexed) {
+      for (let steps = 0; !items.length; steps++) {
+        const canSearchChild = fallbackPending() && !fallbackLimitReached();
+        if (current.indexDone && !canSearchChild) break;
+        if (steps >= MAX_FOLDER_INDEX_STEPS_PER_CALL || steps > 0 && performance.now() >= stopAt) {
+          stopReason = "work_budget";
+          break;
+        }
+        signal?.throwIfAborted();
+        if (!current.indexDone && (!canSearchChild || (current.childTurns ?? 0) >= 2)) {
+          try {
+            current.next = commitPage(await indexPage(target, path, "parent_index", current.next));
+            advanceLink(current, current.next);
+          } catch (error) {
+            if (signal?.aborted || graphHttpErrorStatus(error) !== 429) throw error;
+            throttle(error);
+            break;
+          }
+          current.indexDone = !current.next;
+          current.childTurns = 0;
+          if ((logical || search.mode === "full_text") && !filters.directOnly && current.fallbackPages === void 0) {
+            current.fallbackPages = 0;
+            current.queue = [{ path: "", discover: true }];
+          }
+          continue;
+        }
+        if (childIndexConcurrency === 2 && search.mode === "full_text" && !filters.directOnly && current.queue.length >= 2 && current.queue.slice(0, 2).every((cursor3) => !cursor3.discover) && (current.indexDone || (current.childTurns ?? 0) === 0) && steps + 2 <= MAX_FOLDER_INDEX_STEPS_PER_CALL && current.fallbackPages + 2 <= MAX_FOLDER_INDEX_FALLBACK_PAGES) {
+          const batch = current.queue.slice(0, 2);
+          const results = await Promise.allSettled(batch.map(async (cursor3) => {
+            const scope = await walkResolve(cursor3);
+            if (!scope.metadata?.folder) throw new Error("not_folder");
+            try {
+              return await indexPage(scope, qualify(cursor3.path), "child_index", cursor3.next);
+            } catch (error) {
+              if (signal?.aborted || !unavailableBranch(error)) throw error;
+              return { hits: [], incomplete: true, next: void 0 };
+            }
+          }));
+          signal?.throwIfAborted();
+          steps++;
+          for (const result2 of results) {
+            if (result2.status === "rejected" && graphHttpErrorStatus(result2.reason) === 429) throttle(result2.reason);
+          }
+          for (const [i, result2] of results.entries()) {
+            if (result2.status === "rejected" && graphHttpErrorStatus(result2.reason) === 429) break;
+            if (items.length) break;
+            const cursor3 = batch[i];
+            if (result2.status === "rejected" && !branchFailed(cursor3, result2.reason)) throw result2.reason;
+            current.queue.shift();
+            if (result2.status === "fulfilled") {
+              const next = commitPage(result2.value);
+              advanceLink(cursor3, next);
+              if (!cursor3.next && withinBounds(current, cursor3.path, next ? 255 : 256))
+                current.queue.push({ path: cursor3.path, edge: cursor3.edge, discover: true });
+              if (next) current.queue.push({ ...cursor3, next });
+            } else current.incomplete = true;
+            current.fallbackPages++;
+            current.childTurns = (current.childTurns ?? 0) + 1;
+          }
+          if (retryAfterMs !== void 0) break;
+          continue;
+        }
+        const cursor2 = current.queue.shift();
+        let scheduleDiscovery = false;
+        try {
+          if (cursor2.discover) {
+            const page3 = await children(walkRoot, walkCursor(cursor2), token2, 25, signal, measured("discover"), pinned ? void 0 : folderMemo, prefixIdentities);
+            const discovery = discover(walkRoot, walkCursor(cursor2), page3);
+            current.incomplete ||= discovery.incomplete;
+            enqueuePins(discovery.pins, page3.target.route);
+            for (const item2 of discovery.values) {
+              const relative2 = [cursor2.path, item2?.name].filter(Boolean).join("/");
+              if (!permitted(item2, relative2)) {
+                current.incomplete = true;
+                continue;
+              }
+              if (item2.remoteItem?.file || !item2.folder && !item2.remoteItem) continue;
+              const qualified = qualify(relative2);
+              if (!withinBounds(current, qualified, 254)) continue;
+              enqueueChild(item2, relative2, page3.target);
+            }
+            advanceLink(cursor2, page3.next);
+            if (page3.next) current.queue.push({ ...cursor2, observed: discovery.observed, parent: page3.prefix, next: page3.next });
+          } else {
+            const scope = await walkResolve(cursor2);
+            if (!scope.metadata?.folder) throw new Error("not_folder");
+            scheduleDiscovery = !cursor2.next;
+            const next = commitPage(await indexPage(scope, qualify(cursor2.path), "child_index", cursor2.next));
+            advanceLink(cursor2, next);
+            if (scheduleDiscovery && withinBounds(current, cursor2.path, next ? 255 : 256))
+              current.queue.push({ path: cursor2.path, edge: cursor2.edge, discover: true });
+            if (next) current.queue.push({ ...cursor2, next });
+          }
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          if (graphHttpErrorStatus(error) === 429) {
+            current.queue.unshift(cursor2);
+            throttle(error);
+            break;
+          }
+          if (!branchFailed(cursor2, error)) throw error;
+          if (scheduleDiscovery) current.queue.push({ path: cursor2.path, edge: cursor2.edge, discover: true });
+          current.incomplete = true;
+        }
+        current.fallbackPages = current.fallbackPages + 1;
+        current.childTurns = (current.childTurns ?? 0) + 1;
+      }
+    } else {
+      const probe2 = filters.probeIndex && !saved;
+      if (probe2) {
+        try {
+          await indexPage(target, path, "parent_index", void 0, (hit) => {
+            if (!filters.liveRank && !matches2(hit.metadata.name, { ...search, mode: "filename_exact" })) return;
+            let score;
+            if (filters.liveRank) {
+              const item2 = hit.metadata;
+              const [ranked] = filenameIndex([{
+                identity: { drive: target.ref.drive, item: item2.id },
+                parent: { drive: target.ref.drive, item: item2.parentReference.id },
+                kind: "file",
+                aliases: [hit.relativePath],
+                name: item2.name,
+                modifiedAt: Date.parse(item2.lastModifiedDateTime),
+                version: ""
+              }])("filename_ranked", search.query, path, filters, filters.liveRank.variants);
+              if (!ranked) return;
+              score = ranked.score;
+            }
+            accept(hit.metadata, hit.relativePath, hit.key, score);
+          });
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          if (graphHttpErrorStatus(error) === 429) throttle(error);
+          else if (!unavailableBranch(error) && !(error instanceof Error && error.message === "provider_unavailable")) throw error;
+        }
+      }
+      for (let pages2 = probe2 ? 1 : 0; !retryAfterMs && !(probe2 && items.length) && pages2 < 8 && current.queue.length && items.length < limit3; pages2++) {
+        if (filters.liveRank && items.length) break;
+        signal?.throwIfAborted();
+        const cursor2 = current.queue.shift();
+        let page3;
+        if (cursor2.path) await filters.beforeListing?.(qualify(cursor2.path));
+        try {
+          page3 = await children(walkRoot, walkCursor(cursor2), token2, 50, signal, measured("filename"), void 0, prefixIdentities);
+        } catch (error) {
+          if (!cursor2.path || signal?.aborted || !branchFailed(cursor2, error)) throw error;
+          current.incomplete = true;
+          continue;
+        }
+        const discovery = discover(walkRoot, walkCursor(cursor2), page3);
+        current.incomplete ||= discovery.incomplete;
+        let values = discovery.values;
+        const ranking = filters.liveRank;
+        const scores = /* @__PURE__ */ new Map();
+        if (ranking) {
+          const rows = /* @__PURE__ */ new Map();
+          const candidates = values.flatMap((item2) => {
+            if (!item2.file || item2.folder || item2.remoteItem != null || !segment(item2.id)) return [];
+            const alias = qualify([cursor2.path, item2.name].filter(Boolean).join("/"));
+            if (!withinBounds(current, alias, Infinity)) return [];
+            const modifiedAt = Date.parse(item2.lastModifiedDateTime);
+            if ((filters.modifiedAfter || filters.modifiedBefore) && !Number.isFinite(modifiedAt)) {
+              current.incomplete = true;
+              return [];
+            }
+            if (rows.has(alias)) throw Error("invalid_provider_response");
+            rows.set(alias, item2);
+            return [{
+              identity: { drive: page3.target.ref.drive, item: item2.id },
+              parent: { drive: page3.target.ref.drive, item: page3.target.ref.id },
+              kind: "file",
+              aliases: [alias],
+              name: item2.name,
+              modifiedAt,
+              version: ""
+            }];
+          });
+          const hits = filenameIndex(candidates)("filename_ranked", search.query, path, filters, ranking.variants);
+          const order = createHash3("sha256").update(JSON.stringify([
+            values.map((item2) => [item2.id, item2.name]),
+            hits.map((hit) => [hit.path, hit.key, hit.score, hit.item.modifiedAt])
+          ])).digest("base64url");
+          if (cursor2.rankedOrder && order !== cursor2.rankedOrder) throw Error("invalid_continuation");
+          cursor2.rankedOrder = order;
+          values = [...values.filter((item2) => !item2.file && !item2.remoteItem?.file), ...hits.map((hit) => {
+            scores.set(hit.path, hit.score);
+            return rows.get(hit.path);
+          })];
+        }
+        let i = cursor2.offset ?? 0;
+        for (; i < values.length && (ranking || items.length < limit3); i++) {
+          const item2 = values[i];
+          const relative2 = [cursor2.path, item2?.name].filter(Boolean).join("/");
+          if (!permitted(item2, relative2)) {
+            current.incomplete = true;
+            continue;
+          }
+          const qualified = qualify(relative2);
+          if (!withinBounds(current, qualified, Infinity)) continue;
+          if (!item2.remoteItem?.file && (item2.folder || item2.remoteItem) && !filters.directOnly) {
+            if (withinBounds(current, qualified, 255)) enqueueChild(item2, relative2, page3.target);
+          }
+          if (ranking) {
+            const score = scores.get(qualified);
+            if (score === void 0 || !item2.file || item2.remoteItem != null) continue;
+            const key4 = itemPath({ drive: page3.target.ref.drive, id: item2.id });
+            if (seen.has(key4)) continue;
+            const fresh = await resolveOneDriveShortcutPath(
+              root3,
+              qualified,
+              token2,
+              signal,
+              measured("hit_verify"),
+              childEdge(item2, page3.target)
+            );
+            if (fresh.pathname !== key4 || fresh.canonicalName !== item2.name || !fresh.metadata.file || fresh.metadata.folder || fresh.metadata.parentReference.id !== page3.target.ref.id || fresh.metadata.lastModifiedDateTime !== item2.lastModifiedDateTime) throw Error("invalid_provider_response");
+            if (items.length >= limit3) break;
+            accept(fresh.metadata, qualified, key4, score);
+            continue;
+          }
+          if (!matches2(item2.name, search)) continue;
+          if (!item2.remoteItem) accept(item2, qualified, itemPath({ drive: page3.target.ref.drive, id: item2.id }));
+          else if (item2.remoteItem.file) {
+            try {
+              const file = await resolveOneDriveShortcutPath(root3, qualified, token2, signal, measured("filename"), childEdge(item2, page3.target));
+              accept(file.metadata, qualified, file.pathname);
+            } catch (error) {
+              if (signal?.aborted || !disconnectedBranch(error)) throw error;
+              current.incomplete = true;
+            }
+          }
+        }
+        if (i < values.length) current.queue.unshift({ ...cursor2, parent: page3.prefix, offset: i });
+        else {
+          enqueuePins(discovery.pins, page3.target.route);
+          advanceLink(cursor2, page3.next);
+          delete cursor2.rankedOrder;
+          if (page3.next) current.queue.push({ ...cursor2, observed: discovery.observed, parent: page3.prefix, next: page3.next, offset: 0 });
+        }
+      }
+    }
+    current.seen = [...seen];
+    const fallbackLimited = indexed && fallbackLimitReached();
+    const pending = indexed ? !current.indexDone || fallbackPending() && !fallbackLimited : current.queue.length > 0;
+    const terminalReason = pending && seen.size >= 5e3 ? "result_tracking_limit" : pending ? void 0 : fallbackLimited ? "fallback_step_limit" : current.incomplete ? current.terminal ?? "coverage_gap" : void 0;
+    const resumable = pending && !terminalReason;
+    const complete = !resumable && !terminalReason;
+    return {
+      items,
+      match_basis: indexed ? "provider_index" : "filename",
+      ...indexed && pinned && !seen.size ? { completeness: "unknown" } : {},
+      truncated: resumable,
+      scan_complete: complete,
+      match_satisfied: seen.size > 0,
+      coverage: {
+        relative_path: path,
+        includes_descendants: !filters.directOnly,
+        status: complete ? "complete" : "partial",
+        ...terminalReason ? { terminal_reason: terminalReason } : {}
+      },
+      ...retryAfterMs !== void 0 ? { retry_after_ms: retryAfterMs } : {},
+      ...resumable ? { continuationState: current, ...indexed || retryAfterMs !== void 0 ? { continuation_reason: stopReason } : {} } : {}
+    };
+  }
+}
+async function resolvePinnedMutation(root3, path, mode2, token2, signal, fetchFn = fetch) {
+  const bindings = root3.shortcut_bindings;
+  const requireWriteBinding = (mode2 === "update" || mode2 === "create" && path.includes("/")) && bindings === void 0 && followsOneDriveShortcuts(root3);
+  if (bindings === void 0 && !requireWriteBinding) return;
+  const isItem = mode2 === "item" || mode2 === "update";
+  if (isItem && (!path || bindings?.some((pin) => pin.path === path)))
+    throw new Error("access_denied");
+  const parts2 = path.split("/");
+  const name3 = mode2 === "create" ? parts2.pop() : void 0;
+  if (mode2 === "create" && (!segment(name3) || bindings?.some((pin) => pin.path === path))) throw new Error("invalid_relative_path");
+  const mutationRoot = requireWriteBinding ? { ...root3, shortcut_bindings: [] } : root3;
+  const target = await resolveOneDriveShortcutPath(mutationRoot, parts2.join("/"), token2, signal, fetchFn, void 0, void 0, void 0, requireWriteBinding);
+  if (!isItem && !target.metadata?.folder) throw new Error("not_folder");
+  const eTag = target.metadata?.eTag;
+  if (isItem && (typeof eTag !== "string" || !eTag || eTag === "*")) throw new Error("invalid_provider_response");
+  return { ...target, eTag, pathname: name3 ? target.pathname + ":/" + encodeURIComponent(name3) + ":" : target.pathname };
+}
+async function inspectDelete(root3, path, folder, token2, signal) {
+  if (!path || root3.shortcut_bindings?.some((pin) => pin.path === path || pin.path.startsWith(path + "/")))
+    throw Error("access_denied");
+  const pins2 = root3.shortcut_bindings ?? [];
+  if (new Set(pins2.map((pin) => pin.path.normalize("NFC").toLowerCase())).size !== pins2.length)
+    throw Error("access_denied_ambiguous_shortcut_binding");
+  const target = await resolveOneDriveShortcutPath(
+    { ...root3, shortcut_bindings: pins2 },
+    path,
+    token2,
+    signal,
+    fetch,
+    void 0,
+    void 0,
+    void 0,
+    true,
+    true
+  );
+  const item2 = target.metadata;
+  if (folder ? !item2.folder || item2.file : !item2.file || item2.folder) throw Error("access_denied");
+  const version3 = (value) => {
+    if (typeof value !== "string" || !value.trim() || /[*\r\n]/.test(value)) throw Error("invalid_provider_response");
+    return value;
+  };
+  const eTag = version3(item2.eTag);
+  const rows = [];
+  const seen = new Set(target.seen);
+  const queue = folder ? [item2] : [];
+  for (const parent of queue) {
+    const prefix = itemPath({ drive: target.ref.drive, id: parent.id }) + "/children";
+    let next = prefix + "?$top=200&$select=" + ITEM_METADATA_SELECT;
+    let count2 = 0;
+    const pages2 = /* @__PURE__ */ new Set();
+    while (next) {
+      if (pages2.has(next) || pages2.size >= 100) throw Error("invalid_provider_response");
+      pages2.add(next);
+      const page3 = await graphRequest(token2, next, { signal });
+      if (!Array.isArray(page3?.value)) throw Error("invalid_provider_response");
+      for (const child of page3.value) {
+        if (!segment(child?.name) || child.remoteItem != null || child.package != null || !!child.file === !!child.folder || child.parentReference?.id !== parent.id || child.parentReference.driveId !== target.ref.drive) throw Error("access_denied");
+        const identity2 = itemPath({ drive: target.ref.drive, id: child.id });
+        if (seen.has(identity2) || rows.length >= 1e4) throw Error("invalid_provider_response");
+        seen.add(identity2);
+        rows.push(JSON.stringify([parent.id, child.id, child.name, !!child.folder, version3(child.eTag)]));
+        if (child.folder) queue.push(child);
+        count2++;
+      }
+      next = page3["@odata.nextLink"] == null ? "" : canonicalProviderContinuation(page3["@odata.nextLink"], prefix);
+    }
+    if (parent.folder.childCount !== count2) throw Error("invalid_provider_response");
+  }
+  return {
+    pathname: target.pathname,
+    route: target.route,
+    eTag,
+    descendants: rows.length,
+    digest: createHash3("sha256").update(JSON.stringify(rows.sort())).digest("hex")
+  };
+}
+
+// src/connection-hits.ts
+async function exactConnectionHits(queue, root3, token2, signal, exact, current, prepare2) {
+  const pins2 = [];
+  const rows = /* @__PURE__ */ new Map();
+  const verified = /* @__PURE__ */ new Map();
+  const directories = /* @__PURE__ */ new Set([""]);
+  const strict2 = { ...root3, shortcut_bindings: pins2 };
+  const guarded = (url, init) => {
+    if (!current()) throw Error("access_denied");
+    return fetch(url, init);
+  };
+  const fold2 = (s) => s.normalize("NFC").toLocaleLowerCase("en-US");
+  let prepared = false;
+  const result2 = await queue.candidates({ drive: root3.drive_id, item: root3.item_id }, {
+    current,
+    requireComplete: true,
+    preflight: async () => current(),
+    allowed: (path, row) => {
+      if (rows.has(path) || fold2(row.name) === "agents.md") throw Error("ambiguous_view");
+      rows.set(path, row);
+      if (row.target) {
+        const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+        const enclosing = pins2.filter((p) => parent === p.path || parent.startsWith(p.path + "/")).sort((a, b) => b.path.length - a.path.length)[0];
+        pins2.push({
+          path,
+          alias_drive_id: enclosing?.drive_id ?? root3.drive_id,
+          alias_item_id: row.id,
+          drive_id: row.target.drive,
+          item_id: row.target.item
+        });
+      }
+      return true;
+    },
+    revalidate: async (file) => {
+      if (!prepared) {
+        for (const [path, row2] of rows) {
+          if (row2.folder || fold2(row2.name) !== exact) continue;
+          const parts2 = path.split("/");
+          for (let i = 1; i < parts2.length; i++) directories.add(parts2.slice(0, i).join("/"));
+          if (directories.size > 100) return false;
+        }
+        if (!await prepare2([...directories]) || !current()) return false;
+        prepared = true;
+      }
+      const row = rows.get(file.path);
+      if (!row?.version) return false;
+      const { metadata, ref } = await resolveOneDriveShortcutPath(
+        strict2,
+        file.path,
+        token2,
+        signal,
+        guarded,
+        void 0,
+        void 0,
+        void 0,
+        false,
+        true
+      );
+      if (!current() || ref.drive !== file.driveId || ref.id !== file.itemId || !metadata.file || metadata.folder || metadata.eTag !== row.version || metadata.parentReference?.id !== row.parent || metadata.name !== row.name) return false;
+      verified.set(file.path, safeDriveItem(root3, metadata));
+      return true;
+    }
+  }, (path) => fold2(path.slice(path.lastIndexOf("/") + 1)) === exact, 100);
+  if (!result2.files.length || result2.files.length >= 100 || !current()) return [];
+  return result2.files.map((f) => ({ ...verified.get(f.path), parent: null, relative_path: f.path }));
+}
+
+// src/connection-store.ts
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
+var limit = 32 * 1024 * 1024;
+function generationStore(db, key4, binding, current) {
+  const tuple = [binding.account, binding.tenant, binding.principal, binding.epoch];
+  if (key4.length !== 32 || tuple.some((x) => typeof x !== "string" || !x.trim() || x.length > 512))
+    throw Error("invalid_binding");
+  const derive = (purpose) => createHmac("sha256", key4).update(JSON.stringify(["connection-v1", purpose, ...tuple])).digest();
+  const partition = derive("partition");
+  const secret = derive("payload");
+  const fence = () => {
+    if (!current()) throw Error("obsolete_partition");
+  };
+  fence();
+  db.exec("CREATE TABLE IF NOT EXISTS connection_v1 (id BLOB PRIMARY KEY, rev INTEGER NOT NULL, written INTEGER NOT NULL, payload BLOB) STRICT");
+  const aad2 = (rev, written) => Buffer.concat([partition, Buffer.from(JSON.stringify([rev, written]))]);
+  const expire = () => {
+    fence();
+    const now = Date.now();
+    db.prepare("UPDATE connection_v1 SET payload=NULL,rev=rev+1 WHERE id=? AND payload IS NOT NULL AND (written<=? OR written>?)").run(partition, now - 864e5, now);
+    fence();
+  };
+  return {
+    read() {
+      expire();
+      const row = db.prepare("SELECT rev, written, substr(payload,1,?) AS payload FROM connection_v1 WHERE id=?").get(limit + 29, partition);
+      if (!row) return { revision: 0, data: void 0 };
+      const rev = Number(row.rev);
+      if (row.payload === null) return { revision: rev, data: void 0 };
+      const blob = Buffer.from(row.payload);
+      if (!Number.isSafeInteger(rev) || rev < 1 || blob.length < 28 || blob.length > limit + 28) throw Error("invalid_generation");
+      const cipher = createDecipheriv("aes-256-gcm", secret, blob.subarray(0, 12));
+      cipher.setAAD(aad2(rev, Number(row.written)));
+      cipher.setAuthTag(blob.subarray(12, 28));
+      const data = Buffer.concat([cipher.update(blob.subarray(28)), cipher.final()]);
+      fence();
+      return { revision: rev, data };
+    },
+    publish(base, data) {
+      fence();
+      if (!Number.isSafeInteger(base + 1) || base < 0 || data.length > limit) throw Error("invalid_generation");
+      expire();
+      const written = Date.now();
+      const nonce = randomBytes(12);
+      const cipher = createCipheriv("aes-256-gcm", secret, nonce);
+      cipher.setAAD(aad2(base + 1, written));
+      const body = Buffer.concat([cipher.update(data), cipher.final()]);
+      const payload = Buffer.concat([nonce, cipher.getAuthTag(), body]);
+      fence();
+      return (base === 0 ? db.prepare("INSERT INTO connection_v1 VALUES (?,1,?,?) ON CONFLICT(id) DO NOTHING").run(partition, written, payload) : db.prepare("UPDATE connection_v1 SET rev=rev+1,written=?,payload=? WHERE id=? AND rev=?").run(written, payload, partition, base)).changes === 1;
+    }
+  };
+}
+
+// src/connection-host.ts
+function isolatedGeneration(_stateDir, _account) {
+  return void 0;
+}
+
+// src/connection-paths.ts
+function logicalFiles(root3, source2, allowed, budget = 1e5) {
+  const files = [];
+  let complete = true;
+  const stack = [{ target: root3, folder: root3.item, prefix: "", ancestors: /* @__PURE__ */ new Set() }];
+  const indexes = /* @__PURE__ */ new Map();
+  while (stack.length) {
+    const { target, folder, prefix, ancestors } = stack.pop();
+    const node = JSON.stringify([target.drive, folder]);
+    if (ancestors.has(node)) continue;
+    const chain = new Set(ancestors).add(node);
+    const key4 = JSON.stringify([target.drive, target.item]);
+    let index = indexes.get(key4);
+    if (!index) {
+      const rows = source2(target);
+      if (!rows) {
+        complete = false;
+        continue;
+      }
+      index = /* @__PURE__ */ new Map();
+      for (const row of rows) {
+        if (--budget < 0) return { files, complete: false };
+        const children2 = index.get(row.parent) ?? [];
+        children2.push(row);
+        index.set(row.parent, children2);
+      }
+      indexes.set(key4, index);
+    }
+    for (const row of index.get(folder) ?? []) {
+      if (--budget < 0) return { files, complete: false };
+      if (!row.name || row.name === "." || row.name === ".." || /[\\/\x00]/.test(row.name)) {
+        complete = false;
+        continue;
+      }
+      const path = prefix + row.name;
+      if (!allowed(path, row)) continue;
+      if (row.folder) stack.push({ target: row.target ?? target, folder: row.target?.item ?? row.id, prefix: path + "/", ancestors: chain });
+      else files.push({ driveId: target.drive, itemId: row.id, path });
+    }
+  }
+  return { files, complete };
+}
+
+// src/onedrive-catalog.ts
+import { createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, createHash as createHash4, createHmac as createHmac2, randomBytes as randomBytes2 } from "node:crypto";
+import { closeSync, lstatSync, openSync, realpathSync, unlinkSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { Type as Type2 } from "typebox";
+import { Compile as Compile2 } from "typebox/compile";
+var id2 = Type2.String({ minLength: 1, maxLength: 1024 });
+var time = Type2.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+var strict = { additionalProperties: false };
+var physical = Type2.Object({ drive: id2, item: id2 }, strict);
+var token = Type2.String({ minLength: 1, maxLength: 16384, pattern: "^[A-Za-z0-9._~+%=-]+$" });
+var style = Type2.Union([
+  Type2.Literal("skip"),
+  Type2.Literal("query"),
+  Type2.Literal("function"),
+  Type2.Literal("quoted"),
+  Type2.Literal("wrapped")
+]);
+var unit = Type2.Object({
+  identity: physical,
+  mode: Type2.Union([Type2.Literal("root"), Type2.Literal("subtree"), Type2.Literal("children")]),
+  attemptOrder: Type2.Optional(time),
+  lastAttempt: Type2.Optional(time),
+  lastSuccess: Type2.Optional(time),
+  retryAt: Type2.Optional(time),
+  error: Type2.Optional(Type2.Literal("throttled")),
+  phase: Type2.Union([Type2.Literal("pending"), Type2.Literal("running"), Type2.Literal("done")]),
+  routes: Type2.Array(Type2.Object({
+    path: Type2.String({ maxLength: 4096 }),
+    source: Type2.Optional(physical)
+  }, strict)),
+  observedAt: time,
+  delta: Type2.Optional(token),
+  next: Type2.Optional(token),
+  nextStyle: Type2.Optional(style),
+  deltaStyle: Type2.Optional(style),
+  trail: Type2.Optional(Type2.Array(id2, { maxItems: 512 })),
+  folders: Type2.Array(id2),
+  rows: Type2.Array(Type2.Object({
+    item: id2,
+    parent: id2,
+    name: id2,
+    folder: Type2.Boolean(),
+    remote: Type2.Optional(physical),
+    version: id2,
+    modifiedAt: time
+  }, strict))
+}, strict);
+var catalogFreshMs = 3e5;
+var snapshot = Type2.Object({
+  sync: Type2.Optional(Type2.Object({
+    started: time,
+    running: Type2.Boolean(),
+    units: Type2.Array(unit, { maxItems: 256 }),
+    retryAt: Type2.Optional(time)
+  }, strict)),
+  items: Type2.Array(Type2.Object({
+    identity: physical,
+    parent: Type2.Union([physical, Type2.Null()]),
+    name: id2,
+    kind: Type2.Union([Type2.Literal("file"), Type2.Literal("folder")]),
+    version: id2,
+    modifiedAt: time,
+    aliases: Type2.Array(Type2.String({ minLength: 1, maxLength: 4096 })),
+    vector: Type2.Optional(Type2.Array(Type2.Number(), { maxItems: 4096 }))
+  }, strict)),
+  targets: Type2.Array(Type2.Object({
+    identity: physical,
+    observedAt: time,
+    coverage: Type2.Union([Type2.Literal("partial"), Type2.Literal("complete")]),
+    // Store only the opaque token, never a provider continuation URL.
+    checkpoint: Type2.Optional(token)
+  }, strict))
+}, strict);
+var valid = Compile2(snapshot);
+var day = 864e5;
+var maxBytes = 16 * 1024 * 1024;
+function requireSafe(value) {
+  if (!value) throw Error("catalog_unavailable");
+}
+function exists(path, directory = false) {
+  const stat2 = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat2) return false;
+  requireSafe(stat2.uid === process.getuid?.() && (directory ? stat2.isDirectory() : stat2.isFile() && stat2.nlink === 1) && (stat2.mode & 4095) === (directory ? 448 : 384));
+  return true;
+}
+function location({ directory, account, root: root3 }) {
+  requireSafe(isAbsolute(directory) && realpathSync(directory) === directory && exists(directory, true));
+  requireSafe(typeof account === "string" && account.trim() && typeof root3 === "string" && root3.trim());
+  const digest6 = createHash4("sha256").update(JSON.stringify([account, root3])).digest("hex");
+  const file = join(directory, digest6 + ".sqlite");
+  requireSafe(!exists(file + "-wal") && !exists(file + "-shm"));
+  const journal = exists(file + "-journal");
+  return { file, journal, present: exists(file), digest: digest6 };
+}
+function mac(key4, fields3) {
+  requireSafe(Buffer.isBuffer(key4) && key4.length === 32);
+  return createHmac2("sha256", key4).update(JSON.stringify(fields3)).digest();
+}
+function transact(file, readonly, run) {
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const db = new DatabaseSync(file, { readOnly: readonly, timeout: 500, defensive: true });
+  try {
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON");
+    requireSafe(db.prepare("PRAGMA journal_mode").get()?.journal_mode === "delete");
+    db.exec(readonly ? "BEGIN" : "BEGIN IMMEDIATE");
+    const result2 = run(db);
+    db.exec("COMMIT");
+    return result2;
+  } finally {
+    db.close();
+  }
+}
+function schema(db, marker2, create = false, readonly = false) {
+  if (create) db.exec(`
+    CREATE TABLE control (marker TEXT NOT NULL) STRICT;
+    CREATE TABLE snapshots (slot TEXT PRIMARY KEY, revision TEXT NOT NULL, payload BLOB NOT NULL) STRICT;
+    PRAGMA user_version=1;
+  `);
+  if (create) db.prepare("INSERT INTO control VALUES (?)").run(marker2);
+  requireSafe(db.prepare("SELECT marker FROM control").get()?.marker === marker2);
+  const version3 = db.prepare("PRAGMA user_version").get()?.user_version;
+  requireSafe(version3 === 1 || version3 === 2);
+  if (version3 === 1 && !readonly) {
+    db.exec("DELETE FROM snapshots; ALTER TABLE snapshots ADD COLUMN written INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=2");
+  }
+  return version3;
+}
+function manageOneDriveCatalog(storage, operation) {
+  try {
+    const { file, present, journal, digest: digest6 } = location(storage);
+    if (operation === "disable" || operation === "purge") {
+      if (present) unlinkSync(file);
+      if (journal) unlinkSync(file + "-journal");
+      return "disabled";
+    }
+    if (!present && operation === "status" && !journal) return "disabled";
+    requireSafe(storage.key);
+    const marker2 = mac(storage.key, ["enabled", digest6]).toString("hex");
+    const create = operation === "enable" && !present && !journal;
+    requireSafe(create || present);
+    if (create) closeSync(openSync(file, "wx", 384));
+    return transact(file, operation === "status", (db) => {
+      const version3 = schema(db, marker2, create, operation === "status");
+      if (operation === "status") {
+        requireSafe(db.prepare("PRAGMA quick_check").get()?.quick_check === "ok");
+        if (version3 === 1) return "migration_required";
+      }
+      if (operation === "rebuild") db.exec("DELETE FROM snapshots");
+      return "enabled";
+    });
+  } catch {
+    return "unavailable";
+  }
+}
+function routesAllowed(scope, units) {
+  const access2 = scope;
+  try {
+    return !!access2.anchor && units.every((unit2) => unit2.routes.length > 0 && unit2.routes.every((route) => (route.source || access2.anchor?.drive === unit2.identity.drive && access2.anchor.item === unit2.identity.item) && access2.grant?.({ ...route, target: unit2.identity }) === unit2.mode));
+  } catch {
+    return false;
+  }
+}
+function decode(bytes, writing = false) {
+  requireSafe(bytes.length <= maxBytes);
+  const data = JSON.parse(bytes.toString("utf8"));
+  requireSafe(valid.Check(data));
+  const seen = /* @__PURE__ */ new Set();
+  for (const item2 of data.items) {
+    if ("vector" in item2) {
+      requireSafe(!writing);
+      delete item2.vector;
+    }
+    const { identity: identity2 } = item2;
+    const key4 = JSON.stringify([identity2.drive, identity2.item]);
+    requireSafe(!seen.has(key4));
+    seen.add(key4);
+  }
+  return data;
+}
+var searchReads = /* @__PURE__ */ new WeakMap();
+var indexedSnapshots = /* @__PURE__ */ new WeakMap();
+var projectedSnapshots = /* @__PURE__ */ new WeakMap();
+function rememberCatalogRead(reader, index) {
+  const row = searchReads.get(reader)?.row;
+  if (row && (searchReads.get(reader)?.projection || !row.data.targets.some((t) => t.checkpoint)) && !row.data.sync?.units.some((u) => u.next || u.delta || u.trail?.length))
+    (searchReads.get(reader)?.projection ? projectedSnapshots : indexedSnapshots).set(index, row);
+}
+function catalogReadScope(scope, index, projection = false) {
+  const reader = { ...scope };
+  searchReads.set(reader, { projection, row: index && (projection ? projectedSnapshots : indexedSnapshots).get(index) });
+  return reader;
+}
+function freezeJson(value) {
+  if (value && typeof value === "object") {
+    for (const child of Object.values(value)) freezeJson(child);
+    Object.freeze(value);
+  }
+}
+function authenticatedSnapshot(scope, revision, secret, written, payload) {
+  const cache2 = searchReads.get(scope);
+  const row = cache2?.row;
+  if (row && row.revision === revision && row.written === written && row.payload.equals(payload)) return row.data;
+  const cipher = createDecipheriv2("aes-256-gcm", secret, payload.subarray(0, 12));
+  cipher.setAAD(Buffer.from(written));
+  cipher.setAuthTag(payload.subarray(-16));
+  const data = decode(Buffer.concat([cipher.update(payload.subarray(12, -16)), cipher.final()]));
+  if (cache2) {
+    if (cache2.projection) {
+      for (const target of data.targets) if (target.checkpoint)
+        target.checkpoint = mac(secret, ["search-checkpoint", target.checkpoint]).toString("hex");
+      for (const unit2 of data.sync?.units ?? []) {
+        delete unit2.next;
+        delete unit2.delta;
+        delete unit2.trail;
+      }
+    }
+    freezeJson(data);
+    cache2.row = { revision, written, payload, data };
+  }
+  return data;
+}
+var sweepPositions = /* @__PURE__ */ new Map();
+function access(scope, update, published = false, expected) {
+  try {
+    const { file, present, digest: digest6 } = location(scope);
+    if (!present) return;
+    const { key: key4, agent, sessionGrant, principal: principal2, policyRevision, bindingRevision } = scope;
+    requireSafe([agent, sessionGrant, principal2, policyRevision, bindingRevision].every((value) => typeof value === "string" && value.trim()));
+    const slot2 = mac(key4, ["slot", digest6, agent, sessionGrant]).toString("hex");
+    const stage = mac(key4, ["staging-v1", digest6, agent, sessionGrant]).toString("hex");
+    const revisionFor = (id4) => mac(key4, ["revision", id4, principal2, policyRevision, bindingRevision]).toString("hex");
+    const now = Date.now();
+    return transact(file, false, (db) => {
+      schema(db, mac(key4, ["enabled", digest6]).toString("hex"));
+      for (const id4 of [slot2, stage]) db.prepare("DELETE FROM snapshots WHERE slot = ? AND (revision <> ? OR written <= ? OR written > ?)").run(id4, revisionFor(id4), now - day, now);
+      const until = performance.now() + 25;
+      const scan = db.prepare("SELECT rowid, written FROM snapshots WHERE rowid > ? ORDER BY rowid LIMIT 64");
+      scan.setReadBigInts(true);
+      const rows = scan.all(sweepPositions.get(digest6) ?? 0n);
+      const remove = db.prepare("DELETE FROM snapshots WHERE rowid = ?");
+      let removed = 0;
+      let position = 0n;
+      for (const row of rows) {
+        requireSafe(typeof row.rowid === "bigint" && typeof row.written === "bigint");
+        position = row.rowid;
+        if (row.written <= now - day || row.written > now) {
+          remove.run(position);
+          removed++;
+        }
+        if (removed >= 8 || performance.now() >= until) break;
+      }
+      sweepPositions.delete(digest6);
+      if (position && (rows.length === 64 || position !== rows.at(-1)?.rowid)) {
+        if (sweepPositions.size >= 256) sweepPositions.delete(sweepPositions.keys().next().value);
+        sweepPositions.set(digest6, position);
+      }
+      const forget = () => {
+        db.prepare("DELETE FROM snapshots WHERE slot IN (?,?)").run(slot2, stage);
+      };
+      if (scope.authorized() !== true) return forget();
+      if (update !== void 0) {
+        if (expected) {
+          if (db.prepare("SELECT 1 FROM snapshots WHERE slot=?").get(stage)) return;
+          const rev = revisionFor(slot2);
+          const row = db.prepare("SELECT written,payload FROM snapshots WHERE slot=? AND revision=? AND length(payload)<=?").get(slot2, rev, maxBytes + 28);
+          if (!(row?.payload instanceof Uint8Array)) return;
+          const original = authenticatedSnapshot(scope, rev, mac(key4, ["snapshot", rev]), String(row.written), Buffer.from(row.payload));
+          if (JSON.stringify(original) !== JSON.stringify(expected) || !scope.authorized(update)) return;
+        }
+        const bytes = Buffer.from(JSON.stringify(update));
+        if (scope.authorized(decode(bytes, true)) !== true) return forget();
+        const destination = update.sync?.running ? stage : slot2;
+        const revision = revisionFor(destination);
+        const secret = mac(key4, ["snapshot", revision]);
+        const nonce = randomBytes2(12);
+        const cipher = createCipheriv2("aes-256-gcm", secret, nonce);
+        cipher.setAAD(Buffer.from(String(now)));
+        const payload = Buffer.concat([nonce, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
+        db.prepare("INSERT OR REPLACE INTO snapshots(slot,revision,payload,written) VALUES(?,?,?,?)").run(destination, revision, payload, now);
+        if (destination === slot2) db.prepare("DELETE FROM snapshots WHERE slot=?").run(stage);
+        return true;
+      }
+      const lookup = db.prepare("SELECT written,payload FROM snapshots WHERE slot=? AND revision=? AND length(payload)<=?");
+      for (const id4 of published ? [slot2, stage] : [stage, slot2]) {
+        const revision = revisionFor(id4);
+        const row = lookup.get(id4, revision, maxBytes + 28);
+        if (!row) continue;
+        requireSafe(row.payload instanceof Uint8Array);
+        const payload = Buffer.from(row.payload.buffer, row.payload.byteOffset, row.payload.byteLength);
+        const data = authenticatedSnapshot(scope, revision, mac(key4, ["snapshot", revision]), String(row.written), payload);
+        if (scope.authorized(data) !== true) return forget();
+        return data;
+      }
+    });
+  } catch {
+    return void 0;
+  }
+}
+function loadCatalogProgress(scope) {
+  const value = access(scope, void 0, searchReads.has(scope));
+  if (value && value !== true) return value;
+}
+function readOneDriveCatalog(scope) {
+  const data = access(scope, void 0, true);
+  if (!data || data === true) return;
+  if (!data?.sync) return data;
+  const now = Date.now();
+  if (!routesAllowed(scope, data.sync.units) || data.sync.running || data.sync.started > now || now - data.sync.started >= catalogFreshMs) return;
+  return { items: data.items, targets: data.targets };
+}
+function forgetCatalogProgress(scope) {
+  access({ ...scope, authorized: () => false });
+}
+function saveCatalogProgress(scope, data, expected) {
+  return access(scope, data, false, expected) === true;
+}
+function replaceOneDriveCatalog(scope, data) {
+  return data !== void 0 && data?.sync === void 0 && access(scope, data) === true;
+}
+
+// src/connection-coverage.ts
+function connectionCoverage(sources2, discoveryComplete, now, query) {
+  if (!sources2.some((s) => s.kind !== "gap")) return { status: "unavailable" };
+  if (!discoveryComplete || !Number.isSafeInteger(now)) return { status: "partial" };
+  let oldest = Infinity;
+  for (const s of sources2) {
+    if (s.kind !== "delta" || !s.terminal || !s.generation || s.generation !== s.checkpointGeneration || !Number.isSafeInteger(s.successMs) || s.successMs <= 0 || s.successMs > now) return { status: "partial" };
+    oldest = Math.min(oldest, s.successMs);
+  }
+  if (now - oldest >= catalogFreshMs) return { status: "stale" };
+  if (query.deterministic && query.exhausted && !query.anyHit)
+    return { status: "synced", oldest, noMatch: true };
+  return { status: "synced", oldest };
+}
+
+// src/connection-view.ts
+async function scopedCandidates(root3, view, match, limit3) {
+  const denied = { status: "unavailable", files: [] };
+  try {
+    if (!Number.isSafeInteger(limit3) || limit3 < 1 || limit3 > 100 || !view.current()) return denied;
+    if (await view.preflight(root3) !== true || !view.current()) return denied;
+    const projected = logicalFiles(root3, (t) => view.source(t), (path, row) => view.allowed(path, row) === true);
+    if (!view.current() || view.requireComplete && !projected.complete) return denied;
+    const files = [];
+    for (const file of projected.files) {
+      if (!match(file.path)) continue;
+      if (files.length === limit3) return view.current() ? { status: "partial", files } : denied;
+      if (!view.current() || await view.revalidate(Object.freeze(file)) !== true || !view.current()) return denied;
+      files.push(file);
+    }
+    return view.current() ? { status: "partial", files } : denied;
+  } catch {
+    return denied;
+  }
+}
+
+// src/connection-feed.ts
+function stageFeed(host, base) {
+  const changes = /* @__PURE__ */ new Map();
+  const seen = /* @__PURE__ */ new Set();
+  let cursor2 = base.checkpoint;
+  let observedAt;
+  let bytes = 0;
+  let closed = false;
+  let active = false;
+  return async function advance(signal, budget) {
+    if (closed || active || !Number.isSafeInteger(budget) || budget < 1) throw Error("invalid_feed_pass");
+    active = true;
+    const fence = () => {
+      if (signal.aborted || !host.current()) throw Error("obsolete_feed");
+    };
+    try {
+      for (let pageNumber = 0; pageNumber < budget; pageNumber++) {
+        fence();
+        if (cursor2) seen.add(cursor2);
+        observedAt ??= Date.now();
+        const page3 = await host.load(cursor2, signal);
+        fence();
+        bytes += Buffer.byteLength(JSON.stringify(page3));
+        if (bytes > 32 * 1024 * 1024 || seen.size > 2048) throw Error("feed_limit");
+        for (const change of page3.changes) {
+          if (!change.id) throw Error("invalid_feed_item");
+          changes.set(change.id, change);
+          if (changes.size > 1e5) throw Error("feed_limit");
+        }
+        if (page3.next !== void 0) {
+          if (!page3.next || page3.checkpoint !== void 0 || seen.has(page3.next)) throw Error("invalid_feed_page");
+          cursor2 = page3.next;
+          continue;
+        }
+        if (!page3.checkpoint) throw Error("missing_checkpoint");
+        fence();
+        closed = true;
+        if (!host.commit(base, [...changes.values()], page3.checkpoint, observedAt)) throw Error("obsolete_feed");
+        return "published";
+      }
+      return "pending";
+    } catch (error) {
+      closed = true;
+      throw error;
+    } finally {
+      active = false;
+      if (closed) {
+        changes.clear();
+        seen.clear();
+      }
+    }
+  };
+}
+
+// src/connection-queue.ts
+var FeedFailure = class extends Error {
+  constructor(status, header) {
+    super("feed_unavailable");
+    this.status = status;
+    const value = header?.trim() ?? "";
+    const now = Date.now();
+    const deadline = /^[0-9]+$/.test(value) ? now + Number(value) * 1e3 : Date.parse(value);
+    this.retryAt = Math.max(now + 3e4, Number.isNaN(deadline) ? 0 : deadline);
+  }
+  status;
+  retryAt;
+};
+var key = (t) => JSON.stringify([t.drive, t.item]);
+function connectionQueue(roots, current, load, store2) {
+  if (roots.length > 1024) throw Error("target_limit");
+  const snapshots = /* @__PURE__ */ new Map();
+  const pending = /* @__PURE__ */ new Map();
+  const due = /* @__PURE__ */ new Map();
+  let targets2 = /* @__PURE__ */ new Map();
+  let revision = 0;
+  const failed = /* @__PURE__ */ new Set();
+  const confirmed = /* @__PURE__ */ new Set();
+  const dormant = /* @__PURE__ */ new Map();
+  const saved = store2?.read();
+  let version3 = saved?.revision ?? 0;
+  let invalid2 = false;
+  const rootIds = [...new Set(roots.map(key))].sort();
+  if (saved?.data) {
+    const state = JSON.parse(saved.data.toString("utf8"));
+    if (state.format !== 1 || JSON.stringify(state.roots) !== JSON.stringify(rootIds) || !Array.isArray(state.feeds) || state.feeds.length > 1024) throw Error("invalid_generation");
+    for (const [id4, checkpoint, rows] of state.feeds) {
+      if (typeof id4 !== "string" || typeof checkpoint !== "string" || !checkpoint || !Array.isArray(rows) || snapshots.has(id4) || dormant.has(id4)) throw Error("invalid_generation");
+      (rootIds.includes(id4) ? snapshots : dormant).set(id4, { revision: String(version3), successMs: 0, checkpoint, rows: new Map(rows) });
+    }
+    revision = version3;
+  }
+  function persist() {
+    if (!store2) return;
+    invalid2 = true;
+    const feeds = [...snapshots.keys()].flatMap((id4) => {
+      const s = snapshots.get(id4);
+      return s ? [[id4, s.checkpoint, [...s.rows]]] : [];
+    });
+    const data = Buffer.from(JSON.stringify({ format: 1, roots: rootIds, feeds }));
+    if (!store2.publish(version3, data)) throw Error("stale_generation");
+    version3++;
+    invalid2 = false;
+  }
+  function reconcile() {
+    const reachable = new Map(roots.map((t) => [key(t), t]));
+    for (const [id4, anchor] of reachable) {
+      const snapshot2 = snapshots.get(id4);
+      if (!snapshot2 || !confirmed.has(id4)) continue;
+      const children2 = /* @__PURE__ */ new Map();
+      for (const row of snapshot2.rows.values()) {
+        const siblings = children2.get(row.parent) ?? [];
+        siblings.push(row);
+        children2.set(row.parent, siblings);
+      }
+      const folders = /* @__PURE__ */ new Set([anchor.item]);
+      for (const folder of folders) {
+        for (const row of children2.get(folder) ?? []) {
+          if (!row.folder) continue;
+          if (row.target) reachable.set(key(row.target), row.target);
+          else folders.add(row.id);
+        }
+      }
+    }
+    for (const id4 of targets2.keys()) if (!reachable.has(id4)) {
+      failed.delete(id4);
+      confirmed.delete(id4);
+      snapshots.delete(id4);
+      pending.delete(id4);
+      due.delete(id4);
+    }
+    for (const id4 of reachable.keys()) {
+      const previous2 = dormant.get(id4);
+      if (previous2) {
+        snapshots.set(id4, previous2);
+        dormant.delete(id4);
+      }
+    }
+    targets2 = reachable;
+    for (const id4 of targets2.keys()) if (!due.has(id4)) due.set(id4, 0);
+  }
+  reconcile();
+  let busy = false;
+  let throttledUntil = 0;
+  const run = async (signal) => {
+    if (busy) throw Error("busy_partition");
+    busy = true;
+    try {
+      if (invalid2) throw Error("stale_generation");
+      if (!current() || signal.aborted) throw Error("obsolete_partition");
+      if (Date.now() < throttledUntil) return throttledUntil;
+      const id4 = [...due.keys()].find((k) => due.get(k) <= Date.now());
+      if (id4 !== void 0) {
+        const target = targets2.get(id4);
+        const prior = snapshots.get(id4);
+        const pass = pending.get(id4) ?? stageFeed({
+          current,
+          load: (cursor2, s) => load(target, cursor2, s),
+          commit: (_, changes, checkpoint, successMs) => {
+            if (!targets2.has(id4) || snapshots.get(id4) !== prior || !current()) return false;
+            const rows = new Map(prior?.rows);
+            for (const row of changes) {
+              if ("deleted" in row && row.id === target.item) throw new FeedFailure(404, null);
+              if ("deleted" in row) rows.delete(row.id);
+              else rows.set(row.id, row);
+            }
+            const unique = new Set(targets2.keys());
+            let total = rows.size;
+            for (const [k, s] of snapshots) if (k !== id4) total += s.rows.size;
+            if (total > 25e4) throw Error("partition_limit");
+            for (const row of rows.values()) if (row.target && unique.add(key(row.target)).size > 1024) throw Error("target_limit");
+            snapshots.set(id4, { revision: String(++revision), rows, checkpoint, successMs });
+            failed.delete(id4);
+            confirmed.add(id4);
+            reconcile();
+            persist();
+            return true;
+          }
+        }, prior ?? { revision: "0" });
+        due.delete(id4);
+        try {
+          if (await pass(signal, 1) === "pending") {
+            pending.set(id4, pass);
+            due.set(id4, 0);
+          } else {
+            pending.delete(id4);
+            due.set(id4, Date.now() + 12e4);
+          }
+        } catch (e) {
+          failed.add(id4);
+          pending.delete(id4);
+          if (e instanceof FeedFailure && [401, 403, 404, 410].includes(e.status)) {
+            dormant.clear();
+            confirmed.delete(id4);
+            snapshots.delete(id4);
+            revision++;
+            reconcile();
+            persist();
+          }
+          if (e instanceof FeedFailure && e.status === 429) throttledUntil = e.retryAt;
+          due.set(id4, e instanceof FeedFailure ? e.retryAt : Date.now() + 3e4);
+          throw e;
+        }
+      }
+      let next = Date.now() + 12e4;
+      for (const time2 of due.values()) next = Math.min(next, time2);
+      return next;
+    } finally {
+      busy = false;
+    }
+  };
+  return Object.assign(run, {
+    // Host-only: a miss over the entire reachable tree implies a miss in
+    // any narrower authorized projection. Never disclose a hit or its path.
+    proveMiss(root3, authorized, match, onStale) {
+      const start2 = revision;
+      const ready = () => !invalid2 && !busy && revision === start2 && current() && authorized() && rootIds.includes(key(root3)) && confirmed.has(key(root3));
+      if (!ready()) return void 0;
+      const evidence = [];
+      const tree = logicalFiles(root3, (t) => {
+        const id4 = key(t);
+        const snapshot2 = snapshots.get(id4);
+        if (!snapshot2 || !confirmed.has(id4) || failed.has(id4) || pending.has(id4)) return void 0;
+        evidence.push({
+          kind: "delta",
+          terminal: !!snapshot2.checkpoint,
+          successMs: snapshot2.successMs,
+          generation: snapshot2.revision,
+          checkpointGeneration: snapshot2.revision
+        });
+        return snapshot2.rows.values();
+      }, () => true);
+      if (!tree.complete || tree.files.some((file) => match(file.path)) || !ready()) return void 0;
+      const proof = connectionCoverage(evidence, true, Date.now(), { deterministic: true, exhausted: true, anyHit: false });
+      if (proof.status === "stale") onStale?.();
+      return proof.status === "synced" && proof.noMatch ? proof.oldest : void 0;
+    },
+    candidates(root3, gate, match, limit3) {
+      const start2 = revision;
+      const active = () => !invalid2 && revision === start2 && current() && gate.current() && rootIds.includes(key(root3)) && confirmed.has(key(root3));
+      return scopedCandidates(root3, {
+        ...gate,
+        current: active,
+        source: (t) => active() && confirmed.has(key(t)) ? snapshots.get(key(t))?.rows.values() : void 0
+      }, match, limit3);
+    }
+  });
+}
+
+// src/connection-page.ts
+function identifier(value) {
+  if (typeof value !== "string" || !/^[a-zA-Z0-9!_-]{1,512}$/.test(value)) throw Error("invalid_identity");
+  return value;
+}
+function feedUrl(t, cursor2) {
+  const base = "https://graph.microsoft.com/v1.0/drives/" + identifier(t.drive) + "/items/" + identifier(t.item) + "/delta";
+  if (cursor2 === void 0) return base + "?$select=id,parentReference,name,folder,file,remoteItem,deleted,eTag";
+  if (!cursor2.startsWith(base + "?") || cursor2.length <= base.length + 1 || cursor2.length > 16384 || /[#\s\\]/.test(cursor2)) throw Error("invalid_cursor");
+  return cursor2;
+}
+function record2(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw Error("invalid_metadata");
+  return v;
+}
+function decodePage(t, raw) {
+  const page3 = record2(raw);
+  if (!Array.isArray(page3.value)) throw Error("invalid_page");
+  const changes = page3.value.flatMap((value) => {
+    const row = record2(value);
+    const id4 = identifier(row.id);
+    if (row.deleted !== void 0) {
+      record2(row.deleted);
+      return { id: id4, deleted: true };
+    }
+    if (id4 === t.item) {
+      record2(row.folder);
+      if (row.remoteItem !== void 0 || row.file !== void 0 || row.parentReference !== void 0 && record2(row.parentReference).driveId !== t.drive)
+        throw Error("invalid_anchor");
+      return [];
+    }
+    const parent = record2(row.parentReference);
+    if (parent.driveId !== t.drive || typeof row.name !== "string" || !row.name || /[\\/\x00]/.test(row.name)) throw Error("invalid_metadata");
+    const remote = row.remoteItem === void 0 ? void 0 : record2(row.remoteItem);
+    const data = remote ?? row;
+    const folder = data.folder !== void 0;
+    record2(folder ? data.folder : data.file);
+    return {
+      id: id4,
+      parent: identifier(parent.id),
+      name: row.name,
+      folder,
+      ...remote && folder ? { target: { drive: identifier(record2(remote.parentReference).driveId), item: identifier(remote.id) } } : {},
+      ...typeof row.eTag === "string" ? { version: row.eTag } : {}
+    };
+  });
+  const next = page3["@odata.nextLink"], end = page3["@odata.deltaLink"];
+  if (typeof next === "string" && end === void 0) return { changes, next: feedUrl(t, next) };
+  if (typeof end === "string" && next === void 0) return { changes, checkpoint: feedUrl(t, end) };
+  throw Error("invalid_page");
+}
+async function boundedFeedBody(response, limit3 = 4194304) {
+  if (!response.body || !Number.isSafeInteger(limit3) || limit3 <= 0) throw Error("invalid_body");
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit3) {
+        await reader.cancel();
+        throw Error("oversize_page");
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+// src/calendar-replay.ts
+import { createHash as createHash5 } from "node:crypto";
+
 // src/continuation.ts
+import { randomBytes as randomBytes3 } from "node:crypto";
 var CONTINUATION_TTL_MS = 5 * 60 * 1e3;
 var MAX_CONTINUATIONS = 1024;
 var MAX_CONTINUATION_STATE_BYTES = 4 * 1024 * 1024;
@@ -1442,7 +3845,7 @@ var MAX_CONTINUATION_STORE_BYTES = 32 * 1024 * 1024;
 function normalizedValue(value) {
   if (Array.isArray(value)) return value.map(normalizedValue);
   if (value !== null && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== void 0).sort(([left], [right]) => left.localeCompare(right)).map(([key3, entry]) => [key3, normalizedValue(entry)]));
+    return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== void 0).sort(([left], [right]) => left.localeCompare(right)).map(([key4, entry]) => [key4, normalizedValue(entry)]));
   }
   return value;
 }
@@ -1471,12 +3874,12 @@ var ContinuationStore = class {
   }
   prune() {
     const now = this.now();
-    for (const [handle, record4] of this.#records) if (record4.expiresAt <= now) this.#delete(handle);
+    for (const [handle, record5] of this.#records) if (record5.expiresAt <= now) this.#delete(handle);
   }
   #delete(handle) {
-    const record4 = this.#records.get(handle);
-    if (!record4) return;
-    this.#storedBytes -= record4.storageBytes;
+    const record5 = this.#records.get(handle);
+    if (!record5) return;
+    this.#storedBytes -= record5.storageBytes;
     this.#records.delete(handle);
   }
   #retain(handle, value) {
@@ -1501,7 +3904,7 @@ var ContinuationStore = class {
     if (state?.resultCount !== void 0 && (!Number.isSafeInteger(state.resultCount) || state.resultCount < 0)) throw new Error("invalid_continuation");
     let handle;
     do {
-      handle = `mgc1_${randomBytes(32).toString("base64url")}`;
+      handle = `mgc1_${randomBytes3(32).toString("base64url")}`;
     } while (this.#records.has(handle));
     const createdAt = this.now();
     this.#retain(handle, { ...binding, providerNextLink: canonical, expectedPath, ...state ? { state: { ...state } } : {}, createdAt, expiresAt: createdAt + this.ttlMs });
@@ -1518,7 +3921,7 @@ var ContinuationStore = class {
     if (!encoded || Buffer.byteLength(encoded, "utf8") > this.maximumStateBytes) throw new Error("invalid_continuation");
     let handle;
     do {
-      handle = `mgc1_${randomBytes(32).toString("base64url")}`;
+      handle = `mgc1_${randomBytes3(32).toString("base64url")}`;
     } while (this.#records.has(handle));
     const createdAt = this.now();
     this.#retain(handle, { ...binding, expectedPath, state: structuredClone(state), createdAt, expiresAt: createdAt + this.ttlMs });
@@ -1527,15 +3930,15 @@ var ContinuationStore = class {
   verify(handle, binding) {
     this.prune();
     if (typeof handle !== "string" || !/^mgc1_[A-Za-z0-9_-]{43}$/.test(handle)) throw new Error("invalid_continuation");
-    const record4 = this.#records.get(handle);
-    if (!record4 || record4.expiresAt <= this.now()) {
-      if (record4) this.#delete(handle);
+    const record5 = this.#records.get(handle);
+    if (!record5 || record5.expiresAt <= this.now()) {
+      if (record5) this.#delete(handle);
       throw new Error("invalid_continuation");
     }
-    for (const key3 of ["agentId", "service", "action", "resource", "criteria"]) {
-      if (record4[key3] !== binding[key3]) throw new Error("invalid_continuation");
+    for (const key4 of ["agentId", "service", "action", "resource", "criteria"]) {
+      if (record5[key4] !== binding[key4]) throw new Error("invalid_continuation");
     }
-    return record4;
+    return record5;
   }
   /** Claim only after authorization and binding checks, before any async work. */
   consumeState(handle, binding, expectedPath) {
@@ -1543,14 +3946,14 @@ var ContinuationStore = class {
     this.#delete(handle);
     return state;
   }
-  providerPath(record4, expectedPath) {
-    if (record4.expectedPath !== expectedPath) throw new Error("invalid_continuation");
-    if (record4.providerNextLink === void 0) throw new Error("invalid_continuation");
-    return canonicalProviderContinuation(record4.providerNextLink, expectedPath, "invalid_provider_response");
+  providerPath(record5, expectedPath) {
+    if (record5.expectedPath !== expectedPath) throw new Error("invalid_continuation");
+    if (record5.providerNextLink === void 0) throw new Error("invalid_continuation");
+    return canonicalProviderContinuation(record5.providerNextLink, expectedPath, "invalid_provider_response");
   }
-  continuationState(record4, expectedPath) {
-    if (record4.expectedPath !== expectedPath || record4.providerNextLink !== void 0 || record4.state === void 0) throw new Error("invalid_continuation");
-    return structuredClone(record4.state);
+  continuationState(record5, expectedPath) {
+    if (record5.expectedPath !== expectedPath || record5.providerNextLink !== void 0 || record5.state === void 0) throw new Error("invalid_continuation");
+    return structuredClone(record5.state);
   }
   resolve(handle, binding, expectedPath) {
     return this.providerPath(this.verify(handle, binding), expectedPath);
@@ -1558,22 +3961,22 @@ var ContinuationStore = class {
 };
 
 // src/calendar-replay.ts
-var digest = (value) => createHash3("sha256").update(normalizedCriteria(value)).digest("hex");
+var digest = (value) => createHash5("sha256").update(normalizedCriteria(value)).digest("hex");
 var attempts = /* @__PURE__ */ new Map();
 function calendarAttempt(scope, payload, reserve = true, now = Date.now()) {
   const fingerprint2 = digest(payload);
-  const key3 = digest([scope, payload.transactionId ?? fingerprint2]);
+  const key4 = digest([scope, payload.transactionId ?? fingerprint2]);
   for (const [k, item2] of attempts) if (!item2.pending && item2.expires <= now) attempts.delete(k);
-  const previous2 = attempts.get(key3);
+  const previous2 = attempts.get(key4);
   if (previous2) {
     if (previous2.payload !== fingerprint2) return { state: "mismatch" };
-    return { state: "existing", attempt: previous2, key: key3 };
+    return { state: "existing", attempt: previous2, key: key4 };
   }
   if (!reserve) return { state: "absent" };
   if (attempts.size >= 4096) return { state: "capacity" };
   const attempt2 = { payload: fingerprint2, expires: now + 864e5, pending: true };
-  attempts.set(key3, attempt2);
-  return { state: "new", attempt: attempt2, key: key3 };
+  attempts.set(key4, attempt2);
+  return { state: "new", attempt: attempt2, key: key4 };
 }
 
 // src/outlook-availability.ts
@@ -1689,13 +4092,13 @@ function organizerWarnings(window, sources2) {
 }
 
 // src/draft-review.ts
-import { createHash as createHash4 } from "node:crypto";
-function label(value, limit2 = 36) {
+import { createHash as createHash6 } from "node:crypto";
+function label(value, limit3 = 36) {
   const raw = String(value);
   const safe = raw.replace(/[^a-zA-Z0-9._+/@=-]/g, "_");
-  if (safe === raw && raw.length <= limit2) return raw;
-  const ref = createHash4("sha256").update(raw).digest("hex").slice(0, 16);
-  return safe.slice(0, limit2 - 26) + "~" + safe.slice(-8) + "#" + ref;
+  if (safe === raw && raw.length <= limit3) return raw;
+  const ref = createHash6("sha256").update(raw).digest("hex").slice(0, 16);
+  return safe.slice(0, limit3 - 26) + "~" + safe.slice(-8) + "#" + ref;
 }
 function draftReview(account, p, identity2, plan2) {
   const target = "Account " + label(account) + "; draft " + label(p.messageId) + "; version " + label(p.expectedChangeKey);
@@ -1706,7 +4109,7 @@ function draftReview(account, p, identity2, plan2) {
 }
 
 // src/draft-sync.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 
 // src/draft-inventory.ts
 import { isDeepStrictEqual } from "node:util";
@@ -1776,19 +4179,19 @@ function syncPlan(inventory, snapshot2, account, messageId, desired) {
     add: publicUploads.filter((u) => u.replaceId === void 0),
     replace: publicUploads.filter((u) => u.replaceId !== void 0)
   };
-  const binding = createHash5("sha256").update(JSON.stringify(["sync-v1", account, messageId, snapshot2, plan2, ordered])).digest("hex");
+  const binding = createHash7("sha256").update(JSON.stringify(["sync-v1", account, messageId, snapshot2, plan2, ordered])).digest("hex");
   return { plan: plan2, binding, ordered };
 }
 
 // src/shortcut-upgrade.ts
-import { createHash as createHash7, createCipheriv as createCipheriv2, createDecipheriv as createDecipheriv2, hkdfSync, randomBytes as randomBytes3 } from "node:crypto";
-import { readFileSync, writeFileSync, lstatSync } from "node:fs";
-import { join as join2 } from "node:path";
+import { createHash as createHash9, createCipheriv as createCipheriv4, createDecipheriv as createDecipheriv4, hkdfSync, randomBytes as randomBytes5 } from "node:crypto";
+import { readFileSync, writeFileSync, lstatSync as lstatSync2 } from "node:fs";
+import { join as join3 } from "node:path";
 
 // src/credential-vault.ts
-import { createCipheriv, createDecipheriv, createHash as createHash6, createHmac, randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
+import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, createHash as createHash8, createHmac as createHmac3, randomBytes as randomBytes4, timingSafeEqual } from "node:crypto";
 import { unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { join as join2 } from "node:path";
 import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { pinDirectory } from "@openclaw/fs-safe/durability";
 import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
@@ -1826,30 +4229,30 @@ function strictBase64Url(value, bytes) {
 function decodeVaultKey(value) {
   return strictBase64Url(value, 32);
 }
-function vaultKeyId(key3) {
-  if (key3.byteLength !== 32) throw unavailable();
-  return createHash6("sha256").update(key3).digest().subarray(0, 16).toString("base64url");
+function vaultKeyId(key4) {
+  if (key4.byteLength !== 32) throw unavailable();
+  return createHash8("sha256").update(key4).digest().subarray(0, 16).toString("base64url");
 }
 function vaultCredentialDirectory(stateDir) {
   if (typeof stateDir !== "string" || !stateDir) throw unavailable();
-  return join(stateDir, "plugin-data", "microsoft-graph", "credentials");
+  return join2(stateDir, "plugin-data", "microsoft-graph", "credentials");
 }
 function vaultCredentialPath(stateDir) {
-  return join(vaultCredentialDirectory(stateDir), "credential.vault.json");
+  return join2(vaultCredentialDirectory(stateDir), "credential.vault.json");
 }
 function vaultQuarantinePath(stateDir) {
-  return join(vaultCredentialDirectory(stateDir), "credential.quarantine.json");
+  return join2(vaultCredentialDirectory(stateDir), "credential.quarantine.json");
 }
 function sentinelPath(stateDir) {
-  return join(vaultCredentialDirectory(stateDir), ".initialized");
+  return join2(vaultCredentialDirectory(stateDir), ".initialized");
 }
 function digest2(raw) {
-  return createHash6("sha256").update(raw).digest("base64url");
+  return createHash8("sha256").update(raw).digest("base64url");
 }
-function vaultRecordBinding(record4) {
-  const { generation: generation2, keyId } = record4.envelope;
-  const binding = createHash6("sha256").update(JSON.stringify({ generation: generation2, keyId, digest: record4.digest })).digest("base64url");
-  return { generation: generation2, keyId, digest: record4.digest, binding };
+function vaultRecordBinding(record5) {
+  const { generation: generation2, keyId } = record5.envelope;
+  const binding = createHash8("sha256").update(JSON.stringify({ generation: generation2, keyId, digest: record5.digest })).digest("base64url");
+  return { generation: generation2, keyId, digest: record5.digest, binding };
 }
 function scanStringEnd(raw, start2) {
   for (let index = start2 + 1; index < raw.length; index += 1) {
@@ -1874,14 +4277,14 @@ function parseStrictObject(raw, allowed) {
         let next = end + 1;
         while (/\s/.test(raw[next] ?? "")) next += 1;
         if (raw[next] === ":") {
-          let key3;
+          let key4;
           try {
-            key3 = JSON.parse(raw.slice(index, end + 1));
+            key4 = JSON.parse(raw.slice(index, end + 1));
           } catch {
             throw unavailable();
           }
-          if (typeof key3 !== "string" || !allowed.has(key3) || seen.has(key3)) throw unavailable();
-          seen.add(key3);
+          if (typeof key4 !== "string" || !allowed.has(key4) || seen.has(key4)) throw unavailable();
+          seen.add(key4);
         }
       }
       index = end;
@@ -1900,7 +4303,7 @@ function parseStrictObject(raw, allowed) {
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw unavailable();
   const keys = Object.keys(parsed);
-  if (keys.length !== seen.size || keys.some((key3) => !allowed.has(key3))) throw unavailable();
+  if (keys.length !== seen.size || keys.some((key4) => !allowed.has(key4))) throw unavailable();
   return parsed;
 }
 function parseVaultCredential(raw) {
@@ -1927,11 +4330,11 @@ function canonicalCredential(credential) {
 function aad(envelope) {
   return Buffer.from(`${VAULT_FORMAT}\0${1}\0${envelope.generation}\0A256GCM\0${envelope.keyId}`, "utf8");
 }
-function encryptVaultCredential(generation2, credential, keyValue, nonce = randomBytes2(12)) {
+function encryptVaultCredential(generation2, credential, keyValue, nonce = randomBytes4(12)) {
   if (!Number.isSafeInteger(generation2) || generation2 < 1 || nonce.byteLength !== 12) throw unavailable();
-  const key3 = decodeVaultKey(keyValue);
-  const header = { generation: generation2, keyId: vaultKeyId(key3) };
-  const cipher = createCipheriv("aes-256-gcm", key3, nonce, { authTagLength: 16 });
+  const key4 = decodeVaultKey(keyValue);
+  const header = { generation: generation2, keyId: vaultKeyId(key4) };
+  const cipher = createCipheriv3("aes-256-gcm", key4, nonce, { authTagLength: 16 });
   cipher.setAAD(aad(header));
   const ciphertext = Buffer.concat([cipher.update(canonicalCredential(credential), "utf8"), cipher.final()]);
   return { format: VAULT_FORMAT, version: 1, generation: generation2, keyId: header.keyId, algorithm: "A256GCM", nonce: nonce.toString("base64url"), ciphertext: ciphertext.toString("base64url"), tag: cipher.getAuthTag().toString("base64url") };
@@ -1939,9 +4342,9 @@ function encryptVaultCredential(generation2, credential, keyValue, nonce = rando
 function decryptVaultEnvelope(envelopeInput, keyValue) {
   try {
     const envelope = typeof envelopeInput === "string" ? parseVaultEnvelope(envelopeInput) : parseVaultEnvelope(JSON.stringify(envelopeInput));
-    const key3 = decodeVaultKey(keyValue);
-    if (envelope.keyId !== vaultKeyId(key3)) throw unavailable();
-    const decipher = createDecipheriv("aes-256-gcm", key3, strictBase64Url(envelope.nonce, 12), { authTagLength: 16 });
+    const key4 = decodeVaultKey(keyValue);
+    if (envelope.keyId !== vaultKeyId(key4)) throw unavailable();
+    const decipher = createDecipheriv3("aes-256-gcm", key4, strictBase64Url(envelope.nonce, 12), { authTagLength: 16 });
     decipher.setAAD(aad(envelope));
     decipher.setAuthTag(strictBase64Url(envelope.tag, 16));
     return parseVaultCredential(Buffer.concat([decipher.update(strictBase64Url(envelope.ciphertext)), decipher.final()]).toString("utf8"));
@@ -2010,9 +4413,9 @@ async function createVaultCredential(stateDir, credential, keyValue) {
   const content = serializeVaultEnvelope(encryptVaultCredential(1, credential, keyValue));
   try {
     await createSecretFileAtomic({ rootDir: stateDir, filePath: vaultCredentialPath(stateDir), content, mode: 384, dirMode: 448, durable: true });
-    const record4 = await readVaultCredential(stateDir, keyValue);
-    if (record4.envelope.generation !== 1 || record4.digest !== digest2(Buffer.from(content))) throw unavailable();
-    return record4;
+    const record5 = await readVaultCredential(stateDir, keyValue);
+    if (record5.envelope.generation !== 1 || record5.digest !== digest2(Buffer.from(content))) throw unavailable();
+    return record5;
   } catch {
     throw new Error("credential_vault_write_failed");
   }
@@ -2026,7 +4429,7 @@ async function acquireVaultLock(stateDir, operation) {
   }
 }
 function markerMac(marker2, keyValue) {
-  return createHmac("sha256", decodeVaultKey(keyValue)).update(JSON.stringify(marker2)).digest("base64url");
+  return createHmac3("sha256", decodeVaultKey(keyValue)).update(JSON.stringify(marker2)).digest("base64url");
 }
 function parseMarker(raw, keyValue) {
   const value = parseStrictObject(raw, REFRESH_STATE_ALL_FIELDS);
@@ -2063,14 +4466,14 @@ async function readMarker(stateDir, keyValue) {
     await pinned.close();
   }
 }
-function markerPayload(record4, state, createdAt = (/* @__PURE__ */ new Date()).toISOString(), reason = "publication", recoveryUsed = 0) {
-  return { format: QUARANTINE_FORMAT, version: 3, generation: record4.envelope.generation, keyId: record4.envelope.keyId, vaultDigest: record4.digest, state, createdAt, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), reason, recoveryUsed };
+function markerPayload(record5, state, createdAt = (/* @__PURE__ */ new Date()).toISOString(), reason = "publication", recoveryUsed = 0) {
+  return { format: QUARANTINE_FORMAT, version: 3, generation: record5.envelope.generation, keyId: record5.envelope.keyId, vaultDigest: record5.digest, state, createdAt, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), reason, recoveryUsed };
 }
-function markerMatches(marker2, record4) {
-  return marker2.generation === record4.envelope.generation && marker2.keyId === record4.envelope.keyId && marker2.vaultDigest === record4.digest;
+function markerMatches(marker2, record5) {
+  return marker2.generation === record5.envelope.generation && marker2.keyId === record5.envelope.keyId && marker2.vaultDigest === record5.digest;
 }
-async function publishInitialMarker(stateDir, record4, keyValue, lock, hooks, reason = "publication") {
-  const payload = markerPayload(record4, "in_flight", void 0, reason);
+async function publishInitialMarker(stateDir, record5, keyValue, lock, hooks, reason = "publication") {
+  const payload = markerPayload(record5, "in_flight", void 0, reason);
   const marker2 = { ...payload, mac: markerMac(payload, keyValue) };
   try {
     if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
@@ -2079,17 +4482,17 @@ async function publishInitialMarker(stateDir, record4, keyValue, lock, hooks, re
     await hooks?.afterMarkerPublication?.("in_flight");
     if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
     const published = await readMarker(stateDir, keyValue);
-    if (!published || published.version !== 3 || published.state !== "in_flight" || published.reason !== reason || published.recoveryUsed !== 0 || !markerMatches(published, record4)) throw unavailable();
+    if (!published || published.version !== 3 || published.state !== "in_flight" || published.reason !== reason || published.recoveryUsed !== 0 || !markerMatches(published, record5)) throw unavailable();
     if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
   } catch (error) {
     if (error instanceof Error && error.message === "credential_vault_locked") throw error;
     throw new Error("credential_vault_write_failed");
   }
 }
-async function transitionMarker(stateDir, record4, keyValue, lock, hooks, state, reason, recoveryUsed) {
+async function transitionMarker(stateDir, record5, keyValue, lock, hooks, state, reason, recoveryUsed) {
   const existing = await readMarker(stateDir, keyValue);
   if (!existing) throw new Error("credential_vault_write_failed");
-  const payload = markerPayload(record4, state, existing.createdAt, reason, recoveryUsed ?? (existing.version === 3 ? existing.recoveryUsed : 0));
+  const payload = markerPayload(record5, state, existing.createdAt, reason, recoveryUsed ?? (existing.version === 3 ? existing.recoveryUsed : 0));
   const marker2 = { ...payload, mac: markerMac(payload, keyValue) };
   try {
     await replaceFileAtomic({
@@ -2106,13 +4509,13 @@ async function transitionMarker(stateDir, record4, keyValue, lock, hooks, state,
       beforeRename: async () => {
         if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
         const observed = await readMarker(stateDir, keyValue);
-        if (JSON.stringify(observed) !== JSON.stringify(existing) || !markerMatches(existing, record4) || (await readVaultCredential(stateDir, keyValue)).digest !== record4.digest) throw unavailable();
+        if (JSON.stringify(observed) !== JSON.stringify(existing) || !markerMatches(existing, record5) || (await readVaultCredential(stateDir, keyValue)).digest !== record5.digest) throw unavailable();
         await hooks?.beforeMarkerTransition?.();
       }
     });
     await hooks?.afterMarkerPublication?.(state);
     const published = await readMarker(stateDir, keyValue);
-    if (!published || published.version !== 3 || published.state !== state || published.reason !== reason || published.recoveryUsed !== payload.recoveryUsed || !markerMatches(published, record4)) throw unavailable();
+    if (!published || published.version !== 3 || published.state !== state || published.reason !== reason || published.recoveryUsed !== payload.recoveryUsed || !markerMatches(published, record5)) throw unavailable();
     if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
   } catch (error) {
     if (error instanceof Error && error.message === "credential_vault_locked") throw error;
@@ -2318,16 +4721,16 @@ function eligible(root3) {
   return root3.include_descendants && root3.shortcut_bindings === void 0 && root3.permissions.read && (root3.permissions.write || root3.permissions.delete);
 }
 function store(dir, secret, root3, revision = "") {
-  const scope = createHash7("sha256").update(JSON.stringify([dir, root3.label, root3.drive_id, root3.item_id])).digest("hex");
-  const file = join2(vaultCredentialDirectory(dir), "links-" + scope + revision);
-  const key3 = hkdfSync("sha256", decodeVaultKey(secret), scope, "graph-links-v1" + revision, 32);
-  return { file, key: key3 };
+  const scope = createHash9("sha256").update(JSON.stringify([dir, root3.label, root3.drive_id, root3.item_id])).digest("hex");
+  const file = join3(vaultCredentialDirectory(dir), "links-" + scope + revision);
+  const key4 = hkdfSync("sha256", decodeVaultKey(secret), scope, "graph-links-v1" + revision, 32);
+  return { file, key: key4 };
 }
 function recordLinks(dir, secret, root3, pins2, revision = "", inventoryVersion = 1, retryBefore) {
   if (!eligible(root3)) throw Error("access_denied");
-  const { file, key: key3 } = store(dir, secret, root3, revision);
-  const nonce = randomBytes3(12);
-  const cipher = createCipheriv2("aes-256-gcm", key3, nonce);
+  const { file, key: key4 } = store(dir, secret, root3, revision);
+  const nonce = randomBytes5(12);
+  const cipher = createCipheriv4("aes-256-gcm", key4, nonce);
   const body = Buffer.concat([cipher.update(JSON.stringify(inventoryVersion === 2 ? { version: 2, pins: pins2, retryBefore } : pins2)), cipher.final()]);
   try {
     writeFileSync(file + ".registered", "v1", { flag: "wx", mode: 384, flush: true });
@@ -2337,7 +4740,7 @@ function recordLinks(dir, secret, root3, pins2, revision = "", inventoryVersion 
   }
 }
 function successor(bytes) {
-  return ".direct-" + createHash7("sha256").update(bytes).digest("hex");
+  return ".direct-" + createHash9("sha256").update(bytes).digest("hex");
 }
 function extendsLinks(previous2, pins2) {
   for (const old of previous2) {
@@ -2352,25 +4755,25 @@ function effectiveLinks(config, dir, label2, legacyEmpty, revision = "", prior) 
   const policy = validatePolicy(config.policy);
   const root3 = policy.services.onedrive.allowed_roots.find((r) => r.label === label2);
   if (!root3 || !eligible(root3)) return config;
-  const { file, key: key3 } = store(dir, config.credentialVaultKey, root3, revision);
+  const { file, key: key4 } = store(dir, config.credentialVaultKey, root3, revision);
   let bytes;
   try {
-    const marker2 = lstatSync(file + ".registered");
+    const marker2 = lstatSync2(file + ".registered");
     if (!marker2.isFile() || marker2.size !== 2) throw Error("access_denied");
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
     try {
-      lstatSync(file);
+      lstatSync2(file);
     } catch (missing4) {
       if (missing4.code === "ENOENT") return config;
       throw missing4;
     }
     throw Error("access_denied");
   }
-  const stat2 = lstatSync(file);
+  const stat2 = lstatSync2(file);
   if (!stat2.isFile() || stat2.size < 28 || stat2.size > 1024 * 1024) throw Error("access_denied");
   bytes = readFileSync(file);
-  const decipher = createDecipheriv2("aes-256-gcm", key3, bytes.subarray(0, 12));
+  const decipher = createDecipheriv4("aes-256-gcm", key4, bytes.subarray(0, 12));
   decipher.setAuthTag(bytes.subarray(12, 28));
   const payload = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString());
   const pins2 = payload?.version === 2 ? payload.pins : payload;
@@ -2384,7 +4787,7 @@ function effectiveLinks(config, dir, label2, legacyEmpty, revision = "", prior) 
   }
   let before;
   if (!revision && Array.isArray(payload) && pins2.length === 0) {
-    before = Math.min(stat2.birthtimeMs, stat2.mtimeMs, lstatSync(file + ".registered").mtimeMs);
+    before = Math.min(stat2.birthtimeMs, stat2.mtimeMs, lstatSync2(file + ".registered").mtimeMs);
   } else if (prior && payload?.version === 2 && Number.isFinite(payload.retryBefore) && pins2.length < 64) {
     before = Math.min(prior.before, payload.retryBefore);
   } else return result2;
@@ -2393,1563 +4796,6 @@ function effectiveLinks(config, dir, label2, legacyEmpty, revision = "", prior) 
   if (restored !== config) return restored;
   legacyEmpty?.(next, before);
   return result2;
-}
-
-// src/onedrive-filename-index.ts
-var fold = (s) => s.normalize("NFC").toLocaleLowerCase("en-US");
-var stem = (s) => s.lastIndexOf(".") > 0 ? s.slice(0, s.lastIndexOf(".")) : s;
-var tokens = (s) => s.match(new RegExp("\\p{L}+|\\p{Nd}+", "gu")) ?? [];
-var accents = (s) => s.normalize("NFD").replace(new RegExp("\\p{M}", "gu"), "");
-var transliterate = (s) => accents(s.replaceAll("\xE4", "ae").replaceAll("\xF6", "oe").replaceAll("\xFC", "ue").replaceAll("\xDF", "ss").replaceAll("\xF8", "o").replaceAll("\xE6", "ae"));
-var digits = (s) => (s.match(new RegExp("\\p{Nd}+", "gu")) ?? []).join(":");
-function near(a, b) {
-  if (Math.abs(a.length - b.length) > 2) return false;
-  const x = [...a], y = [...b];
-  if (Math.min(x.length, y.length) < 4 || Math.abs(x.length - y.length) > 1) return false;
-  let i = 0;
-  while (i < x.length && x[i] === y[i]) i++;
-  if (x.length !== y.length)
-    return x.slice(i + Number(x.length > y.length)).join("") === y.slice(i + Number(y.length > x.length)).join("");
-  return x.slice(i + 1).join("") === y.slice(i + 1).join("") || x[i] === y[i + 1] && x[i + 1] === y[i] && x.slice(i + 2).join("") === y.slice(i + 2).join("");
-}
-function form(value, query) {
-  const words = tokens(value), stemWords = tokens(stem(value));
-  return {
-    words: query ? [...new Set(words)] : words,
-    joined: words.join(""),
-    stemWords,
-    stem: stemWords.join("")
-  };
-}
-function prepare(value, query = false) {
-  const plain = accents(value), alternate = transliterate(value);
-  const primary = form(plain, query);
-  return { value, numbers: digits(value), primary, alternate: plain === alternate ? primary : form(alternate, query) };
-}
-function matches(words, term, numbered) {
-  for (const word of words) {
-    if (word === term || term.length >= (numbered ? 4 : 3) && word.includes(term) && !new RegExp("^\\p{Nd}", "u").test(term)) return true;
-  }
-  return false;
-}
-var link = /^(?:s|es|n|en|er|e)$/;
-function compound(words, term) {
-  if (term.length < 6) return false;
-  for (let i = 1; i < words.length; i++) {
-    const left = words[i - 1], right = words[i];
-    const gap = term.length - left.length - right.length;
-    if (gap < 0 || gap > 2 || left.length < 3 || right.length < 3 || !term.startsWith(left) || !term.endsWith(right)) continue;
-    if (!gap || left.length >= 4 && right.length >= 4 && link.test(term.slice(left.length, -right.length)))
-      return true;
-  }
-  return false;
-}
-function contextual(name3, folder, query, numbered) {
-  const { words } = name3, wanted = query.words;
-  if (!wanted.length) return Infinity;
-  if (name3.joined === query.joined || name3.stem === query.joined) return 3;
-  let filename2 = 0, context = 0, missing4 = 0, unmatched = "";
-  for (const term of wanted) {
-    if (matches(words, term, numbered) || compound(name3.stemWords, term)) filename2++;
-    else if (matches(folder.words, term, numbered)) context++;
-    else {
-      if (term.length < 4 || new RegExp("^\\p{Nd}", "u").test(term)) return Infinity;
-      missing4++;
-      unmatched = term;
-    }
-  }
-  if (!missing4) {
-    if (!context) return 5;
-    if (!filename2) return 7;
-    return name3.stemWords.length === filename2 && name3.stemWords.every((word) => wanted.includes(word)) && new Set(name3.stemWords).size === filename2 ? 5.5 : 6;
-  }
-  if (missing4 === 1) {
-    if (unmatched.length >= 7 && name3.stemWords.some((word) => word.length >= 5 && unmatched.startsWith(word) && /^(?:en|er|es|ern)$/.test(unmatched.slice(word.length)))) return 9.5;
-    if (words.some((word) => !new RegExp("^\\p{Nd}", "u").test(word) && near(word, unmatched))) return 10;
-  }
-  const evidence = filename2 + context;
-  return evidence >= 2 ? 8 + Number(!filename2) + missing4 / wanted.length : Infinity;
-}
-function rank(name3, folder, query) {
-  const q = query.value;
-  if (name3.value === q) return 0;
-  if (query.numbers && query.numbers !== name3.numbers && query.numbers !== (folder.numbers && name3.numbers ? folder.numbers + ":" + name3.numbers : folder.numbers || name3.numbers)) return Infinity;
-  if (stem(name3.value) === q) return 1;
-  if (!query.numbers && name3.value.includes(q) && (q.length >= 4 || !query.primary.words.length)) return 2;
-  const score = contextual(name3.primary, folder.primary, query.primary, !!query.numbers);
-  if (name3.primary === name3.alternate && folder.primary === folder.alternate && query.primary === query.alternate)
-    return score;
-  return Math.min(score, contextual(name3.alternate, folder.alternate, query.alternate, !!query.numbers));
-}
-function post(map, key3, item2) {
-  const list = map.get(key3);
-  if (list) list.push(item2);
-  else map.set(key3, [item2]);
-}
-function fusedScore(words, pool, lengths) {
-  let score = Infinity;
-  for (const word of words) {
-    if (word.length < 8) continue;
-    for (const size of lengths) {
-      if (size > word.length - 4) continue;
-      const left = word.slice(0, size);
-      if (!pool.has(left)) continue;
-      for (let gap = 0; gap <= 2; gap++) {
-        const right = word.slice(size + gap);
-        if (right === left || !pool.has(right)) continue;
-        if (!gap) return 11.5;
-        if (link.test(word.slice(size, size + gap))) score = 12.5;
-      }
-    }
-  }
-  return score;
-}
-function filenameIndex(items) {
-  const names = /* @__PURE__ */ new Map(), stems = /* @__PURE__ */ new Map();
-  const grams = /* @__PURE__ */ new Map();
-  const frequency = /* @__PURE__ */ new Map();
-  const metadata = /* @__PURE__ */ new Map();
-  function parts2(value) {
-    let entry = metadata.get(value);
-    if (!entry) {
-      entry = prepare(fold(value));
-      metadata.set(value, entry);
-    }
-    return entry;
-  }
-  const files = items.filter((item2) => item2.kind === "file");
-  for (const item2 of files) {
-    const file = parts2(item2.name), name3 = file.value;
-    for (const word of new Set(file.primary.stemWords)) {
-      if (word.length >= 7) frequency.set(word, (frequency.get(word) ?? 0) + 1);
-    }
-    post(names, name3, item2);
-    post(stems, stem(name3), item2);
-    const seen = /* @__PURE__ */ new Set();
-    for (let i = 0; i < name3.length; i++) {
-      const gram = name3.slice(i, i + 3);
-      if (!seen.has(gram)) post(grams, gram, item2);
-      seen.add(gram);
-    }
-  }
-  return (mode2, query, path, filters, variants = []) => {
-    const q = fold(query), prefix = path ? path + "/" : "";
-    const ranked = mode2 === "filename_ranked";
-    const requiredDigits = ranked ? digits(q) : "";
-    const terms = ranked ? [.../* @__PURE__ */ new Set([q, ...variants.map(fold)])].filter((term) => !requiredDigits || digits(term) === requiredDigits).map((term) => prepare(term, true)) : [];
-    const pooled = terms.length > 1 && terms.every((t) => !t.numbers && !t.value.includes("/") && t.primary.words.every((w) => w.length >= 4)) ? new Set(terms.flatMap((t) => t.primary.words)) : void 0;
-    const lengths = pooled && new Set([...pooled].map((word) => word.length));
-    const anchors = /* @__PURE__ */ new Set();
-    if (pooled && pooled.size <= 32) {
-      const seen = /* @__PURE__ */ new Set();
-      const limit2 = Math.min(4, Math.ceil(files.length / 100));
-      for (const term of terms) {
-        if (term.primary.words.length < 2) continue;
-        for (const word of term.primary.words) {
-          if (seen.has(word) && (frequency.get(word) ?? Infinity) <= limit2) anchors.add(word);
-          seen.add(word);
-        }
-      }
-    }
-    const candidates = mode2 === "filename_exact" ? names.get(q) : mode2 === "filename_stem" ? stems.get(stem(q)) : mode2 === "filename_contains" && q.length >= 3 ? grams.get(q.slice(0, 3)) : files;
-    const hits = /* @__PURE__ */ new Map();
-    for (const item2 of candidates ?? []) {
-      const file = parts2(item2.name), name3 = file.value;
-      if (filters.fileExtensions && !filters.fileExtensions.some((ext) => name3.endsWith("." + ext)) || filters.fileExtension && !name3.endsWith("." + filters.fileExtension) || filters.modifiedAfter && item2.modifiedAt < Date.parse(filters.modifiedAfter) || filters.modifiedBefore && item2.modifiedAt >= Date.parse(filters.modifiedBefore) || mode2 === "filename_contains" && !name3.includes(q)) continue;
-      for (const alias of item2.aliases) {
-        if (!alias.startsWith(prefix) || filters.directOnly && alias.slice(prefix.length).includes("/")) continue;
-        let score = name3 === q ? 0 : 1;
-        if (ranked) {
-          score = Infinity;
-          const folder = parts2(alias.slice(0, Math.max(0, alias.lastIndexOf("/"))));
-          for (const term of terms) {
-            const candidate = term.value.includes("/") ? fold(alias) === term.value.replace(/^\//, "") ? -1 : Infinity : rank(file, folder, term);
-            score = Math.min(score, candidate);
-          }
-          if (!Number.isFinite(score) && pooled && !file.numbers) {
-            const anchor = file.primary.stemWords[0];
-            if (file.primary.stemWords.length === 1 && pooled.has(anchor) && !folder.numbers && accents(stem(file.value)) === anchor) {
-              const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
-              if (parent !== anchor && pooled.has(parent)) score = 13;
-            }
-            const stemWords = file.primary.stemWords;
-            if (stemWords.length === 2 && !folder.numbers && pooled.size <= 32) {
-              const parent = accents(folder.value.slice(folder.value.lastIndexOf("/") + 1));
-              if (pooled.has(parent) && !stemWords.includes(parent)) {
-                for (const term of pooled) {
-                  if (term !== parent && compound(stemWords, term)) {
-                    score = 13.5;
-                    break;
-                  }
-                }
-              }
-            }
-            let first;
-            for (const word of file.primary.stemWords) {
-              if (!pooled.has(word)) continue;
-              if (first && word !== first) {
-                score = 11;
-                break;
-              }
-              first = word;
-            }
-            if (first && !Number.isFinite(score)) {
-              const words = file.primary.stemWords;
-              for (let i = 1; i < words.length; i++) {
-                const left = words[i - 1], right = words[i];
-                if (left === first || right === first || left.length < 3 || right.length < 3) continue;
-                if (pooled.has(left + right) || pooled.size <= 32 && [...pooled].some((term) => term !== first && compound([left, right], term))) {
-                  score = 12;
-                  break;
-                }
-              }
-            }
-          }
-          if (!Number.isFinite(score) && pooled && lengths && !file.numbers)
-            score = fusedScore(file.primary.stemWords, pooled, lengths);
-          if (anchors.size && !file.numbers && !folder.numbers && score >= 7) {
-            const words = file.primary.stemWords;
-            if (words.some((word) => anchors.has(word))) {
-              if (Number.isFinite(score) && score !== 7) score = 6.5 + score / 100;
-              else if (words.length <= 3 && new Set(words).size === words.length)
-                score = Math.min(score, 14);
-            }
-          }
-          if (!Number.isFinite(score) && !(filters.includeRecentUnmatched && Number.isFinite(item2.modifiedAt))) continue;
-        }
-        const key3 = JSON.stringify([item2.identity.drive, item2.identity.item]);
-        const prior = hits.get(key3);
-        if (prior && (prior.score < score || prior.score === score && alias >= prior.path)) continue;
-        hits.set(key3, { item: item2, path: alias, score, key: key3 });
-      }
-    }
-    const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-    const ordered = [...hits.values()].sort((a, b) => {
-      if (filters.sortBy === "modified_desc") {
-        const time2 = (ms) => Number.isFinite(ms) ? ms : -Infinity;
-        const delta = time2(b.item.modifiedAt) - time2(a.item.modifiedAt);
-        if (delta) return delta;
-      }
-      return a.score - b.score || compare(a.path, b.path) || compare(a.key, b.key);
-    });
-    if (!filters.includeRecentUnmatched) return ordered;
-    const matches4 = ordered.filter((h) => Number.isFinite(h.score));
-    const recent = ordered.filter((h) => !Number.isFinite(h.score));
-    const size = Math.max(2, filters.pageSize ?? 5);
-    const out = [];
-    for (let m = 0, r = 0; m < matches4.length || r < recent.length; ) {
-      const n = Math.min(matches4.length - m, Math.max(Math.ceil(size / 2), size - (recent.length - r)));
-      out.push(...matches4.slice(m, m + n), ...recent.slice(r, r + size - n));
-      m += n;
-      r += size - n;
-    }
-    return out;
-  };
-}
-function discoveryEvidence(score, source2, filters) {
-  const match_type = score <= 0 ? "exact" : "lexical";
-  if (!filters.sortBy) return { match_type };
-  const shared2 = { match_source: source2, requires_content_verification: true };
-  return Number.isFinite(score) ? { ...shared2, match_type, match_reasons: [score <= 0 ? "exact" : "filename_or_path"], rank_cost: score } : { ...shared2, match_type: "recent_unmatched", match_reasons: ["modified_time_only"] };
-}
-
-// src/onedrive-shortcuts.ts
-import { createHash as createHash8 } from "node:crypto";
-import { debuglog } from "node:util";
-var SELECT = "id,name,size,file,folder,webUrl,createdDateTime,lastModifiedDateTime,parentReference,remoteItem";
-var MAX_DEPTH = 48;
-var debug = debuglog("openclaw-onedrive-shortcuts");
-async function shortcutRequest(stage, token2, pathname, signal, fetchFn, inventory = false) {
-  try {
-    return await graphRequest(token2, pathname, { signal, ...inventory ? { headers: { Prefer: "Include-Feature=AddToOneDrive" } } : {} }, fetchFn);
-  } catch (error) {
-    const status = graphHttpErrorStatus(error);
-    if (status !== void 0) debug("stage=%s http_status=%d", stage, status);
-    throw error;
-  }
-}
-function followsOneDriveShortcuts(root3) {
-  return root3.include_descendants && (root3.shortcut_bindings !== void 0 || root3.path === "/");
-}
-function id(value) {
-  if (value === "." || value === "..") throw new Error("invalid_provider_response");
-  return safeId(value);
-}
-function itemPath(ref) {
-  return `/drives/${id(ref.drive)}/items/${id(ref.id)}`;
-}
-function routeKey(seen) {
-  return createHash8("sha256").update(JSON.stringify([...seen])).digest("base64url");
-}
-function segment(name3) {
-  return typeof name3 === "string" && name3.length <= 255 && !!name3 && !name3.includes("/") && name3 !== "." && normalizeSegment(name3);
-}
-function normalizeSegment(name3) {
-  try {
-    return normalizeRelativePath(name3) === name3;
-  } catch {
-    return false;
-  }
-}
-function describe(root3, item2, relative_path) {
-  const projected = safeDriveItem(root3, item2);
-  return { ...projected, parent: null, relative_path };
-}
-function resolveShortcutRead(root3, path, token2, signal, fetchFn, includeEtag) {
-  return resolveOneDriveShortcutPath(
-    root3,
-    path,
-    token2,
-    signal,
-    fetchFn,
-    void 0,
-    void 0,
-    void 0,
-    false,
-    includeEtag,
-    void 0,
-    void 0,
-    true
-  );
-}
-async function resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn = fetch, edge, folderMemo, preview, requireWriteBinding = false, includeEtag = false, prefixIdentities, pendingAncestors, recoverReadLeaf = false) {
-  const parts2 = path ? path.split("/") : [];
-  if (parts2.length > MAX_DEPTH || !parts2.every(segment)) throw new Error("invalid_relative_path");
-  let ref = { drive: root3.drive_id, id: root3.item_id };
-  let metadata;
-  let canonicalName;
-  let followedShortcut = false;
-  const pinned = root3.shortcut_bindings !== void 0;
-  if (pinned && parts2.length === 0) {
-    metadata = await shortcutRequest("alias_metadata", token2, itemPath(ref) + "?$select=" + SELECT, signal, fetchFn);
-    if (metadata?.id !== ref.id || metadata.parentReference?.driveId !== ref.drive || !metadata.folder || metadata.remoteItem != null)
-      throw new Error("invalid_provider_response");
-    canonicalName = metadata.name;
-  }
-  const seen = new Set(prefixIdentities);
-  seen.add(itemPath(ref));
-  const load = async (stage, pathname, index) => {
-    signal?.throwIfAborted();
-    if (stage === "alias_metadata" && folderMemo?.has(pathname)) return folderMemo.get(pathname);
-    const select = includeEtag === "metadata" ? ITEM_METADATA_SELECT : SELECT + (pinned || includeEtag ? ",eTag" : "");
-    const read = () => shortcutRequest(stage, token2, `${pathname}?$select=${select}`, signal, fetchFn);
-    let value;
-    if (pendingAncestors && index < parts2.length - 1) {
-      const key3 = JSON.stringify([parts2.slice(0, index + 1), stage, pathname, select]);
-      let pending = pendingAncestors.get(key3);
-      if (!pending) {
-        pending = read().finally(() => pendingAncestors.delete(key3));
-        pendingAncestors.set(key3, pending);
-      }
-      value = await pending;
-    } else value = await read();
-    if (includeEtag === "metadata") {
-      if (value?.remoteItem == null) validateMetadataIdentity(value);
-      else if (value.package != null || typeof value.name !== "string" || !value.name.trim()) throw new Error("invalid_provider_response");
-      if (stage === "remote_target_metadata" && value.parentReference?.driveId !== ref.drive) throw new Error("invalid_provider_response");
-    }
-    if (stage === "alias_metadata" && value?.folder && value.remoteItem == null && (folderMemo?.size ?? 0) < 256)
-      folderMemo?.set(pathname, value);
-    return value;
-  };
-  for (const [index, part] of parts2.entries()) {
-    if (edge?.ancestors && index === parts2.length - 1 && routeKey(seen) !== edge.ancestors)
-      throw new Error("invalid_continuation");
-    try {
-      metadata = await load("alias_metadata", `${itemPath(ref)}:/${encodeURIComponent(part)}:`, index);
-    } catch (error) {
-      if (!recoverReadLeaf || !followedShortcut || index !== parts2.length - 1 || graphHttpErrorStatus(error) !== 404)
-        throw error;
-      const prefix = itemPath(ref) + "/children";
-      let url = prefix + "?$top=200&$select=" + SELECT;
-      let candidate;
-      for (let page3 = 0; ; page3++) {
-        if (page3 >= 10) throw error;
-        const result2 = await shortcutRequest("target_children", token2, url, signal, fetchFn);
-        if (!Array.isArray(result2?.value) || result2.value.length > 200) throw new Error("invalid_provider_response");
-        for (const child of result2.value) {
-          if (child?.name !== part) continue;
-          if (candidate || child.parentReference?.driveId !== ref.drive || child.parentReference.id !== ref.id || child.remoteItem != null || !child.file || child.folder || child.package) throw error;
-          id(child.id);
-          candidate = child.id;
-        }
-        const next = result2["@odata.nextLink"];
-        if (next == null) break;
-        url = canonicalProviderContinuation(next, prefix);
-      }
-      if (!candidate) throw error;
-      metadata = await load("alias_metadata", itemPath({ drive: ref.drive, id: candidate }), index);
-      if (metadata?.id !== candidate || metadata.name !== part || metadata.remoteItem != null || !metadata.file || metadata.folder || metadata.package) throw error;
-    }
-    if (metadata?.parentReference?.id !== ref.id || metadata.parentReference.driveId !== ref.drive) throw new Error("invalid_provider_response");
-    if (pinned && metadata.name !== part) throw new Error("item_not_found");
-    const logical = parts2.slice(0, index + 1).join("/");
-    const pin = root3.shortcut_bindings?.find((binding) => binding.path === logical);
-    const previewHere = preview && index === parts2.length - 1;
-    if (pin && metadata.remoteItem == null) throw new Error("item_not_found");
-    if (previewHere && metadata.remoteItem == null) throw new Error("not_folder");
-    if (edge && index === parts2.length - 1) {
-      const remote = metadata.remoteItem;
-      const remotePath = remote == null ? void 0 : itemPath({ drive: remote.parentReference?.driveId, id: remote.id });
-      if (metadata.id !== edge.id || remotePath !== edge.remote) throw new Error("invalid_continuation");
-    }
-    ref = { drive: ref.drive, id: metadata.id };
-    if (seen.has(itemPath(ref))) throw new Error("invalid_provider_response");
-    seen.add(itemPath(ref));
-    while (metadata.remoteItem != null) {
-      followedShortcut = true;
-      if (requireWriteBinding && !pin) throw new Error("access_denied_shortcut_binding_required");
-      if (!followsOneDriveShortcuts(root3)) throw new Error("item_not_found");
-      const remote = metadata.remoteItem;
-      const alias = ref;
-      ref = { drive: remote.parentReference?.driveId, id: remote.id };
-      const observed = { path: logical, alias_drive_id: alias.drive, alias_item_id: alias.id, drive_id: ref.drive, item_id: ref.id };
-      if (pinned && !previewHere && (!pin || pin.alias_drive_id !== alias.drive || pin.alias_item_id !== alias.id || pin.drive_id !== ref.drive || pin.item_id !== ref.id)) throw new Error("item_not_found");
-      const target = itemPath(ref);
-      if (seen.has(target) || seen.size >= MAX_DEPTH * 2) throw new Error("invalid_provider_response");
-      seen.add(target);
-      metadata = await load("remote_target_metadata", target, index);
-      if (metadata?.id !== ref.id || metadata.parentReference?.driveId && metadata.parentReference.driveId !== ref.drive) throw new Error("invalid_provider_response");
-      if (pinned) {
-        if (metadata.parentReference?.driveId !== ref.drive || !metadata.folder || metadata.remoteItem != null) throw new Error("invalid_provider_response");
-        if (previewHere) preview(observed, metadata);
-      }
-    }
-    if (!metadata?.folder && (index < parts2.length - 1 || !metadata?.file)) throw new Error("item_not_found");
-    canonicalName = metadata?.name;
-    metadata = { ...metadata, name: part };
-  }
-  return { metadata, pathname: itemPath(ref), ref, canonicalName, followedShortcut, route: routeKey(seen), seen };
-}
-async function children(root3, cursor2, token2, limit2, signal, fetchFn = fetch, folderMemo, prefixIdentities, inventory = false) {
-  const target = await resolveOneDriveShortcutPath(root3, cursor2.path, token2, signal, fetchFn, cursor2.edge, folderMemo, void 0, false, false, prefixIdentities);
-  if (target.metadata && !target.metadata.folder) throw new Error("not_folder");
-  const prefix = target.pathname + "/children";
-  if (cursor2.parent !== void 0 && cursor2.parent !== prefix) throw new Error("invalid_continuation");
-  const payload = await shortcutRequest(
-    cursor2.path ? "target_children" : "root_children",
-    token2,
-    cursor2.next ? canonicalProviderContinuation(cursor2.next, prefix) : `${prefix}?$top=${limit2}&$select=${SELECT}`,
-    signal,
-    fetchFn,
-    inventory
-  );
-  if (!Array.isArray(payload?.value) || payload.value.length > limit2) throw new Error("invalid_provider_response");
-  const next = payload["@odata.nextLink"];
-  const parsed = payload.value;
-  const values = parsed.map((item2) => item2?.parentReference?.id === target.ref.id && item2.parentReference.driveId === target.ref.drive ? item2 : null);
-  const receivedRemoteItemFacets = !cursor2.path && debug.enabled ? parsed.filter((item2) => item2?.remoteItem != null).length : 0;
-  return { values, parsed, target, receivedRemoteItemFacets, prefix, next: next === void 0 ? void 0 : canonicalProviderContinuation(next, prefix, "invalid_provider_response") };
-}
-async function catalogMounts(root3, token2, signal, fetchFn, path, ready) {
-  const edges = /* @__PURE__ */ new Map();
-  const candidate = { ...root3, shortcut_bindings: [] };
-  let cursor2 = { path: "" };
-  for (let pageNumber = 0; ; pageNumber++) {
-    if (pageNumber >= 128) throw Error("shortcut_preview_limit");
-    const page3 = await children(candidate, cursor2, token2, 100, signal, fetchFn, void 0, void 0, true);
-    for (const row of page3.values) {
-      if (!row) throw Error("invalid_provider_response");
-      if (!row.remoteItem?.folder) continue;
-      if (!segment(row.name) || edges.has(row.name) || edges.size >= 64) throw Error("invalid_provider_response");
-      edges.set(row.name, { id: row.id, remote: itemPath({ drive: row.remoteItem.parentReference?.driveId, id: row.remoteItem.id }) });
-    }
-    if (!page3.next) break;
-    cursor2 = { path: "", next: page3.next, parent: page3.prefix };
-  }
-  const excluded = /* @__PURE__ */ new Set();
-  if (!path && ready) {
-    for (const [name3, edge] of edges) if (!ready(name3)) excluded.add(edge.remote);
-  }
-  const selected = edges.get(path.split("/")[0]);
-  const pins2 = [];
-  for (const [name3, edge] of edges) {
-    if (excluded.has(edge.remote) || path && edge.remote !== selected?.remote) continue;
-    await resolveOneDriveShortcutPath(candidate, name3, token2, signal, fetchFn, edge, void 0, (pin) => pins2.push(pin));
-  }
-  return pins2.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-}
-async function previewOneDriveShortcutTree(root3, token2, signal, fetchFn = fetch, scope = "tree", before, onPartial) {
-  let skipped = 0;
-  const pins2 = [];
-  const candidate = { ...root3, shortcut_bindings: pins2 };
-  const directories = [""];
-  const paths2 = new Set(directories);
-  const memo = /* @__PURE__ */ new Map();
-  let pages2 = 0;
-  for (const path of directories) {
-    let cursor2 = { path };
-    do {
-      signal?.throwIfAborted();
-      if (++pages2 > 128) throw new Error("shortcut_preview_limit");
-      const page3 = await children(candidate, cursor2, token2, 100, signal, fetchFn, memo, void 0, true);
-      for (const item2 of page3.values) {
-        if (!item2) throw new Error("invalid_provider_response");
-        if (!item2.folder && !item2.remoteItem?.folder) continue;
-        if (!segment(item2.name)) throw new Error("invalid_provider_response");
-        const logical = path ? path + "/" + item2.name : item2.name;
-        if (logical.length > 1024 || logical.split("/").length > MAX_DEPTH || paths2.has(logical) || directories.length >= 128)
-          throw new Error("shortcut_preview_limit");
-        if (item2.remoteItem != null) {
-          if (pins2.length + skipped >= 64) throw new Error("shortcut_preview_limit");
-          if (before !== void 0) {
-            const created = item2.createdDateTime, modified = item2.lastModifiedDateTime;
-            if (typeof created !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(created) || typeof modified !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(modified) || !(Date.parse(created) <= Date.parse(modified) && Date.parse(modified) < Math.floor(before / 1e3) * 1e3)) {
-              if (scope !== "direct") throw Error("shortcut_upgrade_unverified");
-              paths2.add(logical);
-              skipped++;
-              continue;
-            }
-          }
-          let observed;
-          await resolveOneDriveShortcutPath(candidate, logical, token2, signal, fetchFn, {
-            id: item2.id,
-            remote: itemPath({ drive: item2.remoteItem.parentReference?.driveId, id: item2.remoteItem.id })
-          }, memo, (pin) => {
-            observed = pin;
-          });
-          if (!observed) throw new Error("invalid_provider_response");
-          pins2.push(observed);
-        }
-        paths2.add(logical);
-        if (scope === "tree") directories.push(logical);
-      }
-      cursor2 = { path, parent: page3.prefix, next: page3.next };
-    } while (cursor2.next);
-  }
-  if (skipped) {
-    if (!pins2.length) throw Error("shortcut_upgrade_unverified");
-    onPartial?.();
-  }
-  return pins2;
-}
-function discover(root3, cursor2, page3) {
-  const values = [];
-  const pins2 = /* @__PURE__ */ new Map();
-  const observed = new Set(cursor2.observed);
-  const prefix = cursor2.path ? cursor2.path + "/" : "";
-  const direct = /* @__PURE__ */ new Map();
-  const ancestors = /* @__PURE__ */ new Set();
-  for (const pin of root3.shortcut_bindings ?? []) {
-    if (!pin.path.startsWith(prefix)) continue;
-    const [name3, nested] = pin.path.slice(prefix.length).split("/");
-    if (nested) ancestors.add(prefix + name3);
-    else direct.set(pin.path, pin);
-  }
-  let incomplete = false, missingFacet = 0, parentMismatch = 0, omitted = 0, conflicts = 0;
-  for (const [i, raw] of page3.parsed.entries()) {
-    const item2 = page3.values[i];
-    const path = segment(raw?.name) ? prefix + raw.name : void 0;
-    const pin = path && direct.get(path);
-    if (pin) {
-      if (!item2) parentMismatch++;
-      if (raw.remoteItem == null) missingFacet++;
-      const remote = raw.remoteItem;
-      if (raw.id != null && raw.id !== pin.alias_item_id || remote?.id != null && remote.id !== pin.item_id || remote?.parentReference?.driveId != null && remote.parentReference.driveId !== pin.drive_id) {
-        pins2.delete(pin.path);
-        conflicts++;
-        incomplete = true;
-      } else if (!observed.has(pin.path)) pins2.set(pin.path, pin);
-      observed.add(pin.path);
-      continue;
-    }
-    if (root3.shortcut_bindings && raw?.remoteItem != null) continue;
-    if (!item2 || !path) {
-      if (!item2) parentMismatch++;
-      incomplete = true;
-      continue;
-    }
-    if (item2.folder && ancestors.has(path)) observed.add(path);
-    values.push(item2);
-  }
-  if (!page3.next) {
-    for (const pin of direct.values()) {
-      if (observed.has(pin.path)) continue;
-      pins2.set(pin.path, pin);
-      omitted++;
-    }
-    for (const path of ancestors) if (!observed.has(path) && !direct.has(path)) incomplete = true;
-  }
-  if (root3.shortcut_bindings && debug.enabled)
-    debug(
-      "stage=discovery policy=explicit_exclusion local=%d candidates=%d omitted=%d missing_facet=%d parent_mismatch=%d conflict=%d",
-      values.length,
-      pins2.size,
-      omitted,
-      missingFacet,
-      parentMismatch,
-      conflicts
-    );
-  return { values, pins: [...pins2.values()], incomplete, observed: [...observed] };
-}
-function legacyEdge(item2) {
-  id(item2.id);
-  return { id: item2.id, remote: itemPath({ drive: item2.remoteItem.parentReference?.driveId, id: item2.remoteItem.id }) };
-}
-function childEdge(item2, target) {
-  const edge = item2.remoteItem ? legacyEdge(item2) : { id: item2.id };
-  return { ...edge, ancestors: target.route };
-}
-function pinEdge(pin) {
-  return { id: pin.alias_item_id, remote: itemPath({ drive: pin.drive_id, id: pin.item_id }) };
-}
-async function listOneDriveShortcuts(root3, path, token2, limit2, state, signal, fetchFn = fetch) {
-  const bindings = root3.shortcut_bindings === void 0 ? void 0 : JSON.stringify(root3.shortcut_bindings);
-  const cursor2 = state ?? {};
-  if (state && cursor2.bindings !== bindings) throw new Error("invalid_continuation");
-  const entries = [];
-  const files = new Set(cursor2.files);
-  let incomplete = !!cursor2.incomplete;
-  let continuationState;
-  let failed = 0;
-  let pins2;
-  if (cursor2.pending) {
-    pins2 = cursor2.pending.map((name3) => {
-      const pin = root3.shortcut_bindings?.find((binding) => binding.path === name3);
-      if (!pin || name3.split("/").slice(0, -1).join("/") !== path) throw new Error("invalid_continuation");
-      return pin;
-    });
-  } else {
-    const request = { ...cursor2, path };
-    const page3 = await children(root3, request, token2, limit2, signal, fetchFn);
-    if (cursor2.route && cursor2.route !== page3.target.route) throw new Error("invalid_continuation");
-    const discovery = discover(root3, request, page3);
-    incomplete ||= discovery.incomplete;
-    for (const item2 of discovery.values) {
-      if (!item2.remoteItem) {
-        if (item2.file) {
-          const key3 = itemPath({ drive: page3.target.ref.drive, id: item2.id });
-          if (files.has(key3)) continue;
-          files.add(key3);
-        }
-        entries.push(item2);
-        continue;
-      }
-      try {
-        const relative2 = [path, item2.name].filter(Boolean).join("/");
-        const target = await resolveOneDriveShortcutPath(root3, relative2, token2, signal, fetchFn, childEdge(item2, page3.target));
-        if (!(item2.remoteItem.file ? target.metadata.file : target.metadata.folder) || target.metadata.parentReference?.driveId !== target.ref.drive)
-          throw new Error("invalid_provider_response");
-        if (target.metadata.file) {
-          if (files.has(target.pathname)) continue;
-          files.add(target.pathname);
-        }
-        entries.push(target.metadata);
-      } catch (error) {
-        if (signal?.aborted || !disconnectedBranch(error)) throw error;
-        failed++;
-        incomplete = true;
-      }
-    }
-    pins2 = discovery.pins;
-    if (page3.next) continuationState = { bindings, route: page3.target.route, files: [...files], parent: page3.prefix, next: page3.next, observed: discovery.observed };
-    if (!bindings && !path && debug.enabled) debug(
-      "stage=root_listing received=%d remote_item_facets=%d filtered=%d",
-      page3.values.length,
-      page3.receivedRemoteItemFacets,
-      page3.values.length - entries.length
-    );
-  }
-  const capacity = limit2 - entries.length;
-  for (const pin of pins2.slice(0, capacity)) {
-    try {
-      const target = await resolveOneDriveShortcutPath(root3, pin.path, token2, signal, fetchFn, pinEdge(pin));
-      entries.push(target.metadata);
-    } catch (error) {
-      if (signal?.aborted || !disconnectedBranch(error)) throw error;
-      failed++;
-      incomplete = true;
-    }
-  }
-  if (pins2.length > capacity) continuationState = { bindings, pending: pins2.slice(capacity).map((pin) => pin.path) };
-  if (continuationState?.files && files.size >= 5e3) {
-    incomplete = true;
-    continuationState = void 0;
-  }
-  if (continuationState) continuationState.incomplete = incomplete;
-  if (bindings && debug.enabled) debug("stage=list_projection projected=%d resolution_failure=%d", entries.length, failed);
-  const complete = !!bindings && !incomplete && !continuationState;
-  return {
-    items: entries.map((item2) => describe(root3, { ...item2.remoteItem ?? {}, ...item2, file: item2.file ?? item2.remoteItem?.file, folder: item2.folder ?? item2.remoteItem?.folder }, [path, item2.name].filter(Boolean).join("/"))),
-    truncated: !!continuationState || incomplete,
-    completeness: complete ? "complete" : "partial",
-    ...continuationState ? { continuationState } : {}
-  };
-}
-function matches2(name3, search) {
-  const fold2 = (value) => value.normalize("NFC").toLocaleLowerCase("en-US");
-  const stem2 = (value) => value.lastIndexOf(".") > 0 ? value.slice(0, value.lastIndexOf(".")) : value;
-  const n = fold2(name3), q = fold2(search.query);
-  if (search.mode === "filename_exact") return n === q;
-  if (search.mode === "filename_stem") return stem2(n) === stem2(q);
-  return n.includes(q);
-}
-function indexPathParts(value, expectedDrive) {
-  if (typeof value !== "string" || value.length > 4096) return;
-  const match = /^(?:\/drives\/([^/]+))?\/root:(?:\/(.*))?$/.exec(value);
-  if (!match) return;
-  try {
-    if (expectedDrive !== void 0 && match[1] && decodeURIComponent(match[1]) !== expectedDrive) return;
-    const parts2 = match[2] ? match[2].split("/").map(decodeURIComponent) : [];
-    return parts2.every(segment) ? parts2 : void 0;
-  } catch {
-    return;
-  }
-}
-async function verifyTargetHit(target, hit, aliasPath, token2, signal, fetchFn) {
-  if (hit?.remoteItem != null || hit?.parentReference?.driveId !== target.ref.drive || !segment(hit?.name) || !hit.id) return;
-  let folders = [];
-  if (hit.parentReference.id !== target.ref.id) {
-    const base = indexPathParts(target.metadata?.parentReference?.path);
-    const name3 = target.canonicalName;
-    const parent = indexPathParts(hit.parentReference.path);
-    if (!parent) {
-      if (hit.parentReference.path != null) return;
-      const seen = /* @__PURE__ */ new Set();
-      let parentId = hit.parentReference.id;
-      while (parentId !== target.ref.id) {
-        if (!parentId || seen.has(parentId) || seen.size >= MAX_DEPTH - 1) return;
-        seen.add(parentId);
-        let folder;
-        try {
-          folder = await shortcutRequest(
-            "target_hit_verification",
-            token2,
-            `${itemPath({ drive: target.ref.drive, id: parentId })}?$select=${SELECT}`,
-            signal,
-            fetchFn
-          );
-        } catch (error) {
-          if (signal?.aborted || !disconnectedBranch(error)) throw error;
-          return;
-        }
-        if (folder?.id !== parentId || !folder.folder || folder.remoteItem != null || !segment(folder.name) || folder.parentReference?.driveId !== target.ref.drive) return;
-        folders.unshift(folder.name);
-        parentId = folder.parentReference.id;
-      }
-    } else if (base && segment(name3)) {
-      const prefix = [...base, name3];
-      if (parent.length <= prefix.length || !prefix.every((part, i) => part === parent[i])) return;
-      folders = parent.slice(prefix.length);
-    } else {
-      if (!parent.length) return;
-      folders = parent;
-    }
-  }
-  const parts2 = [...folders, hit.name];
-  const relativePath = [aliasPath, ...parts2].filter(Boolean).join("/");
-  if (relativePath.length > 1024 || relativePath.split("/").length > MAX_DEPTH) return;
-  let ref = target.ref;
-  const ancestry = new Set(target.seen);
-  let metadata;
-  for (const [i, part] of parts2.entries()) {
-    metadata = await shortcutRequest("target_hit_verification", token2, `${itemPath(ref)}:/${encodeURIComponent(part)}:?$select=${SELECT}`, signal, fetchFn);
-    if (metadata?.remoteItem != null || metadata?.name !== part || metadata?.parentReference?.id !== ref.id || metadata.parentReference.driveId !== ref.drive || i < parts2.length - 1 && !metadata.folder) return;
-    ref = { drive: ref.drive, id: metadata.id };
-    if (ancestry.has(itemPath(ref))) return;
-    ancestry.add(itemPath(ref));
-  }
-  if (ref.id !== hit.id || metadata.parentReference.id !== hit.parentReference.id || !metadata.file && !metadata.folder) return;
-  id(ref.id);
-  return { metadata, relativePath, key: itemPath(ref) };
-}
-function localIndexFolders(root3, parent) {
-  if (!parent?.id) return;
-  const direct = parent.id === root3.item_id;
-  if (direct && parent.path === null) return [];
-  const parts2 = indexPathParts(parent.path, root3.drive_id);
-  const prefix = root3.path === "/" ? [] : root3.path.slice(1).split("/");
-  if (!parts2 || !prefix.every((name3, i) => parts2[i] === name3)) return;
-  if (direct !== (parts2.length === prefix.length)) return;
-  return parts2.slice(prefix.length);
-}
-async function localIndexItems(root3, page3, state, token2, signal, fetchFn) {
-  const verified = [];
-  for (const item2 of page3.items) {
-    const folders = item2.parent?.path == null && "relative_path" in item2 && item2.relative_path ? item2.relative_path.split("/").slice(0, -1) : localIndexFolders(root3, item2.parent);
-    if (!folders || !segment(item2.name)) {
-      state.incomplete = true;
-      continue;
-    }
-    const path = [...folders, item2.name].join("/");
-    if (path.length > 1024 || folders.length >= MAX_DEPTH) {
-      state.incomplete = true;
-      continue;
-    }
-    try {
-      const fresh = await resolveOneDriveShortcutPath({ ...root3, shortcut_bindings: [] }, path, token2, signal, fetchFn);
-      if (fresh.ref.id !== item2.id || fresh.metadata.parentReference.id !== item2.parent?.id) {
-        state.incomplete = true;
-        continue;
-      }
-      verified.push(describe(root3, fresh.metadata, path));
-    } catch (error) {
-      if (signal?.aborted || !disconnectedBranch(error)) throw error;
-      state.incomplete = true;
-    }
-  }
-  return verified;
-}
-var unavailableBranch = (error) => error instanceof Error && [
-  "item_not_found",
-  "not_folder",
-  "provider_access_denied",
-  "invalid_provider_response",
-  "invalid_resource_id",
-  "invalid_continuation",
-  "provider_error_400",
-  "provider_error_405",
-  "provider_error_501"
-].includes(error.message);
-function withinBounds(state, path, capacity = 256) {
-  const reason = path.length > 1024 ? "path_limit" : path.split("/").length > MAX_DEPTH ? "depth_limit" : state.queue.length >= capacity ? "queue_limit" : void 0;
-  if (!reason) return true;
-  state.incomplete = true;
-  state.terminal ??= reason;
-  return false;
-}
-function disconnectedBranch(error) {
-  const status = graphHttpErrorStatus(error);
-  return unavailableBranch(error) || status !== void 0 && status >= 500 || error instanceof Error && error.message === "provider_unavailable";
-}
-async function searchShortcutIndex(root3, search, token2, limit2, state, signal, fetchFn) {
-  if (!followsOneDriveShortcuts(root3) || state && state.kind !== "shortcut_index") throw new Error("invalid_continuation");
-  const current = state ?? { kind: "shortcut_index", queue: [{ path: "" }], incomplete: false, seen: [], targets: [] };
-  const seen = new Set(current.seen), targets2 = new Set(current.targets);
-  const items = [];
-  const remember = (key3) => {
-    if (seen.has(key3)) return false;
-    if (seen.size >= 5e3) throw new Error("search_budget_exhausted");
-    seen.add(key3);
-    return true;
-  };
-  const shortcutPending = !!current.active || current.queue.length > 0;
-  if (!current.localDone && !(current.shortcutTurn && shortcutPending)) {
-    const page3 = await driveSearchScoped(root3, search.query, token2, limit2, current.localState, signal, fetchFn, { excludeRemoteItems: true }, "full_text");
-    for (const item2 of await localIndexItems(root3, page3, current, token2, signal, fetchFn)) if (item2.id && remember(itemPath({ drive: root3.drive_id, id: item2.id }))) items.push(item2);
-    current.localState = page3.continuationState;
-    current.localDone = !page3.continuationState;
-    current.shortcutTurn = true;
-    debug("stage=local_index_page returned=%d pending=%d", items.length, Number(!current.localDone));
-  } else {
-    current.shortcutTurn = false;
-    for (let pages2 = 0; pages2 < 8 && (current.active || current.queue.length) && items.length < limit2; pages2++) {
-      const cursor2 = current.active ?? current.queue.shift();
-      try {
-        signal?.throwIfAborted();
-        if (cursor2.edge?.remote && !cursor2.discover) {
-          const target = await resolveOneDriveShortcutPath(root3, cursor2.path, token2, signal, fetchFn, cursor2.edge);
-          if (!target.metadata?.folder) throw new Error("not_folder");
-          if (cursor2.parent && cursor2.parent !== target.pathname) throw new Error("invalid_continuation");
-          if (!current.active && targets2.has(target.pathname)) {
-            current.queue.push({ path: cursor2.path, edge: cursor2.edge, discover: true });
-            continue;
-          }
-          if (!current.active && targets2.size >= 256) {
-            current.incomplete = true;
-            current.terminal ??= "target_limit";
-            continue;
-          }
-          debug("stage=target_index_query");
-          const prefix = driveSearchPath({ ...root3, drive_id: target.ref.drive, item_id: target.ref.id }, search.query);
-          const payload = await shortcutRequest("target_index", token2, cursor2.next ? canonicalProviderContinuation(cursor2.next, prefix) : `${prefix}?$top=${limit2}&$select=${SELECT}`, signal, fetchFn);
-          if (!Array.isArray(payload?.value) || payload.value.length > limit2) throw new Error("invalid_provider_response");
-          const next = payload["@odata.nextLink"] === void 0 ? void 0 : canonicalProviderContinuation(payload["@odata.nextLink"], prefix, "invalid_provider_response");
-          advanceLink(cursor2, next);
-          if (!next) targets2.add(target.pathname);
-          let verifiedCount = 0;
-          for (const hit of payload.value) {
-            let verified;
-            try {
-              verified = await verifyTargetHit(target, hit, cursor2.path, token2, signal, fetchFn);
-            } catch (error) {
-              if (signal?.aborted || !unavailableBranch(error)) throw error;
-            }
-            if (!verified) {
-              current.incomplete = true;
-              continue;
-            }
-            verifiedCount++;
-            if (remember(verified.key)) items.push(describe(root3, verified.metadata, verified.relativePath));
-          }
-          debug(
-            "stage=target_index_page received=%d verified=%d rejected=%d returned=%d pending=%d",
-            payload.value.length,
-            verifiedCount,
-            payload.value.length - verifiedCount,
-            items.length,
-            Number(!!next)
-          );
-          current.active = next ? { ...cursor2, parent: target.pathname, next } : void 0;
-          if (!next && current.queue.length < 256) current.queue.push({ path: cursor2.path, edge: cursor2.edge, parent: target.pathname + "/children", discover: true });
-          else if (!next) {
-            current.incomplete = true;
-            current.terminal ??= "queue_limit";
-          }
-          break;
-        }
-        const page3 = await children(root3, cursor2, token2, 50, signal, fetchFn);
-        advanceLink(cursor2, page3.next);
-        if (page3.next) current.queue.push({ ...cursor2, parent: page3.prefix, next: page3.next });
-        for (const item2 of page3.values) {
-          if (!segment(item2?.name)) {
-            current.incomplete = true;
-            continue;
-          }
-          if (!item2.folder && item2.remoteItem == null) continue;
-          const path = [cursor2.path, item2.name].filter(Boolean).join("/");
-          if (!withinBounds(current, path)) continue;
-          try {
-            id(item2.id);
-            current.queue.push({ path, edge: childEdge(item2, page3.target) });
-          } catch {
-            current.incomplete = true;
-          }
-        }
-      } catch (error) {
-        if (!cursor2.path || signal?.aborted || !disconnectedBranch(error)) throw error;
-        current.incomplete = true;
-        current.active = void 0;
-      }
-    }
-  }
-  current.seen = [...seen];
-  current.targets = [...targets2];
-  const pending = !current.localDone || !!current.active || current.queue.length > 0;
-  return {
-    items,
-    completeness: "partial",
-    match_basis: "provider_index",
-    truncated: pending,
-    scan_complete: !pending && !current.incomplete,
-    ...!pending && current.incomplete ? { coverage: { terminal_reason: current.terminal ?? "coverage_gap" } } : {},
-    match_satisfied: seen.size > 0,
-    ...pending ? { continuationState: current } : {}
-  };
-}
-async function searchOneDriveShortcuts(root3, search, token2, limit2, state, signal, fetchFn = fetch) {
-  if (search.mode === "full_text") return searchShortcutIndex(root3, search, token2, limit2, state, signal, fetchFn);
-  const current = state ?? { queue: [{ path: "" }], incomplete: false };
-  const { queue } = current;
-  let incomplete = current.incomplete;
-  const seen = new Set(current.seen);
-  const providerPending = search.mode === "provider" && !current.providerDone;
-  if (providerPending && (!current.walkTurn || !queue.length)) {
-    current.walkTurn = true;
-    const provider = await driveSearchScoped(root3, search.query, token2, limit2, current.providerState, signal, fetchFn, { excludeRemoteItems: true }, "provider");
-    const local = await localIndexItems(root3, provider, current, token2, signal, fetchFn);
-    incomplete = current.incomplete;
-    const items2 = local.filter((item2) => {
-      if (!item2.id) return false;
-      const key3 = itemPath({ drive: root3.drive_id, id: item2.id });
-      if (seen.has(key3)) return false;
-      seen.add(key3);
-      return true;
-    });
-    current.providerDone = !provider.continuationState;
-    current.providerState = provider.continuationState;
-    current.seen = [...seen];
-    current.matched ||= items2.length > 0;
-    const pending = !current.providerDone || queue.length > 0;
-    return {
-      items: items2,
-      truncated: pending,
-      scan_complete: !pending && !incomplete,
-      match_satisfied: !!current.matched,
-      ...!pending && incomplete ? { coverage: { terminal_reason: current.terminal ?? "coverage_gap" } } : {},
-      ...pending ? { continuationState: current } : {}
-    };
-  }
-  current.walkTurn = false;
-  const items = [];
-  for (let pages2 = 0; pages2 < 8 && queue.length && items.length < limit2; pages2++) {
-    signal?.throwIfAborted();
-    const cursor2 = queue.shift();
-    let page3;
-    try {
-      page3 = await children(root3, cursor2, token2, 50, signal, fetchFn);
-    } catch (error) {
-      if (!cursor2.path || signal?.aborted || !disconnectedBranch(error)) throw error;
-      incomplete = true;
-      continue;
-    }
-    for (let i = cursor2.offset ?? 0; i < page3.values.length; i++) {
-      const item2 = page3.values[i];
-      if (!segment(item2?.name)) {
-        incomplete = true;
-        continue;
-      }
-      const path = [cursor2.path, item2.name].filter(Boolean).join("/");
-      if (!withinBounds(current, path, Infinity)) {
-        incomplete = true;
-        continue;
-      }
-      const facet = item2.remoteItem ?? item2;
-      if (item2.remoteItem && !facet.file) {
-        try {
-          const edge = childEdge(item2, page3.target);
-          if (matches2(item2.name, search)) {
-            const target = await resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn, edge);
-            if (!target.metadata.folder || target.metadata.parentReference?.driveId !== target.ref.drive)
-              throw new Error("invalid_provider_response");
-            items.push(describe(root3, target.metadata, path));
-          }
-          if (withinBounds(current, path, 255)) queue.push({ path, edge });
-          else incomplete = true;
-        } catch (error) {
-          if (signal?.aborted || !disconnectedBranch(error)) throw error;
-          incomplete = true;
-        }
-      } else if (facet.folder) {
-        if (withinBounds(current, path, 255)) queue.push({ path, edge: childEdge(item2, page3.target) });
-        else incomplete = true;
-      }
-      if ((!item2.remoteItem || facet.file) && matches2(item2.name, search)) {
-        try {
-          const linked = item2.remoteItem ? await resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn, childEdge(item2, page3.target)) : void 0;
-          const key3 = linked?.pathname ?? itemPath({ drive: page3.target.ref.drive, id: item2.id });
-          if (!seen.has(key3)) {
-            seen.add(key3);
-            items.push(describe(root3, linked?.metadata ?? item2, path));
-          }
-        } catch (error) {
-          if (signal?.aborted || !disconnectedBranch(error)) throw error;
-          incomplete = true;
-        }
-      }
-      if (items.length >= limit2) {
-        if (i + 1 < page3.values.length) queue.unshift({ ...cursor2, parent: page3.prefix, offset: i + 1 });
-        else if (page3.next) {
-          advanceLink(cursor2, page3.next);
-          queue.push({ ...cursor2, parent: page3.prefix, next: page3.next, offset: 0 });
-        }
-        break;
-      }
-    }
-    if (items.length < limit2 && page3.next) {
-      advanceLink(cursor2, page3.next);
-      queue.push({ ...cursor2, parent: page3.prefix, next: page3.next, offset: 0 });
-    }
-  }
-  current.seen = [...seen];
-  current.incomplete = incomplete;
-  current.matched ||= items.length > 0;
-  return {
-    items,
-    completeness: "partial",
-    truncated: providerPending || queue.length > 0,
-    scan_complete: !providerPending && !incomplete && queue.length === 0,
-    ...!providerPending && !queue.length && incomplete ? { coverage: { terminal_reason: current.terminal ?? "coverage_gap" } } : {},
-    match_satisfied: !!current.matched,
-    ...providerPending || queue.length ? { continuationState: current } : {}
-  };
-}
-var MAX_FOLDER_INDEX_FALLBACK_PAGES = 192;
-var MAX_FOLDER_INDEX_STEPS_PER_CALL = 64;
-var FOLDER_INDEX_SOFT_MS = 12e3;
-async function searchOneDriveFolder(root3, path, search, filters, token2, limit2, state, signal, fetchFn = fetch, childIndexConcurrency = 2) {
-  const metrics = /* @__PURE__ */ new Map();
-  const started = performance.now();
-  const measured = (phase) => !debug.enabled ? fetchFn : async (input, init) => {
-    const bucket = metrics.get(phase) ?? { requests: 0, ms: 0 };
-    metrics.set(phase, bucket);
-    const start2 = performance.now();
-    bucket.requests++;
-    try {
-      return await fetchFn(input, init);
-    } finally {
-      bucket.ms += performance.now() - start2;
-    }
-  };
-  try {
-    return await run();
-  } finally {
-    if (debug.enabled) {
-      for (const [phase, { requests, ms }] of metrics) {
-        debug("stage=scoped_search phase=%s requests=%d fetch_ms=%d", phase, requests, Math.round(ms));
-      }
-      debug("stage=scoped_search total_ms=%d", Math.round(performance.now() - started));
-    }
-  }
-  async function run() {
-    if (!root3.include_descendants) throw new Error("access_denied");
-    const target = await resolveOneDriveShortcutPath(root3, path, token2, signal, measured("resolve"));
-    if ((path || root3.shortcut_bindings !== void 0) && !target.metadata?.folder) throw new Error("not_folder");
-    const saved = state;
-    const bindings = root3.shortcut_bindings === void 0 ? void 0 : JSON.stringify(root3.shortcut_bindings);
-    if (saved && (saved.bindings !== bindings || saved.target !== target.pathname || saved.route !== target.route)) throw new Error("invalid_continuation");
-    const current = saved ? structuredClone(saved) : { target: target.pathname, route: target.route, bindings, seen: [], incomplete: false, queue: [{ path: "" }] };
-    const seen = new Set(current.seen);
-    const folderMemo = /* @__PURE__ */ new Map();
-    const stopAt = performance.now() + FOLDER_INDEX_SOFT_MS;
-    let retryAfterMs;
-    const throttle = (error) => {
-      retryAfterMs = Math.max(retryAfterMs ?? 0, error.retryAfterMs ?? 1e3);
-      stopReason = "provider_throttled";
-    };
-    let stopReason = "results_returned";
-    current.indexDone ??= current.fallbackPages !== void 0;
-    const items = [];
-    const indexed = search.mode === "provider" || search.mode === "full_text";
-    const pinned = root3.shortcut_bindings !== void 0;
-    const qualify = (relative2) => [path, relative2].filter(Boolean).join("/");
-    const narrowed = { ...root3, drive_id: target.ref.drive, item_id: target.ref.id };
-    const prefixIdentities = pinned ? void 0 : target.seen;
-    const legacy = !pinned && followsOneDriveShortcuts(root3);
-    const logical = pinned || legacy;
-    const walkRoot = pinned ? root3 : narrowed;
-    const walkCursor = (cursor2) => pinned ? { ...cursor2, path: qualify(cursor2.path) } : cursor2;
-    const walkResolve = (cursor2) => resolveOneDriveShortcutPath(
-      walkRoot,
-      walkCursor(cursor2).path,
-      token2,
-      signal,
-      measured("child_resolve"),
-      cursor2.edge,
-      pinned ? void 0 : folderMemo,
-      void 0,
-      false,
-      false,
-      prefixIdentities
-    );
-    const permitted = (item2, relative2) => {
-      if (!segment(item2?.name) || !segment(item2.id)) return false;
-      const pin = root3.shortcut_bindings?.find((binding) => binding.path === qualify(relative2));
-      return item2.remoteItem != null ? legacy : !pin;
-    };
-    const branchFailed = (cursor2, error) => {
-      if (!cursor2.edge?.remote) return disconnectedBranch(error);
-      if (!disconnectedBranch(error)) return false;
-      debug("stage=discovery resolution_failure=%d", 1);
-      return true;
-    };
-    const enqueuePins = (pins2, ancestors) => {
-      if (filters.directOnly) return;
-      for (const pin of pins2) {
-        if (!withinBounds(current, pin.path, 254)) continue;
-        current.queue.push({ path: path ? pin.path.slice(path.length + 1) : pin.path, edge: { ...pinEdge(pin), ancestors } });
-      }
-    };
-    const enqueueChild = (item2, relative2, parent) => {
-      try {
-        const edge = childEdge(item2, parent);
-        if (edge.remote && parent.seen.has(edge.remote)) {
-          current.incomplete = true;
-          return;
-        }
-        current.queue.push({ path: relative2, edge });
-      } catch {
-        current.incomplete = true;
-      }
-    };
-    const accept = (item2, relativePath, key3, score) => {
-      if (!item2.file || seen.has(key3)) return;
-      if (filters.fileName !== void 0 && item2.name.normalize("NFC").toLowerCase() !== filters.fileName) return;
-      if (filters.fileExtensions && !filters.fileExtensions.some((ext) => item2.name.toLowerCase().endsWith("." + ext))) return;
-      if (filters.fileExtension && !item2.name.toLowerCase().endsWith("." + filters.fileExtension)) return;
-      if (filters.modifiedAfter || filters.modifiedBefore) {
-        const ms = Date.parse(item2.lastModifiedDateTime);
-        if (!Number.isFinite(ms)) {
-          current.incomplete = true;
-          return;
-        }
-        if (filters.modifiedAfter && ms < Date.parse(filters.modifiedAfter) || filters.modifiedBefore && ms >= Date.parse(filters.modifiedBefore)) return;
-      }
-      seen.add(key3);
-      filters.onFile?.(item2, relativePath);
-      items.push({
-        ...describe(root3, item2, relativePath),
-        ...score === void 0 ? {} : discoveryEvidence(score, "live", filters)
-      });
-    };
-    const indexPage = async (scope, scopePath, phase, next, onHint) => {
-      const prefix = driveSearchPath({ ...narrowed, drive_id: scope.ref.drive, item_id: scope.ref.id }, search.query);
-      const top = Math.min(limit2, 20);
-      const payload = await shortcutRequest("target_index", token2, next ? canonicalProviderContinuation(next, prefix) : `${prefix}?$top=${top}&$select=${SELECT}`, signal, measured(phase));
-      if (!Array.isArray(payload?.value) || payload.value.length > top) throw new Error("invalid_provider_response");
-      const hits = [];
-      let incomplete = false;
-      for (const hit of payload.value) {
-        signal?.throwIfAborted();
-        if (filters.directOnly && hit?.parentReference?.id !== scope.ref.id) continue;
-        if (onHint && !filters.liveRank && (!segment(hit?.name) || !matches2(hit.name, { ...search, mode: "filename_exact" }))) continue;
-        let verified;
-        try {
-          verified = await verifyTargetHit(scope, hit, scopePath, token2, signal, measured("hit_verify"));
-        } catch (error) {
-          if (signal?.aborted || !unavailableBranch(error)) throw error;
-        }
-        if (!verified) {
-          incomplete = true;
-          continue;
-        }
-        if (pinned) {
-          try {
-            const fresh = await resolveOneDriveShortcutPath(root3, verified.relativePath, token2, signal, measured("hit_verify"));
-            if (fresh.pathname !== verified.key) {
-              incomplete = true;
-              continue;
-            }
-          } catch (error) {
-            if (signal?.aborted || !unavailableBranch(error)) throw error;
-            incomplete = true;
-            continue;
-          }
-        }
-        if (onHint) {
-          onHint(verified);
-          if (items.length) return { hits, incomplete, next: void 0 };
-        } else hits.push(verified);
-      }
-      return { hits, incomplete, next: payload["@odata.nextLink"] === void 0 ? void 0 : canonicalProviderContinuation(payload["@odata.nextLink"], prefix, "invalid_provider_response") };
-    };
-    const commitPage = (page3) => {
-      current.incomplete ||= page3.incomplete;
-      for (const hit of page3.hits) accept(hit.metadata, hit.relativePath, hit.key);
-      return page3.next;
-    };
-    const fallbackPending = () => current.fallbackPages !== void 0 && current.queue.length > 0;
-    const fallbackLimitReached = () => fallbackPending() && current.fallbackPages >= MAX_FOLDER_INDEX_FALLBACK_PAGES;
-    if (indexed) {
-      for (let steps = 0; !items.length; steps++) {
-        const canSearchChild = fallbackPending() && !fallbackLimitReached();
-        if (current.indexDone && !canSearchChild) break;
-        if (steps >= MAX_FOLDER_INDEX_STEPS_PER_CALL || steps > 0 && performance.now() >= stopAt) {
-          stopReason = "work_budget";
-          break;
-        }
-        signal?.throwIfAborted();
-        if (!current.indexDone && (!canSearchChild || (current.childTurns ?? 0) >= 2)) {
-          try {
-            current.next = commitPage(await indexPage(target, path, "parent_index", current.next));
-            advanceLink(current, current.next);
-          } catch (error) {
-            if (signal?.aborted || graphHttpErrorStatus(error) !== 429) throw error;
-            throttle(error);
-            break;
-          }
-          current.indexDone = !current.next;
-          current.childTurns = 0;
-          if ((logical || search.mode === "full_text") && !filters.directOnly && current.fallbackPages === void 0) {
-            current.fallbackPages = 0;
-            current.queue = [{ path: "", discover: true }];
-          }
-          continue;
-        }
-        if (childIndexConcurrency === 2 && search.mode === "full_text" && !filters.directOnly && current.queue.length >= 2 && current.queue.slice(0, 2).every((cursor3) => !cursor3.discover) && (current.indexDone || (current.childTurns ?? 0) === 0) && steps + 2 <= MAX_FOLDER_INDEX_STEPS_PER_CALL && current.fallbackPages + 2 <= MAX_FOLDER_INDEX_FALLBACK_PAGES) {
-          const batch = current.queue.slice(0, 2);
-          const results = await Promise.allSettled(batch.map(async (cursor3) => {
-            const scope = await walkResolve(cursor3);
-            if (!scope.metadata?.folder) throw new Error("not_folder");
-            try {
-              return await indexPage(scope, qualify(cursor3.path), "child_index", cursor3.next);
-            } catch (error) {
-              if (signal?.aborted || !unavailableBranch(error)) throw error;
-              return { hits: [], incomplete: true, next: void 0 };
-            }
-          }));
-          signal?.throwIfAborted();
-          steps++;
-          for (const result2 of results) {
-            if (result2.status === "rejected" && graphHttpErrorStatus(result2.reason) === 429) throttle(result2.reason);
-          }
-          for (const [i, result2] of results.entries()) {
-            if (result2.status === "rejected" && graphHttpErrorStatus(result2.reason) === 429) break;
-            if (items.length) break;
-            const cursor3 = batch[i];
-            if (result2.status === "rejected" && !branchFailed(cursor3, result2.reason)) throw result2.reason;
-            current.queue.shift();
-            if (result2.status === "fulfilled") {
-              const next = commitPage(result2.value);
-              advanceLink(cursor3, next);
-              if (!cursor3.next && withinBounds(current, cursor3.path, next ? 255 : 256))
-                current.queue.push({ path: cursor3.path, edge: cursor3.edge, discover: true });
-              if (next) current.queue.push({ ...cursor3, next });
-            } else current.incomplete = true;
-            current.fallbackPages++;
-            current.childTurns = (current.childTurns ?? 0) + 1;
-          }
-          if (retryAfterMs !== void 0) break;
-          continue;
-        }
-        const cursor2 = current.queue.shift();
-        let scheduleDiscovery = false;
-        try {
-          if (cursor2.discover) {
-            const page3 = await children(walkRoot, walkCursor(cursor2), token2, 25, signal, measured("discover"), pinned ? void 0 : folderMemo, prefixIdentities);
-            const discovery = discover(walkRoot, walkCursor(cursor2), page3);
-            current.incomplete ||= discovery.incomplete;
-            enqueuePins(discovery.pins, page3.target.route);
-            for (const item2 of discovery.values) {
-              const relative2 = [cursor2.path, item2?.name].filter(Boolean).join("/");
-              if (!permitted(item2, relative2)) {
-                current.incomplete = true;
-                continue;
-              }
-              if (item2.remoteItem?.file || !item2.folder && !item2.remoteItem) continue;
-              const qualified = qualify(relative2);
-              if (!withinBounds(current, qualified, 254)) continue;
-              enqueueChild(item2, relative2, page3.target);
-            }
-            advanceLink(cursor2, page3.next);
-            if (page3.next) current.queue.push({ ...cursor2, observed: discovery.observed, parent: page3.prefix, next: page3.next });
-          } else {
-            const scope = await walkResolve(cursor2);
-            if (!scope.metadata?.folder) throw new Error("not_folder");
-            scheduleDiscovery = !cursor2.next;
-            const next = commitPage(await indexPage(scope, qualify(cursor2.path), "child_index", cursor2.next));
-            advanceLink(cursor2, next);
-            if (scheduleDiscovery && withinBounds(current, cursor2.path, next ? 255 : 256))
-              current.queue.push({ path: cursor2.path, edge: cursor2.edge, discover: true });
-            if (next) current.queue.push({ ...cursor2, next });
-          }
-        } catch (error) {
-          if (signal?.aborted) throw error;
-          if (graphHttpErrorStatus(error) === 429) {
-            current.queue.unshift(cursor2);
-            throttle(error);
-            break;
-          }
-          if (!branchFailed(cursor2, error)) throw error;
-          if (scheduleDiscovery) current.queue.push({ path: cursor2.path, edge: cursor2.edge, discover: true });
-          current.incomplete = true;
-        }
-        current.fallbackPages = current.fallbackPages + 1;
-        current.childTurns = (current.childTurns ?? 0) + 1;
-      }
-    } else {
-      const probe2 = filters.probeIndex && !saved;
-      if (probe2) {
-        try {
-          await indexPage(target, path, "parent_index", void 0, (hit) => {
-            if (!filters.liveRank && !matches2(hit.metadata.name, { ...search, mode: "filename_exact" })) return;
-            let score;
-            if (filters.liveRank) {
-              const item2 = hit.metadata;
-              const [ranked] = filenameIndex([{
-                identity: { drive: target.ref.drive, item: item2.id },
-                parent: { drive: target.ref.drive, item: item2.parentReference.id },
-                kind: "file",
-                aliases: [hit.relativePath],
-                name: item2.name,
-                modifiedAt: Date.parse(item2.lastModifiedDateTime),
-                version: ""
-              }])("filename_ranked", search.query, path, filters, filters.liveRank.variants);
-              if (!ranked) return;
-              score = ranked.score;
-            }
-            accept(hit.metadata, hit.relativePath, hit.key, score);
-          });
-        } catch (error) {
-          if (signal?.aborted) throw error;
-          if (graphHttpErrorStatus(error) === 429) throttle(error);
-          else if (!unavailableBranch(error) && !(error instanceof Error && error.message === "provider_unavailable")) throw error;
-        }
-      }
-      for (let pages2 = probe2 ? 1 : 0; !retryAfterMs && !(probe2 && items.length) && pages2 < 8 && current.queue.length && items.length < limit2; pages2++) {
-        if (filters.liveRank && items.length) break;
-        signal?.throwIfAborted();
-        const cursor2 = current.queue.shift();
-        let page3;
-        if (cursor2.path) await filters.beforeListing?.(qualify(cursor2.path));
-        try {
-          page3 = await children(walkRoot, walkCursor(cursor2), token2, 50, signal, measured("filename"), void 0, prefixIdentities);
-        } catch (error) {
-          if (!cursor2.path || signal?.aborted || !branchFailed(cursor2, error)) throw error;
-          current.incomplete = true;
-          continue;
-        }
-        const discovery = discover(walkRoot, walkCursor(cursor2), page3);
-        current.incomplete ||= discovery.incomplete;
-        let values = discovery.values;
-        const ranking = filters.liveRank;
-        const scores = /* @__PURE__ */ new Map();
-        if (ranking) {
-          const rows = /* @__PURE__ */ new Map();
-          const candidates = values.flatMap((item2) => {
-            if (!item2.file || item2.folder || item2.remoteItem != null || !segment(item2.id)) return [];
-            const alias = qualify([cursor2.path, item2.name].filter(Boolean).join("/"));
-            if (!withinBounds(current, alias, Infinity)) return [];
-            const modifiedAt = Date.parse(item2.lastModifiedDateTime);
-            if ((filters.modifiedAfter || filters.modifiedBefore) && !Number.isFinite(modifiedAt)) {
-              current.incomplete = true;
-              return [];
-            }
-            if (rows.has(alias)) throw Error("invalid_provider_response");
-            rows.set(alias, item2);
-            return [{
-              identity: { drive: page3.target.ref.drive, item: item2.id },
-              parent: { drive: page3.target.ref.drive, item: page3.target.ref.id },
-              kind: "file",
-              aliases: [alias],
-              name: item2.name,
-              modifiedAt,
-              version: ""
-            }];
-          });
-          const hits = filenameIndex(candidates)("filename_ranked", search.query, path, filters, ranking.variants);
-          const order = createHash8("sha256").update(JSON.stringify([
-            values.map((item2) => [item2.id, item2.name]),
-            hits.map((hit) => [hit.path, hit.key, hit.score, hit.item.modifiedAt])
-          ])).digest("base64url");
-          if (cursor2.rankedOrder && order !== cursor2.rankedOrder) throw Error("invalid_continuation");
-          cursor2.rankedOrder = order;
-          values = [...values.filter((item2) => !item2.file && !item2.remoteItem?.file), ...hits.map((hit) => {
-            scores.set(hit.path, hit.score);
-            return rows.get(hit.path);
-          })];
-        }
-        let i = cursor2.offset ?? 0;
-        for (; i < values.length && (ranking || items.length < limit2); i++) {
-          const item2 = values[i];
-          const relative2 = [cursor2.path, item2?.name].filter(Boolean).join("/");
-          if (!permitted(item2, relative2)) {
-            current.incomplete = true;
-            continue;
-          }
-          const qualified = qualify(relative2);
-          if (!withinBounds(current, qualified, Infinity)) continue;
-          if (!item2.remoteItem?.file && (item2.folder || item2.remoteItem) && !filters.directOnly) {
-            if (withinBounds(current, qualified, 255)) enqueueChild(item2, relative2, page3.target);
-          }
-          if (ranking) {
-            const score = scores.get(qualified);
-            if (score === void 0 || !item2.file || item2.remoteItem != null) continue;
-            const key3 = itemPath({ drive: page3.target.ref.drive, id: item2.id });
-            if (seen.has(key3)) continue;
-            const fresh = await resolveOneDriveShortcutPath(
-              root3,
-              qualified,
-              token2,
-              signal,
-              measured("hit_verify"),
-              childEdge(item2, page3.target)
-            );
-            if (fresh.pathname !== key3 || fresh.canonicalName !== item2.name || !fresh.metadata.file || fresh.metadata.folder || fresh.metadata.parentReference.id !== page3.target.ref.id || fresh.metadata.lastModifiedDateTime !== item2.lastModifiedDateTime) throw Error("invalid_provider_response");
-            if (items.length >= limit2) break;
-            accept(fresh.metadata, qualified, key3, score);
-            continue;
-          }
-          if (!matches2(item2.name, search)) continue;
-          if (!item2.remoteItem) accept(item2, qualified, itemPath({ drive: page3.target.ref.drive, id: item2.id }));
-          else if (item2.remoteItem.file) {
-            try {
-              const file = await resolveOneDriveShortcutPath(root3, qualified, token2, signal, measured("filename"), childEdge(item2, page3.target));
-              accept(file.metadata, qualified, file.pathname);
-            } catch (error) {
-              if (signal?.aborted || !disconnectedBranch(error)) throw error;
-              current.incomplete = true;
-            }
-          }
-        }
-        if (i < values.length) current.queue.unshift({ ...cursor2, parent: page3.prefix, offset: i });
-        else {
-          enqueuePins(discovery.pins, page3.target.route);
-          advanceLink(cursor2, page3.next);
-          delete cursor2.rankedOrder;
-          if (page3.next) current.queue.push({ ...cursor2, observed: discovery.observed, parent: page3.prefix, next: page3.next, offset: 0 });
-        }
-      }
-    }
-    current.seen = [...seen];
-    const fallbackLimited = indexed && fallbackLimitReached();
-    const pending = indexed ? !current.indexDone || fallbackPending() && !fallbackLimited : current.queue.length > 0;
-    const terminalReason = pending && seen.size >= 5e3 ? "result_tracking_limit" : pending ? void 0 : fallbackLimited ? "fallback_step_limit" : current.incomplete ? current.terminal ?? "coverage_gap" : void 0;
-    const resumable = pending && !terminalReason;
-    const complete = !resumable && !terminalReason;
-    return {
-      items,
-      match_basis: indexed ? "provider_index" : "filename",
-      ...indexed && pinned && !seen.size ? { completeness: "unknown" } : {},
-      truncated: resumable,
-      scan_complete: complete,
-      match_satisfied: seen.size > 0,
-      coverage: {
-        relative_path: path,
-        includes_descendants: !filters.directOnly,
-        status: complete ? "complete" : "partial",
-        ...terminalReason ? { terminal_reason: terminalReason } : {}
-      },
-      ...retryAfterMs !== void 0 ? { retry_after_ms: retryAfterMs } : {},
-      ...resumable ? { continuationState: current, ...indexed || retryAfterMs !== void 0 ? { continuation_reason: stopReason } : {} } : {}
-    };
-  }
-}
-async function resolvePinnedMutation(root3, path, mode2, token2, signal, fetchFn = fetch) {
-  const bindings = root3.shortcut_bindings;
-  const requireWriteBinding = (mode2 === "update" || mode2 === "create" && path.includes("/")) && bindings === void 0 && followsOneDriveShortcuts(root3);
-  if (bindings === void 0 && !requireWriteBinding) return;
-  const isItem = mode2 === "item" || mode2 === "update";
-  if (isItem && (!path || bindings?.some((pin) => pin.path === path)))
-    throw new Error("access_denied");
-  const parts2 = path.split("/");
-  const name3 = mode2 === "create" ? parts2.pop() : void 0;
-  if (mode2 === "create" && (!segment(name3) || bindings?.some((pin) => pin.path === path))) throw new Error("invalid_relative_path");
-  const mutationRoot = requireWriteBinding ? { ...root3, shortcut_bindings: [] } : root3;
-  const target = await resolveOneDriveShortcutPath(mutationRoot, parts2.join("/"), token2, signal, fetchFn, void 0, void 0, void 0, requireWriteBinding);
-  if (!isItem && !target.metadata?.folder) throw new Error("not_folder");
-  const eTag = target.metadata?.eTag;
-  if (isItem && (typeof eTag !== "string" || !eTag || eTag === "*")) throw new Error("invalid_provider_response");
-  return { ...target, eTag, pathname: name3 ? target.pathname + ":/" + encodeURIComponent(name3) + ":" : target.pathname };
-}
-async function inspectDelete(root3, path, folder, token2, signal) {
-  if (!path || root3.shortcut_bindings?.some((pin) => pin.path === path || pin.path.startsWith(path + "/")))
-    throw Error("access_denied");
-  const pins2 = root3.shortcut_bindings ?? [];
-  if (new Set(pins2.map((pin) => pin.path.normalize("NFC").toLowerCase())).size !== pins2.length)
-    throw Error("access_denied_ambiguous_shortcut_binding");
-  const target = await resolveOneDriveShortcutPath(
-    { ...root3, shortcut_bindings: pins2 },
-    path,
-    token2,
-    signal,
-    fetch,
-    void 0,
-    void 0,
-    void 0,
-    true,
-    true
-  );
-  const item2 = target.metadata;
-  if (folder ? !item2.folder || item2.file : !item2.file || item2.folder) throw Error("access_denied");
-  const version3 = (value) => {
-    if (typeof value !== "string" || !value.trim() || /[*\r\n]/.test(value)) throw Error("invalid_provider_response");
-    return value;
-  };
-  const eTag = version3(item2.eTag);
-  const rows = [];
-  const seen = new Set(target.seen);
-  const queue = folder ? [item2] : [];
-  for (const parent of queue) {
-    const prefix = itemPath({ drive: target.ref.drive, id: parent.id }) + "/children";
-    let next = prefix + "?$top=200&$select=" + ITEM_METADATA_SELECT;
-    let count2 = 0;
-    const pages2 = /* @__PURE__ */ new Set();
-    while (next) {
-      if (pages2.has(next) || pages2.size >= 100) throw Error("invalid_provider_response");
-      pages2.add(next);
-      const page3 = await graphRequest(token2, next, { signal });
-      if (!Array.isArray(page3?.value)) throw Error("invalid_provider_response");
-      for (const child of page3.value) {
-        if (!segment(child?.name) || child.remoteItem != null || child.package != null || !!child.file === !!child.folder || child.parentReference?.id !== parent.id || child.parentReference.driveId !== target.ref.drive) throw Error("access_denied");
-        const identity2 = itemPath({ drive: target.ref.drive, id: child.id });
-        if (seen.has(identity2) || rows.length >= 1e4) throw Error("invalid_provider_response");
-        seen.add(identity2);
-        rows.push(JSON.stringify([parent.id, child.id, child.name, !!child.folder, version3(child.eTag)]));
-        if (child.folder) queue.push(child);
-        count2++;
-      }
-      next = page3["@odata.nextLink"] == null ? "" : canonicalProviderContinuation(page3["@odata.nextLink"], prefix);
-    }
-    if (parent.folder.childCount !== count2) throw Error("invalid_provider_response");
-  }
-  return {
-    pathname: target.pathname,
-    route: target.route,
-    eTag,
-    descendants: rows.length,
-    digest: createHash8("sha256").update(JSON.stringify(rows.sort())).digest("hex")
-  };
 }
 
 // src/catalog-summary.ts
@@ -3979,7 +4825,7 @@ import { lstatSync as lstatSync5, realpathSync as realpathSync3, renameSync, wri
 import { dirname, join as join5 } from "node:path";
 
 // src/onedrive-search-storage.ts
-import { createHash as createHash10, randomBytes as randomBytes5 } from "node:crypto";
+import { createHash as createHash10, randomBytes as randomBytes6 } from "node:crypto";
 import {
   readdirSync,
   closeSync as closeSync2,
@@ -3995,327 +4841,6 @@ import {
   writeFileSync as writeFileSync2
 } from "node:fs";
 import { isAbsolute as isAbsolute2, join as join4 } from "node:path";
-
-// src/onedrive-catalog.ts
-import { createCipheriv as createCipheriv3, createDecipheriv as createDecipheriv3, createHash as createHash9, createHmac as createHmac2, randomBytes as randomBytes4 } from "node:crypto";
-import { closeSync, lstatSync as lstatSync2, openSync, realpathSync, unlinkSync } from "node:fs";
-import { isAbsolute, join as join3 } from "node:path";
-import { Type as Type2 } from "typebox";
-import { Compile as Compile2 } from "typebox/compile";
-var id2 = Type2.String({ minLength: 1, maxLength: 1024 });
-var time = Type2.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
-var strict = { additionalProperties: false };
-var physical = Type2.Object({ drive: id2, item: id2 }, strict);
-var token = Type2.String({ minLength: 1, maxLength: 16384, pattern: "^[A-Za-z0-9._~+%=-]+$" });
-var style = Type2.Union([
-  Type2.Literal("skip"),
-  Type2.Literal("query"),
-  Type2.Literal("function"),
-  Type2.Literal("quoted"),
-  Type2.Literal("wrapped")
-]);
-var unit = Type2.Object({
-  identity: physical,
-  mode: Type2.Union([Type2.Literal("root"), Type2.Literal("subtree"), Type2.Literal("children")]),
-  attemptOrder: Type2.Optional(time),
-  lastAttempt: Type2.Optional(time),
-  lastSuccess: Type2.Optional(time),
-  retryAt: Type2.Optional(time),
-  error: Type2.Optional(Type2.Literal("throttled")),
-  phase: Type2.Union([Type2.Literal("pending"), Type2.Literal("running"), Type2.Literal("done")]),
-  routes: Type2.Array(Type2.Object({
-    path: Type2.String({ maxLength: 4096 }),
-    source: Type2.Optional(physical)
-  }, strict)),
-  observedAt: time,
-  delta: Type2.Optional(token),
-  next: Type2.Optional(token),
-  nextStyle: Type2.Optional(style),
-  deltaStyle: Type2.Optional(style),
-  trail: Type2.Optional(Type2.Array(id2, { maxItems: 512 })),
-  folders: Type2.Array(id2),
-  rows: Type2.Array(Type2.Object({
-    item: id2,
-    parent: id2,
-    name: id2,
-    folder: Type2.Boolean(),
-    remote: Type2.Optional(physical),
-    version: id2,
-    modifiedAt: time
-  }, strict))
-}, strict);
-var catalogFreshMs = 3e5;
-var snapshot = Type2.Object({
-  sync: Type2.Optional(Type2.Object({
-    started: time,
-    running: Type2.Boolean(),
-    units: Type2.Array(unit, { maxItems: 256 }),
-    retryAt: Type2.Optional(time)
-  }, strict)),
-  items: Type2.Array(Type2.Object({
-    identity: physical,
-    parent: Type2.Union([physical, Type2.Null()]),
-    name: id2,
-    kind: Type2.Union([Type2.Literal("file"), Type2.Literal("folder")]),
-    version: id2,
-    modifiedAt: time,
-    aliases: Type2.Array(Type2.String({ minLength: 1, maxLength: 4096 })),
-    vector: Type2.Optional(Type2.Array(Type2.Number(), { maxItems: 4096 }))
-  }, strict)),
-  targets: Type2.Array(Type2.Object({
-    identity: physical,
-    observedAt: time,
-    coverage: Type2.Union([Type2.Literal("partial"), Type2.Literal("complete")]),
-    // Store only the opaque token, never a provider continuation URL.
-    checkpoint: Type2.Optional(token)
-  }, strict))
-}, strict);
-var valid = Compile2(snapshot);
-var day = 864e5;
-var maxBytes = 16 * 1024 * 1024;
-function requireSafe(value) {
-  if (!value) throw Error("catalog_unavailable");
-}
-function exists(path, directory = false) {
-  const stat2 = lstatSync2(path, { throwIfNoEntry: false });
-  if (!stat2) return false;
-  requireSafe(stat2.uid === process.getuid?.() && (directory ? stat2.isDirectory() : stat2.isFile() && stat2.nlink === 1) && (stat2.mode & 4095) === (directory ? 448 : 384));
-  return true;
-}
-function location({ directory, account, root: root3 }) {
-  requireSafe(isAbsolute(directory) && realpathSync(directory) === directory && exists(directory, true));
-  requireSafe(typeof account === "string" && account.trim() && typeof root3 === "string" && root3.trim());
-  const digest6 = createHash9("sha256").update(JSON.stringify([account, root3])).digest("hex");
-  const file = join3(directory, digest6 + ".sqlite");
-  requireSafe(!exists(file + "-wal") && !exists(file + "-shm"));
-  const journal = exists(file + "-journal");
-  return { file, journal, present: exists(file), digest: digest6 };
-}
-function mac(key3, fields3) {
-  requireSafe(Buffer.isBuffer(key3) && key3.length === 32);
-  return createHmac2("sha256", key3).update(JSON.stringify(fields3)).digest();
-}
-function transact(file, readonly, run) {
-  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
-  const db = new DatabaseSync(file, { readOnly: readonly, timeout: 500, defensive: true });
-  try {
-    db.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON");
-    requireSafe(db.prepare("PRAGMA journal_mode").get()?.journal_mode === "delete");
-    db.exec(readonly ? "BEGIN" : "BEGIN IMMEDIATE");
-    const result2 = run(db);
-    db.exec("COMMIT");
-    return result2;
-  } finally {
-    db.close();
-  }
-}
-function schema(db, marker2, create = false, readonly = false) {
-  if (create) db.exec(`
-    CREATE TABLE control (marker TEXT NOT NULL) STRICT;
-    CREATE TABLE snapshots (slot TEXT PRIMARY KEY, revision TEXT NOT NULL, payload BLOB NOT NULL) STRICT;
-    PRAGMA user_version=1;
-  `);
-  if (create) db.prepare("INSERT INTO control VALUES (?)").run(marker2);
-  requireSafe(db.prepare("SELECT marker FROM control").get()?.marker === marker2);
-  const version3 = db.prepare("PRAGMA user_version").get()?.user_version;
-  requireSafe(version3 === 1 || version3 === 2);
-  if (version3 === 1 && !readonly) {
-    db.exec("DELETE FROM snapshots; ALTER TABLE snapshots ADD COLUMN written INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=2");
-  }
-  return version3;
-}
-function manageOneDriveCatalog(storage, operation) {
-  try {
-    const { file, present, journal, digest: digest6 } = location(storage);
-    if (operation === "disable" || operation === "purge") {
-      if (present) unlinkSync(file);
-      if (journal) unlinkSync(file + "-journal");
-      return "disabled";
-    }
-    if (!present && operation === "status" && !journal) return "disabled";
-    requireSafe(storage.key);
-    const marker2 = mac(storage.key, ["enabled", digest6]).toString("hex");
-    const create = operation === "enable" && !present && !journal;
-    requireSafe(create || present);
-    if (create) closeSync(openSync(file, "wx", 384));
-    return transact(file, operation === "status", (db) => {
-      const version3 = schema(db, marker2, create, operation === "status");
-      if (operation === "status") {
-        requireSafe(db.prepare("PRAGMA quick_check").get()?.quick_check === "ok");
-        if (version3 === 1) return "migration_required";
-      }
-      if (operation === "rebuild") db.exec("DELETE FROM snapshots");
-      return "enabled";
-    });
-  } catch {
-    return "unavailable";
-  }
-}
-function routesAllowed(scope, units) {
-  const access2 = scope;
-  try {
-    return !!access2.anchor && units.every((unit2) => unit2.routes.length > 0 && unit2.routes.every((route) => (route.source || access2.anchor?.drive === unit2.identity.drive && access2.anchor.item === unit2.identity.item) && access2.grant?.({ ...route, target: unit2.identity }) === unit2.mode));
-  } catch {
-    return false;
-  }
-}
-function decode(bytes, writing = false) {
-  requireSafe(bytes.length <= maxBytes);
-  const data = JSON.parse(bytes.toString("utf8"));
-  requireSafe(valid.Check(data));
-  const seen = /* @__PURE__ */ new Set();
-  for (const item2 of data.items) {
-    if ("vector" in item2) {
-      requireSafe(!writing);
-      delete item2.vector;
-    }
-    const { identity: identity2 } = item2;
-    const key3 = JSON.stringify([identity2.drive, identity2.item]);
-    requireSafe(!seen.has(key3));
-    seen.add(key3);
-  }
-  return data;
-}
-var searchReads = /* @__PURE__ */ new WeakMap();
-var indexedSnapshots = /* @__PURE__ */ new WeakMap();
-var projectedSnapshots = /* @__PURE__ */ new WeakMap();
-function rememberCatalogRead(reader, index) {
-  const row = searchReads.get(reader)?.row;
-  if (row && (searchReads.get(reader)?.projection || !row.data.targets.some((t) => t.checkpoint)) && !row.data.sync?.units.some((u) => u.next || u.delta || u.trail?.length))
-    (searchReads.get(reader)?.projection ? projectedSnapshots : indexedSnapshots).set(index, row);
-}
-function catalogReadScope(scope, index, projection = false) {
-  const reader = { ...scope };
-  searchReads.set(reader, { projection, row: index && (projection ? projectedSnapshots : indexedSnapshots).get(index) });
-  return reader;
-}
-function freezeJson(value) {
-  if (value && typeof value === "object") {
-    for (const child of Object.values(value)) freezeJson(child);
-    Object.freeze(value);
-  }
-}
-function authenticatedSnapshot(scope, revision, secret, written, payload) {
-  const cache2 = searchReads.get(scope);
-  const row = cache2?.row;
-  if (row && row.revision === revision && row.written === written && row.payload.equals(payload)) return row.data;
-  const cipher = createDecipheriv3("aes-256-gcm", secret, payload.subarray(0, 12));
-  cipher.setAAD(Buffer.from(written));
-  cipher.setAuthTag(payload.subarray(-16));
-  const data = decode(Buffer.concat([cipher.update(payload.subarray(12, -16)), cipher.final()]));
-  if (cache2) {
-    if (cache2.projection) {
-      for (const target of data.targets) if (target.checkpoint)
-        target.checkpoint = mac(secret, ["search-checkpoint", target.checkpoint]).toString("hex");
-      for (const unit2 of data.sync?.units ?? []) {
-        delete unit2.next;
-        delete unit2.delta;
-        delete unit2.trail;
-      }
-    }
-    freezeJson(data);
-    cache2.row = { revision, written, payload, data };
-  }
-  return data;
-}
-var sweepPositions = /* @__PURE__ */ new Map();
-function access(scope, update, published = false, expected) {
-  try {
-    const { file, present, digest: digest6 } = location(scope);
-    if (!present) return;
-    const { key: key3, agent, sessionGrant, principal: principal2, policyRevision, bindingRevision } = scope;
-    requireSafe([agent, sessionGrant, principal2, policyRevision, bindingRevision].every((value) => typeof value === "string" && value.trim()));
-    const slot2 = mac(key3, ["slot", digest6, agent, sessionGrant]).toString("hex");
-    const stage = mac(key3, ["staging-v1", digest6, agent, sessionGrant]).toString("hex");
-    const revisionFor = (id4) => mac(key3, ["revision", id4, principal2, policyRevision, bindingRevision]).toString("hex");
-    const now = Date.now();
-    return transact(file, false, (db) => {
-      schema(db, mac(key3, ["enabled", digest6]).toString("hex"));
-      for (const id4 of [slot2, stage]) db.prepare("DELETE FROM snapshots WHERE slot = ? AND (revision <> ? OR written <= ? OR written > ?)").run(id4, revisionFor(id4), now - day, now);
-      const until = performance.now() + 25;
-      const scan = db.prepare("SELECT rowid, written FROM snapshots WHERE rowid > ? ORDER BY rowid LIMIT 64");
-      scan.setReadBigInts(true);
-      const rows = scan.all(sweepPositions.get(digest6) ?? 0n);
-      const remove = db.prepare("DELETE FROM snapshots WHERE rowid = ?");
-      let removed = 0;
-      let position = 0n;
-      for (const row of rows) {
-        requireSafe(typeof row.rowid === "bigint" && typeof row.written === "bigint");
-        position = row.rowid;
-        if (row.written <= now - day || row.written > now) {
-          remove.run(position);
-          removed++;
-        }
-        if (removed >= 8 || performance.now() >= until) break;
-      }
-      sweepPositions.delete(digest6);
-      if (position && (rows.length === 64 || position !== rows.at(-1)?.rowid)) {
-        if (sweepPositions.size >= 256) sweepPositions.delete(sweepPositions.keys().next().value);
-        sweepPositions.set(digest6, position);
-      }
-      const forget = () => {
-        db.prepare("DELETE FROM snapshots WHERE slot IN (?,?)").run(slot2, stage);
-      };
-      if (scope.authorized() !== true) return forget();
-      if (update !== void 0) {
-        if (expected) {
-          if (db.prepare("SELECT 1 FROM snapshots WHERE slot=?").get(stage)) return;
-          const rev = revisionFor(slot2);
-          const row = db.prepare("SELECT written,payload FROM snapshots WHERE slot=? AND revision=? AND length(payload)<=?").get(slot2, rev, maxBytes + 28);
-          if (!(row?.payload instanceof Uint8Array)) return;
-          const original = authenticatedSnapshot(scope, rev, mac(key3, ["snapshot", rev]), String(row.written), Buffer.from(row.payload));
-          if (JSON.stringify(original) !== JSON.stringify(expected) || !scope.authorized(update)) return;
-        }
-        const bytes = Buffer.from(JSON.stringify(update));
-        if (scope.authorized(decode(bytes, true)) !== true) return forget();
-        const destination = update.sync?.running ? stage : slot2;
-        const revision = revisionFor(destination);
-        const secret = mac(key3, ["snapshot", revision]);
-        const nonce = randomBytes4(12);
-        const cipher = createCipheriv3("aes-256-gcm", secret, nonce);
-        cipher.setAAD(Buffer.from(String(now)));
-        const payload = Buffer.concat([nonce, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
-        db.prepare("INSERT OR REPLACE INTO snapshots(slot,revision,payload,written) VALUES(?,?,?,?)").run(destination, revision, payload, now);
-        if (destination === slot2) db.prepare("DELETE FROM snapshots WHERE slot=?").run(stage);
-        return true;
-      }
-      const lookup = db.prepare("SELECT written,payload FROM snapshots WHERE slot=? AND revision=? AND length(payload)<=?");
-      for (const id4 of published ? [slot2, stage] : [stage, slot2]) {
-        const revision = revisionFor(id4);
-        const row = lookup.get(id4, revision, maxBytes + 28);
-        if (!row) continue;
-        requireSafe(row.payload instanceof Uint8Array);
-        const payload = Buffer.from(row.payload.buffer, row.payload.byteOffset, row.payload.byteLength);
-        const data = authenticatedSnapshot(scope, revision, mac(key3, ["snapshot", revision]), String(row.written), payload);
-        if (scope.authorized(data) !== true) return forget();
-        return data;
-      }
-    });
-  } catch {
-    return void 0;
-  }
-}
-function loadCatalogProgress(scope) {
-  const value = access(scope, void 0, searchReads.has(scope));
-  if (value && value !== true) return value;
-}
-function readOneDriveCatalog(scope) {
-  const data = access(scope, void 0, true);
-  if (!data || data === true) return;
-  if (!data?.sync) return data;
-  const now = Date.now();
-  if (!routesAllowed(scope, data.sync.units) || data.sync.running || data.sync.started > now || now - data.sync.started >= catalogFreshMs) return;
-  return { items: data.items, targets: data.targets };
-}
-function forgetCatalogProgress(scope) {
-  access({ ...scope, authorized: () => false });
-}
-function saveCatalogProgress(scope, data, expected) {
-  return access(scope, data, false, expected) === true;
-}
-function replaceOneDriveCatalog(scope, data) {
-  return data !== void 0 && data?.sync === void 0 && access(scope, data) === true;
-}
 
 // src/onedrive-search-tpm.ts
 import { spawnSync } from "node:child_process";
@@ -4398,9 +4923,9 @@ function material(scope) {
 }
 function installedStorage(scope) {
   const { directory, id: id4, bytes, system } = material(scope);
-  const key3 = system ? tpmCredential("decrypt", id4, bytes) : bytes;
-  check(key3?.length === 32);
-  return { directory, key: key3, system, current() {
+  const key4 = system ? tpmCredential("decrypt", id4, bytes) : bytes;
+  check(key4?.length === 32);
+  return { directory, key: key4, system, current() {
     try {
       const now = material(scope);
       return system === now.system && now.bytes.equals(bytes);
@@ -4434,20 +4959,20 @@ function manageOneDriveSearchStorage(scope, action) {
       check(action === "enable");
       mkdirSync(directory, { mode: 448 });
       privateDirectory(directory);
-      const key4 = randomBytes5(32);
-      const sealed = tpmCredential("encrypt", id4, key4);
+      const key5 = randomBytes6(32);
+      const sealed = tpmCredential("encrypt", id4, key5);
       const options = { flag: "wx", mode: 384, flush: true };
-      if (sealed && sealed.length > 32 && tpmCredential("decrypt", id4, sealed)?.equals(key4)) {
+      if (sealed && sealed.length > 32 && tpmCredential("decrypt", id4, sealed)?.equals(key5)) {
         writeFileSync2(pin, "tpm2", options);
         writeFileSync2(wrapped, sealed, options);
       } else {
-        writeFileSync2(raw, key4, options);
+        writeFileSync2(raw, key5, options);
       }
-      check(installedStorage(scope).key.equals(key4));
-      check(manageOneDriveCatalog({ ...storage, key: key4 }, "enable") === "enabled");
+      check(installedStorage(scope).key.equals(key5));
+      check(manageOneDriveCatalog({ ...storage, key: key5 }, "enable") === "enabled");
     }
-    const { key: key3, system } = installedStorage(scope);
-    check(manageOneDriveCatalog({ ...storage, key: key3 }, "status") === "enabled");
+    const { key: key4, system } = installedStorage(scope);
+    check(manageOneDriveCatalog({ ...storage, key: key4 }, "status") === "enabled");
     return { status: "enabled", protection: system ? "system-bound" : "private-key" };
   } catch {
     return { status: "unavailable" };
@@ -4616,7 +5141,10 @@ function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic =
 // src/catalog-worker.ts
 var grace = 5 * 6e4;
 var slot = (s) => JSON.stringify([s.stateDir, s.account, s.agent, s.root]);
-function catalogWorker(list, revision, build2, authority, repair) {
+function catalogWorker(list, revision, build2, authority, repair, connectionPass, connectionEnabled = () => true, clearConnectionViews) {
+  let connectionController;
+  let connectionDue = 0;
+  let preferScope = false;
   const jobs2 = /* @__PURE__ */ new Map();
   let timer;
   let active;
@@ -4680,6 +5208,21 @@ function catalogWorker(list, revision, build2, authority, repair) {
   async function tick(initial) {
     if (!safeReconcile()) return;
     const job = initial ? jobs2.get(slot(initial)) : [...jobs2.values()].filter((j) => eligible2(j) <= Date.now()).sort((a, b) => eligible2(a) - eligible2(b))[0];
+    if (!initial && connectionPass && connectionEnabled() && Date.now() >= connectionDue && (!preferScope || !job)) {
+      const controller2 = new AbortController();
+      connectionController = controller2;
+      preferScope = true;
+      try {
+        const deadline = await connectionPass(controller2.signal);
+        connectionDue = Number.isFinite(deadline) ? Math.max(Date.now() + 1e3, deadline) : Date.now() + 6e4;
+      } catch {
+        connectionDue = Date.now() + 6e4;
+      } finally {
+        connectionController = void 0;
+      }
+      return;
+    }
+    if (!initial) preferScope = false;
     if (!job || initial && (job.health.state !== "queued" || job.lastAttempt !== void 0 || eligible2(job) > Date.now())) return;
     const { scope, controller } = job;
     const current = () => {
@@ -4747,6 +5290,7 @@ function catalogWorker(list, revision, build2, authority, repair) {
         clearTimeout(timer);
         timer = void 0;
         let next = uncertain ? 1e3 : 15e3;
+        if (connectionPass && connectionEnabled()) next = Math.min(next, connectionDue - Date.now());
         for (const job of jobs2.values()) next = Math.min(next, eligible2(job) - Date.now());
         schedule(Math.max(1e3, next));
       });
@@ -4755,14 +5299,18 @@ function catalogWorker(list, revision, build2, authority, repair) {
     timer.unref?.();
   }
   return {
+    isRunning: () => running,
     service: {
       id: "microsoft-graph-onedrive-catalog",
       start() {
+        if (!running && clearConnectionViews) connectionDue = 0;
         running = true;
         schedule();
       },
       async stop() {
         running = false;
+        clearConnectionViews?.();
+        connectionController?.abort();
         clearTimeout(timer);
         timer = void 0;
         for (const j of jobs2.values()) cancel(j.scope);
@@ -4792,10 +5340,10 @@ function catalogWorker(list, revision, build2, authority, repair) {
         return false;
       }
       const now = Date.now();
-      for (const [key4, e] of job.repairs) if (!e.hint && e.due <= now) job.repairs.delete(key4);
-      const key3 = JSON.stringify([hint.drive, hint.parent]);
-      if (job.repairs.size >= 32 || job.repairs.has(key3)) return false;
-      job.repairs.set(key3, { hint: { ...hint }, attempts: 0, due: now });
+      for (const [key5, e] of job.repairs) if (!e.hint && e.due <= now) job.repairs.delete(key5);
+      const key4 = JSON.stringify([hint.drive, hint.parent]);
+      if (job.repairs.size >= 32 || job.repairs.has(key4)) return false;
+      job.repairs.set(key4, { hint: { ...hint }, attempts: 0, due: now });
       clearTimeout(timer);
       timer = void 0;
       schedule();
@@ -4842,26 +5390,26 @@ function accessTokenCacheKey(credential, requestedScopes, durableIdentity) {
   })).digest("base64url");
 }
 function pruneAccessTokenCache(now = Date.now()) {
-  for (const [key3, cached] of accessTokenCache) if (cached.expiresAt <= now) accessTokenCache.delete(key3);
+  for (const [key4, cached] of accessTokenCache) if (cached.expiresAt <= now) accessTokenCache.delete(key4);
 }
-function cachedAccessToken(key3) {
+function cachedAccessToken(key4) {
   pruneAccessTokenCache();
-  const cached = accessTokenCache.get(key3);
+  const cached = accessTokenCache.get(key4);
   if (!cached) return void 0;
-  accessTokenCache.delete(key3);
-  accessTokenCache.set(key3, cached);
+  accessTokenCache.delete(key4);
+  accessTokenCache.set(key4, cached);
   return cached;
 }
-function cacheAccessToken(key3, token2, expiresAt, principal2) {
+function cacheAccessToken(key4, token2, expiresAt, principal2) {
   pruneAccessTokenCache();
   if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
-  accessTokenCache.delete(key3);
+  accessTokenCache.delete(key4);
   while (accessTokenCache.size >= ACCESS_TOKEN_CACHE_MAX_ENTRIES) {
     const oldest = accessTokenCache.keys().next().value;
     if (oldest === void 0) break;
     accessTokenCache.delete(oldest);
   }
-  accessTokenCache.set(key3, { token: token2, expiresAt, principal: principal2 });
+  accessTokenCache.set(key4, { token: token2, expiresAt, principal: principal2 });
 }
 async function waitForToken(refresh, signal) {
   signal?.throwIfAborted();
@@ -5105,15 +5653,15 @@ function vaultCacheIdentity(binding) {
 }
 async function tokenForAuthorizedOperation(params) {
   if (!params.stateDir) throw new Error("credential_vault_unavailable");
-  const key3 = params.config.credentialVaultKey;
-  decodeVaultKey(key3);
+  const key4 = params.config.credentialVaultKey;
+  decodeVaultKey(key4);
   let principal2;
   if (params.signal) principals.delete(params.signal);
   let exchangedCredential;
   let exchangedScopes;
   return refreshVaultCredential({
     stateDir: params.stateDir,
-    key: key3,
+    key: key4,
     signal: params.signal,
     preflight: (credential) => {
       exchangedCredential = credential;
@@ -5146,7 +5694,7 @@ async function tokenForAuthorizedOperation(params) {
 import { debuglog as debuglog2 } from "node:util";
 
 // src/onedrive-agents-instructions.ts
-import { createHash as createHash13, createHmac as createHmac3, randomBytes as randomBytes6, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { createHash as createHash13, createHmac as createHmac4, randomBytes as randomBytes7, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 var ONEDRIVE_AGENTS_MAX_DEPTH = 16;
 var ONEDRIVE_AGENTS_MAX_REQUESTS = ONEDRIVE_AGENTS_MAX_DEPTH + 1;
 var ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES = 3;
@@ -5169,7 +5717,7 @@ function rootCacheKey(sessionId, agentId, rootPin) {
   return JSON.stringify([sessionId, agentId, rootPin]);
 }
 function receiptForChain(root3, chainHash) {
-  return createHmac3("sha256", root3.receiptKey).update(chainHash).digest().subarray(0, 24).toString("base64url");
+  return createHmac4("sha256", root3.receiptKey).update(chainHash).digest().subarray(0, 24).toString("base64url");
 }
 function receiptMatches(expected, acknowledgement) {
   if (!/^[A-Za-z0-9_-]{32}$/.test(acknowledgement)) return false;
@@ -5210,10 +5758,10 @@ function decodeInstruction(relativePath, bytes) {
     sha256: createHash13("sha256").update(bytes).digest("hex")
   };
 }
-async function mapBounded(values, limit2, action) {
+async function mapBounded(values, limit3, action) {
   const results = new Array(values.length);
   let cursor2 = 0;
-  const workers = Array.from({ length: Math.min(limit2, values.length) }, async () => {
+  const workers = Array.from({ length: Math.min(limit3, values.length) }, async () => {
     while (cursor2 < values.length) {
       const index = cursor2;
       cursor2 += 1;
@@ -5330,8 +5878,8 @@ var OneDriveAgentsSessionCache = class {
   }
   root(sessionId, agentId, rootPin, now) {
     this.prune(now);
-    const key3 = rootCacheKey(sessionId, agentId, rootPin);
-    const existing = this.roots.get(key3);
+    const key4 = rootCacheKey(sessionId, agentId, rootPin);
+    const existing = this.roots.get(key4);
     if (existing && existing.firstContentLoadAt !== void 0 && now - existing.firstContentLoadAt >= ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS) {
       this.dispose(existing, "instruction_content_expired");
     } else if (existing) {
@@ -5339,7 +5887,7 @@ var OneDriveAgentsSessionCache = class {
       return existing;
     }
     const created = {
-      key: key3,
+      key: key4,
       sessionId,
       agentId,
       rootPin,
@@ -5350,9 +5898,9 @@ var OneDriveAgentsSessionCache = class {
       closed: false,
       abortController: new AbortController(),
       acknowledgedEntries: /* @__PURE__ */ new Set(),
-      receiptKey: randomBytes6(32)
+      receiptKey: randomBytes7(32)
     };
-    this.roots.set(key3, created);
+    this.roots.set(key4, created);
     this.scheduleExpiry(created);
     try {
       this.enforceLimits();
@@ -5479,7 +6027,7 @@ var OneDriveAgentsSessionCache = class {
 var oneDriveAgentsSessionCache = new OneDriveAgentsSessionCache();
 
 // src/onedrive-catalog-search.ts
-import { createHash as createHash14, createHmac as createHmac4 } from "node:crypto";
+import { createHash as createHash14, createHmac as createHmac5 } from "node:crypto";
 
 // src/onedrive-sync.ts
 function check2(condition) {
@@ -5489,7 +6037,7 @@ function segment2(id4) {
   check2(id4 !== "." && id4 !== ".." && !id4.includes("%"));
   return safeId(id4);
 }
-function key({ drive, item: item2 }) {
+function key2({ drive, item: item2 }) {
   segment2(drive);
   segment2(item2);
   return JSON.stringify([drive, item2]);
@@ -5564,7 +6112,7 @@ function applyPage(unit2, payload, path, direct = false) {
     check2(!children2 || parent === unit2.folders[0]);
     check2(typeof raw.name === "string" && raw.name.length <= 255 && !raw.name.includes("/") && normalizeRelativePath(raw.name) === raw.name && raw.name);
     const remote = raw.remoteItem ? { drive: raw.remoteItem.parentReference.driveId, item: raw.remoteItem.id } : void 0;
-    if (remote) key(remote);
+    if (remote) key2(remote);
     const facet = raw.remoteItem ?? raw;
     check2(!!facet.folder !== !!facet.file);
     const folder = !!facet.folder;
@@ -5598,14 +6146,14 @@ function plan(access2, state) {
   const plannedAt = Date.now();
   let visits = 0;
   function visit(route, ancestors, parentUnit) {
-    const id4 = key(route.target);
+    const id4 = key2(route.target);
     const mode2 = ancestors.has(id4) ? void 0 : access2.grant(route);
     if (!mode2 && parentUnit) {
       incomplete.add(parentUnit);
       return;
     }
     check2(mode2 === "root" || mode2 === "subtree" || mode2 === "children");
-    let unit2 = state.units.find((entry) => key(entry.identity) === id4);
+    let unit2 = state.units.find((entry) => key2(entry.identity) === id4);
     if (!unit2) {
       check2(state.units.length < 256);
       unit2 = start(route.target, mode2);
@@ -5644,7 +6192,7 @@ function plan(access2, state) {
           else visit(edge, seen, projected);
           continue;
         }
-        const itemId = key(identity2);
+        const itemId = key2(identity2);
         if (seen.has(itemId)) continue;
         const item2 = items.get(itemId) ?? {
           identity: identity2,
@@ -5987,7 +6535,7 @@ function endCatalogSession(api, sessionId) {
   const host = hosts.get(api);
   const sessions = host?.sessions;
   if (sessions) {
-    for (const [key3, session] of sessions) if (session.sessionId === sessionId) sessions.delete(key3);
+    for (const [key4, session] of sessions) if (session.sessionId === sessionId) sessions.delete(key4);
   }
 }
 function catalogMode(api, account, agent, root3) {
@@ -5995,7 +6543,7 @@ function catalogMode(api, account, agent, root3) {
   return stateDir && agent ? searchMode({ stateDir, account: account ?? "@legacy", agent, root: root3 }) : "legacy";
 }
 var digest3 = (value) => createHash14("sha256").update(JSON.stringify(value)).digest("hex");
-function confirmedFeeds(directory, key3, account, root3, agent) {
+function confirmedFeeds(directory, key4, account, root3, agent) {
   try {
     const bytes = protectedBytes(directory + ".subtree-v1", 65 * 256);
     if (!bytes) return [];
@@ -6006,7 +6554,7 @@ function confirmedFeeds(directory, key3, account, root3, agent) {
     const targets2 = [root3, ...root3.shortcut_bindings ?? []];
     const feeds = [];
     for (const { drive_id: drive, item_id: item2 } of targets2) {
-      const mac2 = createHmac4("sha256", key3).update(JSON.stringify([
+      const mac2 = createHmac5("sha256", key4).update(JSON.stringify([
         "subtree-v1",
         account,
         root3.label,
@@ -6027,18 +6575,18 @@ function localBinding(host, account, root3, agent, sessionId) {
   try {
     const base = host.stateDir?.();
     if (!base) return;
-    const { directory, key: key3, current } = installedStorage({ stateDir: base, account, root: root3.label, agent });
+    const { directory, key: key4, current } = installedStorage({ stateDir: base, account, root: root3.label, agent });
     return {
       account,
       root: root3.label,
       agent,
       sessionId,
       directory,
-      key: key3,
+      key: key4,
       current: () => host.stateDir?.() === base && current(),
       principal: "installed",
       sessionGrant: "children-v1",
-      subtreeFeeds: confirmedFeeds(directory, key3, account, root3, agent)
+      subtreeFeeds: confirmedFeeds(directory, key4, account, root3, agent)
     };
   } catch {
     return;
@@ -6179,7 +6727,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       sessions.set(slot2, { sessionId, sessionKey: request.sessionKey });
     }
     if (!authorized()) return;
-    const linkedHint = () => createHmac4("sha256", binding.key).update(JSON.stringify([
+    const linkedHint = () => createHmac5("sha256", binding.key).update(JSON.stringify([
       account,
       agent,
       sessionId,
@@ -6273,7 +6821,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       directory: binding.directory,
       key: binding.key,
       // Without authenticated continuity keep the RC9 token-specific partition.
-      principal: createHmac4("sha256", binding.key).update(JSON.stringify([
+      principal: createHmac5("sha256", binding.key).update(JSON.stringify([
         binding.principal,
         proof ? ["verified-v1", proof] : token2
       ])).digest("hex"),
@@ -6288,7 +6836,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       ]),
       bindingRevision: digest3([
         "coverage-v2",
-        root3,
+        { ...root3, agents: { [agent]: root3.agents[agent] } },
         binding.subtreeFeeds,
         ...dynamic ? ["observed-v1", pins2] : [],
         ...direct ? ["direct-v1", anchor, path] : []
@@ -7098,9 +7646,9 @@ var guidance = {
   source: "One-based index in inputs."
 };
 var object = (fields3) => {
-  for (const [key3, schema2] of Object.entries(fields3)) {
-    const description = key3 === "action" ? "Fixed operation: " + Reflect.get(schema2, "const") : guidance[key3];
-    Object.assign(fields3, { [key3]: Object.assign(Object.create(Object.getPrototypeOf(schema2), Object.getOwnPropertyDescriptors(schema2)), { description }) });
+  for (const [key4, schema2] of Object.entries(fields3)) {
+    const description = key4 === "action" ? "Fixed operation: " + Reflect.get(schema2, "const") : guidance[key4];
+    Object.assign(fields3, { [key4]: Object.assign(Object.create(Object.getPrototypeOf(schema2), Object.getOwnPropertyDescriptors(schema2)), { description }) });
   }
   return T.Object(fields3, { additionalProperties: false });
 };
@@ -7315,7 +7863,7 @@ ${filename2 === "excel" ? excelProgram(script3) : "exec(" + JSON.stringify(scrip
 }
 
 // src/documents.ts
-import { createHash as createHash17, randomBytes as randomBytes7, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
+import { createHash as createHash17, randomBytes as randomBytes8, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 import { constants as constants4 } from "node:fs";
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -7943,20 +8491,20 @@ var WorkspaceStagingStore = class {
     }
   }
   async ownRun(stateDir) {
-    const key3 = resolve(stateDir);
-    let owner3 = this.owners.get(key3);
+    const key4 = resolve(stateDir);
+    let owner3 = this.owners.get(key4);
     if (!owner3) {
       owner3 = (async () => {
-        const directory = join7(key3, "media", STAGING_SUBDIR, this.runId);
-        await stagingAncestors(key3);
-        const state = await secureRoot(key3, { symlinks: "reject", hardlinks: "reject" });
+        const directory = join7(key4, "media", STAGING_SUBDIR, this.runId);
+        await stagingAncestors(key4);
+        const state = await secureRoot(key4, { symlinks: "reject", hardlinks: "reject" });
         if (await lstat(directory).then(() => true, (error) => {
           if (error.code === "ENOENT") return false;
           throw error;
         }))
           throw new Error("workspace_staging_namespace_invalid");
         await state.mkdir(`media/${STAGING_SUBDIR}/${this.runId}`, { mutationSymlinks: "reject", private: true });
-        if (!await stagingAncestors(key3)) throw new Error("workspace_staging_namespace_invalid");
+        if (!await stagingAncestors(key4)) throw new Error("workspace_staging_namespace_invalid");
         const identity2 = await lstat(directory);
         if (!identity2.isDirectory() || identity2.isSymbolicLink()) throw new Error("workspace_staging_namespace_invalid");
         const run = await secureRoot(directory, { symlinks: "reject", hardlinks: "reject" });
@@ -7964,25 +8512,25 @@ var WorkspaceStagingStore = class {
         const current = await lstat(directory);
         if (current.dev !== identity2.dev || current.ino !== identity2.ino) throw new Error("workspace_staging_namespace_invalid");
       })();
-      this.owners.set(key3, owner3);
+      this.owners.set(key4, owner3);
       void owner3.catch(() => {
-        if (this.owners.get(key3) === owner3) this.owners.delete(key3);
+        if (this.owners.get(key4) === owner3) this.owners.delete(key4);
       });
     }
     await owner3;
   }
   startReconciliation(stateDir, onFailure = () => void 0, recover) {
-    const key3 = resolve(stateDir);
-    if (this.reconciling.has(key3)) return;
+    const key4 = resolve(stateDir);
+    if (this.reconciling.has(key4)) return;
     const initial = Promise.all([
-      reconcileWorkspaceStaging(key3, this.runId).catch(onFailure),
-      recover?.(key3).catch(onFailure)
+      reconcileWorkspaceStaging(key4, this.runId).catch(onFailure),
+      recover?.(key4).catch(onFailure)
     ]).then(() => {
-      this.starting.delete(key3);
+      this.starting.delete(key4);
     });
-    this.starting.set(key3, initial);
+    this.starting.set(key4, initial);
     const timer = setInterval(() => {
-      const activeDirectory = join7(key3, "media", STAGING_SUBDIR, this.runId);
+      const activeDirectory = join7(key4, "media", STAGING_SUBDIR, this.runId);
       if (this.reservations) void open2(activeDirectory, constants3.O_RDONLY | constants3.O_DIRECTORY | constants3.O_NOFOLLOW).then(async (handle) => {
         try {
           await handle.utimes(/* @__PURE__ */ new Date(), /* @__PURE__ */ new Date());
@@ -7991,11 +8539,11 @@ var WorkspaceStagingStore = class {
         }
       }).catch(() => void 0);
       void this.retryFailedCleanups().catch(onFailure);
-      void reconcileWorkspaceStaging(key3, this.runId).catch(onFailure);
-      void recover?.(key3).catch(onFailure);
+      void reconcileWorkspaceStaging(key4, this.runId).catch(onFailure);
+      void recover?.(key4).catch(onFailure);
     }, RECONCILIATION_INTERVAL_MS);
     timer.unref();
-    this.reconciling.set(key3, timer);
+    this.reconciling.set(key4, timer);
   }
   reserve(size, sandbox = false) {
     if (!Number.isSafeInteger(size) || size < 0 || this.reservations >= MAX_WORKSPACE_STAGING_RESERVATIONS || (sandbox ? size > ONEDRIVE_WRITE_MAX_BYTES : size > WORKSPACE_STAGING_FILE_MAX_BYTES || size > WORKSPACE_STAGING_QUOTA_BYTES - this.reservedBytes)) throw new Error("workspace_staging_quota_exceeded");
@@ -8437,25 +8985,25 @@ async function batches(state) {
 }
 async function readBatch(state, name3) {
   const file = await state.open(JOURNAL + "/" + name3, secure);
-  let record4;
+  let record5;
   try {
     if (file.stat.size > 16384) return;
-    record4 = JSON.parse(await file.handle.readFile("utf8"));
+    record5 = JSON.parse(await file.handle.readFile("utf8"));
   } finally {
     await file.handle.close();
   }
-  if (record4?.batch !== name3 || !Number.isSafeInteger(record4.created) || record4.created <= 0 || !Number.isSafeInteger(record4.pid) || record4.pid <= 0 || !Array.isArray(record4.files) || !record4.files.every((f) => validId(f?.id) && typeof f.identity === "string")) return;
-  if (["writing", "download", "failed"].includes(record4.status)) return record4;
+  if (record5?.batch !== name3 || !Number.isSafeInteger(record5.created) || record5.created <= 0 || !Number.isSafeInteger(record5.pid) || record5.pid <= 0 || !Array.isArray(record5.files) || !record5.files.every((f) => validId(f?.id) && typeof f.identity === "string")) return;
+  if (["writing", "download", "failed"].includes(record5.status)) return record5;
 }
 async function usage(state) {
   let total = 0;
   const seen = /* @__PURE__ */ new Set();
   for (const entry of await batches(state)) {
     if (!entry.isFile || !uuid2.test(entry.name)) continue;
-    const record4 = await readBatch(state, entry.name);
-    if (!record4) return null;
-    for (const [index, receipt2] of record4.files.entries()) {
-      const held = await observe(state, JOURNAL + "/" + record4.batch + "." + index);
+    const record5 = await readBatch(state, entry.name);
+    if (!record5) return null;
+    for (const [index, receipt2] of record5.files.entries()) {
+      const held = await observe(state, JOURNAL + "/" + record5.batch + "." + index);
       const current = held ?? await observe(state, "media/inbound/" + receipt2.id);
       if (!current || seen.has(current.stable)) continue;
       if (held ? current.stable !== receipt2.stable : current.identity !== receipt2.identity || receipt2.stable !== void 0 && current.stable !== receipt2.stable) continue;
@@ -8505,18 +9053,18 @@ async function reclaimFile(state, receipt2, quarantine) {
   await updateHistory(state, { quarantine, bytes: claimed.bytes });
   return true;
 }
-async function reclaim(state, record4) {
-  for (const [index, receipt2] of record4.files.entries()) {
+async function reclaim(state, record5) {
+  for (const [index, receipt2] of record5.files.entries()) {
     const { id: id4 } = receipt2;
     if (pins.has(id4) || cleaning.has(id4)) return;
     cleaning.add(id4);
     try {
-      if (!await reclaimFile(state, receipt2, JOURNAL + "/" + record4.batch + "." + index)) return;
+      if (!await reclaimFile(state, receipt2, JOURNAL + "/" + record5.batch + "." + index)) return;
     } finally {
       cleaning.delete(id4);
     }
   }
-  await state.remove(JOURNAL + "/" + record4.batch, mutation);
+  await state.remove(JOURNAL + "/" + record5.batch, mutation);
 }
 async function reconcileTransfers(dir, now = Date.now()) {
   const state = await root(dir, secure);
@@ -8525,15 +9073,15 @@ async function reconcileTransfers(dir, now = Date.now()) {
   for (const entry of entries) {
     if (!entry.isFile || !uuid2.test(entry.name)) continue;
     try {
-      const record4 = await readBatch(state, entry.name);
-      if (!record4) continue;
-      if (record4.status === "writing") {
-        const owner3 = await stagingOwnerStatus(record4);
+      const record5 = await readBatch(state, entry.name);
+      if (!record5) continue;
+      if (record5.status === "writing") {
+        const owner3 = await stagingOwnerStatus(record5);
         if (!owner3.ownerGone || owner3.ownerActive) continue;
-      } else if (record4.status === "download") {
-        if (now - record4.created < DAY) continue;
-      } else if (record4.status !== "failed") continue;
-      await reclaim(state, record4);
+      } else if (record5.status === "download") {
+        if (now - record5.created < DAY) continue;
+      } else if (record5.status !== "failed") continue;
+      await reclaim(state, record5);
     } catch (error) {
       if (!missing2(error)) failed = true;
     }
@@ -8546,7 +9094,7 @@ async function withTransfer(kind, work) {
   if (!dir) return work(saveMediaStream2);
   const state = await root(dir, secure);
   await state.mkdir(JOURNAL, mutation);
-  const record4 = {
+  const record5 = {
     batch: randomUUID3(),
     pid: process.pid,
     host: hostname2(),
@@ -8555,15 +9103,15 @@ async function withTransfer(kind, work) {
     status: "writing",
     files: []
   };
-  const path = JOURNAL + "/" + record4.batch;
-  await state.create(path, JSON.stringify(record4), mutation);
-  const persist = () => state.write(path, JSON.stringify(record4), mutation);
+  const path = JOURNAL + "/" + record5.batch;
+  await state.create(path, JSON.stringify(record5), mutation);
+  const persist = () => state.write(path, JSON.stringify(record5), mutation);
   const save = async (...args) => {
     const saved = await saveMediaStream2(...args);
     if (!validId(saved.id) || saved.path !== resolve2(dir, "media/inbound", saved.id))
       throw new Error("invalid_transfer_file");
     const { identity: observed, stable } = await identity(state, "media/inbound/" + saved.id);
-    record4.files.push({ id: saved.id, identity: observed, stable });
+    record5.files.push({ id: saved.id, identity: observed, stable });
     await persist();
     return saved;
   };
@@ -8571,15 +9119,15 @@ async function withTransfer(kind, work) {
     const result2 = await work(save);
     if (kind === "document") await state.remove(path, mutation);
     else {
-      record4.created = Date.now();
-      record4.status = "download";
+      record5.created = Date.now();
+      record5.status = "download";
       await persist();
     }
     return result2;
   } catch (error) {
-    record4.status = "failed";
+    record5.status = "failed";
     await persist().catch(() => void 0);
-    await reclaim(state, record4).catch(() => void 0);
+    await reclaim(state, record5).catch(() => void 0);
     throw error;
   }
 }
@@ -8660,7 +9208,7 @@ var name2 = Type4.String({
   pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,62}\\.[a-z0-9]{1,6}$",
   description: "Unique ASCII file alias with lowercase extension, not a path."
 });
-var key2 = (description) => Type4.String({ pattern: "^[a-f0-9]{64}$", description });
+var key3 = (description) => Type4.String({ pattern: "^[a-f0-9]{64}$", description });
 var documentSchema = Type4.Object(
   {
     accountId: AccountSelector,
@@ -8680,7 +9228,7 @@ var documentSchema = Type4.Object(
         Type4.Object(
           {
             name: name2,
-            documentId: key2(
+            documentId: key3(
               "From this run's Graph download or processed result, never a media URI."
             )
           },
@@ -8707,7 +9255,7 @@ var documentSchema = Type4.Object(
         { maxItems: 8, description: "Expected outputs in order. [] for analysis only." }
       )
     ),
-    jobId: Type4.Optional(key2("Single-use identifier from prepare in this run."))
+    jobId: Type4.Optional(key3("Single-use identifier from prepare in this run."))
   },
   { additionalProperties: false }
 );
@@ -8834,7 +9382,7 @@ function register(binding, source2, hash, pin) {
   requireValid2(
     sources.size < 512 && source2.sizeBytes > 0 && source2.sizeBytes <= 16 * MiB && source2.uri.startsWith("media://inbound/") && /^[a-f0-9]{64}$/.test(hash)
   );
-  const documentId = randomBytes7(32).toString("hex");
+  const documentId = randomBytes8(32).toString("hex");
   sources.set(documentId, {
     ...binding,
     pin,
@@ -8898,10 +9446,10 @@ function discardCopy(id4) {
   copies.delete(id4);
 }
 function claimCopy(config, context, account, p, replaceOriginal2 = false) {
-  const key3 = String(p.routineId);
-  const copy = copies.get(key3);
+  const key4 = String(p.routineId);
+  const copy = copies.get(key4);
   requireValid2(copy && copy.replaceOriginal === replaceOriginal2 && copy.scope === owner(config, context, account).scope && copy.expires > Date.now() && copy.rootLabel === p.rootLabel && copy.relativePath === p.relativePath && copy.sourceMediaUri === p.sourceMediaUri && copy.sourceSha256 === p.sourceSha256 && copy.sourceByteSize === p.sourceByteSize);
-  copies.delete(key3);
+  copies.delete(key4);
   return copy;
 }
 function endDocuments(session) {
@@ -9083,9 +9631,9 @@ async function processDocument(config, context, account, p, read, signal, rechec
           const summary = { ok: true, result: result3, validation: "verified_locally", sources: task.pins.map(({ rootLabel: rootLabel3, relativePath: relativePath2 }) => ({ rootLabel: rootLabel3, relativePath: relativePath2 })) };
           sources.delete(artifact2.documentId);
           if (!destination) return { ...summary, preview: true, ...previewEvidence(task) };
-          for (const [key3, c] of copies) if (c.expires <= Date.now()) copies.delete(key3);
+          for (const [key4, c] of copies) if (c.expires <= Date.now()) copies.delete(key4);
           requireValid2(copies.size < 128);
-          const routineId = randomBytes7(32).toString("hex");
+          const routineId = randomBytes8(32).toString("hex");
           copies.set(routineId, {
             ...binding,
             replaceOriginal: replaceOriginal2,
@@ -9195,7 +9743,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
   );
   const bytes = Buffer.from(
     JSON.stringify({
-      nonce: randomBytes7(32).toString("hex"),
+      nonce: randomBytes8(32).toString("hex"),
       image: config.documentRuntime.image,
       job: { inputs, code: p.code, outputs: p.outputs }
     }) + "\n"
@@ -9328,9 +9876,9 @@ function searchResults(page3, indexed, accountId) {
 }
 
 // src/onedrive-request-trace.ts
-import { createHash as createHash18, createHmac as createHmac5, randomBytes as randomBytes8 } from "node:crypto";
+import { createHash as createHash18, createHmac as createHmac6, randomBytes as randomBytes9 } from "node:crypto";
 import { readFileSync as readFileSync2 } from "node:fs";
-var generation = randomBytes8(12).toString("hex");
+var generation = randomBytes9(12).toString("hex");
 var keySymbol = /* @__PURE__ */ Symbol.for("@baumus/graph/onedrive-request-trace-key/v1");
 var globals2 = globalThis;
 var build;
@@ -9338,10 +9886,10 @@ var loadedAt = Date.now();
 function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = fetch) {
   const match = process.env.OPENCLAW_GRAPH_TRACE_FOLDER_SHA256;
   if (!match || Date.now() - loadedAt > 30 * 6e4 || match !== createHash18("sha256").update(JSON.stringify([account ?? null, root3, parent])).digest("hex")) return fetchFn;
-  const key3 = globals2[keySymbol] ??= randomBytes8(32);
-  const fingerprint2 = (kind, value) => createHmac5("sha256", key3).update(kind + "\0" + value).digest("hex").slice(0, 24);
+  const key4 = globals2[keySymbol] ??= randomBytes9(32);
+  const fingerprint2 = (kind, value) => createHmac6("sha256", key4).update(kind + "\0" + value).digest("hex").slice(0, 24);
   const correlation = fingerprint2("folder", match);
-  const call = randomBytes8(12).toString("hex");
+  const call = randomBytes9(12).toString("hex");
   let remaining = 20;
   const wrapped = async (input, init) => {
     let details;
@@ -9605,12 +10153,12 @@ var MAX_LISTS = 20;
 var MAX_PAGES = 4;
 var MAX_ROWS = 100;
 var OPEN = /* @__PURE__ */ new Set(["notStarted", "inProgress", "waitingOnOthers", "deferred"]);
-function record2(value) {
+function record3(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid_provider_response");
   return value;
 }
 function page2(value, path, nextPath) {
-  const payload = record2(value);
+  const payload = record3(value);
   if (!Array.isArray(payload.value)) throw new Error("invalid_provider_response");
   const link3 = payload["@odata.nextLink"];
   return {
@@ -9620,7 +10168,7 @@ function page2(value, path, nextPath) {
 }
 function dueDate(value) {
   if (value == null) return null;
-  const { dateTime: dateTime2, timeZone: timeZone2 } = record2(value);
+  const { dateTime: dateTime2, timeZone: timeZone2 } = record3(value);
   if (typeof dateTime2 !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?(?:Z|[+-]\d\d:\d\d)?$/i.test(dateTime2)) throw new Error("invalid_provider_response");
   const hasOffset = /(?:Z|[+-]\d\d:\d\d)$/i.test(dateTime2);
   if (!hasOffset && timeZone2 !== "UTC" && timeZone2 !== "Etc/UTC") throw new Error("invalid_provider_response");
@@ -9641,7 +10189,7 @@ async function readTodoAggregate({
   bounded: bounded2,
   callerSignal,
   runWorkers,
-  limit: limit2
+  limit: limit3
 }) {
   const inventory = page2(await read(`${LISTS}?$top=${MAX_LISTS}`), LISTS, nextPath);
   bounded2.throwIfAborted();
@@ -9649,7 +10197,7 @@ async function readTodoAggregate({
   let inventoryComplete = !inventory.next && inventory.rows.length <= MAX_LISTS;
   for (const value of inventory.rows.slice(0, MAX_LISTS)) {
     try {
-      const { id: id4, displayName } = record2(value);
+      const { id: id4, displayName } = record3(value);
       if (typeof id4 !== "string") throw new Error("invalid_provider_response");
       safeId(id4);
       lists.set(id4, { listId: id4, listName: typeof displayName === "string" ? displayName : id4, state: "not_started", scanned: 0 });
@@ -9676,7 +10224,7 @@ async function readTodoAggregate({
           for (const value of result2.rows.slice(0, remaining)) {
             entry.scanned++;
             try {
-              const { id: id4, title, status, dueDateTime } = record2(value);
+              const { id: id4, title, status, dueDateTime } = record3(value);
               if (status === "completed") continue;
               if (typeof id4 !== "string" || typeof title !== "string" || typeof status !== "string" || !OPEN.has(status)) throw new Error("invalid_provider_response");
               safeId(id4);
@@ -9717,7 +10265,7 @@ async function readTodoAggregate({
     listsComplete: coverage.filter(({ state }) => state === "complete").length,
     coverage: coverage.map(({ listId, state, scanned }) => ({ listId, state, scanned })),
     matchedInScan: candidates.length,
-    items: candidates.slice(0, limit2),
+    items: candidates.slice(0, limit3),
     outputLimited: false,
     coverageOutputLimited: false,
     detailAction: "get_task"
@@ -9905,20 +10453,20 @@ function describeParameters(schema2) {
 }
 
 // src/search-progress.ts
-function searchEvidence(record4) {
-  if (record4.error === "onedrive_agents_instructions_required" || typeof record4.error === "string" && record4.error.startsWith("onedrive_agents_instructions_required:") || record4.error === "instruction_acknowledgement_invalid")
+function searchEvidence(record5) {
+  if (record5.error === "onedrive_agents_instructions_required" || typeof record5.error === "string" && record5.error.startsWith("onedrive_agents_instructions_required:") || record5.error === "instruction_acknowledgement_invalid")
     return { next_action: "acknowledge" };
-  if (record4.ok === false || typeof record4.scan_complete !== "boolean") return {};
-  const coverage = record4.coverage ?? {};
+  if (record5.ok === false || typeof record5.scan_complete !== "boolean") return {};
+  const coverage = record5.coverage ?? {};
   const reason = coverage.terminal_reason;
-  const snapshot2 = record4.freshness === "catalog_snapshot" || coverage.scope === "catalog_snapshot";
-  const indexed = record4.match_basis === "provider_index" || coverage.exhausted === "provider_index";
+  const snapshot2 = record5.freshness === "catalog_snapshot" || coverage.scope === "catalog_snapshot";
+  const indexed = record5.match_basis === "provider_index" || coverage.exhausted === "provider_index";
   const inconclusive = reason === "catalog_inconclusive";
   const live = !snapshot2 && !indexed && !inconclusive && reason !== "catalog_unavailable" && reason !== "catalog_changed";
-  const done = record4.scan_complete && !record4.continuation;
+  const done = record5.scan_complete && !record5.continuation;
   const shortcuts = coverage.shortcut_coverage;
   const inventory = live && done && coverage.exhausted === "enumeration" && shortcuts !== "verified_partial" && shortcuts !== "excluded";
-  const next_action = record4.search_recovery === "verify_metadata" ? "verify_metadata" : record4.search_recovery === "try_literal_filename" ? "literal_fallback" : record4.continuation ? record4.continuation_reason === "provider_throttled" ? "retry" : "resume" : inventory ? "complete" : "narrow";
+  const next_action = record5.search_recovery === "verify_metadata" ? "verify_metadata" : record5.search_recovery === "try_literal_filename" ? "literal_fallback" : record5.continuation ? record5.continuation_reason === "provider_throttled" ? "retry" : "resume" : inventory ? "complete" : "narrow";
   const source2 = indexed ? "provider_index" : live ? "enumeration" : "catalog";
   const capped = [
     "slice_limit",
@@ -9936,7 +10484,7 @@ function searchEvidence(record4) {
   const sources2 = [{
     source: source2,
     next_action,
-    reason: record4.continuation ? record4.continuation_reason === "provider_throttled" ? "throttled" : "pending" : capped ? "capped" : !live && !indexed && !snapshot2 ? "blocked" : indexed && done ? "index_only" : inventory ? "exhausted" : "incomplete"
+    reason: record5.continuation ? record5.continuation_reason === "provider_throttled" ? "throttled" : "pending" : capped ? "capped" : !live && !indexed && !snapshot2 ? "blocked" : indexed && done ? "index_only" : inventory ? "exhausted" : "incomplete"
   }];
   if (shortcuts === "verified_partial" || shortcuts === "excluded")
     sources2.push({ source: "shortcuts", reason: shortcuts, next_action: "narrow" });
@@ -9946,14 +10494,14 @@ function searchEvidence(record4) {
     index_freshness: indexed ? "unknown" : null,
     enumeration_exhausted: live ? inventory || reason === "live_page_ranking" : null,
     index_exhausted: indexed ? done : null,
-    catalog_exhausted: snapshot2 ? !record4.continuation && !record4.truncated && reason !== "verification_timeout" : null,
+    catalog_exhausted: snapshot2 ? !record5.continuation && !record5.truncated && reason !== "verification_timeout" : null,
     catalog_freshness: snapshot2 ? "snapshot" : reason === "catalog_changed" ? "changed" : inconclusive && coverage.catalog_status === "stale" ? "stale" : inconclusive || reason === "catalog_unavailable" ? "unavailable" : null,
     inventory_complete: inventory,
     unresolved_count: inventory ? 0 : null,
     content_verified: false
   } };
 }
-async function searchSlice(read, saved, signal, indexed, limit2) {
+async function searchSlice(read, saved, signal, indexed, limit3) {
   const prior = saved ?? { slices: 0, matched: false };
   const partial = { items: [], truncated: false, scan_complete: false, match_satisfied: prior.matched };
   const terminal = (terminal_reason) => ({ ...partial, coverage: { status: "partial", terminal_reason } });
@@ -10025,13 +10573,13 @@ async function searchSlice(read, saved, signal, indexed, limit2) {
     ...pending && !reason ? {
       continuationState: progress,
       ...throttled ? { retry_after_ms: retry_after_ms ?? 1e3 } : {},
-      continuation_reason: stalled ? continuation_reason : page3.items.length >= limit2 ? "result_limit" : continuation_reason ?? "work_budget"
+      continuation_reason: stalled ? continuation_reason : page3.items.length >= limit3 ? "result_limit" : continuation_reason ?? "work_budget"
     } : {}
   };
 }
 
 // src/index.ts
-import { createHash as createHash26, createHmac as createHmac6, randomBytes as randomBytes9 } from "node:crypto";
+import { createHash as createHash26, createHmac as createHmac7, randomBytes as randomBytes10 } from "node:crypto";
 import { resolve as resolve3 } from "node:path";
 import { Type as Type5 } from "typebox";
 import { root as secureRoot2 } from "@openclaw/fs-safe";
@@ -10291,14 +10839,14 @@ async function automaticServiceHealth(params) {
   let timer;
   let abort;
   const work = async () => {
-    const record4 = await readVaultCredential(stateDir, params.config.credentialVaultKey);
+    const record5 = await readVaultCredential(stateDir, params.config.credentialVaultKey);
     if (Date.now() - started >= budget) return unavailable3("diagnostic_timeout");
-    if (!record4.credential.scopes.some((s) => s.toLowerCase() === "servicehealth.read.all")) return noGrant();
-    if (["consumers", "common"].includes(record4.credential.tenant.toLowerCase())) return { status: "unsupported", reason: "organizational_tenant_required", evidence: "observed_request_failure" };
-    const key3 = createHash22("sha256").update(JSON.stringify([params.stateDir, record4.envelope.keyId, record4.envelope.generation, record4.digest, params.service])).digest("hex");
-    const hit = cache.get(key3);
+    if (!record5.credential.scopes.some((s) => s.toLowerCase() === "servicehealth.read.all")) return noGrant();
+    if (["consumers", "common"].includes(record5.credential.tenant.toLowerCase())) return { status: "unsupported", reason: "organizational_tenant_required", evidence: "observed_request_failure" };
+    const key4 = createHash22("sha256").update(JSON.stringify([params.stateDir, record5.envelope.keyId, record5.envelope.generation, record5.digest, params.service])).digest("hex");
+    const hit = cache.get(key4);
     if (hit && hit.until > Date.now()) return hit.value;
-    const current = flights.get(key3);
+    const current = flights.get(key4);
     if (current) return current;
     const controller = new AbortController();
     if (flights.size >= 64) return unavailable3("diagnostic_capacity");
@@ -10320,11 +10868,11 @@ async function automaticServiceHealth(params) {
         if (expire) clearTimeout(expire);
       }
     })();
-    flights.set(key3, task);
+    flights.set(key4, task);
     void task.then((value) => {
       if (cache.size >= 64) cache.delete(cache.keys().next().value);
-      cache.set(key3, { until: Date.now() + 3e4, value });
-      flights.delete(key3);
+      cache.set(key4, { until: Date.now() + 3e4, value });
+      flights.delete(key4);
     });
     return task;
   };
@@ -10450,15 +10998,15 @@ var DeviceCodeSignIn = class {
     if (this.starting) throw new Error("device_authorization_in_progress");
     this.starting = true;
     try {
-      const key3 = this.config.credentialVaultKey;
-      if (typeof key3 !== "string") {
+      const key4 = this.config.credentialVaultKey;
+      if (typeof key4 !== "string") {
         if (mode2 !== "create") throw new Error("credential_vault_unavailable");
-        if (key3 === void 0) throw new Error("credential_vault_key_missing");
-        if (key3 !== null && typeof key3 === "object") throw new Error("credential_vault_key_unresolved");
+        if (key4 === void 0) throw new Error("credential_vault_key_missing");
+        if (key4 !== null && typeof key4 === "object") throw new Error("credential_vault_key_unresolved");
         throw new Error("credential_vault_key_invalid");
       }
       try {
-        decodeVaultKey(key3);
+        decodeVaultKey(key4);
       } catch {
         throw new Error(mode2 === "create" ? "credential_vault_key_invalid" : "credential_vault_unavailable");
       }
@@ -10468,16 +11016,16 @@ var DeviceCodeSignIn = class {
       let expectedBinding;
       let recoveryMarkerMac;
       if (mode2 === "create") {
-        const inspected = await inspectVaultCredential(this.stateDir(), key3);
+        const inspected = await inspectVaultCredential(this.stateDir(), key4);
         if (inspected.result === "quarantined") throw new Error("credential_vault_conflict_quarantined");
         if (inspected.result === "unavailable") throw new Error("credential_vault_unavailable");
         if (inspected.result !== "missing") throw new Error("credential_vault_conflict_exists");
       } else {
-        const inspected = await inspectVaultCredential(this.stateDir(), key3);
+        const inspected = await inspectVaultCredential(this.stateDir(), key4);
         if (mode2 !== "recover" && inspected.result === "quarantined") throw new Error("credential_vault_conflict_quarantined");
         if (inspected.result !== (mode2 === "recover" ? "quarantined" : "valid")) throw new Error("credential_vault_unavailable");
-        const recovery = mode2 === "recover" ? await readVaultRecoveryBasis(this.stateDir(), key3) : void 0;
-        const current = recovery?.current ?? await readVaultCredential(this.stateDir(), key3);
+        const recovery = mode2 === "recover" ? await readVaultRecoveryBasis(this.stateDir(), key4) : void 0;
+        const current = recovery?.current ?? await readVaultCredential(this.stateDir(), key4);
         recoveryMarkerMac = recovery?.markerMac;
         if (clientId === void 0 && tenant === void 0) {
           clientId = current.credential.clientId;
@@ -10501,7 +11049,7 @@ var DeviceCodeSignIn = class {
       const now = Date.now();
       const session = { id: randomUUID7(), state: "pending", expiresAt: now + Math.min(Number(value.expires_in) * 1e3, MAX_LIFETIME_MS), interval: Number(value.interval) * 1e3, deviceCode: value.device_code, userCode: value.user_code, verificationUri: value.verification_uri, clientId, tenant, scopes, mode: mode2, oneDriveSetup, expectedBinding, recoveryMarkerMac };
       this.session = session;
-      void this.poll(session, key3).catch(() => {
+      void this.poll(session, key4).catch(() => {
         if (this.session === session && session.state === "pending") {
           session.state = "failed";
           session.error = "device_authorization_failed";
@@ -10535,7 +11083,7 @@ var DeviceCodeSignIn = class {
     }
     return { state: this.session.state, ...this.session.error ? { error: this.session.error } : {}, ...this.session.microsoftErrorCodes ? { microsoftErrorCodes: [...this.session.microsoftErrorCodes] } : {}, ...this.session.grantedScopes ? { scopes: this.session.grantedScopes } : {} };
   }
-  async poll(session, key3) {
+  async poll(session, key4) {
     while (this.session === session && session.state === "pending" && Date.now() < session.expiresAt) {
       await this.wait(session.interval);
       if (this.session !== session || session.state !== "pending" || Date.now() >= session.expiresAt) break;
@@ -10574,13 +11122,13 @@ var DeviceCodeSignIn = class {
         if (JSON.stringify(checkedScopes(validatePolicy(this.config.policy), session.mode !== "reauthorize" && this.allowFolderSetup, session.oneDriveSetup)) !== JSON.stringify(session.scopes)) throw new Error("credential_vault_conflict_policy_changed");
         session.committing = true;
         if (session.mode !== "create") {
-          await replaceVaultCredentialAfterReauthorization(this.stateDir(), key3, session.expectedBinding, credential, session.recoveryMarkerMac);
+          await replaceVaultCredentialAfterReauthorization(this.stateDir(), key4, session.expectedBinding, credential, session.recoveryMarkerMac);
         } else {
           const lock = await acquireVaultLock(this.stateDir(), "device-code-sign-in");
           try {
-            if ((await inspectVaultCredential(this.stateDir(), key3)).result !== "missing") throw new Error("credential_vault_conflict_exists");
+            if ((await inspectVaultCredential(this.stateDir(), key4)).result !== "missing") throw new Error("credential_vault_conflict_exists");
             if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
-            await createVaultCredential(this.stateDir(), credential, key3);
+            await createVaultCredential(this.stateDir(), credential, key4);
           } finally {
             await lock.release().catch(() => void 0);
           }
@@ -10659,8 +11207,8 @@ function keyFor(config) {
   decodeVaultKey(config.credentialVaultKey);
   return config.credentialVaultKey;
 }
-function receipt(result2, record4) {
-  return { result: result2, ...record4 ? { generation: record4.envelope.generation, keyId: record4.envelope.keyId, digest: record4.digest, binding: vaultRecordBinding(record4).binding } : {}, timestamp: (/* @__PURE__ */ new Date()).toISOString() };
+function receipt(result2, record5) {
+  return { result: result2, ...record5 ? { generation: record5.envelope.generation, keyId: record5.envelope.keyId, digest: record5.digest, binding: vaultRecordBinding(record5).binding } : {}, timestamp: (/* @__PURE__ */ new Date()).toISOString() };
 }
 function resolveHostCliInvocation(execPath = process.execPath, argv = process.argv) {
   const entry = argv[1];
@@ -10737,19 +11285,19 @@ async function writePassCredential(secretRef, credential) {
 }
 async function restorePass(config, stateDir, destinationRef, apply, dependencies = {}) {
   policyFor(config);
-  const key3 = keyFor(config);
+  const key4 = keyFor(config);
   if (!validPassRef(destinationRef)) throw new Error("invalid_secret_reference");
-  if (!apply) return receipt("ready", await readVaultCredential(stateDir, key3));
+  if (!apply) return receipt("ready", await readVaultCredential(stateDir, key4));
   const lock = await acquireVaultLock(stateDir, "restore-pass");
   try {
-    const record4 = await readVaultCredential(stateDir, key3);
+    const record5 = await readVaultCredential(stateDir, key4);
     if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked");
     try {
-      await (dependencies.writePass ?? writePassCredential)(destinationRef, record4.credential);
+      await (dependencies.writePass ?? writePassCredential)(destinationRef, record5.credential);
       const observed = await (dependencies.readPass ?? readCredential)(destinationRef);
-      return receipt(sameCredential(observed, record4.credential) ? "complete" : "unknown", record4);
+      return receipt(sameCredential(observed, record5.credential) ? "complete" : "unknown", record5);
     } catch {
-      return receipt("unknown", record4);
+      return receipt("unknown", record5);
     }
   } finally {
     await lock.release().catch(() => void 0);
@@ -10757,8 +11305,8 @@ async function restorePass(config, stateDir, destinationRef, apply, dependencies
 }
 async function recoverCredential(config, stateDir, expectedBinding, apply) {
   policyFor(config);
-  const record4 = await clearVaultQuarantine(stateDir, keyFor(config), expectedBinding, apply);
-  return receipt(apply ? "recovered" : "quarantined", record4);
+  const record5 = await clearVaultQuarantine(stateDir, keyFor(config), expectedBinding, apply);
+  return receipt(apply ? "recovered" : "quarantined", record5);
 }
 async function exactConfirmation(expected) {
   if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Error("interactive_confirmation_required");
@@ -10792,7 +11340,7 @@ function exactParams(value, keys) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid_rpc_parameters");
   const params = value;
   const actual = Object.keys(params);
-  if (actual.length !== keys.length || actual.some((key3) => !keys.includes(key3))) throw new Error("invalid_rpc_parameters");
+  if (actual.length !== keys.length || actual.some((key4) => !keys.includes(key4))) throw new Error("invalid_rpc_parameters");
   return params;
 }
 function applyParam(value) {
@@ -10904,7 +11452,7 @@ function exactResult(value, required, optional = []) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("internal_error");
   const result2 = value;
   const keys = Object.keys(result2);
-  if (required.some((key3) => !keys.includes(key3)) || keys.some((key3) => !required.includes(key3) && !optional.includes(key3))) throw new Error("internal_error");
+  if (required.some((key4) => !keys.includes(key4)) || keys.some((key4) => !required.includes(key4) && !optional.includes(key4))) throw new Error("internal_error");
   return result2;
 }
 function validateMetadata(value) {
@@ -10928,7 +11476,7 @@ function receiptResult(value, allowed, metadataRequired) {
   if (typeof parsed.result !== "string" || !allowed.includes(parsed.result) || typeof parsed.timestamp !== "string" || !Number.isFinite(Date.parse(parsed.timestamp)) || new Date(parsed.timestamp).toISOString() !== parsed.timestamp) throw new Error("internal_error");
   const required = typeof metadataRequired === "function" ? metadataRequired(parsed.result) : metadataRequired;
   if (required) validateMetadata(parsed);
-  else if (Object.keys(parsed).some((key3) => ["generation", "keyId", "digest", "binding"].includes(key3))) throw new Error("internal_error");
+  else if (Object.keys(parsed).some((key4) => ["generation", "keyId", "digest", "binding"].includes(key4))) throw new Error("internal_error");
   return value;
 }
 function deviceStartResult(value) {
@@ -11087,7 +11635,7 @@ import { readConfigFileSnapshotForWrite } from "openclaw/plugin-sdk/config-mutat
 // src/config-policy-identity.ts
 function canonicalPolicy(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalPolicy).join(",")}]`;
-  if (value && typeof value === "object") return `{${Object.keys(value).sort().map((key3) => `${JSON.stringify(key3)}:${canonicalPolicy(value[key3])}`).join(",")}}`;
+  if (value && typeof value === "object") return `{${Object.keys(value).sort().map((key4) => `${JSON.stringify(key4)}:${canonicalPolicy(value[key4])}`).join(",")}}`;
   return JSON.stringify(value) ?? "null";
 }
 
@@ -11130,18 +11678,18 @@ function planToolExposure(required, entries, globalDeny = []) {
     const tools = entries[agentId]?.tools ?? {};
     if (tools.allow && tools.alsoAllow) throw new Error(`conflicting_tool_policy:${agentId}`);
     for (const name3 of names) if ([...globalDeny, ...tools.deny ?? []].some((pattern) => ["group:plugins", "microsoft-graph"].includes(pattern.toLowerCase()) || matches3(pattern, name3))) throw new Error(`denied_tool:${agentId}:${name3}`);
-    const key3 = tools.allow ? "allow" : "alsoAllow";
-    const before = tools[key3] ?? [];
+    const key4 = tools.allow ? "allow" : "alsoAllow";
+    const before = tools[key4] ?? [];
     const missing4 = names.filter((name3) => !before.some((pattern) => matches3(pattern, name3)));
     if (!missing4.length) continue;
     const value = [...before, ...missing4];
-    patch[agentId] = { tools: { [key3]: value } };
-    expected[agentId] = { key: key3, value };
+    patch[agentId] = { tools: { [key4]: value } };
+    expected[agentId] = { key: key4, value };
   }
   return { patch, expected };
 }
 function oneDriveToolExposureSaved(entries, expected) {
-  return Object.entries(expected).every(([id4, { key: key3, value }]) => JSON.stringify(entries?.[id4]?.tools?.[key3]) === JSON.stringify(value));
+  return Object.entries(expected).every(([id4, { key: key4, value }]) => JSON.stringify(entries?.[id4]?.tools?.[key4]) === JSON.stringify(value));
 }
 function planChangedToolExposure(before, after, entries, globalDeny = []) {
   const required = {};
@@ -11185,8 +11733,8 @@ function planPolicyToolReconciliation(policy, entries, globalDeny = [], preserve
   for (const agent of /* @__PURE__ */ new Set([...Object.keys(required), ...Object.keys(entries ?? {})])) {
     const names = required[agent] ?? [];
     const tools = entries?.[agent]?.tools ?? {};
-    const key3 = tools.allow ? "allow" : "alsoAllow";
-    const before = tools[key3] ?? [];
+    const key4 = tools.allow ? "allow" : "alsoAllow";
+    const before = tools[key4] ?? [];
     const blocked = names.filter((name3) => [...globalDeny, ...tools.deny ?? []].some((pattern) => ["group:plugins", "microsoft-graph"].includes(pattern.toLowerCase()) || matches3(pattern, name3)));
     const missing4 = names.filter((name3) => !before.some((pattern) => ["group:plugins", "microsoft-graph"].includes(pattern.toLowerCase()) || matches3(pattern, name3)));
     const stale = preserveSharedTools ? [] : before.filter((name3) => ownedTools.has(name3.toLowerCase()) && !names.includes(name3.toLowerCase()));
@@ -11205,13 +11753,13 @@ function planPolicyToolReconciliation(policy, entries, globalDeny = [], preserve
       continue;
     }
     const value = [...before.filter((name3) => !stale.includes(name3)), ...missing4.filter((name3) => !blocked.includes(name3))];
-    if (key3 === "allow" && before.length > 0 && value.length === 0) {
+    if (key4 === "allow" && before.length > 0 && value.length === 0) {
       issue.reason = "empty_allow_would_broaden_access";
       continue;
     }
     if (JSON.stringify(value) !== JSON.stringify(before)) {
-      patch[agent] = { tools: { [key3]: value } };
-      expected[agent] = { key: key3, value };
+      patch[agent] = { tools: { [key4]: value } };
+      expected[agent] = { key: key4, value };
     }
   }
   return { patch, expected, drift };
@@ -11303,10 +11851,10 @@ var ActivationJournal = class {
     }
     const lock = await acquireFileLock2(this.file, { managerKey: "microsoft-graph-activation", staleRecovery: "fail-closed", staleMs: 6e4, timeoutMs: 5e3, payload: () => ({ pid: process.pid, operation: "activation-intent" }) });
     try {
-      return await fn(await this.read(), async (record4) => {
-        parseRecord(record4);
-        if (Buffer.byteLength(JSON.stringify(record4)) > 64 * 1024) throw Error("activation_record_too_large");
-        await replaceFileAtomic2({ filePath: this.file, content: JSON.stringify(record4) + "\n", mode: 384, dirMode: 448, preserveExistingMode: false, destinationHardlinks: "reject", copyFallbackOnPermissionError: false, syncTempFile: true, syncParentDir: true, beforeRename: async () => {
+      return await fn(await this.read(), async (record5) => {
+        parseRecord(record5);
+        if (Buffer.byteLength(JSON.stringify(record5)) > 64 * 1024) throw Error("activation_record_too_large");
+        await replaceFileAtomic2({ filePath: this.file, content: JSON.stringify(record5) + "\n", mode: 384, dirMode: 448, preserveExistingMode: false, destinationHardlinks: "reject", copyFallbackOnPermissionError: false, syncTempFile: true, syncParentDir: true, beforeRename: async () => {
           if (!await lock.verifyStillHeld()) throw Error("activation_lock_lost");
         } });
       });
@@ -11324,9 +11872,9 @@ var ActivationJournal = class {
       const plan2 = planChangedToolExposure(before, after, s.config.agents?.entries, s.config.tools?.deny);
       const required = Object.fromEntries(Object.entries(plan2.expected).map(([id4, e]) => [id4, e.value.filter((n) => !(s.config.agents?.entries?.[id4]?.tools?.[e.key] ?? []).includes(n))]));
       if (!Object.keys(required).length) throw Error("activation_no_tools");
-      const record4 = { version: 1, ownerHash: this.ownerHash, id: randomUUID8(), createdAt: Date.now(), targetHash: policyHash(after), sourceHash: sourceHash(s, this.accountId), beforeToolsHash: toolsHash(s, required), required, managed: current?.managed, state: "prepared" };
-      await write(record4);
-      return record4;
+      const record5 = { version: 1, ownerHash: this.ownerHash, id: randomUUID8(), createdAt: Date.now(), targetHash: policyHash(after), sourceHash: sourceHash(s, this.accountId), beforeToolsHash: toolsHash(s, required), required, managed: current?.managed, state: "prepared" };
+      await write(record5);
+      return record5;
     });
   }
   /** Single claimed repair: only the already-saved, active policy is authority.
@@ -11344,53 +11892,53 @@ var ActivationJournal = class {
       const skillChecks = this.accountId === void 0 && !Object.keys(configEntry(s)?.accounts ?? {}).length ? syncWorkflow(s, plan2, desired, managed) : {};
       if (!Object.keys(plan2.patch).length) return null;
       const required = Object.fromEntries(Object.keys(plan2.patch).map((agent) => [agent, desired[agent] ?? []]));
-      const record4 = { version: 1, ownerHash: this.ownerHash, id: randomUUID8(), createdAt: Date.now(), targetHash, sourceHash: sourceHash(s, this.accountId), beforeToolsHash: toolsHash(s, required), required, managed, skillChecks, expected: plan2.expected, state: "issued" };
-      await write(record4);
-      return { record: record4, patch: plan2.patch, expected: plan2.expected, baseHash };
+      const record5 = { version: 1, ownerHash: this.ownerHash, id: randomUUID8(), createdAt: Date.now(), targetHash, sourceHash: sourceHash(s, this.accountId), beforeToolsHash: toolsHash(s, required), required, managed, skillChecks, expected: plan2.expected, state: "issued" };
+      await write(record5);
+      return { record: record5, patch: plan2.patch, expected: plan2.expected, baseHash };
     });
   }
   async status() {
-    const record4 = await this.read();
-    if (!record4 || record4.ownerHash !== this.ownerHash || ["complete", "cancelled"].includes(record4.state) || Date.now() - record4.createdAt > 24 * 36e5) return null;
+    const record5 = await this.read();
+    if (!record5 || record5.ownerHash !== this.ownerHash || ["complete", "cancelled"].includes(record5.state) || Date.now() - record5.createdAt > 24 * 36e5) return null;
     const s = await this.snapshot();
-    if (policyHash(savedPolicy(s, this.accountId)) !== record4.targetHash || sourceHash(s, this.accountId) !== record4.sourceHash) return null;
-    return record4;
+    if (policyHash(savedPolicy(s, this.accountId)) !== record5.targetHash || sourceHash(s, this.accountId) !== record5.sourceHash) return null;
+    return record5;
   }
   async claim(id4, activeHash) {
-    return this.transaction(async (record4, write) => {
-      if (!record4 || record4.ownerHash !== this.ownerHash || record4.id !== id4 || record4.state !== "prepared" || Date.now() - record4.createdAt > 24 * 36e5) throw Error("activation_not_claimable");
+    return this.transaction(async (record5, write) => {
+      if (!record5 || record5.ownerHash !== this.ownerHash || record5.id !== id4 || record5.state !== "prepared" || Date.now() - record5.createdAt > 24 * 36e5) throw Error("activation_not_claimable");
       const s = await this.snapshot();
-      if (activeHash !== record4.targetHash || policyHash(savedPolicy(s, this.accountId)) !== record4.targetHash || sourceHash(s, this.accountId) !== record4.sourceHash || toolsHash(s, record4.required) !== record4.beforeToolsHash) throw Error("activation_conflict");
-      const plan2 = planToolExposure(record4.required, s.config.agents?.entries, s.config.tools?.deny);
+      if (activeHash !== record5.targetHash || policyHash(savedPolicy(s, this.accountId)) !== record5.targetHash || sourceHash(s, this.accountId) !== record5.sourceHash || toolsHash(s, record5.required) !== record5.beforeToolsHash) throw Error("activation_conflict");
+      const plan2 = planToolExposure(record5.required, s.config.agents?.entries, s.config.tools?.deny);
       const baseHash = this.projectHash(s.hash);
-      record4.state = "issued";
-      record4.expected = plan2.expected;
-      await write(record4);
-      return { record: record4, ...plan2, baseHash };
+      record5.state = "issued";
+      record5.expected = plan2.expected;
+      await write(record5);
+      return { record: record5, ...plan2, baseHash };
     });
   }
   async cancel(id4) {
-    return this.transaction(async (record4, write) => {
-      if (!record4 || record4.ownerHash !== this.ownerHash || record4.id !== id4) throw Error("activation_conflict");
-      record4.state = "cancelled";
-      await write(record4);
+    return this.transaction(async (record5, write) => {
+      if (!record5 || record5.ownerHash !== this.ownerHash || record5.id !== id4) throw Error("activation_conflict");
+      record5.state = "cancelled";
+      await write(record5);
       return { cancelled: true };
     });
   }
   async complete(id4, activeHash) {
-    return this.transaction(async (record4, write) => {
-      if (!record4 || record4.ownerHash !== this.ownerHash || record4.id !== id4 || record4.state !== "issued" || !record4.expected) throw Error("activation_conflict");
+    return this.transaction(async (record5, write) => {
+      if (!record5 || record5.ownerHash !== this.ownerHash || record5.id !== id4 || record5.state !== "issued" || !record5.expected) throw Error("activation_conflict");
       const s = await this.snapshot();
-      if (activeHash !== record4.targetHash || policyHash(savedPolicy(s, this.accountId)) !== record4.targetHash || !oneDriveToolExposureSaved(s.config.agents?.entries, record4.expected)) throw Error("activation_conflict");
-      for (const [agent, expected] of Object.entries(record4.skillChecks ?? {})) {
+      if (activeHash !== record5.targetHash || policyHash(savedPolicy(s, this.accountId)) !== record5.targetHash || !oneDriveToolExposureSaved(s.config.agents?.entries, record5.expected)) throw Error("activation_conflict");
+      for (const [agent, expected] of Object.entries(record5.skillChecks ?? {})) {
         const skills = s.config.agents?.entries?.[agent]?.skills;
         if (!skills || digest5(skills) !== expected) throw Error("activation_conflict");
-        record4.managed ??= {};
-        if (skills.includes(workflow)) record4.managed[agent] = expected;
-        else delete record4.managed[agent];
+        record5.managed ??= {};
+        if (skills.includes(workflow)) record5.managed[agent] = expected;
+        else delete record5.managed[agent];
       }
-      record4.state = "complete";
-      await write(record4);
+      record5.state = "complete";
+      await write(record5);
       return { complete: true };
     });
   }
@@ -11475,7 +12023,7 @@ function registerConfigurationHandlers(api, config, stateDir) {
   }, { scope: "operator.admin" });
   api.registerGatewayMethod("microsoft-graph.configuration.resolveFolder", async ({ params, respond, accountId }) => {
     try {
-      if (!config?.policy || !stateDir || !params || typeof params !== "object" || Array.isArray(params) || Object.keys(params).some((key3) => !["path", "shortcut", "shortcutTree"].includes(key3))) throw new Error("invalid_rpc_parameters");
+      if (!config?.policy || !stateDir || !params || typeof params !== "object" || Array.isArray(params) || Object.keys(params).some((key4) => !["path", "shortcut", "shortcutTree"].includes(key4))) throw new Error("invalid_rpc_parameters");
       const { path: raw, shortcut, shortcutTree } = params;
       if (shortcutTree !== void 0 && (shortcutTree !== true || shortcut !== void 0)) throw new Error("invalid_rpc_parameters");
       if (typeof raw !== "string" || raw.length > 1024 || !raw.startsWith("/") || raw.includes("\\") || /[\u0000-\u001f\u007f]/.test(raw)) throw new Error("invalid_path");
@@ -11756,23 +12304,23 @@ function registerUpdateStatusMethod(api, fetcher = fetch) {
 var fields2 = "id,receivedDateTime,lastModifiedDateTime,isRead";
 var pageStore = new ContinuationStore();
 var checkpointStore = new ContinuationStore(24 * 60 * 60 * 1e3);
-function record3(value) {
+function record4(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid_provider_response");
   return value;
 }
 function item(value) {
-  const row = record3(value);
+  const row = record4(value);
   if (typeof row.id !== "string" || !row.id || row.id.length > 512 || /[\u0000-\u0020\u007f]/.test(row.id)) throw new Error("invalid_provider_response");
   if (Object.hasOwn(row, "@removed")) {
-    record3(row["@removed"]);
+    record4(row["@removed"]);
     return { id: row.id, kind: "removed" };
   }
   const metadata = {};
-  for (const key3 of ["receivedDateTime", "lastModifiedDateTime"]) {
-    const field = row[key3];
+  for (const key4 of ["receivedDateTime", "lastModifiedDateTime"]) {
+    const field = row[key4];
     if (field == null) continue;
     if (typeof field !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?(?:Z|[+-]\d\d:\d\d)$/.test(field)) throw new Error("invalid_provider_response");
-    metadata[key3] = field;
+    metadata[key4] = field;
   }
   if (row.isRead != null) {
     if (typeof row.isRead !== "boolean") throw new Error("invalid_provider_response");
@@ -11784,7 +12332,7 @@ function checkedLink(raw, path, tokenKey, changeType) {
   if (typeof raw !== "string" || !/^https:\/\/graph\.microsoft\.com\//i.test(raw)) throw new Error("invalid_provider_response");
   const canonical = canonicalProviderContinuation(raw, path, "invalid_provider_response");
   const params = new URLSearchParams(canonical.slice(path.length));
-  if (params.getAll(tokenKey).length !== 1 || !params.get(tokenKey) || params.getAll("$select").length > 1 || params.has("$select") && params.get("$select") !== fields2 || params.getAll("changeType").length > 1 || params.has("changeType") && params.get("changeType") !== changeType || [...params.keys()].some((key3) => key3 !== tokenKey && key3 !== "$select" && key3 !== "changeType")) throw new Error("invalid_provider_response");
+  if (params.getAll(tokenKey).length !== 1 || !params.get(tokenKey) || params.getAll("$select").length > 1 || params.has("$select") && params.get("$select") !== fields2 || params.getAll("changeType").length > 1 || params.has("changeType") && params.get("changeType") !== changeType || [...params.keys()].some((key4) => key4 !== tokenKey && key4 !== "$select" && key4 !== "changeType")) throw new Error("invalid_provider_response");
   return canonical;
 }
 function prepareMailDelta(binding, folderId, continuation2, checkpoint, changeType) {
@@ -11808,7 +12356,7 @@ function prepareMailDelta(binding, folderId, continuation2, checkpoint, changeTy
       }
       throw error;
     }
-    const page3 = record3(payload);
+    const page3 = record4(payload);
     const hasNext = Object.hasOwn(page3, "@odata.nextLink");
     const hasDelta = Object.hasOwn(page3, "@odata.deltaLink");
     if (hasNext === hasDelta || !Array.isArray(page3.value) || page3.value.length > 100) throw new Error("invalid_provider_response");
@@ -11991,6 +12539,17 @@ var Config = Type5.Object({
   attachmentDownloadTimeoutMs: Type5.Optional(Type5.Integer({ minimum: 3e4, maximum: 18e5, default: DEFAULT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS, description: "Whole-operation timeout for Outlook attachment downloads and original-message attachment transfers." })),
   oneDriveTransferTimeoutMs: Type5.Optional(Type5.Integer({ minimum: 3e4, maximum: 7 * 24 * 60 * 60 * 1e3, default: DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS, description: "Whole-operation deadline for OneDrive private-media downloads and uploads; each Graph request remains bounded by requestTimeoutMs." }))
 }, { additionalProperties: false });
+function catalogAuthority(policy, agent) {
+  const drive = policy.services.onedrive;
+  return { ...policy, services: { ...policy.services, onedrive: {
+    ...drive,
+    allowed_roots: drive.allowed_roots.map((root3) => ({ ...root3, agents: agent && Object.hasOwn(root3.agents, agent) ? { [agent]: root3.agents[agent] } : {} }))
+  } } };
+}
+function searchPolicyDigest(config, agent) {
+  const policy = config.policy?.connectionCatalog === true && agent ? catalogAuthority(validatePolicy(config.policy), agent) : config.policy;
+  return createHash26("sha256").update(normalizedCriteria(policy)).digest("hex");
+}
 function folderAccess(config, agent, tool, label2) {
   if (!tool.startsWith("onedrive_") || !agent) return config;
   const root3 = config.policy?.services.onedrive.allowed_roots.find((r) => r.label === label2);
@@ -12011,8 +12570,8 @@ function oneDriveApprovalRoot(root3) {
 }
 var APPROVAL_DIAGNOSTIC_KEY = /* @__PURE__ */ Symbol.for("@baumus/openclaw-microsoft-graph/approval-diagnostic/v1");
 var approvalDiagnosticIdentity = globalThis[APPROVAL_DIAGNOSTIC_KEY] ?? (globalThis[APPROVAL_DIAGNOSTIC_KEY] = {
-  key: randomBytes9(32),
-  process: randomBytes9(12).toString("hex")
+  key: randomBytes10(32),
+  process: randomBytes10(12).toString("hex")
 });
 function approvalDiagnostic(logger, tool, callId, stage, fields3 = {}) {
   if (!logger || tool !== "onedrive_upload" && tool !== "onedrive_update") return;
@@ -12022,7 +12581,7 @@ function approvalDiagnostic(logger, tool, callId, stage, fields3 = {}) {
       tool,
       stage,
       process: approvalDiagnosticIdentity.process,
-      call: callId ? createHmac6("sha256", approvalDiagnosticIdentity.key).update(callId).digest("hex").slice(0, 24) : null,
+      call: callId ? createHmac7("sha256", approvalDiagnosticIdentity.key).update(callId).digest("hex").slice(0, 24) : null,
       ...fields3
     }));
   } catch {
@@ -12075,7 +12634,7 @@ function approvalDiagnosticDecision(value) {
 }
 var activeRequests = 0;
 var continuationStore = new ContinuationStore();
-var searchEpochKey = randomBytes9(32);
+var searchEpochKey = randomBytes10(32);
 var ONEDRIVE_STAGING_WORKSPACE_CONTEXTS_KEY = /* @__PURE__ */ Symbol.for("@baumus/openclaw-microsoft-graph/onedrive-staging-workspace-contexts/v1");
 var oneDriveStagingWorkspaceContexts = globalThis[ONEDRIVE_STAGING_WORKSPACE_CONTEXTS_KEY] ?? (globalThis[ONEDRIVE_STAGING_WORKSPACE_CONTEXTS_KEY] = /* @__PURE__ */ new Map());
 async function currentSessionId(lookup, agentId, sessionKey) {
@@ -12221,9 +12780,9 @@ function stagingWorkspaceKey(agentId, sessionId) {
 }
 function bindOneDriveStagingWorkspace(context, tool) {
   if (typeof context.agentId !== "string" || !context.agentId || typeof context.sessionId !== "string" || !context.sessionId || typeof context.workspaceDir !== "string" || !context.workspaceDir) return tool;
-  const key3 = stagingWorkspaceKey(context.agentId, context.sessionId);
-  oneDriveStagingWorkspaceContexts.delete(key3);
-  oneDriveStagingWorkspaceContexts.set(key3, { agentId: context.agentId, sessionId: context.sessionId, workspaceDir: context.workspaceDir });
+  const key4 = stagingWorkspaceKey(context.agentId, context.sessionId);
+  oneDriveStagingWorkspaceContexts.delete(key4);
+  oneDriveStagingWorkspaceContexts.set(key4, { agentId: context.agentId, sessionId: context.sessionId, workspaceDir: context.workspaceDir });
   while (oneDriveStagingWorkspaceContexts.size > MAX_ONEDRIVE_STAGING_WORKSPACE_CONTEXTS) {
     const oldest = oneDriveStagingWorkspaceContexts.keys().next().value;
     if (oldest === void 0) break;
@@ -12233,15 +12792,15 @@ function bindOneDriveStagingWorkspace(context, tool) {
 }
 function stagingWorkspaceFor(context) {
   if (typeof context.agentId !== "string" || !context.agentId || typeof context.sessionId !== "string" || !context.sessionId) return void 0;
-  const key3 = stagingWorkspaceKey(context.agentId, context.sessionId);
-  const entry = oneDriveStagingWorkspaceContexts.get(key3);
+  const key4 = stagingWorkspaceKey(context.agentId, context.sessionId);
+  const entry = oneDriveStagingWorkspaceContexts.get(key4);
   if (!entry) return typeof context.workspaceDir === "string" && context.workspaceDir ? context.workspaceDir : void 0;
-  oneDriveStagingWorkspaceContexts.delete(key3);
-  oneDriveStagingWorkspaceContexts.set(key3, entry);
+  oneDriveStagingWorkspaceContexts.delete(key4);
+  oneDriveStagingWorkspaceContexts.set(key4, entry);
   return entry.workspaceDir;
 }
 function clearStagingWorkspaceSession(sessionId) {
-  for (const [key3, entry] of oneDriveStagingWorkspaceContexts) if (entry.sessionId === sessionId) oneDriveStagingWorkspaceContexts.delete(key3);
+  for (const [key4, entry] of oneDriveStagingWorkspaceContexts) if (entry.sessionId === sessionId) oneDriveStagingWorkspaceContexts.delete(key4);
 }
 var accountContext = new AsyncLocalStorage();
 function stateDirForVault() {
@@ -12271,9 +12830,9 @@ var WarningApprovalTrustStore = class {
     return this.#scopes.has(this.#key(scope));
   }
   grant(scope) {
-    const key3 = this.#key(scope);
-    if (!this.#scopes.has(key3) && this.#scopes.size >= this.maximum) throw new Error("warning_approval_trust_capacity_exceeded");
-    this.#scopes.add(key3);
+    const key4 = this.#key(scope);
+    if (!this.#scopes.has(key4) && this.#scopes.size >= this.maximum) throw new Error("warning_approval_trust_capacity_exceeded");
+    this.#scopes.add(key4);
   }
   clear() {
     this.#scopes.clear();
@@ -12281,15 +12840,15 @@ var WarningApprovalTrustStore = class {
 };
 function lifecycleResult(toolName, value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
-  const record4 = value;
+  const record5 = value;
   const mutation2 = toolName !== documentTool && classifyApproval(toolName, {}) !== "none" && !toolName.endsWith("_read") && toolName !== "onedrive_agents_instructions";
-  const ok = record4.ok !== false;
-  const incomplete = toolName === "onedrive_search" && record4.scan_complete === false || record4.truncated === true || record4.completeness === "partial" || record4.completeness === "unknown" || record4.outcome === "partial" || record4.outcome === "applied_with_warning" || record4.action === "aggregate_open_tasks" && (record4.outputLimited === true || record4.coverageOutputLimited === true);
-  const code = typeof record4.error === "string" ? record4.error : ok ? incomplete ? "partial_results" : "ok" : "operation_failed";
-  if (toolName === "outlook_mail_write" && record4.action === "sync_attachments" && !ok && record4.writeAttempted) {
-    const applied = Array.isArray(record4.completed) && record4.completed.length > 0;
+  const ok = record5.ok !== false;
+  const incomplete = toolName === "onedrive_search" && record5.scan_complete === false || record5.truncated === true || record5.completeness === "partial" || record5.completeness === "unknown" || record5.outcome === "partial" || record5.outcome === "applied_with_warning" || record5.action === "aggregate_open_tasks" && (record5.outputLimited === true || record5.coverageOutputLimited === true);
+  const code = typeof record5.error === "string" ? record5.error : ok ? incomplete ? "partial_results" : "ok" : "operation_failed";
+  if (toolName === "outlook_mail_write" && record5.action === "sync_attachments" && !ok && record5.writeAttempted) {
+    const applied = Array.isArray(record5.completed) && record5.completed.length > 0;
     return {
-      ...record4,
+      ...record5,
       code,
       phase: applied ? "partial" : "failed",
       writeStatus: "uncertain",
@@ -12298,32 +12857,32 @@ function lifecycleResult(toolName, value) {
       retrySafety: "readback_before_retry"
     };
   }
-  if (toolName === "outlook_mail_write" && record4.action === "replace_attachment" && !ok && record4.writeAttempted) {
+  if (toolName === "outlook_mail_write" && record5.action === "replace_attachment" && !ok && record5.writeAttempted) {
     return {
-      ...record4,
+      ...record5,
       code,
-      phase: record4.uploadAccepted ? "partial" : "failed",
+      phase: record5.uploadAccepted ? "partial" : "failed",
       writeStatus: "uncertain",
-      mutationApplied: record4.uploadAccepted ? true : "unknown",
+      mutationApplied: record5.uploadAccepted ? true : "unknown",
       safeToRetry: false,
       retrySafety: "readback_before_retry"
     };
   }
-  if (toolName === "onedrive_download" && !ok && record4.documentReady === false) {
+  if (toolName === "onedrive_download" && !ok && record5.documentReady === false) {
     const nextAction2 = (/* @__PURE__ */ new Map([
       ["document_requester_missing", "Check autonomousByAgent or start a direct authenticated request. Never supply identity in tool arguments."],
       ["document_runtime_unavailable", "Ask the operator to check document runtime setup."],
       ["document_context_denied", "Check the agent grant and start a current interactive run."],
       ["document_registration_failed", "Check file size (1 byte to 16 MiB) and document service capacity."]
     ])).get(code) ?? "Check document admission before retrying.";
-    return { ...record4, code, phase: "failed", nextAction: nextAction2, retrySafety: "safe_after_correction", mutationApplied: false };
+    return { ...record5, code, phase: "failed", nextAction: nextAction2, retrySafety: "safe_after_correction", mutationApplied: false };
   }
-  if ((toolName === "onedrive_upload" || toolName === "onedrive_update") && record4.validation === "verified_locally" && record4.writeStatus) {
-    const unverified = ok && record4.verification !== "verified";
+  if ((toolName === "onedrive_upload" || toolName === "onedrive_update") && record5.validation === "verified_locally" && record5.writeStatus) {
+    const unverified = ok && record5.verification !== "verified";
     return {
-      ...record4,
+      ...record5,
       phase: !ok ? "failed" : unverified ? "partial" : "complete",
-      code: !ok ? record4.writeStatus : unverified ? "partial_results" : code
+      code: !ok ? record5.writeStatus : unverified ? "partial_results" : code
     };
   }
   if (toolName === documentTool && !ok) {
@@ -12333,7 +12892,7 @@ function lifecycleResult(toolName, value) {
       ["invalid_document_runner_not_connected", "Verify native exec started. If running, retry collect with the same jobId; do not launch twice."]
     ])).get(code);
     if (recovery2) return {
-      ...record4,
+      ...record5,
       code,
       phase: "failed",
       mutationApplied: false,
@@ -12341,17 +12900,17 @@ function lifecycleResult(toolName, value) {
       nextAction: recovery2 + " Collect immediately while running, before process.poll or exit. No fallback on denial. Never replay a write."
     };
   }
-  const pageResult = record4.result;
-  const documentAction = toolName === documentTool && ok ? record4.jobId ? "Start the exact returned command via native exec on gateway (yieldMs 1500), then collect immediately with this jobId in this run. Never poll or wait for exit before collect. Stop on denial." : record4.preview === true ? "Preview only. Nothing was saved remotely." : record4.noOp === true ? "No changes needed. No remote write was attempted." : record4.completeness === "partial" && pageResult && Number.isInteger(pageResult.nextOffset) && Array.isArray(record4.sources) ? record4.sources.length === 2 ? "Continue with both original documentIds in order, result.pairVersion as pairVersion and result.nextOffset as offset. Report omissions." : "Continue with the same documentId and selection, setting offset to result.nextOffset. Report any incomplete or omitted content across pages." : record4.completeness === "partial" ? "Review coverage and narrow the selection. Do not infer missing content." : record4.nextAction === "onedrive_upload" || record4.nextAction === "onedrive_update" ? record4.nextAction : void 0 : void 0;
+  const pageResult = record5.result;
+  const documentAction = toolName === documentTool && ok ? record5.jobId ? "Start the exact returned command via native exec on gateway (yieldMs 1500), then collect immediately with this jobId in this run. Never poll or wait for exit before collect. Stop on denial." : record5.preview === true ? "Preview only. Nothing was saved remotely." : record5.noOp === true ? "No changes needed. No remote write was attempted." : record5.completeness === "partial" && pageResult && Number.isInteger(pageResult.nextOffset) && Array.isArray(record5.sources) ? record5.sources.length === 2 ? "Continue with both original documentIds in order, result.pairVersion as pairVersion and result.nextOffset as offset. Report omissions." : "Continue with the same documentId and selection, setting offset to result.nextOffset. Report any incomplete or omitted content across pages." : record5.completeness === "partial" ? "Review coverage and narrow the selection. Do not infer missing content." : record5.nextAction === "onedrive_upload" || record5.nextAction === "onedrive_update" ? record5.nextAction : void 0 : void 0;
   const credentialFailure = code.startsWith("credential_") || code === "authentication_failed";
   const providerAuthorizationFailure = code === "provider_error_401" || code === "provider_error_403" || code === "provider_access_denied";
-  const conflict = code === "item_conflict" || record4.httpStatus === 409 || record4.httpStatus === 412;
-  const rejected = conflict || [400, 401, 403, 404, 405, 413, 415, 422, 423, 429].includes(Number(record4.httpStatus));
-  const uncertain = !rejected && mutation2 && !ok && record4.writeAttempted !== false && !credentialFailure && (code === "invalid_provider_response" || !/^(invalid_|unsupported_|access_denied|connector_disabled|trusted_|approval_context_|instruction_|onedrive_agents_instructions_required|workspace_|exactly_one_)/.test(code));
-  const operations = Array.isArray(record4.operations) ? record4.operations : void 0;
-  const readOnlyPreview = record4.preview === true && (toolName === "onedrive_metadata_update" || toolName === "outlook_mail_write" && record4.action === "sync_attachments");
-  const mutationApplied = !mutation2 || readOnlyPreview || record4.noOp === true ? false : operations ? operations.some((entry) => entry.applied === true) ? true : operations.some((entry) => entry.status === 0) ? "unknown" : false : ok ? true : uncertain ? "unknown" : false;
-  const filingAction = toolName === "onedrive_metadata_update" && record4.preview === true ? record4.blocked ? "Stop. Resolve every collision, duplicate or reserved target before a new preview." : "Preview only. Use onedrive_metadata_update separately with each expectedMove and normal approval." : ["onedrive_create_folder", "onedrive_metadata_update", "onedrive_read"].includes(toolName) && !ok ? (/* @__PURE__ */ new Map([
+  const conflict = code === "item_conflict" || record5.httpStatus === 409 || record5.httpStatus === 412;
+  const rejected = conflict || [400, 401, 403, 404, 405, 413, 415, 422, 423, 429].includes(Number(record5.httpStatus));
+  const uncertain = !rejected && mutation2 && !ok && record5.writeAttempted !== false && !credentialFailure && (code === "invalid_provider_response" || !/^(invalid_|unsupported_|access_denied|connector_disabled|trusted_|approval_context_|instruction_|onedrive_agents_instructions_required|workspace_|exactly_one_)/.test(code));
+  const operations = Array.isArray(record5.operations) ? record5.operations : void 0;
+  const readOnlyPreview = record5.preview === true && (toolName === "onedrive_metadata_update" || toolName === "outlook_mail_write" && record5.action === "sync_attachments");
+  const mutationApplied = !mutation2 || readOnlyPreview || record5.noOp === true ? false : operations ? operations.some((entry) => entry.applied === true) ? true : operations.some((entry) => entry.status === 0) ? "unknown" : false : ok ? true : uncertain ? "unknown" : false;
+  const filingAction = toolName === "onedrive_metadata_update" && record5.preview === true ? record5.blocked ? "Stop. Resolve every collision, duplicate or reserved target before a new preview." : "Preview only. Use onedrive_metadata_update separately with each expectedMove and normal approval." : ["onedrive_create_folder", "onedrive_metadata_update", "onedrive_read"].includes(toolName) && !ok ? (/* @__PURE__ */ new Map([
     ["access_denied_shortcut_binding_required", "Stop. Automatic folder verification is unavailable. Never write via an alias."],
     ["access_denied_ambiguous_shortcut_binding", "Stop. Ask the operator to resolve ambiguous bindings."],
     ["invalid_destination_cross_drive", "Stop. Select a folder on the same physical drive. Never emulate with copy/delete."],
@@ -12363,17 +12922,17 @@ function lifecycleResult(toolName, value) {
     ["item_version_changed", "Stop and preview the current source and destination again."],
     ["provider_throttled", "Respect Retry-After. Reconcile the target before any fresh authorized attempt."]
   ])).get(code) : void 0;
-  const driveRecoveryAction = toolName === "onedrive_metadata_update" && record4.appliedButUnverified ? "Move accepted but not verified. Stop. Compare source and destination IDs before continuing; do not repeat." : toolName === "onedrive_create_folder" && record4.appliedButUnverified ? "Folder request accepted but not verified. Stop. Read back the exact parent and child before continuing; do not repeat." : !ok && (toolName === "onedrive_upload" || toolName === "onedrive_update") ? code === "access_denied_shortcut_binding_required" ? "No write was attempted. Automatic folder verification could not review and pin this target. Stop without changing permissions or retrying unchanged." : record4.httpStatus === 423 ? "Microsoft reports a locked item. Do not retry automatically or force an unlock. Check editing and checkout status in OneDrive or SharePoint; this response does not identify the lock holder. After release, read back the exact target before making a fresh authorized call." : void 0 : void 0;
+  const driveRecoveryAction = toolName === "onedrive_metadata_update" && record5.appliedButUnverified ? "Move accepted but not verified. Stop. Compare source and destination IDs before continuing; do not repeat." : toolName === "onedrive_create_folder" && record5.appliedButUnverified ? "Folder request accepted but not verified. Stop. Read back the exact parent and child before continuing; do not repeat." : !ok && (toolName === "onedrive_upload" || toolName === "onedrive_update") ? code === "access_denied_shortcut_binding_required" ? "No write was attempted. Automatic folder verification could not review and pin this target. Stop without changing permissions or retrying unchanged." : record5.httpStatus === 423 ? "Microsoft reports a locked item. Do not retry automatically or force an unlock. Check editing and checkout status in OneDrive or SharePoint; this response does not identify the lock holder. After release, read back the exact target before making a fresh authorized call." : void 0 : void 0;
   const replacementApprovalAction = !ok && toolName === "onedrive_update" && code === "approval_context_invalid_or_changed" ? "No file was changed. Verify the connection, exact destination, and finished source. If the task is still authorized, make a fresh call from an interactive run that can surface native approval. If the error recurs, report the failure and stop retrying." : void 0;
-  const nextAction = code === "invalid_document_output_validation" ? "Local output validation failed. No remote write. Check file readability, format and active content." : code === "invalid_document_worker_reply" ? "Local worker returned no data. Check execution and input; no remote write." : record4.draftCreated === true && !ok ? "Read the exact created draft before retrying content insertion; do not recreate it." : toolName === "outlook_contacts_write" && record4.appliedButUnverified === true ? "The contact write was accepted but fax readback failed. Read the exact contact before any retry; do not repeat the completed write." : !ok && record4.action === "multiwrite" ? "Inspect each operation and read back uncertain targets before retrying only unapplied operations." : !ok ? code === "credential_scope_missing" ? "Ask the operator to inspect credential status in the Control UI and follow its guided reauthorization; do not retry unchanged." : code === "credential_refresh_retry_later" ? "OAuth refresh had an uncertain outcome; no Graph request was sent. Wait at least 60 seconds before a fresh authorized operation; recovery is bounded to one attempt. Do not automatically replay data writes." : code === "credential_refresh_temporarily_unavailable" ? "Microsoft token endpoint is temporarily unavailable; no Graph request was sent. Wait before a fresh authorized operation; do not automatically replay data writes." : code === "credential_reauthorization_required" || code === "credential_refresh_outcome_uncertain" ? "Credential refresh is blocked. Ask the operator to inspect credential status and arrange reviewed recovery; do not retry unchanged." : code === "authentication_failed" ? "Ask the operator to inspect credential status, account, and tenant before considering reauthorization; do not retry unchanged." : providerAuthorizationFailure ? `${uncertain ? "Read back the exact target before retrying; the remote outcome is unknown. " : ""}Ask the operator to check policy, Microsoft consent, account, and tenant; use guided Control UI reauthorization only if consent is missing.` : uncertain ? "Read back the exact target before retrying; the remote outcome is unknown." : code === "access_denied" ? "Call microsoft_graph_capabilities with {} to discover this caller's effective roots/actions. Use only an exact returned rootLabel, never an agent ID, folder name, or path inferred as a label. Local access_denied does not prove Microsoft consent failure or a UI contradiction. If the required root/action is absent or discovery is unavailable, ask the operator to review access; do not guess labels, widen rights, or retry unchanged." : code.startsWith("approval_context_") ? "Request a new exact call and native approval; the previous approval cannot be reused." : code === "shortcut_target_changed" ? "The verified shortcut destination changed. Do not retry; ask the operator to review and configure the intended target." : code === "workspace_file_unavailable" ? "Use an existing regular file relative to this agent workspace; links and host-absolute paths are not accepted." : code === "workspace_file_changed" ? "Finish writing the file, then make a fresh call; no OneDrive write was attempted." : code === "workspace_context_unavailable" ? "This tool needs a trusted agent workspace context; ask the OpenClaw operator to check the tool route." : code === "exactly_one_source_required" ? "Pass exactly one of sourceWorkspacePath or sourceMediaUri." : "Correct the request or prerequisite, then make a fresh call." : incomplete && record4.action === "multiwrite" ? "Inspect per-operation outcomes and read back unverified targets before retrying." : record4.cleanupWarning === STAGING_CLEANUP_DEFERRED ? "The action result is preserved; staged-file cleanup is queued for retry. Do not repeat a completed write." : incomplete ? record4.continuation ? "Repeat the same criteria with continuation for the next page." : "Narrow the query or time range; completeness is not proven." : mutation2 && toolName === "outlook_mail_write" && record4.action === "send_draft" ? "Graph accepted the send request; delivery is not proven. Inspect Sent Items before any retry." : "No further action required.";
-  const readRecovery = !ok && toolName === "onedrive_read" ? code === "item_not_found" || record4.httpStatus === 404 ? "Not found or unavailable at this path; deletion is not established. Verify the exact path without widening scope." : code === "onedrive_agents_instructions_required" ? "Use onedrive_agents_instructions separately for the parent directory and acknowledge before retrying." : code === "provider_throttled" ? "Respect Retry-After before retrying the same path. Availability is unknown." : void 0 : void 0;
-  const evidence = toolName === "onedrive_search" ? searchEvidence(record4) : {};
-  const scope = record4.coverage;
+  const nextAction = code === "invalid_document_output_validation" ? "Local output validation failed. No remote write. Check file readability, format and active content." : code === "invalid_document_worker_reply" ? "Local worker returned no data. Check execution and input; no remote write." : record5.draftCreated === true && !ok ? "Read the exact created draft before retrying content insertion; do not recreate it." : toolName === "outlook_contacts_write" && record5.appliedButUnverified === true ? "The contact write was accepted but fax readback failed. Read the exact contact before any retry; do not repeat the completed write." : !ok && record5.action === "multiwrite" ? "Inspect each operation and read back uncertain targets before retrying only unapplied operations." : !ok ? code === "credential_scope_missing" ? "Ask the operator to inspect credential status in the Control UI and follow its guided reauthorization; do not retry unchanged." : code === "credential_refresh_retry_later" ? "OAuth refresh had an uncertain outcome; no Graph request was sent. Wait at least 60 seconds before a fresh authorized operation; recovery is bounded to one attempt. Do not automatically replay data writes." : code === "credential_refresh_temporarily_unavailable" ? "Microsoft token endpoint is temporarily unavailable; no Graph request was sent. Wait before a fresh authorized operation; do not automatically replay data writes." : code === "credential_reauthorization_required" || code === "credential_refresh_outcome_uncertain" ? "Credential refresh is blocked. Ask the operator to inspect credential status and arrange reviewed recovery; do not retry unchanged." : code === "authentication_failed" ? "Ask the operator to inspect credential status, account, and tenant before considering reauthorization; do not retry unchanged." : providerAuthorizationFailure ? `${uncertain ? "Read back the exact target before retrying; the remote outcome is unknown. " : ""}Ask the operator to check policy, Microsoft consent, account, and tenant; use guided Control UI reauthorization only if consent is missing.` : uncertain ? "Read back the exact target before retrying; the remote outcome is unknown." : code === "access_denied" ? "Call microsoft_graph_capabilities with {} to discover this caller's effective roots/actions. Use only an exact returned rootLabel, never an agent ID, folder name, or path inferred as a label. Local access_denied does not prove Microsoft consent failure or a UI contradiction. If the required root/action is absent or discovery is unavailable, ask the operator to review access; do not guess labels, widen rights, or retry unchanged." : code.startsWith("approval_context_") ? "Request a new exact call and native approval; the previous approval cannot be reused." : code === "shortcut_target_changed" ? "The verified shortcut destination changed. Do not retry; ask the operator to review and configure the intended target." : code === "workspace_file_unavailable" ? "Use an existing regular file relative to this agent workspace; links and host-absolute paths are not accepted." : code === "workspace_file_changed" ? "Finish writing the file, then make a fresh call; no OneDrive write was attempted." : code === "workspace_context_unavailable" ? "This tool needs a trusted agent workspace context; ask the OpenClaw operator to check the tool route." : code === "exactly_one_source_required" ? "Pass exactly one of sourceWorkspacePath or sourceMediaUri." : "Correct the request or prerequisite, then make a fresh call." : incomplete && record5.action === "multiwrite" ? "Inspect per-operation outcomes and read back unverified targets before retrying." : record5.cleanupWarning === STAGING_CLEANUP_DEFERRED ? "The action result is preserved; staged-file cleanup is queued for retry. Do not repeat a completed write." : incomplete ? record5.continuation ? "Repeat the same criteria with continuation for the next page." : "Narrow the query or time range; completeness is not proven." : mutation2 && toolName === "outlook_mail_write" && record5.action === "send_draft" ? "Graph accepted the send request; delivery is not proven. Inspect Sent Items before any retry." : "No further action required.";
+  const readRecovery = !ok && toolName === "onedrive_read" ? code === "item_not_found" || record5.httpStatus === 404 ? "Not found or unavailable at this path; deletion is not established. Verify the exact path without widening scope." : code === "onedrive_agents_instructions_required" ? "Use onedrive_agents_instructions separately for the parent directory and acknowledge before retrying." : code === "provider_throttled" ? "Respect Retry-After before retrying the same path. Availability is unknown." : void 0 : void 0;
+  const evidence = toolName === "onedrive_search" ? searchEvidence(record5) : {};
+  const scope = record5.coverage;
   const shortcutNote = scope?.scope !== "catalog_snapshot" ? void 0 : scope.shortcut_coverage === "excluded" ? "Shortcuts were excluded." : scope.shortcut_coverage !== "verified_partial" ? void 0 : scope.terminal_reason === "verification_timeout" ? "Metadata verification timed out." : evidence.coverage?.sources?.[0]?.reason === "capped" ? "The search reached a limit." : "Shortcut coverage is unknown; partial coverage alone does not indicate a failed source.";
-  const scopedSearchAction = evidence.next_action === "acknowledge" ? "Read the required onedrive_agents_instructions and acknowledge them before proceeding." : ok && toolName === "onedrive_search" ? record4.search_recovery === "verify_metadata" ? "For a known exact root-relative path, use onedrive_read with mode metadata in the same authorized account, root and folder. Do not retry a denied request." : record4.search_recovery === "try_literal_filename" ? "Incomplete coverage, not a confirmed miss. Start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, no variants or cursor. Respect folder instructions." : record4.continuation_reason === "provider_throttled" && record4.continuation ? "Microsoft throttled this search. If further results are needed, wait before continuing with the same criteria and cursor; do not restart." : record4.continuation ? record4.match_satisfied === true ? "Matches are not proof of uniqueness. Continue with the same criteria and cursor only if more results are needed. Before selecting a document, narrow the folder or ask for the exact path if ambiguous." : "Continue with the same criteria and cursor; this is not a confirmed miss. Do not restart unchanged. Alternatively narrow the folder without the cursor or use directOnly:true for immediate children." : scope?.catalog_no_match === true ? `No matching filename in the requested synchronized catalog (oldest source observation: ${scope.catalog_as_of}). This is not live absence.` : scope?.terminal_reason === "catalog_inconclusive" ? "The fast catalog check was inconclusive. An empty page does not prove absence. Use reliable search in the same scope if needed." : scope?.terminal_reason === "catalog_unavailable" ? "The catalog was unavailable. Check coverage.catalog_reason; do not infer absence or retry unchanged." : shortcutNote ? record4.match_satisfied === true ? `${shortcutNote} Consider all pages. Stop if a verified match answers the request. Matches do not prove uniqueness; narrow only if ambiguous or more results are needed.` : `${shortcutNote} No verified match in this snapshot does not prove absence. Narrow to a known folder if useful; do not restart unchanged.` : incomplete || evidence.coverage?.inventory_complete === false ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent. A match is not proof of uniqueness; narrow the folder or ask for the exact path." : record4.match_satisfied === true ? "Search completed with matches under the supplied criteria. Consider all pages; if multiple documents fit, ask for the exact path before download. Never select the first by default." : evidence.coverage?.inventory_complete === true ? "No matching filename in this fully enumerated scope under these filters. Do not generalize beyond this scope." : "No match under the supplied criteria in the checked search scope; this does not prove the file is absent. Try filename_exact in the expected folder or onedrive_list." : void 0;
-  const writeStatus = !mutation2 ? void 0 : operations && operations.some((op) => !op.ok) ? "uncertain" : !ok ? conflict ? "conflict" : uncertain || record4.draftCreated ? "uncertain" : "failed" : "accepted";
-  const recovery = code === "attachment_removed_draft_changed" ? "Attachment absent but draft verification failed. Inspect the remaining files and message; do not repeat." : code === "availability_changed" ? "Not booked. Refresh find_slots; do not bypass the recheck." : toolName === "outlook_calendar_write" && record4.appliedButUnverified ? "Read the exact event on the target calendar; never repeat creation." : toolName === "outlook_mail_write" && ok && typeof record4.action === "string" && record4.action.endsWith("_draft") && record4.action !== "send_draft" ? "Saved, not sent. Verify the same draft with get_message including full HTML, recipients, subject, changeKey and list_attachments before sending." : writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write." : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record4.draftCreated ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : void 0;
-  return { ...record4, ...evidence, ...writeStatus ? { writeStatus, safeToRetry: false } : {}, phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: filingAction ?? documentAction ?? recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation2 ? record4.httpStatus === 423 || conflict || uncertain || record4.action === "send_draft" || record4.action === "multiwrite" || record4.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...record4.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}, ...record4.items && Array.isArray(record4.items) && record4.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record4.match_satisfied !== true && evidence.coverage?.inventory_complete === true) } : {} };
+  const scopedSearchAction = evidence.next_action === "acknowledge" ? "Read the required onedrive_agents_instructions and acknowledge them before proceeding." : ok && toolName === "onedrive_search" ? record5.search_recovery === "verify_metadata" ? "For a known exact root-relative path, use onedrive_read with mode metadata in the same authorized account, root and folder. Do not retry a denied request." : record5.search_recovery === "try_literal_filename" ? "Incomplete coverage, not a confirmed miss. Start a new filename_contains search with one distinctive literal filename fragment, same scope and filters, no variants or cursor. Respect folder instructions." : record5.continuation_reason === "provider_throttled" && record5.continuation ? "Microsoft throttled this search. If further results are needed, wait before continuing with the same criteria and cursor; do not restart." : record5.continuation ? record5.match_satisfied === true ? "Matches are not proof of uniqueness. Continue with the same criteria and cursor only if more results are needed. Before selecting a document, narrow the folder or ask for the exact path if ambiguous." : "Continue with the same criteria and cursor; this is not a confirmed miss. Do not restart unchanged. Alternatively narrow the folder without the cursor or use directOnly:true for immediate children." : scope?.catalog_no_match === true ? `No matching filename in the requested synchronized catalog (oldest source observation: ${scope.catalog_as_of}). This is not live absence.` : scope?.terminal_reason === "catalog_inconclusive" ? "The fast catalog check was inconclusive. An empty page does not prove absence. Use reliable search in the same scope if needed." : scope?.terminal_reason === "catalog_unavailable" ? "The catalog was unavailable. Check coverage.catalog_reason; do not infer absence or retry unchanged." : shortcutNote ? record5.match_satisfied === true ? `${shortcutNote} Consider all pages. Stop if a verified match answers the request. Matches do not prove uniqueness; narrow only if ambiguous or more results are needed.` : `${shortcutNote} No verified match in this snapshot does not prove absence. Narrow to a known folder if useful; do not restart unchanged.` : incomplete || evidence.coverage?.inventory_complete === false ? "Search stopped with incomplete coverage. Check coverage.terminal_reason; do not restart unchanged or conclude the file is absent. A match is not proof of uniqueness; narrow the folder or ask for the exact path." : record5.match_satisfied === true ? "Search completed with matches under the supplied criteria. Consider all pages; if multiple documents fit, ask for the exact path before download. Never select the first by default." : evidence.coverage?.inventory_complete === true ? "No matching filename in this fully enumerated scope under these filters. Do not generalize beyond this scope." : "No match under the supplied criteria in the checked search scope; this does not prove the file is absent. Try filename_exact in the expected folder or onedrive_list." : void 0;
+  const writeStatus = !mutation2 ? void 0 : operations && operations.some((op) => !op.ok) ? "uncertain" : !ok ? conflict ? "conflict" : uncertain || record5.draftCreated ? "uncertain" : "failed" : "accepted";
+  const recovery = code === "attachment_removed_draft_changed" ? "Attachment absent but draft verification failed. Inspect the remaining files and message; do not repeat." : code === "availability_changed" ? "Not booked. Refresh find_slots; do not bypass the recheck." : toolName === "outlook_calendar_write" && record5.appliedButUnverified ? "Read the exact event on the target calendar; never repeat creation." : toolName === "outlook_mail_write" && ok && typeof record5.action === "string" && record5.action.endsWith("_draft") && record5.action !== "send_draft" ? "Saved, not sent. Verify the same draft with get_message including full HTML, recipients, subject, changeKey and list_attachments before sending." : writeStatus === "conflict" ? "Read the current target and reconcile changes before a fresh authorized write." : writeStatus === "uncertain" && !providerAuthorizationFailure && !operations && !record5.draftCreated ? "Outcome unknown. Read back the exact target before retrying; do not repeat automatically." : void 0;
+  return { ...record5, ...evidence, ...writeStatus ? { writeStatus, safeToRetry: false } : {}, phase: !ok && mutationApplied !== true ? "failed" : incomplete ? "partial" : "complete", code, nextAction: filingAction ?? documentAction ?? recovery ?? readRecovery ?? scopedSearchAction ?? driveRecoveryAction ?? replacementApprovalAction ?? (code === "invalid_delta_state" ? "Graph expired this delta state. Start a new explicit baseline without a checkpoint or continuation; continuity is not proven." : nextAction), retrySafety: mutation2 ? record5.httpStatus === 423 || conflict || uncertain || record5.action === "send_draft" || record5.action === "multiwrite" || record5.appliedButUnverified === true ? "readback_before_retry" : ok ? "do_not_repeat" : "safe_after_correction" : "safe", mutationApplied, ...record5.action === "send_draft" && ok ? { deliveryStatus: "unknown" } : {}, ...record5.items && Array.isArray(record5.items) && record5.items.length === 0 ? { noResults: !incomplete && (toolName !== "onedrive_search" || record5.match_satisfied !== true && evidence.coverage?.inventory_complete === true) } : {} };
 }
 function result(value, toolName) {
   const details = toolName ? lifecycleResult(toolName, value) : value;
@@ -12385,8 +12944,8 @@ function errorCode(error) {
   const code = error instanceof Error ? error.message : "internal_error";
   return /^(message_version_changed$|document_version_conflict$|access_denied|approval_context_|connector_disabled|trusted_(?:agent_identity|workspace|session_identity)_required|instruction_|onedrive_agents_instructions_required|invalid_|unsupported_|credential_|authentication_|provider_|item_|file_|binary_|request_|workspace_|shortcut_target_(?:changed|cache_unavailable)$|exactly_one_)/.test(code) ? code : "internal_error";
 }
-async function withConcurrency(limit2, action) {
-  if (activeRequests >= limit2) throw new Error("request_concurrency_exceeded");
+async function withConcurrency(limit3, action) {
+  if (activeRequests >= limit3) throw new Error("request_concurrency_exceeded");
   activeRequests += 1;
   try {
     return await action();
@@ -12410,8 +12969,8 @@ var SCOPES = {
   todo_read: ["Tasks.Read"],
   todo_write: ["Tasks.ReadWrite"]
 };
-function scopesFor(key3) {
-  return SCOPES[key3];
+function scopesFor(key4) {
+  return SCOPES[key4];
 }
 async function withService(config, agentId, service, operation, scopeKey, signal, action, resource = "me", operationTimeoutMs = operation === "read" ? config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS : config.requestTimeoutMs ?? 5e3, beforeCredential) {
   if (config.enabled !== true) throw new Error("connector_disabled");
@@ -12575,7 +13134,7 @@ var INSTRUCTION_GATED_ONEDRIVE_TOOLS = /* @__PURE__ */ new Set([
 ]);
 function metadataPath(params) {
   const raw = params.relativePath;
-  if (typeof raw !== "string" || raw.length > 1024 || raw.trimStart().startsWith("/") || raw.includes(":") || Object.keys(params).some((key3) => !["rootLabel", "relativePath", "mode", "agentsInstructionAck", "accountId"].includes(key3)))
+  if (typeof raw !== "string" || raw.length > 1024 || raw.trimStart().startsWith("/") || raw.includes(":") || Object.keys(params).some((key4) => !["rootLabel", "relativePath", "mode", "agentsInstructionAck", "accountId"].includes(key4)))
     throw new Error("invalid_relative_path");
   const path = normalizeRelativePath(raw);
   if (!path) throw new Error("invalid_relative_path");
@@ -12968,13 +13527,13 @@ function concrete(name3, parameters, agentId, sessionId, logger, execute, approv
         logger.warn(STAGING_CLEANUP_DEFERRED);
       }
       const response = failure ? { ok: false, error: failure, ...retryFields(name3, failure), ...name3 === "onedrive_search" && typeof params === "object" && params !== null && "mode" in params && params.mode === "auto" && failure === "invalid_search" ? { hint: selectorHint } : {}, ...reliability, ...diagnosticStep ? { diagnosticStep } : {}, ...writeAttempted === void 0 ? {} : { writeAttempted } } : value;
-      const record4 = response && typeof response === "object" && !Array.isArray(response) ? response : void 0;
-      const outcome = cleanupDeferred && record4 ? { ...record4, cleanupWarning: STAGING_CLEANUP_DEFERRED, ...record4.ok !== false && !record4.outcome ? { outcome: "applied_with_warning" } : {} } : response;
+      const record5 = response && typeof response === "object" && !Array.isArray(response) ? response : void 0;
+      const outcome = cleanupDeferred && record5 ? { ...record5, cleanupWarning: STAGING_CLEANUP_DEFERRED, ...record5.ok !== false && !record5.outcome ? { outcome: "applied_with_warning" } : {} } : response;
       logger.info(JSON.stringify({
         event: "microsoft_graph",
         tool: name3,
         agent_id: agentId ?? null,
-        ok: !failure && record4?.ok !== false,
+        ok: !failure && record5?.ok !== false,
         ...failure ? { error: failure.startsWith(instructionPrefix) ? "onedrive_agents_instructions_required" : failure } : {},
         ...diagnosticStep ? { diagnostic_step: diagnosticStep } : {},
         ...writeAttempted === void 0 ? {} : { write_attempted: writeAttempted },
@@ -12989,7 +13548,7 @@ var rootLabel = Type5.String({ minLength: 1, maxLength: 160, pattern: "^[a-z0-9]
 var relative = Type5.String({ minLength: 1, maxLength: 1024 });
 var optionalRelative = Type5.Optional(Type5.String({ maxLength: 1024, default: "" }));
 var agentsInstructionAck = Type5.Optional(Type5.String({ minLength: 32, maxLength: 32, pattern: "^[A-Za-z0-9_-]{32}$", description: "Opaque session-bound AGENTS.md acknowledgement returned by an automatic OneDrive preflight. Never invent or reuse across sessions." }));
-var limit = Type5.Optional(Type5.Integer({ minimum: 1, maximum: MAX_COLLECTION_RESULTS, default: 25 }));
+var limit2 = Type5.Optional(Type5.Integer({ minimum: 1, maximum: MAX_COLLECTION_RESULTS, default: 25 }));
 var continuation = Type5.Optional(Type5.String({ minLength: 48, maxLength: 48, pattern: "^mgc1_[A-Za-z0-9_-]{43}$", description: "Opaque short-lived continuation handle returned by the preceding call; repeat the exact original collection criteria." }));
 var resourceId = Type5.String({ minLength: 1, maxLength: 512, pattern: "^[A-Za-z0-9._~!$&'()*+,;=:@%-]+$" });
 var calendarId = Type5.String({ minLength: 1, maxLength: 512, pattern: "^[A-Za-z0-9._~!$&'()*+,;=:@%-]+$", description: "Exact calendar ID returned by list_calendars; display names are not accepted." });
@@ -13333,7 +13892,7 @@ var calendarReadSchema = Type5.Object({
   eventId: Type5.Optional(resourceId),
   schedules: scheduleList,
   timeZone: Type5.Optional(timeZone),
-  limit,
+  limit: limit2,
   attachmentId: Type5.Optional(resourceId),
   search: Type5.Optional(Type5.String({ minLength: 1, maxLength: 300 })),
   searchFields: Type5.Optional(Type5.Array(Type5.Union([Type5.Literal("subject"), Type5.Literal("bodyPreview"), Type5.Literal("location"), Type5.Literal("organizer"), Type5.Literal("attendees"), Type5.Literal("categories")]), { minItems: 1, maxItems: 6 })),
@@ -13432,7 +13991,7 @@ var mailReadSchema = Type5.Object({
   includeUniqueBody: Type5.Optional(Type5.Boolean({ default: false })),
   includeHeaders: Type5.Optional(Type5.Boolean({ default: false })),
   bodyContentType: Type5.Optional(Type5.Union([Type5.Literal("html"), Type5.Literal("text")], { default: "html" })),
-  limit,
+  limit: limit2,
   continuation,
   changeType: Type5.Optional(Type5.Literal("created", { description: "delta_messages only: Graph folder creation filter, not evidence of delivery." })),
   checkpoint: Type5.Optional(Type5.String({ pattern: "^mgc1_[A-Za-z0-9_-]{43}$", description: "delta_messages only: opaque checkpoint from the last completed round." }))
@@ -13545,7 +14104,7 @@ var contactsReadSchema = Type5.Object({
   action: Type5.Union([Type5.Literal("list_contacts"), Type5.Literal("search_contacts"), Type5.Literal("get_contact")]),
   contactId: Type5.Optional(resourceId),
   search: Type5.Optional(Type5.String({ minLength: 1, maxLength: 300 })),
-  limit,
+  limit: limit2,
   continuation
 }, { additionalProperties: false });
 var contactsWriteSchema = Type5.Object({
@@ -13560,7 +14119,7 @@ var todoReadSchema = Type5.Object({
   listId: Type5.Optional(resourceId),
   taskId: Type5.Optional(resourceId),
   attachmentId: Type5.Optional(resourceId),
-  limit,
+  limit: limit2,
   continuation,
   search: Type5.Optional(Type5.String({ minLength: 1, maxLength: 300 })),
   searchFields: Type5.Optional(Type5.Array(Type5.Union([Type5.Literal("title"), Type5.Literal("body"), Type5.Literal("categories")]), { minItems: 1, maxItems: 3 })),
@@ -14139,10 +14698,10 @@ var plugin = defineToolPlugin({
         Type5.Literal("filename_ranked")
       ], { description: "auto: combined scoped discovery; filename_exact: known filename; filename_stem: known basename without extension; filename_contains: title fragment; filename_ranked: approximate filenames on an enabled metadata catalog (literal partial fallback otherwise); full_text: Microsoft-indexed document terms (may also match filename or metadata); provider: provider search. Omit for automatic routing." })),
       exhaustive: Type5.Optional(Type5.Boolean({ default: false, description: "Filename modes only. When true, continue the bounded traversal to collect all matches up to limit and return a continuation if scanning remains." })),
-      limit,
+      limit: limit2,
       continuation
     }, { additionalProperties: false });
-    const listSchema = Type5.Object({ rootLabel, relativePath: optionalRelative, agentsInstructionAck, limit, continuation }, { additionalProperties: false });
+    const listSchema = Type5.Object({ rootLabel, relativePath: optionalRelative, agentsInstructionAck, limit: limit2, continuation }, { additionalProperties: false });
     const readSchema = Type5.Object({ rootLabel, relativePath: relative, agentsInstructionAck, mode: Type5.Union([Type5.Literal("text"), Type5.Literal("digest"), Type5.Literal("metadata")]) }, { additionalProperties: false });
     const downloadSchema = Type5.Object({ rootLabel, relativePath: relative, agentsInstructionAck, bindVersion: Type5.Optional(Type5.Boolean({ description: "Require a version-bound documentId. Missing admission fails even if the bytes downloaded." })), sandboxCopy }, { additionalProperties: false });
     const uploadSchema = Type5.Object({
@@ -14200,7 +14759,7 @@ var plugin = defineToolPlugin({
             parameters: definition.parameters,
             execute: (id4, input, signal, ...rest) => {
               const { accountId: requested, ...params } = callParams(input);
-              if (definition.name === "onedrive_search" && Object.keys(params).some((key3) => !Object.hasOwn(searchSchema.properties, key3)))
+              if (definition.name === "onedrive_search" && Object.keys(params).some((key4) => !Object.hasOwn(searchSchema.properties, key4)))
                 return Promise.resolve(result({ ok: false, error: "invalid_search" }));
               let accountId;
               try {
@@ -14227,7 +14786,7 @@ var plugin = defineToolPlugin({
       });
     };
     const definitions = [
-      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: TOOL_GUIDANCE.onedrive_search, parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel: rootLabel2, location: location2, search_strategy, findAll, relativePath, query, variants, mode: mode2, exhaustive, limit: limit2, continuation: continuation2, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore, agentsInstructionAck: agentsInstructionAck2 }, signal) => {
+      accountTool({ name: "onedrive_search", label: "OneDrive Search", optional: true, description: TOOL_GUIDANCE.onedrive_search, parameters: searchSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_search", searchSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel: rootLabel2, location: location2, search_strategy, findAll, relativePath, query, variants, mode: mode2, exhaustive, limit: limit3, continuation: continuation2, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore, agentsInstructionAck: agentsInstructionAck2 }, signal) => {
         const path = normalizeRelativePath(relativePath);
         const validDate = (value) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
         if (typeof rootLabel2 !== "string" || findAll !== void 0 && (typeof findAll !== "boolean" || exhaustive !== void 0 && findAll !== exhaustive)) throw new Error("invalid_search");
@@ -14239,7 +14798,7 @@ var plugin = defineToolPlugin({
         const logical = scoped || findAll !== void 0;
         const automatic = logical && (mode2 === void 0 || mode2 === "auto");
         const enhanced = mode2 === "auto" && search_strategy !== "exhaustive" || [fileExtensions, strategy, sortBy, includeRecentUnmatched].some((x) => x !== void 0);
-        if (enhanced && (!automatic || !scoped || findAll || exhaustive || strategy !== void 0 && strategy !== "latest_candidates" || sortBy !== void 0 && sortBy !== "modified_desc" && sortBy !== "relevance" || strategy && sortBy === "relevance" || includeRecentUnmatched !== void 0 && (typeof includeRecentUnmatched !== "boolean" || !strategy) || includeRecentUnmatched && (!path || !(fileExtension || fileExtensions) || limit2 === 1) || fileExtensions !== void 0 && (fileExtension !== void 0 || !Array.isArray(fileExtensions) || !fileExtensions.length || fileExtensions.length > 8 || fileExtensions.some((ext) => typeof ext !== "string" || !/^[a-z0-9]{1,16}$/i.test(ext)))))
+        if (enhanced && (!automatic || !scoped || findAll || exhaustive || strategy !== void 0 && strategy !== "latest_candidates" || sortBy !== void 0 && sortBy !== "modified_desc" && sortBy !== "relevance" || strategy && sortBy === "relevance" || includeRecentUnmatched !== void 0 && (typeof includeRecentUnmatched !== "boolean" || !strategy) || includeRecentUnmatched && (!path || !(fileExtension || fileExtensions) || limit3 === 1) || fileExtensions !== void 0 && (fileExtension !== void 0 || !Array.isArray(fileExtensions) || !fileExtensions.length || fileExtensions.length > 8 || fileExtensions.some((ext) => typeof ext !== "string" || !/^[a-z0-9]{1,16}$/i.test(ext)))))
           throw Error("invalid_search");
         const ranked = mode2 === "filename_ranked";
         const searchMode2 = catalogMode(api, accountContext.getStore(), toolContext.agentId, rootLabel2);
@@ -14251,7 +14810,7 @@ var plugin = defineToolPlugin({
             return normalizeDriveSearch(value, "filename_contains").query;
           });
         }
-        if (typeof query !== "string" || query.length > 200 || limit2 !== void 0 && boundedLimit(limit2, -1) === -1 || directOnly !== void 0 && typeof directOnly !== "boolean" || fileExtension !== void 0 && (typeof fileExtension !== "string" || !/^[a-z0-9]{1,16}$/i.test(fileExtension)) || [modifiedAfter, modifiedBefore].some((v) => v !== void 0 && (typeof v !== "string" || !validDate(v))))
+        if (typeof query !== "string" || query.length > 200 || limit3 !== void 0 && boundedLimit(limit3, -1) === -1 || directOnly !== void 0 && typeof directOnly !== "boolean" || fileExtension !== void 0 && (typeof fileExtension !== "string" || !/^[a-z0-9]{1,16}$/i.test(fileExtension)) || [modifiedAfter, modifiedBefore].some((v) => v !== void 0 && (typeof v !== "string" || !validDate(v))))
           throw Error("invalid_search");
         const selectedMode = ranked ? "filename_contains" : automatic ? normalizeDriveSearch(query).mode === "provider" ? "filename_contains" : void 0 : mode2;
         const pathQuery = (discovery || ranked && !(findAll ?? exhaustive)) && typeof query === "string" && query.includes("/");
@@ -14281,20 +14840,20 @@ var plugin = defineToolPlugin({
           fileExtensions: fileExtensions?.map((e) => e.toLowerCase()),
           sortBy: strategy ? "modified_desc" : sortBy ?? "relevance",
           includeRecentUnmatched,
-          pageSize: boundedLimit(limit2, 5)
+          pageSize: boundedLimit(limit3, 5)
         } : {};
         const filters = { ...options, ...fileName === void 0 ? {} : { fileName: fileName.normalize("NFC").toLowerCase() }, ...directOnly ? { directOnly: true } : {}, fileExtension: fileExtension?.toLowerCase(), modifiedAfter, modifiedBefore };
-        const max = boundedLimit(limit2, 5);
-        const policyDigest = createHash26("sha256").update(normalizedCriteria(config.policy)).digest("hex");
-        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel2, criteriaFor({ policyDigest, searchMode: searchMode2, requestedMode: mode2, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel: rootLabel2, location: location2, search_strategy, findAll, relativePath, query, variants, mode: mode2, exhaustive, limit: limit2, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...path ? { relativePath: path, ...filters } : {}, query: search.query, mode: ranked ? mode2 : search.mode, exhaustive: search.exhaustive, limit: max }));
-        if (discovery || ranked) binding.criteria = createHmac6("sha256", searchEpochKey).update(binding.criteria).digest("hex");
+        const max = boundedLimit(limit3, 5);
+        const policyDigest = searchPolicyDigest(config, toolContext.agentId);
+        const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel2, criteriaFor({ policyDigest, searchMode: searchMode2, requestedMode: mode2, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel: rootLabel2, location: location2, search_strategy, findAll, relativePath, query, variants, mode: mode2, exhaustive, limit: limit3, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...path ? { relativePath: path, ...filters } : {}, query: search.query, mode: ranked ? mode2 : search.mode, exhaustive: search.exhaustive, limit: max }));
+        if (discovery || ranked) binding.criteria = createHmac7("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation2) continuationStore.verify(continuation2, binding);
         await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel: rootLabel2, location: location2, mode: mode2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 }, signal);
         const cursorPath = (root3) => discovery || ranked ? "catalog-search" : driveSearchPath(root3, search.query);
         let searchState;
         return withDrive(config, toolContext.agentId, rootLabel2, "read", signal, async (root3, token2, bounded2) => {
           const expectedPath = cursorPath(root3);
-          const epoch = createHmac6("sha256", searchEpochKey).update(token2).digest("hex");
+          const epoch = createHmac7("sha256", searchEpochKey).update(token2).digest("hex");
           if (searchState && searchState.epoch !== epoch) throw Error("invalid_continuation");
           const searchPage = (raw) => {
             const page4 = searchResults(raw, indexed, accountContext.getStore());
@@ -14330,7 +14889,7 @@ var plugin = defineToolPlugin({
             const selected = selectAccount(live, account);
             authorizeRoot(validatePolicy(selected.policy), agent, rootLabel2, "read");
             const effective = folderAccess(selected, agent, "onedrive_search", rootLabel2);
-            return createHash26("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
+            return searchPolicyDigest(effective, agent) === policyDigest;
           };
           if (!current()) throw Error("access_denied");
           let snapshotMiss = false;
@@ -14432,6 +14991,98 @@ var plugin = defineToolPlugin({
                 relativeDirectories: [directory]
               }) === "ready"
             });
+            if (cached && ordinaryFilename && search.mode === "filename_exact" && !path && !variants?.length && !cached.items.length && !cached.match_satisfied && !cached.truncated && !("continuationState" in cached && cached.continuationState) && cached.coverage?.catalog_status === "partial" && account && agent && toolContext.sessionId && toolContext.sessionKey && rootPin && root3.path === "/" && !root3.shortcut_bindings && root3.drive_id && root3.item_id) {
+              const sessionId = toolContext.sessionId;
+              const ready = () => !bounded2.aborted && current() && oneDriveAgentsSessionCache.cachedAcknowledgement({
+                sessionId,
+                agentId: agent,
+                rootPin,
+                relativeDirectories: [""]
+              }) === "ready";
+              const fold2 = (name3) => name3.normalize("NFC").toLocaleLowerCase("en-US");
+              const exact = fold2(search.query);
+              const reader = connectionReaders.get(api)?.(account);
+              if (reader && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced) {
+                const checked = [];
+                const valid2 = () => ready() && connectionReaders.get(api)?.(account) === reader && checked.every((relativeDirectories) => oneDriveAgentsSessionCache.cachedAcknowledgement({
+                  sessionId,
+                  agentId: agent,
+                  rootPin,
+                  relativeDirectories
+                }) === "ready");
+                const hits = await exactConnectionHits(reader, root3, token2, bounded2, exact, valid2, async (directories) => {
+                  const size = ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES;
+                  for (let i = 0; i < directories.length; i += size) {
+                    if (!valid2()) return false;
+                    const batch = directories.slice(i, i + size);
+                    await oneDriveAgentsSessionCache.discoverMany({
+                      sessionId,
+                      agentId: agent,
+                      rootPin,
+                      rootLabel: rootLabel2,
+                      relativeDirectories: batch,
+                      parallelism: 1,
+                      signal: bounded2,
+                      load: async (relative2, signal2) => {
+                        if (!valid2()) throw Error("access_denied");
+                        return driveReadInstructionsCandidate(
+                          root3,
+                          relative2,
+                          token2,
+                          ONEDRIVE_AGENTS_MAX_FILE_BYTES,
+                          signal2 ? AbortSignal.any([bounded2, signal2]) : bounded2,
+                          fetch
+                        );
+                      }
+                    });
+                    checked.push(batch);
+                  }
+                  return valid2();
+                });
+                if (hits.length && valid2()) return {
+                  ok: true,
+                  operation: "search",
+                  root_label: rootLabel2,
+                  ...searchPage({ ...cached, items: hits.slice(0, max), truncated: cached.truncated || hits.length > max, match_satisfied: true, scan_complete: false }),
+                  ...accountScopedParams({ location: location2 })
+                };
+              }
+              let expiredProof = false;
+              const oldest = reader?.proveMiss(
+                { drive: root3.drive_id, item: root3.item_id },
+                ready,
+                (relative2) => {
+                  const name3 = fold2(relative2.slice(relative2.lastIndexOf("/") + 1));
+                  return name3 === exact || name3 === "agents.md";
+                },
+                () => {
+                  expiredProof = true;
+                }
+              );
+              if (expiredProof && ready()) {
+                return {
+                  ok: true,
+                  operation: "search",
+                  root_label: rootLabel2,
+                  ...searchPage({ ...cached, coverage: { ...cached.coverage, catalog_status: "stale" } }),
+                  ...accountScopedParams({ location: location2 })
+                };
+              }
+              if (oldest !== void 0 && ready()) {
+                return {
+                  ok: true,
+                  operation: "search",
+                  root_label: rootLabel2,
+                  ...searchPage({ ...cached, coverage: {
+                    ...cached.coverage,
+                    catalog_status: "synced",
+                    catalog_as_of: new Date(oldest).toISOString(),
+                    catalog_no_match: true
+                  } }),
+                  ...accountScopedParams({ location: location2 })
+                };
+              }
+            }
             if (cached) return {
               ok: true,
               operation: "search",
@@ -14615,11 +15266,11 @@ var plugin = defineToolPlugin({
           if (continuation2) searchState = continuationStore.consumeState(continuation2, binding, cursorPath(root3));
         });
       }) }),
-      accountTool({ name: "onedrive_list", label: "OneDrive List", optional: true, description: "List direct children to discover an exact folder path for onedrive_search. Continue only as needed.", parameters: listSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_list", listSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel: rootLabel2, relativePath = "", limit: limit2, continuation: continuation2, agentsInstructionAck: agentsInstructionAck2 }, signal) => {
+      accountTool({ name: "onedrive_list", label: "OneDrive List", optional: true, description: "List direct children to discover an exact folder path for onedrive_search. Continue only as needed.", parameters: listSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_list", listSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel: rootLabel2, relativePath = "", limit: limit3, continuation: continuation2, agentsInstructionAck: agentsInstructionAck2 }, signal) => {
         const path = normalizeRelativePath(relativePath);
-        const max = boundedLimit(limit2);
+        const max = boundedLimit(limit3);
         const trace = oneDriveRequestTrace((event) => api.logger.info(event), "list", accountContext.getStore(), rootLabel2, path);
-        const binding = continuationBinding(toolContext.agentId, "onedrive", "list", rootLabel2, criteriaFor({ rootLabel: rootLabel2, relativePath, limit: limit2 }, { relativePath: path, limit: max }));
+        const binding = continuationBinding(toolContext.agentId, "onedrive", "list", rootLabel2, criteriaFor({ rootLabel: rootLabel2, relativePath, limit: limit3 }, { relativePath: path, limit: max }));
         const verified = continuation2 ? continuationStore.verify(continuation2, binding) : void 0;
         let providerPath;
         await preflightLogicalRead(config, toolContext, "onedrive_list", { rootLabel: rootLabel2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 }, signal);
@@ -15050,7 +15701,7 @@ var plugin = defineToolPlugin({
               signal?.throwIfAborted();
               assertInvocationCurrent();
               if (sandboxUploadTokens.size >= 128) throw new Error("workspace_staging_quota_exceeded");
-              const uri = sandboxUploadTokenPrefix + randomBytes9(32).toString("hex");
+              const uri = sandboxUploadTokenPrefix + randomBytes10(32).toString("hex");
               const timer = setTimeout(() => expireSandboxUploadToken(uri), 6e5);
               timer.unref();
               sandboxUploadTokens.set(uri, { agentId, sessionId, accountId: accountContext.getStore(), target, staged, timer });
@@ -15816,7 +16467,7 @@ function expectedSubsetMatches(actual, expected) {
   }
   if (expected && typeof expected === "object") {
     if (!actual || typeof actual !== "object" || Array.isArray(actual)) return false;
-    return Object.entries(expected).every(([key3, value]) => expectedSubsetMatches(actual[key3], value));
+    return Object.entries(expected).every(([key4, value]) => expectedSubsetMatches(actual[key4], value));
   }
   return Object.is(actual, expected);
 }
@@ -15899,13 +16550,13 @@ function exchangePlainText(html) {
     for (const attr of attrs.matchAll(attributePattern)) {
       if (attrs.slice(consumed, attr.index).trim()) return null;
       consumed = (attr.index ?? 0) + attr[0].length;
-      const key3 = attr[1].toLowerCase();
+      const key4 = attr[1].toLowerCase();
       const value = attr[2] ?? attr[3] ?? attr[4];
-      if (key3 === "style") {
+      if (key4 === "style") {
         if (!value.split(";").every((part) => !part.trim() || /^\s*(?:font-size|font-family|font-weight|font-style|color|margin(?:-top|-bottom)?|white-space)\s*:\s*[-\w\s.,'"]+\s*$/i.test(part))) return null;
-      } else if (key3 === "class") {
+      } else if (key4 === "class") {
         if (value.toLowerCase() !== "plaintext") return null;
-      } else if (!["size", "face", "color", "dir", "lang"].includes(key3)) return null;
+      } else if (!["size", "face", "color", "dir", "lang"].includes(key4)) return null;
     }
     if (attrs.slice(consumed).trim()) return null;
     if (name3 === "br") output.push("\n");
@@ -16144,12 +16795,12 @@ async function calendarWrite(config, agentId, workspaceDir, p, signal, sessionId
       if (replay.state === "absent") throw Error("invalid_event_payload");
       if (replay.state === "capacity" || replay.state === "mismatch")
         return { ok: false, action: "create", writeAttempted: false, error: "calendar_replay_" + replay.state };
-      const { attempt: attempt2, key: key3 } = replay;
+      const { attempt: attempt2, key: key4 } = replay;
       const unknown = {
         ok: false,
         action: "create",
         error: "mutation_outcome_unknown",
-        operationRef: key3,
+        operationRef: key4,
         nextAction: "Inspect the target calendar before retrying. Do not resubmit automatically."
       };
       if (replay.state === "existing") {
@@ -16165,13 +16816,13 @@ async function calendarWrite(config, agentId, workspaceDir, p, signal, sessionId
             query.set("$select", "id,transactionId");
             const page3 = await graphRequest(token2, calendarViewPath(p.calendarId) + "?" + query, { signal: bounded2, headers });
             if (!Array.isArray(page3?.value) || page3["@odata.nextLink"]) return unknown;
-            const matches4 = page3.value.filter((row) => row?.transactionId === (eventPlan.transactionId ?? key3));
+            const matches4 = page3.value.filter((row) => row?.transactionId === (eventPlan.transactionId ?? key4));
             if (matches4.length !== 1 || typeof matches4[0].id !== "string") return unknown;
             id4 = matches4[0].id;
           }
           if (!id4) return unknown;
           const saved = await graphRequest(token2, calendarEventPath(p.calendarId, id4), { signal: bounded2, headers });
-          if (saved?.id !== id4 || saved.transactionId !== (eventPlan.transactionId ?? key3)) return unknown;
+          if (saved?.id !== id4 || saved.transactionId !== (eventPlan.transactionId ?? key4)) return unknown;
           const expected = {
             ...eventPlan,
             start: dt(calendarWindowDateTime(p.startDateTime, p.startTimeZone ?? p.timeZone ?? "UTC"), "UTC"),
@@ -16180,7 +16831,7 @@ async function calendarWrite(config, agentId, workspaceDir, p, signal, sessionId
           const receipt2 = verifiedEventReceipt("create", expected, saved);
           if (!receipt2.verification.matched) return unknown;
           attempt2.id = id4;
-          return { ...receipt2, recovered: true, operationRef: key3 };
+          return { ...receipt2, recovered: true, operationRef: key4 };
         } catch {
           return unknown;
         }
@@ -16189,7 +16840,7 @@ async function calendarWrite(config, agentId, workspaceDir, p, signal, sessionId
       try {
         item2 = await graphRequest(token2, calendarCollectionPath(p.calendarId), {
           method: "POST",
-          body: { ...eventPlan, transactionId: eventPlan.transactionId ?? key3 },
+          body: { ...eventPlan, transactionId: eventPlan.transactionId ?? key4 },
           signal: bounded2
         });
         if (typeof item2?.id === "string") attempt2.id = item2.id;
@@ -16206,7 +16857,7 @@ async function calendarWrite(config, agentId, workspaceDir, p, signal, sessionId
           return { ...verifiedEventReceipt("create", eventPlan, void 0), event: { id: item2?.id }, warning: "booking_readback_failed" };
         }
       }
-      return { ...verifiedEventReceipt(p.action, eventPlan, item2), operationRef: key3 };
+      return { ...verifiedEventReceipt(p.action, eventPlan, item2), operationRef: key4 };
     }
     if (p.action === "respond") {
       await graphRequest(token2, `${calendarEventPath(p.calendarId, p.eventId)}/${p.response}`, { method: "POST", body: { comment: p.comment ?? "", sendResponse: p.sendResponse !== false }, response: "none", signal: bounded2 });
@@ -16396,11 +17047,11 @@ async function prependNativeReply(token2, draftId, fragment, signal, expectedCha
   return graphRequest(token2, path, { method: "PATCH", body: { body: { contentType: "HTML", content } }, signal, maxBytes: MAX_REPLY_HISTORY_BYTES * 6 });
 }
 var draftFileMetadataQuery = "?$select=id,isInline,microsoft.graph.fileAttachment/contentId,microsoft.graph.fileAttachment/contentLocation,name";
-async function inspectDraftFiles(token2, signal, messageId, key3) {
+async function inspectDraftFiles(token2, signal, messageId, key4) {
   const path = "/me/messages/" + safeId(messageId);
   const root3 = path + "/attachments";
   const draft = await graphRequest(token2, path + "?$select=id,isDraft,changeKey,subject,body,toRecipients,ccRecipients,bccRecipients,conversationId,replyTo", { signal, maxBytes: MAX_REPLY_HISTORY_BYTES * 6 });
-  if (draft?.id !== messageId || draft.isDraft !== true || !draft.changeKey || typeof draft.changeKey !== "string" || key3 !== void 0 && draft.changeKey !== key3) throw Error("item_conflict");
+  if (draft?.id !== messageId || draft.isDraft !== true || !draft.changeKey || typeof draft.changeKey !== "string" || key4 !== void 0 && draft.changeKey !== key4) throw Error("item_conflict");
   const rows = [];
   let page3 = root3 + "?$select=id,name,contentType,size,isInline,lastModifiedDateTime";
   const seen = /* @__PURE__ */ new Set();
@@ -17798,8 +18449,8 @@ plugin.register = (api) => {
     }
   };
   const registrationApi = new Proxy(api, {
-    get(target, key3) {
-      return key3 === "registerTool" ? registerTool : Reflect.get(target, key3);
+    get(target, key4) {
+      return key4 === "registerTool" ? registerTool : Reflect.get(target, key4);
     }
   });
   attachCatalogHost(api, registrationApi, stateResolver && (() => stateResolver(process.env)));
@@ -17835,7 +18486,7 @@ plugin.register = (api) => {
         }
       })) throw Error("access_denied");
       const config = accountContext.run(accountId, () => folderAccess(selected, agent, "onedrive_search", rootLabel2));
-      const policyDigest = createHash26("sha256").update(normalizedCriteria(config.policy)).digest("hex");
+      const policyDigest = searchPolicyDigest(config, agent);
       return { accountId, config, policyDigest, location: location2 };
     };
     const serviceApi = api;
@@ -17858,6 +18509,65 @@ plugin.register = (api) => {
         }
       }
       return { stateDir, scopes };
+    };
+    const partitions = /* @__PURE__ */ new Map();
+    let turn = 0;
+    const retryUntil = /* @__PURE__ */ new Map();
+    const connectionMaintenance = async (abort) => {
+      const live = api.pluginConfig;
+      const dir = stateResolver(process.env);
+      const accounts = Object.keys(live.accounts ?? {}).filter((id5) => live.enabled === true && !live.retiredAccountIds?.[id5] && live.accounts?.[id5]?.connectionCatalog === true);
+      for (const id5 of partitions.keys()) if (!accounts.includes(id5)) partitions.delete(id5);
+      if (!accounts.length) return Date.now() + 6e4;
+      const id4 = accounts[turn++ % accounts.length];
+      for (const [key4, until] of retryUntil) if (until <= Date.now()) retryUntil.delete(key4);
+      const embargo = retryUntil.get(id4);
+      if (embargo !== void 0) return accounts.length > 1 ? Date.now() + 1e3 : embargo;
+      const config = selectAccount(live, id4);
+      const policy = validatePolicy(config.policy);
+      const lease = isolatedGeneration(dir, id4);
+      if (!lease || lease.account !== id4) {
+        partitions.delete(id4);
+        return Date.now() + 1e4;
+      }
+      const generation2 = JSON.stringify([dir, lease.tenant, lease.principal, lease.epoch, catalogAuthority(policy)]);
+      const current = () => {
+        const c = api.pluginConfig;
+        return c.enabled === true && Object.hasOwn(c.accounts ?? {}, id4) && c.accounts?.[id4]?.connectionCatalog === true && stateResolver(process.env) === dir && !c.retiredAccountIds?.[id4] && isolatedGeneration(dir, id4) === lease && lease.account === id4 && JSON.stringify([dir, lease.tenant, lease.principal, lease.epoch, catalogAuthority(validatePolicy(selectAccount(c, id4).policy))]) === generation2;
+      };
+      if (partitions.get(id4)?.generation !== generation2 || partitions.get(id4)?.lease !== lease) {
+        const roots = policy.services.onedrive.allowed_roots.filter((r) => r.permissions.read && r.path === "/" && r.drive_id && r.item_id).map((r) => ({ drive: r.drive_id, item: r.item_id }));
+        const pass = connectionQueue(roots, current, (target, cursor2, signal) => accountContext.run(id4, () => withConcurrency(config.maxConcurrent ?? 4, async () => {
+          const requestTimeoutMs = config.requestTimeoutMs ?? 5e3;
+          const bounded2 = deadlineSignal(signal, requestTimeoutMs, requestTimeoutMs);
+          const url = feedUrl(target, cursor2);
+          if (!current() || bounded2.aborted) throw Error("obsolete_partition");
+          const token2 = await tokenForAuthorizedOperation({
+            config,
+            policy,
+            allowedScopes: SCOPES.onedrive_read,
+            signal: bounded2,
+            stateDir: stateDirForVault(),
+            requestTimeoutMs
+          });
+          if (!current() || bounded2.aborted) throw Error("obsolete_partition");
+          const response = await fetch(url, { headers: { Authorization: "Bearer " + token2 }, redirect: "error", signal: bounded2 });
+          if (!response.ok) {
+            const failure = new FeedFailure(response.status, response.headers.get("retry-after"));
+            void response.body?.cancel().catch(() => {
+            });
+            throw failure;
+          }
+          return decodePage(target, await boundedFeedBody(response, Math.min(4194304, config.maxReadBytes ?? 4194304)));
+        })), generationStore(lease.db, lease.key, lease, current));
+        partitions.set(id4, { generation: generation2, lease, pass });
+      }
+      const next = await partitions.get(id4).pass(abort).catch((error) => {
+        if (!(error instanceof FeedFailure) || error.status !== 429) throw error;
+        retryUntil.set(id4, error.retryAt);
+        return error.retryAt;
+      });
+      return accounts.length > 1 ? Math.min(next, Date.now() + 1e3) : next;
     };
     const worker = serviceApi.registerService ? catalogWorker(() => authority()?.scopes ?? [], (scope) => {
       if (api.pluginConfig.enabled !== true || stateResolver(process.env) !== scope.stateDir) throw Error("access_denied");
@@ -17921,10 +18631,20 @@ plugin.register = (api) => {
         if (!current()) throw Error("access_denied");
       }));
       return repair;
-    }) : void 0;
+    }, connectionMaintenance, () => {
+      const live = api.pluginConfig;
+      if (live.enabled !== true) {
+        partitions.clear();
+        return false;
+      }
+      const enabled = Object.keys(live.accounts ?? {}).filter((id4) => !live.retiredAccountIds?.[id4] && live.accounts?.[id4]?.connectionCatalog === true);
+      for (const id4 of partitions.keys()) if (!enabled.includes(id4)) partitions.delete(id4);
+      return enabled.length > 0;
+    }, () => partitions.clear()) : void 0;
     if (worker) {
       serviceApi.registerService(worker.service);
       catalogWorkers.set(registrationApi, worker);
+      connectionReaders.set(registrationApi, (id4) => worker.isRunning() ? partitions.get(id4)?.pass : void 0);
     }
     registerSearchSetup(
       api,
@@ -18042,6 +18762,7 @@ plugin.register = (api) => {
   });
 };
 var index_default = plugin;
+var connectionReaders = /* @__PURE__ */ new WeakMap();
 var catalogWorkers = /* @__PURE__ */ new WeakMap();
 export {
   NativeApprovalSnapshotStore,

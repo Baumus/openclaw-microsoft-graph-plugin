@@ -1,3 +1,8 @@
+import {exactConnectionHits} from "./connection-hits.js";
+import { generationStore } from "./connection-store.js";
+import { isolatedGeneration } from "./connection-host.js";
+import { connectionQueue, FeedFailure } from "./connection-queue.js";
+import { feedUrl, decodePage, boundedFeedBody } from "./connection-page.js";
 import { calendarAttempt } from "./calendar-replay.js";
 import { organizerWarnings } from "./outlook-availability.js";
 import { draftReview } from "./draft-review.js";
@@ -45,7 +50,7 @@ import { ContinuationStore, normalizedCriteria, type ContinuationBinding } from 
 import { boundedCollectionOutput, modelTextBytes } from "./collection-output.js";
 import { authorizeOperation, authorizeRoot, GraphPolicySchema, mailDeltaResource, mailDeltaScope, normalizeRelativePath, validatePolicy, type AllowedRoot, type GraphPolicy, type OneDriveOperation } from "./policy.js";
 import { base64DecodedByteLengthStrict, base64JsonResponseLimit, canonicalGraphContinuation, validTransferContentType, decodeBase64Strict, DIRECT_ATTACHMENT_MAX_BYTES, driveDelete, driveList, driveListContinuation, driveMetadataUpdate, drivePath, driveRead, driveReadInstructionsCandidate, driveSearchPath, driveSearchScoped, driveWriteSource, graphOperationSignal, graphRequest, normalizeDriveSearch, ONEDRIVE_READ_MAX_BYTES, ONEDRIVE_SIMPLE_UPLOAD_MAX_BYTES, ONEDRIVE_WRITE_MAX_BYTES, OUTLOOK_ATTACHMENT_MAX_BYTES, safeId, TODO_ATTACHMENT_MAX_BYTES, uploadAttachmentSession, validateDriveFolderInput, validateDriveMetadataInput, validateDriveWriteBytes, type DriveUploadSource } from "./graph.js";
-import { ONEDRIVE_AGENTS_MAX_FILE_BYTES, ONEDRIVE_AGENTS_MAX_PARALLEL, OneDriveAgentsSessionCache, oneDriveAgentsSessionCache } from "./onedrive-agents-instructions.js";
+import { ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES, ONEDRIVE_AGENTS_MAX_FILE_BYTES, ONEDRIVE_AGENTS_MAX_PARALLEL, OneDriveAgentsSessionCache, oneDriveAgentsSessionCache } from "./onedrive-agents-instructions.js";
 
 import { MAX_REPLY_HISTORY_BYTES, prependReplyHtml, replyFragment } from "./mail-reply.js";
 
@@ -149,6 +154,20 @@ const Config = Type.Object({
 }, { additionalProperties: false });
 
 export type RuntimeConfig = AccountConfig & { oneDriveSemanticSearch?: boolean; documentRuntime?: {autonomousByAgent?:Record<string,boolean>; launcher?:"packaged"|"hardened"; image:string; agents:string[]; trustedDedicatedHost:true}; enabled?: boolean; warningApprovalsRequired?: boolean; credentialVaultKey?: unknown; requestTimeoutMs?: number; readOperationTimeoutMs?: number; calendarMultiwriteTimeoutMs?: number; maxConcurrent?: number; maxReadBytes?: number; maxReadOutputBytes?: number; maxAttachmentDownloadBytes?: number; attachmentDownloadTimeoutMs?: number; oneDriveTransferTimeoutMs?: number };
+// Only caller grants vary independently. Keep root/source authority and
+// every other policy field in the fence. Never use this projection to grant access.
+function catalogAuthority(policy:GraphPolicy,agent?:string) {
+  const drive=policy.services.onedrive;
+  return {...policy,services:{...policy.services,onedrive:{...drive,
+    allowed_roots:drive.allowed_roots.map(root=>({...root,agents:
+      agent && Object.hasOwn(root.agents,agent) ? {[agent]:root.agents[agent]} : {}}))}}};
+}
+function searchPolicyDigest(config:RuntimeConfig,agent:string|undefined){
+  const policy=config.policy?.connectionCatalog===true && agent
+    ? catalogAuthority(validatePolicy(config.policy),agent) : config.policy;
+  return createHash("sha256").update(normalizedCriteria(policy)).digest("hex");
+}
+
 function folderAccess<T extends RuntimeConfig>(config:T,agent:string|undefined,tool:string,label:unknown){
   if(!tool.startsWith("onedrive_") || !agent)return config;
   const root=config.policy?.services.onedrive.allowed_roots.find(r=>r.label===label);
@@ -2522,7 +2541,7 @@ const plugin = defineToolPlugin({
           includeRecentUnmatched, pageSize: boundedLimit(limit, 5) } : {};
         const filters = { ...options, ...(fileName === undefined ? {} : { fileName: fileName.normalize("NFC").toLowerCase() }), ...(directOnly ? { directOnly: true } : {}), fileExtension: fileExtension?.toLowerCase(), modifiedAfter, modifiedBefore };
         const max = boundedLimit(limit, 5);
-        const policyDigest = createHash("sha256").update(normalizedCriteria(config.policy)).digest("hex");
+        const policyDigest = searchPolicyDigest(config,toolContext.agentId);
         const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, searchMode, requestedMode: mode, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, location, search_strategy, findAll, relativePath, query, variants, mode, exhaustive, limit, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: ranked ? mode : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation) continuationStore.verify(continuation, binding);
@@ -2557,7 +2576,7 @@ const plugin = defineToolPlugin({
             const selected = selectAccount(live, account);
             authorizeRoot(validatePolicy(selected.policy), agent, rootLabel, "read");
             const effective = folderAccess(selected, agent, "onedrive_search", rootLabel);
-            return createHash("sha256").update(normalizedCriteria(effective.policy)).digest("hex") === policyDigest;
+            return searchPolicyDigest(effective,agent) === policyDigest;
           };
           if (!current()) throw Error("access_denied");
           let snapshotMiss = false;
@@ -2621,6 +2640,61 @@ const plugin = defineToolPlugin({
                   relativeDirectories: [directory],
                 }) === "ready",
             });
+            if (cached && ordinaryFilename && search.mode==="filename_exact" && !path &&
+                !variants?.length && !cached.items.length && !cached.match_satisfied && !cached.truncated &&
+                !("continuationState" in cached && cached.continuationState) && cached.coverage?.catalog_status==="partial" &&
+                account && agent && toolContext.sessionId && toolContext.sessionKey && rootPin &&
+                root.path==="/" && !root.shortcut_bindings && root.drive_id && root.item_id) {
+              const sessionId=toolContext.sessionId;
+              const ready=()=>!bounded.aborted && current() &&
+                oneDriveAgentsSessionCache.cachedAcknowledgement({sessionId,agentId:agent,rootPin,
+                  relativeDirectories:[""]})==="ready";
+              const fold=(name:string)=>name.normalize("NFC").toLocaleLowerCase("en-US");
+              const exact=fold(search.query);
+              const reader=connectionReaders.get(api)?.(account);
+              if(reader && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced) {
+                const checked:string[][]=[];
+                const valid=()=>ready() && connectionReaders.get(api)?.(account)===reader &&
+                  checked.every(relativeDirectories=>oneDriveAgentsSessionCache.cachedAcknowledgement({sessionId,agentId:agent,rootPin,
+                    relativeDirectories})==="ready");
+                const hits=await exactConnectionHits(reader,root,token,bounded,exact,valid,async directories=>{
+                  const size=ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES;
+                  for(let i=0;i<directories.length;i+=size){
+                    if(!valid()) return false;
+                    const batch=directories.slice(i,i+size);
+                    await oneDriveAgentsSessionCache.discoverMany({sessionId,agentId:agent,rootPin,rootLabel,
+                      relativeDirectories:batch,parallelism:1,signal:bounded,
+                      load:async(relative,signal)=>{
+                        if(!valid()) throw Error("access_denied");
+                        return driveReadInstructionsCandidate(root,relative,token,ONEDRIVE_AGENTS_MAX_FILE_BYTES,
+                          signal?AbortSignal.any([bounded,signal]):bounded,fetch);
+                      }});
+                    checked.push(batch);
+                  }
+                  return valid();
+                });
+                if(hits.length && valid()) return {ok:true,operation:"search",root_label:rootLabel,
+                  ...searchPage({...cached,items:hits.slice(0,max),truncated:cached.truncated || hits.length>max,match_satisfied:true,scan_complete:false}),
+                  ...accountScopedParams({location})};
+              }
+              let expiredProof=false;
+              const oldest=reader?.proveMiss(
+                {drive:root.drive_id,item:root.item_id},ready,relative=>{
+                  const name=fold(relative.slice(relative.lastIndexOf("/")+1));
+                  return name===exact || name==="agents.md";
+                },()=>{expiredProof=true;});
+              if(expiredProof && ready()) {
+                return {ok:true,operation:"search",root_label:rootLabel,
+                  ...searchPage({...cached,coverage:{...cached.coverage,catalog_status:"stale"}}),
+                  ...accountScopedParams({location})};
+              }
+              if(oldest!==undefined && ready()) {
+                return {ok:true,operation:"search",root_label:rootLabel,
+                  ...searchPage({...cached,coverage:{...cached.coverage,catalog_status:"synced",
+                    catalog_as_of:new Date(oldest).toISOString(),catalog_no_match:true}}),
+                  ...accountScopedParams({location})};
+              }
+            }
             if (cached) return { ok: true, operation: "search", root_label: rootLabel,
               ...searchPage(cached), ...accountScopedParams({ location }) };
             if (searchState?.catalog) return { ok: true, operation: "search", root_label: rootLabel,
@@ -5819,7 +5893,7 @@ plugin.register = (api) => {
           })) throw Error("access_denied");
       // Setup and worker callbacks run outside the tool's account context.
       const config = accountContext.run(accountId, () => folderAccess(selected, agent, "onedrive_search", rootLabel));
-      const policyDigest = createHash("sha256").update(normalizedCriteria(config.policy)).digest("hex");
+      const policyDigest = searchPolicyDigest(config,agent);
       return { accountId, config, policyDigest, location };
     };
     const serviceApi = api as unknown as { registerService?: (service: ReturnType<typeof catalogWorker>["service"]) => void };
@@ -5845,6 +5919,61 @@ plugin.register = (api) => {
       }
       return {stateDir, scopes};
     };
+    const partitions = new Map<string,{generation:string; lease:NonNullable<ReturnType<typeof isolatedGeneration>>; pass:ReturnType<typeof connectionQueue>}>();
+    let turn = 0;
+    // Provider embargoes outlive volatile views, including service stop/start.
+    const retryUntil = new Map<string,number>();
+    const connectionMaintenance = async (abort:AbortSignal) => {
+      const live = api.pluginConfig as RuntimeConfig;
+      const dir = stateResolver(process.env);
+      const accounts = Object.keys(live.accounts ?? {}).filter(id =>
+        live.enabled === true && !live.retiredAccountIds?.[id] && live.accounts?.[id]?.connectionCatalog === true);
+      for (const id of partitions.keys()) if (!accounts.includes(id)) partitions.delete(id);
+      if (!accounts.length) return Date.now()+60000;
+      const id = accounts[turn++ % accounts.length];
+      for (const [key,until] of retryUntil) if (until<=Date.now()) retryUntil.delete(key);
+      const embargo=retryUntil.get(id);
+      if (embargo!==undefined) return accounts.length>1 ? Date.now()+1000 : embargo;
+      const config = selectAccount(live,id);
+      const policy = validatePolicy(config.policy);
+      const lease = isolatedGeneration(dir,id);
+      if (!lease || lease.account!==id) { partitions.delete(id); return Date.now()+10000; }
+      const generation = JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,catalogAuthority(policy)]);
+      const current = () => {
+        const c = api.pluginConfig as RuntimeConfig;
+        return c.enabled===true && Object.hasOwn(c.accounts ?? {},id) && c.accounts?.[id]?.connectionCatalog===true && stateResolver(process.env)===dir && !c.retiredAccountIds?.[id] &&
+          isolatedGeneration(dir,id)===lease && lease.account===id &&
+          JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,catalogAuthority(validatePolicy(selectAccount(c,id).policy))])===generation;
+      };
+      if (partitions.get(id)?.generation !== generation || partitions.get(id)?.lease !== lease) {
+        const roots = policy.services.onedrive.allowed_roots.filter(r=>r.permissions.read && r.path==="/" && r.drive_id && r.item_id)
+          .map(r=>({drive:r.drive_id!,item:r.item_id!}));
+        const pass = connectionQueue(roots,current,(target,cursor,signal)=>accountContext.run(id,()=>
+          withConcurrency(config.maxConcurrent ?? 4,async()=>{
+            const requestTimeoutMs=config.requestTimeoutMs ?? 5000;
+            const bounded=deadlineSignal(signal,requestTimeoutMs,requestTimeoutMs);
+            const url=feedUrl(target,cursor);
+            if(!current() || bounded.aborted) throw Error("obsolete_partition");
+            const token=await tokenForAuthorizedOperation({config,policy,allowedScopes:SCOPES.onedrive_read,
+              signal:bounded,stateDir:stateDirForVault(),requestTimeoutMs});
+            if(!current() || bounded.aborted) throw Error("obsolete_partition");
+            const response=await fetch(url,{headers:{Authorization:"Bearer "+token},redirect:"error",signal:bounded});
+            if(!response.ok) {
+              const failure=new FeedFailure(response.status,response.headers.get("retry-after"));
+              void response.body?.cancel().catch(()=>{});
+              throw failure;
+            }
+            return decodePage(target,await boundedFeedBody(response,Math.min(4194304,config.maxReadBytes ?? 4194304)));
+          })),generationStore(lease.db,lease.key,lease,current));
+        partitions.set(id,{generation,lease,pass});
+      }
+      const next = await partitions.get(id)!.pass(abort).catch(error=>{
+        if (!(error instanceof FeedFailure) || error.status!==429) throw error;
+        retryUntil.set(id,error.retryAt);
+        return error.retryAt;
+      });
+      return accounts.length>1 ? Math.min(next,Date.now()+1000) : next;
+    };
     const worker = serviceApi.registerService ? catalogWorker(() => authority()?.scopes ?? [], scope => {
       if ((api.pluginConfig as RuntimeConfig).enabled !== true || stateResolver(process.env) !== scope.stateDir) throw Error("access_denied");
       return setupGrant(scope).policyDigest;
@@ -5869,10 +5998,18 @@ plugin.register = (api) => {
           exhaustive:false,automatic:true,repair,maintenance:()=>{}});
       },()=>{if (!current()) throw Error("access_denied");}));
       return repair;
-    }) : undefined;
+    }, connectionMaintenance, () => {
+      const live = api.pluginConfig as RuntimeConfig;
+      if (live.enabled !== true) { partitions.clear(); return false; }
+      const enabled = Object.keys(live.accounts ?? {}).filter(id =>
+        !live.retiredAccountIds?.[id] && live.accounts?.[id]?.connectionCatalog === true);
+      for (const id of partitions.keys()) if (!enabled.includes(id)) partitions.delete(id);
+      return enabled.length > 0;
+    }, () => partitions.clear()) : undefined;
     if (worker) {
       serviceApi.registerService!(worker.service);
       catalogWorkers.set(registrationApi,worker);
+      connectionReaders.set(registrationApi,id=>worker.isRunning() ? partitions.get(id)?.pass : undefined);
     }
     registerSearchSetup(api as unknown as Parameters<typeof registerSearchSetup>[0], () => stateResolver(process.env),
       scope => setupGrant(scope).policyDigest, async scope => {
@@ -5956,4 +6093,5 @@ export { syncOneDriveCatalog, inspectOneDriveCatalog } from "./onedrive-sync.js"
 export { manageOneDriveCatalog, readOneDriveCatalog, replaceOneDriveCatalog } from "./onedrive-catalog.js";
 export { authorizeOperation, authorizeRoot, normalizeRelativePath, validatePolicy } from "./policy.js";
 
+const connectionReaders = new WeakMap<object,(id:string)=>ReturnType<typeof connectionQueue>|undefined>();
 const catalogWorkers = new WeakMap<object, ReturnType<typeof catalogWorker>>();
