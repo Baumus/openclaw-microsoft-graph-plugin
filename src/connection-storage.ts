@@ -19,7 +19,8 @@ function derive(value:unknown,account:string) {
     return createHmac("sha256",raw).update(JSON.stringify(["msgraph-connection-storage-v1",account])).digest();
   } finally {raw.fill(0);}
 }
-export function openConnectionStorage(state:string,account:string,value:unknown) {
+export function openConnectionStorage(state:string,account:string,value:unknown,principal:string) {
+  if(!/^[0-9a-f]{64}$/.test(principal)) throw Error("invalid_connection_identity");
   if(!account.trim() || !isAbsolute(state) || realpathSync(state)!==state || !check(state,true))
     throw Error("unsafe_connection_store");
   const key=derive(value,account);
@@ -42,10 +43,31 @@ export function openConnectionStorage(state:string,account:string,value:unknown)
     handle.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON");
     if(handle.prepare("PRAGMA journal_mode").get()?.journal_mode!=="delete" || identity()!==id)
       throw Error("unsafe_connection_store");
+    // Persist the active identity across restarts. Preserve revision tombstones:
+    // an old writer must not regain a zero-revision publication opportunity.
+    handle.exec("BEGIN IMMEDIATE");
+    let epoch:number;
+    try {
+      handle.exec("CREATE TABLE IF NOT EXISTS connection_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), principal TEXT NOT NULL, epoch INTEGER NOT NULL) STRICT");
+      const previous=handle.prepare("SELECT principal,epoch FROM connection_identity WHERE singleton=1").get();
+      epoch=Number(previous?.epoch ?? 0);
+      if(previous?.principal!==principal) {
+        epoch++;
+        if(!Number.isSafeInteger(epoch)) throw Error("invalid_connection_epoch");
+        const tables=handle.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row=>row.name);
+        if(tables.includes("connection_v1"))
+          handle.exec("UPDATE connection_v1 SET payload=NULL,rev=rev+1 WHERE payload IS NOT NULL");
+        if(tables.includes("connection_retry")) handle.exec("DELETE FROM connection_retry");
+        handle.prepare("INSERT INTO connection_identity VALUES (1,?,?) ON CONFLICT(singleton) DO UPDATE SET principal=excluded.principal,epoch=excluded.epoch").run(principal,epoch);
+      }
+      handle.exec("COMMIT");
+    } catch(error) {handle.exec("ROLLBACK");throw error;}
     let closed=false;
     return {db:handle,key,current:(candidate:unknown)=>{
       try {
         if(closed || identity()!==id) return false;
+        const active=handle.prepare("SELECT principal,epoch FROM connection_identity WHERE singleton=1").get();
+        if(active?.principal!==principal || Number(active?.epoch)!==epoch) return false;
         const test=derive(candidate,account);
         try {return test.equals(key);} finally {test.fill(0);}
       } catch {return false;}

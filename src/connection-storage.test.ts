@@ -7,7 +7,7 @@ const key=Buffer.alloc(32,3).toString("base64url");
 it("fences key changes, replacement and close",()=>{
   const state=realpathSync(mkdtempSync(join(tmpdir(),"connection-")));
   try {
-    const s=openConnectionStorage(state,"work",key);
+    const s=openConnectionStorage(state,"work",key,"a".repeat(64));
     try {
       expect(s.current(key)).toBe(true);
       expect(s.current(Buffer.alloc(32,4).toString("base64url"))).toBe(false);
@@ -16,7 +16,7 @@ it("fences key changes, replacement and close",()=>{
       renameSync(file,file+".old");
       symlinkSync(file+".old",file);
       expect(s.current(key)).toBe(false);
-      expect(()=>openConnectionStorage(state,"work",key)).toThrow();
+      expect(()=>openConnectionStorage(state,"work",key,"a".repeat(64))).toThrow();
     } finally {s.close();}
     expect(s.key.equals(Buffer.alloc(32))).toBe(true);
     expect(s.current(key)).toBe(false);
@@ -46,5 +46,35 @@ it("opens only with the token and signal from an authenticated exchange",async()
       expect(isolatedGeneration(state,"other",lease,key)).toBeUndefined();
     } finally {lease.close?.();}
     expect(isolatedGeneration(state,"work",lease,key)).toBeUndefined();
+  } finally {rmSync(state,{recursive:true});}
+});
+
+import {generationStore} from "./connection-store.js";
+it("retires restart identity payloads and fences old writers across identity round trips",()=>{
+  const state=realpathSync(mkdtempSync(join(tmpdir(),"connection-")));
+  const binding=(principal:string)=>({account:"work",tenant:principal,principal,epoch:"oauth-client-info-v1"});
+  const a="a".repeat(64),b="b".repeat(64);
+  try {
+    const first=openConnectionStorage(state,"work",key,a);
+    const old=generationStore(first.db,first.key,binding(a),()=>first.current(key));
+    expect(old.publish(0,Buffer.from("synthetic private metadata"))).toBe(true);
+    old.close();first.close();
+    const restarted=openConnectionStorage(state,"work",key,a);
+    const stale=generationStore(restarted.db,restarted.key,binding(a),()=>restarted.current(key));
+    expect(stale.read().data?.toString()).toBe("synthetic private metadata");
+    const replacement=openConnectionStorage(state,"work",key,b);
+    try {
+      // No provider fetch or successful new publication is necessary for retirement.
+      expect(replacement.db.prepare("SELECT count(*) AS n FROM connection_v1 WHERE payload IS NOT NULL").get()?.n).toBe(0);
+      expect(restarted.current(key)).toBe(false);
+      expect(()=>stale.publish(1,Buffer.from("obsolete"))).toThrow("obsolete_partition");
+      const roundTrip=openConnectionStorage(state,"work",key,a);
+      try {
+        expect(restarted.current(key)).toBe(false);
+        const fresh=generationStore(roundTrip.db,roundTrip.key,binding(a),()=>roundTrip.current(key));
+        try {expect(fresh.read().data).toBeUndefined();expect(fresh.read().revision).toBeGreaterThan(1);}
+        finally {fresh.close();}
+      } finally {roundTrip.close();}
+    } finally {stale.close();restarted.close();replacement.close();}
   } finally {rmSync(state,{recursive:true});}
 });

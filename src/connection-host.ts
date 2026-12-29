@@ -17,7 +17,7 @@ export function isolatedGeneration(state:string,account:string,existing?:Connect
   if(!auth || auth.signal.aborted) return;
   const principal=catalogPrincipal(auth.signal,auth.token);
   if(!principal || !/^[0-9a-f]{64}$/.test(principal)) return;
-  const storage=openConnectionStorage(state,account,value);
+  const storage=openConnectionStorage(state,account,value,principal);
   return Object.freeze({account,tenant:principal,principal,epoch:"oauth-client-info-v1",
     db:storage.db,key:storage.key,valid:storage.current,close:storage.close});
 }
