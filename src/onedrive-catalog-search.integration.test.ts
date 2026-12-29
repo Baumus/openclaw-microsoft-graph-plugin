@@ -3214,3 +3214,118 @@ it.runIf(process.env.GRAPH_SCOPED_BENCH === "1")("453: mixed worker catalog benc
     }));
   } finally { await f.service().stop(); vi.useRealTimers(); }
 },120000);
+
+it.each(["hit", "synced-miss", "overdue", "inaccessible-link", "missing-catalog"] as const)(
+  "447/453 foreground: %s", async kind => {
+    const budget = { hit: 2, "synced-miss": 1, overdue: 1, "inaccessible-link": 3, "missing-catalog": 1 }[kind];
+    const linked = kind === "inaccessible-link";
+    const cold = kind === "missing-catalog";
+    const measure = async (width: number) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+      let service: ReturnType<typeof fixture>["service"] | undefined;
+      const requests: string[] = [];
+      let registeredTimers = 0;
+      try {
+        const f = fixture(true, linked, true, undefined, true);
+        service = f.service;
+        provision(f, linked ? ["A", "B"] : ["A"]);
+        const original = globalThis.fetch;
+        const root = "/drives/A/items/a";
+        const unrelated = Array.from({ length: width }, (_, i) => ({
+          id: "extra" + i, name: "Archive" + i, folder: {}, eTag: "v1",
+          lastModifiedDateTime: f.files[0].lastModifiedDateTime, parentReference: { driveId: "A", id: "a" },
+        }));
+
+        let foreground = false, denied = 0;
+        vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+          const url = new URL(input instanceof Request ? input.url : String(input));
+          const path = decodeURIComponent(url.pathname.slice("/v1.0".length));
+          // Count before dispatch, including rejected requests and automatic fallback.
+          if (foreground) requests.push(path);
+          if (foreground && linked && path.startsWith("/drives/B/")) {
+            denied++;
+            return Response.json({ error: { code: "accessDenied", message: "private-447" } }, { status: 403 });
+          }
+          if (path.includes("/search(")) return Response.json({ value: [] });
+          if (path === root + "/delta" || path === root + "/children") {
+            const response = await original(input, init);
+            const page = await response.json();
+            return Response.json({ ...page, value: [...page.value, ...unrelated] });
+          }
+          for (const dir of unrelated) {
+            if (path === root + ":/" + dir.name + ":" || path === "/drives/A/items/" + dir.id)
+              return Response.json(dir);
+            if (path === "/drives/A/items/" + dir.id + "/children" || path === root + ":/" + dir.name + ":/children")
+              return Response.json({ value: [] });
+          }
+          return original(input, init);
+        });
+        // Registration owns a staging interval, independent of the catalog worker.
+        registeredTimers = vi.getTimerCount();
+        service().start();
+        if (!cold) {
+          await vi.advanceTimersByTimeAsync(5000);
+          expect((await f.rpc("status"))[1]).toMatchObject({ status: "ready", catalog: { files: f.files.length } });
+          expect(f.calls).toContain(root + "/delta");
+          if (linked) expect(f.calls).toContain("/drives/B/items/b/delta");
+        } else expect(f.calls).toEqual([]);
+        if (kind === "overdue") {
+          // Advance wall time without giving the scheduled worker a refresh.
+          vi.setSystemTime(Date.now() + 900_000);
+          expect((await f.rpc("status"))[1].activity.liveness).toBe("overdue");
+        }
+        const timers = vi.getTimerCount();
+        foreground = true;
+        const result = await f.run({ mode: "filename_exact", findAll: false,
+          query: linked || kind === "hit" ? f.files[0].name : "Absent447.pdf" });
+        const timerDelta = vi.getTimerCount() - timers;
+        const listings = requests.filter(p => /\/(?:children|delta|search)(?:$|\/|\()/i.test(p));
+        const stats = { requests: requests.length, listings: listings.length, denied, timerDelta };
+        expect(requests.length).toBeLessThanOrEqual(budget);
+        // Only a usable, fresh index schedules eviction.
+        expect(timerDelta).toBe(kind === "hit" || kind === "synced-miss" ? 1 : 0);
+        expect(JSON.stringify(result)).not.toContain("private-447");
+        if (kind === "hit") {
+          expect(result.items).toMatchObject([{ id: "f0", relative_path: f.files[0].name }]);
+          expect(requests).toContain(root + ":/" + f.files[0].name + ":");
+        } else {
+          expect(result.items ?? []).toEqual([]);
+          if (linked) expect(denied).toBeGreaterThan(0);
+        }
+        {
+          expect(listings).toEqual([]);
+          if (kind !== "hit") expect(result.noResults).toBe(false);
+          expect(requests.filter(p => /\/(?:content|extra\d+)(?:$|\/)|:\/Archive\d+/.test(p))).toEqual([]);
+          expect(result).toMatchObject({ ok: true, scan_complete: false, match_satisfied: kind === "hit",
+            coverage: { status: "partial", inventory_complete: false } });
+          if (kind === "synced-miss") {
+            expect(result.coverage).toMatchObject({ catalog_status: "synced", catalog_no_match: true,
+              catalog_as_of: expect.any(String) });
+            const asOf = Date.parse(result.coverage.catalog_as_of);
+            expect(asOf).toBeGreaterThanOrEqual(Date.now() - 5000);
+            expect(asOf).toBeLessThanOrEqual(Date.now());
+          } else {
+            expect(result.coverage.catalog_no_match).toBeUndefined();
+            if (kind === "hit") expect(result).toMatchObject({ verification: "live_metadata", freshness: "catalog_snapshot" });
+            else expect(result.coverage).toMatchObject({ terminal_reason: "catalog_inconclusive",
+              catalog_status: kind === "overdue" ? "stale" : "unavailable" });
+          }
+        }
+        return stats;
+      } finally {
+        try {
+          await service?.()?.stop();
+          const count = requests.length;
+          await vi.advanceTimersByTimeAsync(600_000);
+          expect(requests.length).toBe(count);
+          expect(vi.getTimerCount()).toBe(registeredTimers);
+        } finally {
+          vi.useRealTimers();
+          vi.unstubAllGlobals();
+        }
+      }
+    };
+    const small = await measure(0);
+    const wide = await measure(32);
+    expect(wide).toEqual(small);
+  }, 30_000);
