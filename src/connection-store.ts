@@ -17,6 +17,13 @@ export function generationStore(db:DatabaseSync, key:Buffer, binding:Binding, cu
   const fence=()=>{if(disposed || !current()) throw Error("obsolete_partition");};
   fence();
   db.exec("CREATE TABLE IF NOT EXISTS connection_v1 (id BLOB PRIMARY KEY, rev INTEGER NOT NULL, written INTEGER NOT NULL, payload BLOB) STRICT");
+  // A retired first writer has no catalog row. Record only its opaque
+  // revision fence, shared across handles, without creating catalog data.
+  db.exec("CREATE TABLE IF NOT EXISTS connection_empty_fence (id BLOB PRIMARY KEY) STRICT");
+  db.exec(`CREATE TRIGGER IF NOT EXISTS connection_clear_empty_fence
+    AFTER INSERT ON connection_v1 BEGIN
+      DELETE FROM connection_empty_fence WHERE id=NEW.id;
+    END`);
   const aad=(rev:number,written:number)=>Buffer.concat([partition,Buffer.from(JSON.stringify([rev,written]))]);
   // Retain a revision tombstone so expiry cannot revive a previous writer.
   const expire=()=>{
@@ -31,11 +38,19 @@ export function generationStore(db:DatabaseSync, key:Buffer, binding:Binding, cu
     // Bound at creation. Never accept a caller-supplied partition on revocation.
     retire() {
       close();
-      db.prepare("UPDATE connection_v1 SET payload=NULL,rev=rev+1 WHERE id=? AND payload IS NOT NULL").run(partition);
+      db.exec("SAVEPOINT retire_connection");
+      try {
+        db.prepare("UPDATE connection_v1 SET payload=NULL,rev=rev+1 WHERE id=? AND payload IS NOT NULL").run(partition);
+        db.prepare("INSERT OR IGNORE INTO connection_empty_fence SELECT ? WHERE NOT EXISTS (SELECT 1 FROM connection_v1 WHERE id=?)").run(partition,partition);
+        db.exec("RELEASE retire_connection");
+      } catch(error) {
+        db.exec("ROLLBACK TO retire_connection; RELEASE retire_connection");
+        throw error;
+      }
     },
     read() {
       expire();
-      const row=db.prepare("SELECT rev, written, substr(payload,1,?) AS payload FROM connection_v1 WHERE id=?").get(limit+29,partition);
+      const row=db.prepare("SELECT rev, written, substr(payload,1,?) AS payload FROM connection_v1 WHERE id=? UNION ALL SELECT 1,0,NULL FROM connection_empty_fence WHERE id=? AND NOT EXISTS (SELECT 1 FROM connection_v1 WHERE id=?)").get(limit+29,partition,partition,partition);
       if(!row) return {revision:0, data:undefined};
       const rev=Number(row.rev);
       if(row.payload===null) return {revision:rev,data:undefined};
@@ -59,10 +74,15 @@ export function generationStore(db:DatabaseSync, key:Buffer, binding:Binding, cu
       const body=Buffer.concat([cipher.update(data),cipher.final()]);
       const payload=Buffer.concat([nonce,cipher.getAuthTag(),body]);
       fence();
-      return (base===0
-        ? db.prepare("INSERT INTO connection_v1 VALUES (?,1,?,?) ON CONFLICT(id) DO NOTHING").run(partition,written,payload)
-        : db.prepare("UPDATE connection_v1 SET rev=rev+1,written=?,payload=? WHERE id=? AND rev=?").run(written,payload,partition,base)
-      ).changes===1;
+      // A missing catalog row starts at zero unless retirement fenced it.
+      // Compare the revision and publish in the same SQLite statement.
+      return db.prepare(`INSERT INTO connection_v1
+        SELECT ?,?,?,? WHERE ? = COALESCE(
+          (SELECT rev FROM connection_v1 WHERE id=?),
+          (SELECT 1 FROM connection_empty_fence WHERE id=?), 0)
+        ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,
+          written=excluded.written,payload=excluded.payload`)
+        .run(partition,base+1,written,payload,base,partition,partition).changes===1;
     }
   };
 }

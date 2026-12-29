@@ -161,3 +161,18 @@ it("452: shutdown fences the instance but preserves the sealed checkpoint",()=>{
     expect(open().read()).toEqual({revision:1,data});
   } finally {db.close();}
 });
+
+it("452: retiring an empty partition fences its pending first publication",()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const key=randomBytes(32);
+    const open=()=>generationStore(db,key,{account:"a",tenant:"t",principal:"p",epoch:"1"},()=>true);
+    const owner=open(), pending=open();
+    const base=pending.read().revision;
+    expect(base).toBe(0);
+    owner.retire();
+    owner.retire();
+    expect(pending.publish(base,Buffer.from("late"))).toBe(false);
+    expect(open().read()).toEqual({revision:1,data:undefined});
+  } finally {db.close();}
+});
