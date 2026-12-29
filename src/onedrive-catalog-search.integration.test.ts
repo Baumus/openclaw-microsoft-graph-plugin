@@ -3808,6 +3808,65 @@ it("452: 429 Retry-After survives service restart",async()=>{
   } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
 });
 
+it("450: embargo survives fresh registration",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  const attempts:number[]=[];
+  vi.stubGlobal("fetch",async(input:string)=>{
+    if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(new URL(input).pathname.endsWith("/delta")){
+      attempts.push(Date.now());
+      if(attempts.length===1) return Response.json({},{status:429,headers:{"Retry-After":"600"}});
+    }
+    return original(input);
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(attempts).toHaveLength(1);
+    await f.service().stop();
+    f.restart();
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(attempts[0]+600000-Date.now()-1);
+    expect(attempts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(attempts[1]).toBeGreaterThanOrEqual(attempts[0]+600000);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+
+it("452: maintenance rebuilds after payload expiry without restart",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const cursors:string[]=[];
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const u=new URL(input);
+    if(!u.pathname.endsWith("/delta")) return Response.json({},{status:404});
+    cursors.push(u.search);
+    return Response.json({value:[],"@odata.deltaLink":u.origin+u.pathname+"?token=validFixture123"});
+  });
+  const published=()=>db.prepare("SELECT rev FROM connection_v1 WHERE payload IS NOT NULL").get()?.rev;
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(published()).toBe(1);
+    vi.setSystemTime(Date.now()+86400001);
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(Number(published())).toBeGreaterThan(2);
+    expect(cursors.slice(1).some(q=>!q.includes("token="))).toBe(true);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+
 it.each([403,410])("R005: linked delta %i invalidates established absence",async status=>{
   vi.useFakeTimers();
   const f=fixture(false,true,true,undefined,true);

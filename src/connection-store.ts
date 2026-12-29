@@ -24,6 +24,8 @@ export function generationStore(db:DatabaseSync, key:Buffer, binding:Binding, cu
     AFTER INSERT ON connection_v1 BEGIN
       DELETE FROM connection_empty_fence WHERE id=NEW.id;
     END`);
+  // Host scheduling metadata only: no route, query or provider response.
+  db.exec("CREATE TABLE IF NOT EXISTS connection_retry (id BLOB PRIMARY KEY, deadline INTEGER NOT NULL) STRICT");
   const aad=(rev:number,written:number)=>Buffer.concat([partition,Buffer.from(JSON.stringify([rev,written]))]);
   // Retain a revision tombstone so expiry cannot revive a previous writer.
   const expire=()=>{
@@ -35,6 +37,20 @@ export function generationStore(db:DatabaseSync, key:Buffer, binding:Binding, cu
   const close=()=>{disposed=true;secret.fill(0);};
   return {
     close,
+    retryAt() {
+      fence();
+      const until=Number(db.prepare("SELECT deadline FROM connection_retry WHERE id=?").get(partition)?.deadline ?? 0);
+      if(!Number.isSafeInteger(until) || until<0) throw Error("invalid_deadline");
+      if(until && until<=Date.now())
+        db.prepare("DELETE FROM connection_retry WHERE id=? AND deadline=?").run(partition,until);
+      return until;
+    },
+    defer(until:number) {
+      fence();
+      if(!Number.isSafeInteger(until) || until<0) throw Error("invalid_deadline");
+      db.prepare(`INSERT INTO connection_retry VALUES (?,?)
+        ON CONFLICT(id) DO UPDATE SET deadline=max(deadline,excluded.deadline)`).run(partition,until);
+    },
     // Bound at creation. Never accept a caller-supplied partition on revocation.
     retire() {
       close();
