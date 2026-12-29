@@ -19,7 +19,7 @@ export function logicalFiles(root:Target, source:(t:Target)=>Iterable<FeedItem>|
       if(!rows) {complete=false;continue;}
       index=new Map();
       for(const row of rows) {
-        if(--budget<0) return {files,complete:false};
+        if(--budget<0) return {files,complete:false,exhausted:true};
         const children=index.get(row.parent)??[];
         children.push(row);
         index.set(row.parent,children);
@@ -27,7 +27,7 @@ export function logicalFiles(root:Target, source:(t:Target)=>Iterable<FeedItem>|
       indexes.set(key,index);
     }
     for(const row of index.get(folder)??[]) {
-      if(--budget<0) return {files,complete:false};
+      if(--budget<0) return {files,complete:false,exhausted:true};
       if(!row.name || row.name==="." || row.name===".." || /[\\/\x00]/.test(row.name)) {complete=false;continue;}
       const path=prefix+row.name;
       if(!allowed(path,row)) continue;

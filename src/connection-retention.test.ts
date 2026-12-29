@@ -65,3 +65,31 @@ it("drops excess rows in memory and invalidates incomplete Delta bases",async()=
   expect(result.files.map(f=>f.path)).toEqual(["one"]);
   expect(run.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
 });
+
+it("purges revoked data on restart before a failing provider can refresh",async()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const store=generationStore(db,Buffer.alloc(32,1),{account:"a",tenant:"t",principal:"p",epoch:"e"},()=>true);
+    const signal=new AbortController().signal;
+    await connectionQueue([a],()=>true,async()=>({changes:[file("private")],checkpoint:"old"}),
+      store,undefined,[{root:a,allowed:()=>true}],"before")(signal);
+    const feeds=()=>JSON.parse(store.read()!.data!.toString()).feeds;
+    expect(feeds()).toHaveLength(1);
+    const cursors:unknown[]=[];
+    const restarted=connectionQueue([a],()=>true,async(_,cursor)=>{
+      cursors.push(cursor);
+      throw Error("offline");
+    },store,undefined,[],"after");
+    expect(feeds()).toEqual([]);
+    await expect(restarted(signal)).rejects.toThrow("offline");
+    expect(cursors).toEqual([undefined]);
+    expect(feeds()).toEqual([]);
+    store.close();
+  } finally {db.close();}
+});
+
+it("retains a large feed across overlapping views",()=>{
+  const rows=Array.from({length:60000},(_,i)=>file(String(i)));
+  const views=[{root:a,allowed:()=>true},{root:a,allowed:()=>true}];
+  expect(retainedRows(views,()=>rows).size).toBe(rows.length);
+});

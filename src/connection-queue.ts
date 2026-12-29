@@ -25,7 +25,7 @@ const key = (t:Target) => JSON.stringify([t.drive,t.item]);
 export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current:()=>boolean,
   load:(target:Target,cursor:string|undefined,signal:AbortSignal)=>Promise<FeedPage>,
   store?:ReturnType<typeof import("./connection-store.js").generationStore>,
-  children?:(url:string,signal:AbortSignal)=>Promise<unknown>, retention?:readonly RetentionView[]) {
+  children?:(url:string,signal:AbortSignal)=>Promise<unknown>, retention?:readonly RetentionView[], authority?:string) {
   const probes=new Set<string>();
   const scans=new Map<string,ReturnType<typeof folderSnapshot>>();
   if(roots.length>1024) throw Error("target_limit");
@@ -45,16 +45,21 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
   const rootIds = [...new Set(roots.map(key))].sort();
   if (saved?.data) {
     const state = JSON.parse(saved.data.toString("utf8"));
-    if (state.format !== 1 || JSON.stringify(state.roots)!==JSON.stringify(rootIds) ||
-        !Array.isArray(state.feeds) || state.feeds.length>1024) throw Error("invalid_generation");
-    // Never bootstrap remote discovery from disk alone.
-    for (const [id,checkpoint,rows] of state.feeds) {
-      if (typeof id!=="string" || typeof checkpoint!=="string" || !checkpoint ||
-          !Array.isArray(rows) || snapshots.has(id) || dormant.has(id)) throw Error("invalid_generation");
-      if (localOnly.has(id)) continue; // Never import Delta rows into a local-only folder.
-      (rootIds.includes(id)?snapshots:dormant).set(id,{revision:String(version),successMs:0,checkpoint,rows:new Map(rows)});
+    // Discard incompatible bases before restoring even dormant targets.
+    if (retention && (!authority || state.authority!==authority)) {
+      persist();
+    } else {
+      if (state.format !== 1 || JSON.stringify(state.roots)!==JSON.stringify(rootIds) ||
+          !Array.isArray(state.feeds) || state.feeds.length>1024) throw Error("invalid_generation");
+      // Never bootstrap remote discovery from disk alone.
+      for (const [id,checkpoint,rows] of state.feeds) {
+        if (typeof id!=="string" || typeof checkpoint!=="string" || !checkpoint ||
+            !Array.isArray(rows) || snapshots.has(id) || dormant.has(id)) throw Error("invalid_generation");
+        if (localOnly.has(id)) continue; // Never import Delta rows into a local-only folder.
+        (rootIds.includes(id)?snapshots:dormant).set(id,{revision:String(version),successMs:0,checkpoint,rows:new Map(rows)});
+      }
+      revision=version;
     }
-    revision=version;
   }
   function persist() {
     if (!store) return;
@@ -63,7 +68,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
       const s=snapshots.get(id);
       return s?.checkpoint ? [[id,s.checkpoint,[...s.rows]]] : [];
     });
-    const data=Buffer.from(JSON.stringify({format:1,roots:rootIds,feeds}));
+    const data=Buffer.from(JSON.stringify({format:1,roots:rootIds,authority,feeds}));
     if (!store.publish(version,data)) throw Error("stale_generation");
     version++;
     invalid=false;
@@ -137,17 +142,13 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
             for(const [k,s] of snapshots) if(k!==id) total+=s.rows.size;
             if(total>250000) throw Error("partition_limit");
             for(const row of rows.values()) if(row.target && unique.add(key(row.target)).size>1024) throw Error("target_limit");
-            snapshots.set(id,{revision:String(++revision),rows,checkpoint,successMs});
+            const before=rows.size;
             if(retention) {
-              const before=rows.size;
-              const accepted=retainedRows(retention,t=>snapshots.get(key(t))?.rows.values());
+              const accepted=retainedRows(retention,t=>key(t)===id?rows.values():snapshots.get(key(t))?.rows.values());
               for(const [item,row] of rows) if(!accepted.has(row)) rows.delete(item);
-              const snapshot=snapshots.get(id)!;
-              if(rows.size!==before) {
-                snapshot.checkpoint=undefined;
-                snapshot.successMs=0;
-              }
             }
+            const mixed=rows.size!==before;
+            snapshots.set(id,{revision:String(++revision),rows,checkpoint:mixed?undefined:checkpoint,successMs:mixed?0:successMs});
             failed.delete(id);
             confirmed.add(id);
             reconcile();

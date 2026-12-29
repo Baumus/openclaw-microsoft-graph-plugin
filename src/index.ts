@@ -6013,7 +6013,8 @@ plugin.register = (api) => {
         const store=generationStore(lease.db,lease.key,lease,current);
         const pass=connectionQueue(roots,current,async(target,cursor,signal)=>
           checkpointPage(target,await request(resumeFeedUrl(target,cursor),signal)),
-          store,request,retentionViews(policy.services.onedrive.allowed_roots));
+          store,request,retentionViews(policy.services.onedrive.allowed_roots),
+          createHash("sha256").update(generation).digest("hex"));
         partitions.set(id,{generation,lease,current,pass,close:store.close, retire:store.retire});
       }
       const active = partitions.get(id)!;

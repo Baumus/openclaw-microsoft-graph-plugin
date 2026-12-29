@@ -11,11 +11,11 @@ export function retainedRows(views:readonly RetentionView[],
   const feeds=new Map<string,FeedItem[]>();
   const accepted=new Set<FeedItem>();
   const owners=new Set<FeedItem>();
-  let budget=1000000;
+  let budget=4000000;
   try {
     for(const view of views) {
-      if(--budget<0) return new Set<FeedItem>();
-      logicalFiles(view.root,target=>{
+      if(--budget<0) throw Error("projection_limit");
+      const traversal=logicalFiles(view.root,target=>{
         const id=JSON.stringify([target.drive,target.item]);
         let rows=feeds.get(id);
         if(!rows) {
@@ -37,10 +37,11 @@ export function retainedRows(views:readonly RetentionView[],
         if(view.allowed(path,row)!==true) return false;
         accepted.add(row);
         return true;
-      });
+      },budget);
+      if(traversal.exhausted) throw Error("projection_limit");
     }
     return accepted;
-  } catch {return new Set<FeedItem>();}
+  } catch {throw Error("retention_projection_failed");}
 }
 
 // Root grants are uniform within a root. Do not retain dynamic links
