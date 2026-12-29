@@ -15163,10 +15163,10 @@ var plugin = defineToolPlugin({
               }) === "ready";
               const fold2 = (name3) => name3.normalize("NFC").toLocaleLowerCase("en-US");
               const exact = fold2(search.query);
-              const reader = connectionReaders.get(api)?.(account);
+              const reader = connectionReaders.get(api)?.(account, bounded2, token2);
               if (reader && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced) {
                 const checked = [];
-                const valid2 = () => ready() && connectionReaders.get(api)?.(account) === reader && checked.every((relativeDirectories) => oneDriveAgentsSessionCache.cachedAcknowledgement({
+                const valid2 = () => ready() && connectionReaders.get(api)?.(account, bounded2, token2) === reader && checked.every((relativeDirectories) => oneDriveAgentsSessionCache.cachedAcknowledgement({
                   sessionId,
                   agentId: agent,
                   rootPin,
@@ -18747,6 +18747,11 @@ plugin.register = (api) => {
             requestTimeoutMs
           });
           if (!current() || bounded2.aborted) throw Error("obsolete_partition");
+          const proof = catalogPrincipal(bounded2, token2);
+          if (!proof || proof !== lease.principal) {
+            if (partitions.get(id4)?.lease === lease) retirePartition(id4);
+            throw Error("obsolete_partition");
+          }
           const response = await fetch(url, { headers: { Authorization: "Bearer " + token2 }, redirect: "error", signal: bounded2 });
           if (!response.ok) {
             const failure = new FeedFailure(response.status, response.headers.get("retry-after"));
@@ -18842,7 +18847,14 @@ plugin.register = (api) => {
         return false;
       }
       const enabled = Object.keys(live.accounts ?? {}).filter((id4) => !live.retiredAccountIds?.[id4] && live.accounts?.[id4]?.connectionCatalog === true);
-      for (const id4 of partitions.keys()) if (!enabled.includes(id4)) retirePartition(id4);
+      for (const [id4, partition] of partitions) {
+        let valid2 = false;
+        try {
+          valid2 = enabled.includes(id4) && isolatedGeneration(stateResolver(process.env), id4) === partition.lease;
+        } catch {
+        }
+        if (!valid2) retirePartition(id4);
+      }
       return enabled.length > 0;
     }, () => {
       for (const partition of partitions.values()) partition.close();
@@ -18851,7 +18863,11 @@ plugin.register = (api) => {
     if (worker) {
       serviceApi.registerService(worker.service);
       catalogWorkers.set(registrationApi, worker);
-      connectionReaders.set(registrationApi, (id4) => worker.isRunning() ? partitions.get(id4)?.pass : void 0);
+      connectionReaders.set(registrationApi, (id4, signal, token2) => {
+        const partition = partitions.get(id4);
+        const proof = catalogPrincipal(signal, token2);
+        return worker.isRunning() && partition && proof && proof === partition.lease.principal ? partition.pass : void 0;
+      });
     }
     registerSearchSetup(
       api,

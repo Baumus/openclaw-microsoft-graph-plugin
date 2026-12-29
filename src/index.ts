@@ -39,7 +39,7 @@ import { stageDownloadedCopy } from "./sandbox-download.js";
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 import { WorkspaceStagingError, stageUploadStream, stageWorkspaceFile, validateWorkspaceRelativeFilePath, workspaceFileContentType, workspaceStagingStore, type WorkspaceStagingLease } from "./stage-workspace-file.js";
 import { downloadOneDriveFile, downloadOutlookFileAttachment, exportMessageMime, publishPrivateMediaBytes } from "./attachment-download.js";
-import { exchangeRefreshToken, readCredential, selectScope, tokenForAuthorizedOperation } from "./credential.js";
+import { catalogPrincipal, exchangeRefreshToken, readCredential, selectScope, tokenForAuthorizedOperation } from "./credential.js";
 import { automaticServiceHealth, failureCategory, type Service } from "./service-health.js";
 import { registerCredentialCli, registerCredentialGatewayMethods } from "./credential-cli.js";
 import { registerConfigurationUiMethods } from "./config-ui-rpc.js";
@@ -2652,10 +2652,10 @@ const plugin = defineToolPlugin({
                   relativeDirectories:[""]})==="ready";
               const fold=(name:string)=>name.normalize("NFC").toLocaleLowerCase("en-US");
               const exact=fold(search.query);
-              const reader=connectionReaders.get(api)?.(account);
+              const reader=connectionReaders.get(api)?.(account,bounded,token);
               if(reader && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced) {
                 const checked:string[][]=[];
-                const valid=()=>ready() && connectionReaders.get(api)?.(account)===reader &&
+                const valid=()=>ready() && connectionReaders.get(api)?.(account,bounded,token)===reader &&
                   checked.every(relativeDirectories=>oneDriveAgentsSessionCache.cachedAcknowledgement({sessionId,agentId:agent,rootPin,
                     relativeDirectories})==="ready");
                 const hits=await exactConnectionHits(reader,root,token,bounded,exact,valid,async directories=>{
@@ -5987,6 +5987,11 @@ plugin.register = (api) => {
             const token=await tokenForAuthorizedOperation({config,policy,allowedScopes:SCOPES.onedrive_read,
               signal:bounded,stateDir:stateDirForVault(),requestTimeoutMs});
             if(!current() || bounded.aborted) throw Error("obsolete_partition");
+            const proof = catalogPrincipal(bounded,token);
+            if (!proof || proof !== lease.principal) {
+              if (partitions.get(id)?.lease === lease) retirePartition(id);
+              throw Error("obsolete_partition");
+            }
             const response=await fetch(url,{headers:{Authorization:"Bearer "+token},redirect:"error",signal:bounded});
             if(!response.ok) {
               const failure=new FeedFailure(response.status,response.headers.get("retry-after"));
@@ -6037,13 +6042,25 @@ plugin.register = (api) => {
       if (live.enabled !== true) { for(const id of partitions.keys()) retirePartition(id); return false; }
       const enabled = Object.keys(live.accounts ?? {}).filter(id =>
         !live.retiredAccountIds?.[id] && live.accounts?.[id]?.connectionCatalog === true);
-      for (const id of partitions.keys()) if (!enabled.includes(id)) retirePartition(id);
+      // Provider backoff must not delay local lease revocation.
+      for (const [id,partition] of partitions) {
+        let valid = false;
+        try {
+          valid = enabled.includes(id) && isolatedGeneration(stateResolver(process.env),id) === partition.lease;
+        } catch { /* Missing host evidence revokes the existing view. */ }
+        if (!valid) retirePartition(id);
+      }
       return enabled.length > 0;
     }, () => { for(const partition of partitions.values()) partition.close(); partitions.clear(); }) : undefined;
     if (worker) {
       serviceApi.registerService!(worker.service);
       catalogWorkers.set(registrationApi,worker);
-      connectionReaders.set(registrationApi,id=>worker.isRunning() ? partitions.get(id)?.pass : undefined);
+      connectionReaders.set(registrationApi,(id,signal,token)=>{
+        const partition = partitions.get(id);
+        const proof = catalogPrincipal(signal,token);
+        return worker.isRunning() && partition && proof && proof === partition.lease.principal
+          ? partition.pass : undefined;
+      });
     }
     registerSearchSetup(api as unknown as Parameters<typeof registerSearchSetup>[0], () => stateResolver(process.env),
       scope => setupGrant(scope).policyDigest, async scope => {
@@ -6127,5 +6144,5 @@ export { syncOneDriveCatalog, inspectOneDriveCatalog } from "./onedrive-sync.js"
 export { manageOneDriveCatalog, readOneDriveCatalog, replaceOneDriveCatalog } from "./onedrive-catalog.js";
 export { authorizeOperation, authorizeRoot, normalizeRelativePath, validatePolicy } from "./policy.js";
 
-const connectionReaders = new WeakMap<object,(id:string)=>ReturnType<typeof connectionQueue>|undefined>();
+const connectionReaders = new WeakMap<object,(id:string,signal:AbortSignal,token:string)=>ReturnType<typeof connectionQueue>|undefined>();
 const catalogWorkers = new WeakMap<object, ReturnType<typeof catalogWorker>>();

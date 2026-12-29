@@ -494,9 +494,11 @@ The sync_attachments operation requires explicit read, update, remove_attachment
 
 Native draft attachment prompts fit the 512-character host limit. Long or unsafe labels show a sanitized prefix and suffix with # and the first 16 hex digits of SHA-256 over the original UTF-8 value. Compare sync counts and the complete binding with the read-only preview before approving; deny if the target or plan cannot be identified. Display references never replace full execution inputs.
 
-## Proposed connection catalog boundary (#446, Solution B)
+## Approved connection catalog boundary (#446, Solution B)
 
-Candidate only: no broader Graph reads until explicit repository-owner approval,
+Owner decision (2026-12-29): session-independent acquisition of required
+metadata beyond individual agent grants is approved within existing Microsoft
+permissions only. Disclosure remains agent-scoped. No broader Graph reads until
 verified host isolation and separate operator opt-in per connection. Existing
 installs stay unchanged. A query or agent grant cannot switch modes. The reason
 for separating acquisition from disclosure is to keep shortcut discovery current

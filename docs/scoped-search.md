@@ -60,7 +60,7 @@ Do not interpret component timings as Microsoft service guarantees.
 
 ## Proposed connection mode (#446; not enabled)
 
-Host-only opt-in, migration and rollback gates: see the proposed connection
+Host-only opt-in, migration and rollback gates: see the owner-approved (2026-12-29) connection
 catalog boundary in ARCHITECTURE.md. Advance root Delta to a terminal checkpoint
 through validated pages; atomically publish rows, generation, checkpoint and
 success time. Reconcile nested shortcuts separately by drive and item, preserving

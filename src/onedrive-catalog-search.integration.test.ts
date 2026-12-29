@@ -1,3 +1,4 @@
+import * as credentialProof from "./credential.js";
 import { accountStateDir } from "./accounts.js";
 import { vaultCredentialDirectory } from "./credential-vault.js";
 import { effectiveLinks, recordLinks } from "./shortcut-upgrade.js";
@@ -26,6 +27,7 @@ vi.mock(import("./connection-feed.js"),async importOriginal=>{
 import { DatabaseSync } from "node:sqlite";
 const isolated = vi.hoisted(()=>vi.fn<typeof import("./connection-host.js").isolatedGeneration>());
 function syntheticLease(){
+  vi.spyOn(credentialProof,"catalogPrincipal").mockImplementation((_signal,token)=>token==="test-only" ? "fixture" : undefined);
   const db=new DatabaseSync(":memory:");
   isolated.mockReturnValue(Object.freeze({account:"work",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
   return db;
@@ -3950,4 +3952,62 @@ it("452: late Delta response cannot publish through a stopped worker",async()=>{
     const result=await f.run({location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:"Absent446.pdf",findAll:false});
     expect(result.coverage).toMatchObject({catalog_status:"synced",catalog_no_match:true});
   } finally {release();await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+
+it("452: retire revoked lease during provider embargo",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const original=globalThis.fetch;
+  let fail=false, failures=0;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const url=new URL(input);
+    if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(fail && url.pathname.endsWith("/drives/B/items/b/delta")){
+      failures++;
+      return Response.json({}, {status:429,headers:{"Retry-After":"600"}});
+    }
+    return original(input);
+  });
+  const count=()=>db.prepare("SELECT count(*) AS n FROM connection_v1 WHERE payload IS NOT NULL").get()?.n;
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    fail=true;
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(failures).toBe(1);
+    expect(count()).toBe(1);
+    isolated.mockReturnValue(undefined);
+    await vi.advanceTimersByTimeAsync(31000);
+    expect(count()).toBe(0);
+    expect(failures).toBe(1);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+
+it.each([undefined,"another-user"])("452: no acquisition with invalid identity %s",async proof=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const db=syntheticLease();
+  const identity=vi.mocked(credentialProof.catalogPrincipal).mockReturnValue(proof);
+  const original=globalThis.fetch;
+  let pages=0;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    if(new URL(input).pathname.endsWith("/delta")) pages++;
+    return original(input);
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(identity).toHaveBeenCalledWith(expect.any(AbortSignal),"test-only");
+    expect(pages).toBe(0);
+    expect(db.prepare("SELECT count(*) AS n FROM connection_v1 WHERE payload IS NOT NULL").get()?.n).toBe(0);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
 });
