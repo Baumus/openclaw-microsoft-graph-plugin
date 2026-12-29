@@ -2641,11 +2641,16 @@ const plugin = defineToolPlugin({
                   relativeDirectories: [directory],
                 }) === "ready",
             });
-            if (cached && ordinaryFilename && search.mode==="filename_exact" && !path &&
-                !variants?.length && !cached.items.length && !cached.match_satisfied && !cached.truncated &&
-                !("continuationState" in cached && cached.continuationState) && cached.coverage?.catalog_status==="partial" &&
+            const pinnedFolder=config.policy?.connectionCatalog===true && root.path!=="/" &&
+              root.agents_instructions==="trusted" && root.include_descendants && !root.shortcut_bindings &&
+              !cached && !directOnly && !blockLiveFallback && searchMode==="legacy";
+            const hintPage=cached ?? (pinnedFolder ? {items:[],truncated:false,match_satisfied:false,scan_complete:false,
+              coverage:{status:"partial" as const,terminal_reason:"children_snapshot" as const,catalog_status:"partial" as const}} : undefined);
+            if (hintPage && ordinaryFilename && search.mode==="filename_exact" && !path &&
+                !variants?.length && !hintPage.items.length && !hintPage.match_satisfied && !hintPage.truncated &&
+                !("continuationState" in hintPage && hintPage.continuationState) && hintPage.coverage?.catalog_status==="partial" &&
                 account && agent && toolContext.sessionId && toolContext.sessionKey && rootPin &&
-                root.path==="/" && !root.shortcut_bindings && root.drive_id && root.item_id) {
+                (root.path==="/" || pinnedFolder) && !root.shortcut_bindings && root.drive_id && root.item_id) {
               const sessionId=toolContext.sessionId;
               const ready=()=>!bounded.aborted && current() &&
                 oneDriveAgentsSessionCache.cachedAcknowledgement({sessionId,agentId:agent,rootPin,
@@ -2682,7 +2687,7 @@ const plugin = defineToolPlugin({
                   const end=offset+max;
                   const more=end<hits.length;
                   return {ok:true,operation:"search",root_label:rootLabel,
-                    ...searchPage({...cached,items:hits.slice(offset,end),truncated:more,
+                    ...searchPage({...hintPage,items:hits.slice(offset,end),truncated:more,
                       ...(more ? {continuationState:{connectionPage:{offset:end,digest}}} : {}),
                       match_satisfied:true,scan_complete:false}),
                     ...accountScopedParams({location})};
@@ -2691,7 +2696,7 @@ const plugin = defineToolPlugin({
               if(resume) throw Error("invalid_continuation");
               let expiredProof=false;
               let completeScope=true;
-              const oldest=reader?.proveMiss(
+              const oldest=pinnedFolder ? undefined : reader?.proveMiss(
                 {drive:root.drive_id,item:root.item_id},()=>ready() && completeScope,
                 (relative,row)=>{
                   if(!row.folder) return true;
@@ -2705,12 +2710,12 @@ const plugin = defineToolPlugin({
                   const name=fold(relative.slice(relative.lastIndexOf("/")+1));
                   return name===exact || name==="agents.md";
                 },()=>{expiredProof=true;});
-              if(expiredProof && ready()) {
+              if(cached && expiredProof && ready()) {
                 return {ok:true,operation:"search",root_label:rootLabel,
                   ...searchPage({...cached,coverage:{...cached.coverage,catalog_status:"stale"}}),
                   ...accountScopedParams({location})};
               }
-              if(oldest!==undefined && ready()) {
+              if(cached && oldest!==undefined && ready()) {
                 return {ok:true,operation:"search",root_label:rootLabel,
                   ...searchPage({...cached,coverage:{...cached.coverage,catalog_status:"synced",
                     catalog_as_of:new Date(oldest).toISOString(),catalog_no_match:true}}),
@@ -5976,8 +5981,9 @@ plugin.register = (api) => {
       };
       if (partitions.get(id)?.generation !== generation || partitions.get(id)?.lease !== lease) {
         retirePartition(id);
-        const roots = policy.services.onedrive.allowed_roots.filter(r=>r.permissions.read && r.path==="/" && r.drive_id && r.item_id)
-          .map(r=>({drive:r.drive_id!,item:r.item_id!}));
+        const roots = policy.services.onedrive.allowed_roots.filter(r=>r.permissions.read && r.drive_id && r.item_id &&
+          (r.path==="/" || (r.include_descendants && r.agents_instructions==="trusted" && !r.shortcut_bindings)))
+          .map(r=>({drive:r.drive_id!,item:r.item_id!,localOnly:r.path!=="/"}));
         const request=(url:string,signal:AbortSignal)=>accountContext.run(id,()=>
           withConcurrency(config.maxConcurrent ?? 4,async()=>{
             const requestTimeoutMs=config.requestTimeoutMs ?? 5000;

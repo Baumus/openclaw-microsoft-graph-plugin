@@ -3824,12 +3824,14 @@ function connectionQueue(roots, current, load, store2, children2) {
   const saved = store2?.read();
   let version3 = saved?.revision ?? 0;
   let invalid2 = false;
+  const localOnly = new Set(roots.filter((r) => r.localOnly).map(key));
   const rootIds = [...new Set(roots.map(key))].sort();
   if (saved?.data) {
     const state = JSON.parse(saved.data.toString("utf8"));
     if (state.format !== 1 || JSON.stringify(state.roots) !== JSON.stringify(rootIds) || !Array.isArray(state.feeds) || state.feeds.length > 1024) throw Error("invalid_generation");
     for (const [id4, checkpoint, rows] of state.feeds) {
       if (typeof id4 !== "string" || typeof checkpoint !== "string" || !checkpoint || !Array.isArray(rows) || snapshots.has(id4) || dormant.has(id4)) throw Error("invalid_generation");
+      if (localOnly.has(id4)) continue;
       (rootIds.includes(id4) ? snapshots : dormant).set(id4, { revision: String(version3), successMs: 0, checkpoint, rows: new Map(rows) });
     }
     revision = version3;
@@ -3929,7 +3931,7 @@ function connectionQueue(roots, current, load, store2, children2) {
         }, prior ?? { revision: "0" });
         due.delete(id4);
         try {
-          if (probes.delete(id4) && children2) {
+          if ((probes.delete(id4) || localOnly.has(id4) && !scan) && children2) {
             if (await confirmedFolder(target, children2, signal, current)) {
               scans.set(id4, folderSnapshot(target, current, children2));
               due.set(id4, 0);
@@ -3937,7 +3939,7 @@ function connectionQueue(roots, current, load, store2, children2) {
           } else if (scan) {
             const rows = await scan(signal);
             if (rows) {
-              if (!publish(rows, void 0, 0)) throw Error("obsolete_snapshot");
+              if (!publish(localOnly.has(id4) ? rows.filter((row) => !row.target) : rows, void 0, 0)) throw Error("obsolete_snapshot");
               scans.delete(id4);
             }
             due.set(id4, rows ? Date.now() + 12e4 : 0);
@@ -3951,7 +3953,7 @@ function connectionQueue(roots, current, load, store2, children2) {
         } catch (e) {
           scans.delete(id4);
           failed.add(id4);
-          if (!scan && children2 && e instanceof FeedFailure && e.status === 501 && current()) {
+          if (!localOnly.has(id4) && !scan && children2 && e instanceof FeedFailure && e.status === 501 && current()) {
             pending.delete(id4);
             confirmed.delete(id4);
             snapshots.delete(id4);
@@ -15192,7 +15194,15 @@ var plugin = defineToolPlugin({
                 relativeDirectories: [directory]
               }) === "ready"
             });
-            if (cached && ordinaryFilename && search.mode === "filename_exact" && !path && !variants?.length && !cached.items.length && !cached.match_satisfied && !cached.truncated && !("continuationState" in cached && cached.continuationState) && cached.coverage?.catalog_status === "partial" && account && agent && toolContext.sessionId && toolContext.sessionKey && rootPin && root3.path === "/" && !root3.shortcut_bindings && root3.drive_id && root3.item_id) {
+            const pinnedFolder = config.policy?.connectionCatalog === true && root3.path !== "/" && root3.agents_instructions === "trusted" && root3.include_descendants && !root3.shortcut_bindings && !cached && !directOnly && !blockLiveFallback && searchMode2 === "legacy";
+            const hintPage = cached ?? (pinnedFolder ? {
+              items: [],
+              truncated: false,
+              match_satisfied: false,
+              scan_complete: false,
+              coverage: { status: "partial", terminal_reason: "children_snapshot", catalog_status: "partial" }
+            } : void 0);
+            if (hintPage && ordinaryFilename && search.mode === "filename_exact" && !path && !variants?.length && !hintPage.items.length && !hintPage.match_satisfied && !hintPage.truncated && !("continuationState" in hintPage && hintPage.continuationState) && hintPage.coverage?.catalog_status === "partial" && account && agent && toolContext.sessionId && toolContext.sessionKey && rootPin && (root3.path === "/" || pinnedFolder) && !root3.shortcut_bindings && root3.drive_id && root3.item_id) {
               const sessionId = toolContext.sessionId;
               const ready = () => !bounded2.aborted && current() && oneDriveAgentsSessionCache.cachedAcknowledgement({
                 sessionId,
@@ -15251,7 +15261,7 @@ var plugin = defineToolPlugin({
                     operation: "search",
                     root_label: rootLabel2,
                     ...searchPage({
-                      ...cached,
+                      ...hintPage,
                       items: hits.slice(offset, end),
                       truncated: more,
                       ...more ? { continuationState: { connectionPage: { offset: end, digest: digest6 } } } : {},
@@ -15265,7 +15275,7 @@ var plugin = defineToolPlugin({
               if (resume) throw Error("invalid_continuation");
               let expiredProof = false;
               let completeScope = true;
-              const oldest = reader?.proveMiss(
+              const oldest = pinnedFolder ? void 0 : reader?.proveMiss(
                 { drive: root3.drive_id, item: root3.item_id },
                 () => ready() && completeScope,
                 (relative2, row) => {
@@ -15287,7 +15297,7 @@ var plugin = defineToolPlugin({
                   expiredProof = true;
                 }
               );
-              if (expiredProof && ready()) {
+              if (cached && expiredProof && ready()) {
                 return {
                   ok: true,
                   operation: "search",
@@ -15296,7 +15306,7 @@ var plugin = defineToolPlugin({
                   ...accountScopedParams({ location: location2 })
                 };
               }
-              if (oldest !== void 0 && ready()) {
+              if (cached && oldest !== void 0 && ready()) {
                 return {
                   ok: true,
                   operation: "search",
@@ -18772,7 +18782,7 @@ plugin.register = (api) => {
       };
       if (partitions.get(id4)?.generation !== generation2 || partitions.get(id4)?.lease !== lease) {
         retirePartition(id4);
-        const roots = policy.services.onedrive.allowed_roots.filter((r) => r.permissions.read && r.path === "/" && r.drive_id && r.item_id).map((r) => ({ drive: r.drive_id, item: r.item_id }));
+        const roots = policy.services.onedrive.allowed_roots.filter((r) => r.permissions.read && r.drive_id && r.item_id && (r.path === "/" || r.include_descendants && r.agents_instructions === "trusted" && !r.shortcut_bindings)).map((r) => ({ drive: r.drive_id, item: r.item_id, localOnly: r.path !== "/" }));
         const request = (url, signal) => accountContext.run(id4, () => withConcurrency(config.maxConcurrent ?? 4, async () => {
           const requestTimeoutMs = config.requestTimeoutMs ?? 5e3;
           const bounded2 = deadlineSignal(signal, requestTimeoutMs, requestTimeoutMs);
