@@ -82,3 +82,22 @@ plaintext. On store reads and publications, discard that partition’s payload i
 writers. This is lazy logical eviction, not secure erasure or an absolute
 disk cap. Host cleanup of sidecars, tombstones and backups remains a deployment
 prerequisite. No legacy catalog is imported.
+
+The isolated pilot tries a folder listing after HTTP 501 from Delta.
+For linked targets only, a Delta 403/404 requires an independent successful
+metadata check of the exact folder before listing. A denied root never
+authorizes traversal. The worker requests one children page per turn,
+validates each next link against the current folder and walks local folders
+by ID. Shortcuts schedule separate feeds. A completed listing replaces prior
+rows in memory only; it has no Delta checkpoint and cannot certify a miss.
+A restart discards staged listings. Only validated opaque Delta tokens
+are stored; the current target supplies the endpoint on resume. Unsupported
+checkpoint shapes cannot establish dated misses. Runtime retirement removes
+the addressed partition, not historical partitions or host key material. Other provider-specific unsupported
+responses are not yet qualified for fallback.
+
+The connection hit path is limited to unfiltered exact names at a configured
+root. One file can have several verified alias paths. Additional physical
+matches use an opaque continuation bound to the caller and search criteria.
+Resume rechecks routes and rejects a replaced queue, changed revision or
+changed result set. A terminal page does not certify complete inventory.

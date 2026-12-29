@@ -132,3 +132,32 @@ it("452: failed expiry refuses restore and retries after storage recovery",()=>{
     expect(store.publish(2,Buffer.from("rebuilt"))).toBe(true);
   } finally {db.close();vi.useRealTimers();}
 });
+it("452: retirement fences a writer and removes only its own sealed payload",()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const key=randomBytes(32);
+    const open=(account:string)=>generationStore(db,key,{account,tenant:"t",principal:"p",epoch:"1"},()=>true);
+    const first=open("a"),stale=open("a"),other=open("b");
+    const data=Buffer.from("synthetic");
+    expect(first.publish(0,data)).toBe(true);
+    expect(other.publish(0,data)).toBe(true);
+    first.retire();
+    expect(()=>first.read()).toThrow("obsolete_partition");
+    expect(stale.publish(1,data)).toBe(false);
+    expect(open("a").read()).toEqual({revision:2,data:undefined});
+    expect(other.read().data).toEqual(data);
+  } finally {db.close();}
+});
+it("452: shutdown fences the instance but preserves the sealed checkpoint",()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const key=randomBytes(32);
+    const open=()=>generationStore(db,key,{account:"a",tenant:"t",principal:"p",epoch:"1"},()=>true);
+    const first=open(), data=Buffer.from("synthetic");
+    expect(first.publish(0,data)).toBe(true);
+    first.close();
+    expect(()=>first.read()).toThrow("obsolete_partition");
+    expect(()=>first.publish(1,data)).toThrow("obsolete_partition");
+    expect(open().read()).toEqual({revision:1,data});
+  } finally {db.close();}
+});

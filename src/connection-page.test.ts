@@ -27,3 +27,16 @@ it("449: only the feed folder can omit a parent",()=>{
 it("449: accepts the exact folder anchor without parentReference",()=>{
   expect(decodePage(t,{...page,value:[{id:t.item,folder:{}},...page.value]})).toEqual(decodePage(t,page));
 });
+import {resumeFeedUrl,checkpointPage} from "./connection-page.js";
+it("452: persists only an opaque token and reconstructs the bound endpoint",()=>{
+  const terminal=checkpointPage(t,{...page,"@odata.deltaLink":feedUrl(t)+"&token=a%2Bb%2Fc%3D"});
+  expect(terminal.checkpoint).toBe("a+b/c=");
+  expect(resumeFeedUrl(t,terminal.checkpoint)).toBe("https://graph.microsoft.com/v1.0/drives/A/items/a/delta?token=a%2Bb%2Fc%3D");
+});
+it.each(["token=&token=x","token=x&next=y","token=https%3A%2F%2Fexample.org","token=%00","$skiptoken=x"])("452: rejects ambiguous terminal token %s",query=>{
+  expect(()=>checkpointPage(t,{...page,"@odata.deltaLink":feedUrl(t)+"&"+query})).toThrow();
+});
+it("452: an unsupported terminal form yields hints without persisted evidence",()=>{
+  expect(checkpointPage(t,{value:[],"@odata.deltaLink":feedUrl(t)+"&opaque=1"}))
+    .toEqual({changes:[],partial:true});
+});

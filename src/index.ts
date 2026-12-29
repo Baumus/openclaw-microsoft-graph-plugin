@@ -2,7 +2,7 @@ import {exactConnectionHits} from "./connection-hits.js";
 import { generationStore } from "./connection-store.js";
 import { isolatedGeneration } from "./connection-host.js";
 import { connectionQueue, FeedFailure } from "./connection-queue.js";
-import { feedUrl, decodePage, boundedFeedBody } from "./connection-page.js";
+import { resumeFeedUrl, checkpointPage, boundedFeedBody } from "./connection-page.js";
 import { calendarAttempt } from "./calendar-replay.js";
 import { organizerWarnings } from "./outlook-availability.js";
 import { draftReview } from "./draft-review.js";
@@ -2548,7 +2548,7 @@ const plugin = defineToolPlugin({
         await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel, location, mode, relativePath: path, agentsInstructionAck }, signal);
         // Ranked cursors are local and criteria-bound, not provider URLs.
         const cursorPath = (root: AllowedRoot) => discovery || ranked ? "catalog-search" : driveSearchPath(root, search.query);
-        let searchState: (SearchProgress & { catalog?: CatalogCursor; epoch?: string }) | undefined;
+        let searchState: (SearchProgress & { catalog?: CatalogCursor; connectionPage?: {offset:number; digest:string}; epoch?: string }) | undefined;
         return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
           const expectedPath = cursorPath(root);
           const epoch = createHmac("sha256", searchEpochKey).update(token).digest("hex");
@@ -2593,10 +2593,11 @@ const plugin = defineToolPlugin({
             if (state === "stale" && requestReason === "rebuilding") return "stale";
             return requestReason ?? (state === "ready" ? "request_unavailable" : state ?? "unavailable");
           };
+          const resume=searchState?.connectionPage;
           const ordinaryFilename = enumerate && !ranked && !discovery && !search.exhaustive &&
-            !searchState && !directOnly && catalogWorkers.has(api) &&
+            (!searchState || !!resume) && !directOnly && catalogWorkers.has(api) &&
             ["filename_exact", "filename_stem", "filename_contains"].includes(search.mode);
-          if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog)) {
+          if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog || resume)) {
             const rootPin = root.agents_instructions === "trusted" ? instructionRootPin(root) : undefined;
             if ((ranked || discovery) && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey &&
                 toolContext.sessionId && (searchMode === "managed" || searchMode === "legacy") &&
@@ -2673,13 +2674,34 @@ const plugin = defineToolPlugin({
                   }
                   return valid();
                 });
-                if(hits.length && valid()) return {ok:true,operation:"search",root_label:rootLabel,
-                  ...searchPage({...cached,items:hits.slice(0,max),truncated:cached.truncated || hits.length>max,match_satisfied:true,scan_complete:false}),
-                  ...accountScopedParams({location})};
+                if(hits.length && valid()) {
+                  const digest=createHmac("sha256",searchEpochKey)
+                    .update(JSON.stringify([reader.pageGeneration(),hits])).digest("hex");
+                  if(resume && resume.digest!==digest) throw Error("invalid_continuation");
+                  const offset=resume?.offset ?? 0;
+                  const end=offset+max;
+                  const more=end<hits.length;
+                  return {ok:true,operation:"search",root_label:rootLabel,
+                    ...searchPage({...cached,items:hits.slice(offset,end),truncated:more,
+                      ...(more ? {continuationState:{connectionPage:{offset:end,digest}}} : {}),
+                      match_satisfied:true,scan_complete:false}),
+                    ...accountScopedParams({location})};
+                }
               }
+              if(resume) throw Error("invalid_continuation");
               let expiredProof=false;
+              let completeScope=true;
               const oldest=reader?.proveMiss(
-                {drive:root.drive_id,item:root.item_id},ready,relative=>{
+                {drive:root.drive_id,item:root.item_id},()=>ready() && completeScope,
+                (relative,row)=>{
+                  if(!row.folder) return true;
+                  const visible=oneDriveAgentsSessionCache.cachedAcknowledgement({
+                    sessionId,agentId:agent,rootPin,relativeDirectories:[relative]
+                  })==="ready";
+                  // Unknown is not an exclusion: never certify an incomplete scope.
+                  if(!visible) completeScope=false;
+                  return visible;
+                },relative=>{
                   const name=fold(relative.slice(relative.lastIndexOf("/")+1));
                   return name===exact || name==="agents.md";
                 },()=>{expiredProof=true;});
@@ -2695,6 +2717,7 @@ const plugin = defineToolPlugin({
                   ...accountScopedParams({location})};
               }
             }
+            if(resume) throw Error("invalid_continuation");
             if (cached) return { ok: true, operation: "search", root_label: rootLabel,
               ...searchPage(cached), ...accountScopedParams({ location }) };
             if (searchState?.catalog) return { ok: true, operation: "search", root_label: rootLabel,
@@ -5919,16 +5942,22 @@ plugin.register = (api) => {
       }
       return {stateDir, scopes};
     };
-    const partitions = new Map<string,{generation:string; lease:NonNullable<ReturnType<typeof isolatedGeneration>>; pass:ReturnType<typeof connectionQueue>}>();
+    const partitions = new Map<string,{generation:string; close:()=>void; retire:()=>void; lease:NonNullable<ReturnType<typeof isolatedGeneration>>; pass:ReturnType<typeof connectionQueue>}>();
     let turn = 0;
     // Provider embargoes outlive volatile views, including service stop/start.
     const retryUntil = new Map<string,number>();
+    const retirePartition=(id:string)=>{
+      const previous=partitions.get(id);
+      if(!previous) return;
+      previous.retire();
+      partitions.delete(id);
+    };
     const connectionMaintenance = async (abort:AbortSignal) => {
       const live = api.pluginConfig as RuntimeConfig;
       const dir = stateResolver(process.env);
       const accounts = Object.keys(live.accounts ?? {}).filter(id =>
         live.enabled === true && !live.retiredAccountIds?.[id] && live.accounts?.[id]?.connectionCatalog === true);
-      for (const id of partitions.keys()) if (!accounts.includes(id)) partitions.delete(id);
+      for (const id of partitions.keys()) if (!accounts.includes(id)) retirePartition(id);
       if (!accounts.length) return Date.now()+60000;
       const id = accounts[turn++ % accounts.length];
       for (const [key,until] of retryUntil) if (until<=Date.now()) retryUntil.delete(key);
@@ -5937,7 +5966,7 @@ plugin.register = (api) => {
       const config = selectAccount(live,id);
       const policy = validatePolicy(config.policy);
       const lease = isolatedGeneration(dir,id);
-      if (!lease || lease.account!==id) { partitions.delete(id); return Date.now()+10000; }
+      if (!lease || lease.account!==id) { retirePartition(id); return Date.now()+10000; }
       const generation = JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,catalogAuthority(policy)]);
       const current = () => {
         const c = api.pluginConfig as RuntimeConfig;
@@ -5946,13 +5975,14 @@ plugin.register = (api) => {
           JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,catalogAuthority(validatePolicy(selectAccount(c,id).policy))])===generation;
       };
       if (partitions.get(id)?.generation !== generation || partitions.get(id)?.lease !== lease) {
+        retirePartition(id);
         const roots = policy.services.onedrive.allowed_roots.filter(r=>r.permissions.read && r.path==="/" && r.drive_id && r.item_id)
           .map(r=>({drive:r.drive_id!,item:r.item_id!}));
-        const pass = connectionQueue(roots,current,(target,cursor,signal)=>accountContext.run(id,()=>
+        const request=(url:string,signal:AbortSignal)=>accountContext.run(id,()=>
           withConcurrency(config.maxConcurrent ?? 4,async()=>{
             const requestTimeoutMs=config.requestTimeoutMs ?? 5000;
             const bounded=deadlineSignal(signal,requestTimeoutMs,requestTimeoutMs);
-            const url=feedUrl(target,cursor);
+
             if(!current() || bounded.aborted) throw Error("obsolete_partition");
             const token=await tokenForAuthorizedOperation({config,policy,allowedScopes:SCOPES.onedrive_read,
               signal:bounded,stateDir:stateDirForVault(),requestTimeoutMs});
@@ -5963,9 +5993,13 @@ plugin.register = (api) => {
               void response.body?.cancel().catch(()=>{});
               throw failure;
             }
-            return decodePage(target,await boundedFeedBody(response,Math.min(4194304,config.maxReadBytes ?? 4194304)));
-          })),generationStore(lease.db,lease.key,lease,current));
-        partitions.set(id,{generation,lease,pass});
+            return boundedFeedBody(response,Math.min(4194304,config.maxReadBytes ?? 4194304));
+          }));
+        const store=generationStore(lease.db,lease.key,lease,current);
+        const pass=connectionQueue(roots,current,async(target,cursor,signal)=>
+          checkpointPage(target,await request(resumeFeedUrl(target,cursor),signal)),
+          store,request);
+        partitions.set(id,{generation,lease,pass,close:store.close, retire:store.retire});
       }
       const next = await partitions.get(id)!.pass(abort).catch(error=>{
         if (!(error instanceof FeedFailure) || error.status!==429) throw error;
@@ -6000,12 +6034,12 @@ plugin.register = (api) => {
       return repair;
     }, connectionMaintenance, () => {
       const live = api.pluginConfig as RuntimeConfig;
-      if (live.enabled !== true) { partitions.clear(); return false; }
+      if (live.enabled !== true) { for(const id of partitions.keys()) retirePartition(id); return false; }
       const enabled = Object.keys(live.accounts ?? {}).filter(id =>
         !live.retiredAccountIds?.[id] && live.accounts?.[id]?.connectionCatalog === true);
-      for (const id of partitions.keys()) if (!enabled.includes(id)) partitions.delete(id);
+      for (const id of partitions.keys()) if (!enabled.includes(id)) retirePartition(id);
       return enabled.length > 0;
-    }, () => partitions.clear()) : undefined;
+    }, () => { for(const partition of partitions.values()) partition.close(); partitions.clear(); }) : undefined;
     if (worker) {
       serviceApi.registerService!(worker.service);
       catalogWorkers.set(registrationApi,worker);

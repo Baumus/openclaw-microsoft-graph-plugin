@@ -19,7 +19,7 @@ async function compare(count:number) {
       ...(next<rows.length?{"@odata.nextLink":feedUrl(t)+"&offset="+next}:{"@odata.deltaLink":feedUrl(t)+"&done=1"})});
   });
   const signal=new AbortController().signal;
-  const missing=()=>queue.proveMiss(anchor,()=>true,()=>false);
+  const missing=()=>queue.proveMiss(anchor,()=>true,()=>true,()=>false);
   for(const phase of ["initial","move","retarget","remove"] as const){
   if(count<2 && phase!=="initial") continue;
   const before=requests;

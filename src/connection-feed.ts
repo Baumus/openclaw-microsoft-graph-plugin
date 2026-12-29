@@ -4,9 +4,10 @@ export type FeedItem = { id: string; parent: string; name: string; folder: boole
   target?: { drive: string; item: string }; version?: string };
 export type Change = FeedItem | { id: string; deleted: true };
 export type FeedPage = { changes: readonly Change[] } & (
-  { next: string; checkpoint?: never } | { checkpoint: string; next?: never });
+  { next: string; checkpoint?: never } | { checkpoint: string; next?: never } | {partial:true;next?:never;checkpoint?:never});
 export type FeedBase = { revision: string; checkpoint?: string };
 export type FeedHost = {
+  partial?(changes:readonly Change[]):boolean;
   current(): boolean;
   load(cursor: string | undefined, signal: AbortSignal): Promise<FeedPage>;
   commit(base: FeedBase, changes: readonly Change[], checkpoint: string, successMs: number): boolean;
@@ -43,6 +44,12 @@ export function stageFeed(host: FeedHost, base: FeedBase) {
           if (!page.next || page.checkpoint !== undefined || seen.has(page.next)) throw Error("invalid_feed_page");
           cursor = page.next;
           continue;
+        }
+        if ("partial" in page && page.partial===true) {
+          fence();
+          closed=true;
+          if(!host.partial?.([...changes.values()])) throw Error("unavailable_snapshot");
+          return "published";
         }
         if (!page.checkpoint) throw Error("missing_checkpoint");
         fence();

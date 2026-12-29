@@ -1,3 +1,5 @@
+import {confirmedFolder,folderSnapshot} from "./connection-children.js";
+import { randomUUID } from "node:crypto";
 import { logicalFiles } from "./connection-paths.js";
 import { connectionCoverage, type SourceEvidence } from "./connection-coverage.js";
 import { scopedCandidates } from "./connection-view.js";
@@ -15,19 +17,23 @@ export class FeedFailure extends Error {
 }
 
 type Target = {drive:string; item:string};
-type Snapshot = {revision:string; checkpoint:string; successMs:number; rows:Map<string, FeedItem>};
+type Snapshot = {revision:string; checkpoint?:string; successMs:number; rows:Map<string, FeedItem>};
 const key = (t:Target) => JSON.stringify([t.drive,t.item]);
 
 // One partition per immutable connection generation. No agent-facing API.
 export function connectionQueue(roots:Target[], current:()=>boolean,
   load:(target:Target,cursor:string|undefined,signal:AbortSignal)=>Promise<FeedPage>,
-  store?:ReturnType<typeof import("./connection-store.js").generationStore>) {
+  store?:ReturnType<typeof import("./connection-store.js").generationStore>,
+  children?:(url:string,signal:AbortSignal)=>Promise<unknown>) {
+  const probes=new Set<string>();
+  const scans=new Map<string,ReturnType<typeof folderSnapshot>>();
   if(roots.length>1024) throw Error("target_limit");
   const snapshots = new Map<string, Snapshot>();
   const pending = new Map<string,ReturnType<typeof stageFeed>>();
   const due = new Map<string,number>();
   let targets = new Map<string,Target>();
   let revision = 0;
+  const instance=randomUUID();
   const failed = new Set<string>();
   const confirmed = new Set<string>();
   const dormant = new Map<string,Snapshot>();
@@ -52,7 +58,7 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
     invalid=true;
     const feeds=[...snapshots.keys()].flatMap(id=>{
       const s=snapshots.get(id);
-      return s ? [[id,s.checkpoint,[...s.rows]]] : [];
+      return s?.checkpoint ? [[id,s.checkpoint,[...s.rows]]] : [];
     });
     const data=Buffer.from(JSON.stringify({format:1,roots:rootIds,feeds}));
     if (!store.publish(version,data)) throw Error("stale_generation");
@@ -85,6 +91,8 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
       confirmed.delete(id);
       snapshots.delete(id);
       pending.delete(id);
+      scans.delete(id);
+      probes.delete(id);
       due.delete(id);
     }
     // A stored checkpoint never schedules a target. Only a currently
@@ -113,11 +121,9 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
       if (id !== undefined) {
         const target = targets.get(id)!;
         const prior = snapshots.get(id);
-        const pass = pending.get(id) ?? stageFeed({
-          current, load:(cursor,s)=>load(target,cursor,s),
-          commit:(_,changes,checkpoint,successMs)=>{
+        const publish=(changes:readonly import("./connection-feed.js").Change[],checkpoint:string|undefined,successMs:number)=>{
             if (!targets.has(id) || snapshots.get(id)!==prior || !current()) return false;
-            const rows = new Map(prior?.rows);
+            const rows = new Map<string,FeedItem>(checkpoint && prior?.checkpoint ? prior.rows : undefined);
             for (const row of changes) {
               if ("deleted" in row && row.id===target.item) throw new FeedFailure(404,null);
               if ("deleted" in row) rows.delete(row.id);
@@ -134,11 +140,29 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
             reconcile();
             persist();
             return true;
-          }
+        };
+        const scan=scans.get(id);
+        const probing=probes.has(id);
+        const pass = pending.get(id) ?? stageFeed({
+          current, load:(cursor,s)=>load(target,cursor,s),
+          partial:changes=>publish(changes,undefined,0),
+          commit:(_,changes,checkpoint,successMs)=>publish(changes,checkpoint,successMs)
         }, prior ?? {revision:"0"});
         due.delete(id);
         try {
-          if (await pass(signal,1)==="pending") {
+          if(probes.delete(id) && children) {
+            if(await confirmedFolder(target,children,signal,current)) {
+              scans.set(id,folderSnapshot(target,current,children));
+              due.set(id,0);
+            } else due.set(id,Date.now()+30000);
+          } else if(scan) {
+            const rows=await scan(signal);
+            if(rows) {
+              if(!publish(rows,undefined,0)) throw Error("obsolete_snapshot");
+              scans.delete(id);
+            }
+            due.set(id,rows ? Date.now()+120000 : 0);
+          } else if (await pass(signal,1)==="pending") {
             pending.set(id,pass);
             due.set(id,0);
           } else {
@@ -146,7 +170,19 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
             due.set(id,Date.now()+120000);
           }
         } catch (e) {
+          scans.delete(id);
           failed.add(id);
+          if(!scan && children && e instanceof FeedFailure && e.status===501 && current()) {
+            pending.delete(id);
+            confirmed.delete(id);
+            snapshots.delete(id);
+            revision++;
+            reconcile();
+            persist();
+            scans.set(id,folderSnapshot(target,current,children));
+            due.set(id,0);
+            return Date.now();
+          }
           pending.delete(id);
           if (e instanceof FeedFailure && [401,403,404,410].includes(e.status)) {
             dormant.clear();
@@ -155,6 +191,12 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
             revision++;
             reconcile();
             persist();
+          }
+          if(!probing && !scan && children && e instanceof FeedFailure &&
+             (e.status===403 || e.status===404) && !rootIds.includes(id) && targets.has(id) && current()) {
+            probes.add(id);
+            due.set(id,0);
+            return Date.now();
           }
           if (e instanceof FeedFailure && e.status===429) throttledUntil=e.retryAt;
           due.set(id,e instanceof FeedFailure ? e.retryAt : Date.now()+30000);
@@ -170,7 +212,7 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
   return Object.assign(run,{
     // Host-only: a miss over the entire reachable tree implies a miss in
     // any narrower authorized projection. Never disclose a hit or its path.
-    proveMiss(root:Target, authorized:()=>boolean, match:(path:string)=>boolean, onStale?:()=>void) {
+    proveMiss(root:Target, authorized:()=>boolean, allowed:(path:string,row:FeedItem)=>boolean, match:(path:string)=>boolean, onStale?:()=>void) {
       const start=revision;
       const ready=()=>!invalid && !busy && revision===start && current() && authorized() &&
         rootIds.includes(key(root)) && confirmed.has(key(root));
@@ -179,16 +221,17 @@ export function connectionQueue(roots:Target[], current:()=>boolean,
       const tree=logicalFiles(root,t=>{
         const id=key(t);
         const snapshot=snapshots.get(id);
-        if(!snapshot || !confirmed.has(id) || failed.has(id) || pending.has(id)) return undefined;
+        if(!snapshot?.checkpoint || !confirmed.has(id) || failed.has(id) || pending.has(id)) return undefined;
         evidence.push({kind:"delta",terminal:!!snapshot.checkpoint,successMs:snapshot.successMs,
           generation:snapshot.revision,checkpointGeneration:snapshot.revision});
         return snapshot.rows.values();
-      },()=>true);
+      },(path,row)=>allowed(path,row)===true);
       if(!tree.complete || tree.files.some(file=>match(file.path)) || !ready()) return undefined;
       const proof=connectionCoverage(evidence,true,Date.now(),{deterministic:true,exhausted:true,anyHit:false});
       if(proof.status==="stale") onStale?.();
       return proof.status==="synced" && proof.noMatch ? proof.oldest : undefined;
     },
+    pageGeneration:()=>instance+":"+revision,
     candidates(root:Target, gate:Omit<Parameters<typeof scopedCandidates>[1],"source">,
       match:(path:string)=>boolean, limit:number) {
       const start=revision;

@@ -12,6 +12,9 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
   prepare:(directories:string[])=>Promise<boolean>) {
   const pins:NonNullable<AllowedRoot["shortcut_bindings"]>=[];
   const rows=new Map<string,FeedItem>();
+  const routes = new Map<string, Set<string>>();
+  const identity = (file: {driveId: string; itemId: string}) =>
+    JSON.stringify([file.driveId, file.itemId]);
   const verified=new Map<string,ReturnType<typeof safeDriveItem>>();
   const directories=new Set<string>([""]);
   const strict={...root,shortcut_bindings:pins};
@@ -22,9 +25,9 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
   const fold=(s:string)=>s.normalize("NFC").toLocaleLowerCase("en-US");
   let prepared=false;
   const result=await queue.candidates({drive:root.drive_id,item:root.item_id},{
-    current,requireComplete:true,preflight:async()=>current(),
+    current,uniquePhysical:true,requireComplete:true,preflight:async()=>current(),
     allowed:(path,row)=>{
-      if(rows.has(path) || fold(row.name)==="agents.md") throw Error("ambiguous_view");
+      if(rows.has(path)) throw Error("ambiguous_view");
       rows.set(path,row);
       if(row.target) {
         const parent=path.slice(0,Math.max(0,path.lastIndexOf("/")));
@@ -41,7 +44,7 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
           if(row.folder || fold(row.name)!==exact) continue;
           const parts=path.split("/");
           for(let i=1;i<parts.length;i++) directories.add(parts.slice(0,i).join("/"));
-          if(directories.size>100) return false;
+          if(directories.size>101) return false;
         }
         if(!await prepare([...directories]) || !current()) return false;
         prepared=true;
@@ -53,10 +56,19 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
       if(!current() || ref.drive!==file.driveId || ref.id!==file.itemId || !metadata.file ||
         metadata.folder || metadata.eTag!==row.version || metadata.parentReference?.id!==row.parent ||
         metadata.name!==row.name) return false;
+      const key = identity(file);
+      const paths = routes.get(key) ?? new Set<string>();
+      paths.add(file.path);
+      routes.set(key, paths);
       verified.set(file.path,safeDriveItem(root,metadata));
       return true;
     }
   },path=>fold(path.slice(path.lastIndexOf("/")+1))===exact,100);
-  if(!result.files.length || result.files.length>=100 || !current()) return [];
-  return result.files.map(f=>({...verified.get(f.path)!,parent:null,relative_path:f.path}));
+  if(!result.files.length || !current()) return [];
+  return result.files.map(f => ({
+    ...verified.get(f.path)!,
+    parent: null,
+    relative_path: f.path,
+    alias_paths: [...routes.get(identity(f))!].sort(),
+  }));
 }

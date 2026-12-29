@@ -13,7 +13,8 @@ export function generationStore(db:DatabaseSync, key:Buffer, binding:Binding, cu
     .update(JSON.stringify(["connection-v1",purpose,...tuple])).digest();
   const partition=derive("partition");
   const secret=derive("payload");
-  const fence=()=>{if(!current()) throw Error("obsolete_partition");};
+  let disposed=false;
+  const fence=()=>{if(disposed || !current()) throw Error("obsolete_partition");};
   fence();
   db.exec("CREATE TABLE IF NOT EXISTS connection_v1 (id BLOB PRIMARY KEY, rev INTEGER NOT NULL, written INTEGER NOT NULL, payload BLOB) STRICT");
   const aad=(rev:number,written:number)=>Buffer.concat([partition,Buffer.from(JSON.stringify([rev,written]))]);
@@ -24,7 +25,14 @@ export function generationStore(db:DatabaseSync, key:Buffer, binding:Binding, cu
     db.prepare("UPDATE connection_v1 SET payload=NULL,rev=rev+1 WHERE id=? AND payload IS NOT NULL AND (written<=? OR written>?)").run(partition,now-86400000,now);
     fence();
   };
+  const close=()=>{disposed=true;secret.fill(0);};
   return {
+    close,
+    // Bound at creation. Never accept a caller-supplied partition on revocation.
+    retire() {
+      close();
+      db.prepare("UPDATE connection_v1 SET payload=NULL,rev=rev+1 WHERE id=? AND payload IS NOT NULL").run(partition);
+    },
     read() {
       expire();
       const row=db.prepare("SELECT rev, written, substr(payload,1,?) AS payload FROM connection_v1 WHERE id=?").get(limit+29,partition);

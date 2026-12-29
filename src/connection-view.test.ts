@@ -78,3 +78,23 @@ it("451: refuses disclosure before validation if an equivalent source is missing
   expect(result).toEqual({status:"unavailable",files:[]});
   expect(v.revalidate).not.toHaveBeenCalled();
 });
+
+it("validates 100 equivalent routes but counts one physical result",async()=>{
+  const v=fixture();
+  const view={...v,uniquePhysical:true,allowed:()=>true,source:(t:typeof root)=>t.drive==="a"
+    ?Array.from({length:100},(_,i)=>({id:String(i),name:String(i),parent:"root",folder:true,target:{drive:"b",item:"remote"}}))
+    :[{id:"one",name:"one",parent:"remote",folder:false}]};
+  expect((await scopedCandidates(root,view,()=>true,1)).files).toHaveLength(1);
+  expect(v.revalidate).toHaveBeenCalledTimes(100);
+  v.revalidate.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  expect((await scopedCandidates(root,view,()=>true,1)).files).toEqual([]);
+});
+
+it.each([100,101])("fails closed only above the physical result bound (%i)",async count=>{
+  const view={...fixture(),uniquePhysical:true,source:()=>Array.from({length:count},(_,i)=>({
+    id:String(i),parent:"root",name:String(i),folder:false
+  }))};
+  const result=await scopedCandidates(root,view,()=>true,100);
+  expect(result.status).toBe(count===100?"partial":"unavailable");
+  expect(result.files).toHaveLength(count===100?100:0);
+});

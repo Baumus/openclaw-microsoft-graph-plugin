@@ -2990,6 +2990,8 @@ async function inspectDelete(root3, path, folder, token2, signal) {
 async function exactConnectionHits(queue, root3, token2, signal, exact, current, prepare2) {
   const pins2 = [];
   const rows = /* @__PURE__ */ new Map();
+  const routes = /* @__PURE__ */ new Map();
+  const identity2 = (file) => JSON.stringify([file.driveId, file.itemId]);
   const verified = /* @__PURE__ */ new Map();
   const directories = /* @__PURE__ */ new Set([""]);
   const strict2 = { ...root3, shortcut_bindings: pins2 };
@@ -3001,10 +3003,11 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
   let prepared = false;
   const result2 = await queue.candidates({ drive: root3.drive_id, item: root3.item_id }, {
     current,
+    uniquePhysical: true,
     requireComplete: true,
     preflight: async () => current(),
     allowed: (path, row) => {
-      if (rows.has(path) || fold2(row.name) === "agents.md") throw Error("ambiguous_view");
+      if (rows.has(path)) throw Error("ambiguous_view");
       rows.set(path, row);
       if (row.target) {
         const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
@@ -3025,7 +3028,7 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
           if (row2.folder || fold2(row2.name) !== exact) continue;
           const parts2 = path.split("/");
           for (let i = 1; i < parts2.length; i++) directories.add(parts2.slice(0, i).join("/"));
-          if (directories.size > 100) return false;
+          if (directories.size > 101) return false;
         }
         if (!await prepare2([...directories]) || !current()) return false;
         prepared = true;
@@ -3045,12 +3048,21 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
         true
       );
       if (!current() || ref.drive !== file.driveId || ref.id !== file.itemId || !metadata.file || metadata.folder || metadata.eTag !== row.version || metadata.parentReference?.id !== row.parent || metadata.name !== row.name) return false;
+      const key4 = identity2(file);
+      const paths2 = routes.get(key4) ?? /* @__PURE__ */ new Set();
+      paths2.add(file.path);
+      routes.set(key4, paths2);
       verified.set(file.path, safeDriveItem(root3, metadata));
       return true;
     }
   }, (path) => fold2(path.slice(path.lastIndexOf("/") + 1)) === exact, 100);
-  if (!result2.files.length || result2.files.length >= 100 || !current()) return [];
-  return result2.files.map((f) => ({ ...verified.get(f.path), parent: null, relative_path: f.path }));
+  if (!result2.files.length || !current()) return [];
+  return result2.files.map((f) => ({
+    ...verified.get(f.path),
+    parent: null,
+    relative_path: f.path,
+    alias_paths: [...routes.get(identity2(f))].sort()
+  }));
 }
 
 // src/connection-store.ts
@@ -3063,8 +3075,9 @@ function generationStore(db, key4, binding, current) {
   const derive = (purpose) => createHmac("sha256", key4).update(JSON.stringify(["connection-v1", purpose, ...tuple])).digest();
   const partition = derive("partition");
   const secret = derive("payload");
+  let disposed = false;
   const fence = () => {
-    if (!current()) throw Error("obsolete_partition");
+    if (disposed || !current()) throw Error("obsolete_partition");
   };
   fence();
   db.exec("CREATE TABLE IF NOT EXISTS connection_v1 (id BLOB PRIMARY KEY, rev INTEGER NOT NULL, written INTEGER NOT NULL, payload BLOB) STRICT");
@@ -3075,7 +3088,17 @@ function generationStore(db, key4, binding, current) {
     db.prepare("UPDATE connection_v1 SET payload=NULL,rev=rev+1 WHERE id=? AND payload IS NOT NULL AND (written<=? OR written>?)").run(partition, now - 864e5, now);
     fence();
   };
+  const close = () => {
+    disposed = true;
+    secret.fill(0);
+  };
   return {
+    close,
+    // Bound at creation. Never accept a caller-supplied partition on revocation.
+    retire() {
+      close();
+      db.prepare("UPDATE connection_v1 SET payload=NULL,rev=rev+1 WHERE id=? AND payload IS NOT NULL").run(partition);
+    },
     read() {
       expire();
       const row = db.prepare("SELECT rev, written, substr(payload,1,?) AS payload FROM connection_v1 WHERE id=?").get(limit + 29, partition);
@@ -3111,6 +3134,164 @@ function generationStore(db, key4, binding, current) {
 function isolatedGeneration(_stateDir, _account) {
   return void 0;
 }
+
+// src/connection-token.ts
+function checkpointToken(validatedUrl) {
+  const params = new URL(validatedUrl).searchParams;
+  const tokens2 = params.getAll("token");
+  if (tokens2.length !== 1 || !tokens2[0] || /^[a-z][a-z0-9+.-]*:/i.test(tokens2[0]) || tokens2[0].length > 8192 || /[\s\x00-\x1f\x7f\uFFFD]/.test(tokens2[0]) || [...params.keys()].some((k) => k !== "token" && k !== "$select") || params.getAll("$select").length > 1 || params.has("$select") && params.get("$select") !== "id,parentReference,name,folder,file,remoteItem,deleted,eTag")
+    throw Error("invalid_checkpoint");
+  return tokens2[0];
+}
+function checkpointUrl(collection, token2) {
+  const url = collection.split("?")[0] + "?token=" + encodeURIComponent(token2);
+  if (checkpointToken(url) !== token2 || url.length > 16384) throw Error("invalid_checkpoint");
+  return url;
+}
+
+// src/connection-page.ts
+function identifier(value) {
+  if (typeof value !== "string" || !/^[a-zA-Z0-9!_-]{1,512}$/.test(value)) throw Error("invalid_identity");
+  return value;
+}
+function feedUrl(t, cursor2) {
+  const base = "https://graph.microsoft.com/v1.0/drives/" + identifier(t.drive) + "/items/" + identifier(t.item) + "/delta";
+  if (cursor2 === void 0) return base + "?$select=id,parentReference,name,folder,file,remoteItem,deleted,eTag";
+  if (!cursor2.startsWith(base + "?") || cursor2.length <= base.length + 1 || cursor2.length > 16384 || /[#\s\\]/.test(cursor2)) throw Error("invalid_cursor");
+  return cursor2;
+}
+function record2(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw Error("invalid_metadata");
+  return v;
+}
+function decodeChanges(t, raw) {
+  const page3 = record2(raw);
+  if (!Array.isArray(page3.value)) throw Error("invalid_page");
+  const changes = page3.value.flatMap((value) => {
+    const row = record2(value);
+    const id4 = identifier(row.id);
+    if (row.deleted !== void 0) {
+      record2(row.deleted);
+      return { id: id4, deleted: true };
+    }
+    if (id4 === t.item) {
+      record2(row.folder);
+      if (row.remoteItem !== void 0 || row.file !== void 0 || row.parentReference !== void 0 && record2(row.parentReference).driveId !== t.drive)
+        throw Error("invalid_anchor");
+      return [];
+    }
+    const parent = record2(row.parentReference);
+    if (parent.driveId !== t.drive || typeof row.name !== "string" || !row.name || /[\\/\x00]/.test(row.name)) throw Error("invalid_metadata");
+    const remote = row.remoteItem === void 0 ? void 0 : record2(row.remoteItem);
+    const data = remote ?? row;
+    const folder = data.folder !== void 0;
+    record2(folder ? data.folder : data.file);
+    return {
+      id: id4,
+      parent: identifier(parent.id),
+      name: row.name,
+      folder,
+      ...remote && folder ? { target: { drive: identifier(record2(remote.parentReference).driveId), item: identifier(remote.id) } } : {},
+      ...typeof row.eTag === "string" ? { version: row.eTag } : {}
+    };
+  });
+  return changes;
+}
+function decodePage(t, raw) {
+  const page3 = record2(raw);
+  const changes = decodeChanges(t, page3);
+  const next = page3["@odata.nextLink"], end = page3["@odata.deltaLink"];
+  if (typeof next === "string" && end === void 0) return { changes, next: feedUrl(t, next) };
+  if (typeof end === "string" && next === void 0) return { changes, checkpoint: feedUrl(t, end) };
+  throw Error("invalid_page");
+}
+async function boundedFeedBody(response, limit3 = 4194304) {
+  if (!response.body || !Number.isSafeInteger(limit3) || limit3 <= 0) throw Error("invalid_body");
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit3) {
+        await reader.cancel();
+        throw Error("oversize_page");
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  } finally {
+    reader.releaseLock();
+  }
+}
+function resumeFeedUrl(t, cursor2) {
+  if (cursor2 === void 0 || cursor2.startsWith("https://")) return feedUrl(t, cursor2);
+  return checkpointUrl(feedUrl(t), cursor2);
+}
+function checkpointPage(t, raw) {
+  const page3 = decodePage(t, raw);
+  if (page3.checkpoint === void 0) return page3;
+  const params = new URL(page3.checkpoint).searchParams;
+  if (!params.has("token") && !params.has("$skiptoken")) return { changes: page3.changes, partial: true };
+  return { changes: page3.changes, checkpoint: checkpointToken(page3.checkpoint) };
+}
+
+// src/connection-children.ts
+function folderSnapshot(root3, current, request) {
+  const folders = [root3.item];
+  const seen = /* @__PURE__ */ new Set([root3.item]);
+  const pages2 = /* @__PURE__ */ new Set();
+  const rows = [];
+  let index = 0, bytes = 0, closed = false;
+  let cursor2;
+  return async (signal) => {
+    if (closed || !current() || signal.aborted) throw Error("obsolete_snapshot");
+    closed = true;
+    const target = { drive: root3.drive, item: folders[index] };
+    const endpoint3 = feedUrl(target).replace("/delta?", "/children?");
+    const url = cursor2 ?? endpoint3;
+    if (pages2.has(url) || pages2.size >= 2048) throw Error("snapshot_limit");
+    pages2.add(url);
+    const raw = await request(url, signal);
+    if (!current() || signal.aborted) throw Error("obsolete_snapshot");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("invalid_snapshot");
+    const page3 = raw;
+    bytes += Buffer.byteLength(JSON.stringify(page3));
+    if (bytes > 32 * 1024 * 1024 || !Array.isArray(page3.value) || "@odata.deltaLink" in page3)
+      throw Error("invalid_snapshot");
+    for (const entry of page3.value) {
+      const row = decodeChanges(target, { value: [entry] })[0];
+      if (!row || "deleted" in row || row.parent !== target.item || seen.has(row.id) || rows.length >= 1e5)
+        throw Error("invalid_snapshot_item");
+      seen.add(row.id);
+      rows.push(row);
+      if (row.folder && !row.target) folders.push(row.id);
+    }
+    const next = page3["@odata.nextLink"];
+    if (next !== void 0) {
+      const prefix = endpoint3.split("?")[0] + "?";
+      if (typeof next !== "string" || !next.startsWith(prefix) || next.length <= prefix.length || next.length > 16384 || /[#\s\\]/.test(next) || pages2.has(next)) throw Error("invalid_cursor");
+      cursor2 = next;
+    } else {
+      cursor2 = void 0;
+      if (++index === folders.length) return rows;
+    }
+    closed = false;
+    return void 0;
+  };
+}
+async function confirmedFolder(target, request, signal, current) {
+  if (!current() || signal.aborted) return false;
+  const url = feedUrl(target).split("/delta?")[0] + "?$select=id,parentReference,folder,remoteItem,file";
+  const item2 = await request(url, signal);
+  const parent = item2?.parentReference;
+  return current() && !signal.aborted && item2?.id === target.item && parent?.driveId === target.drive && !!item2.folder && typeof item2.folder === "object" && !Array.isArray(item2.folder) && !("remoteItem" in item2) && !("file" in item2) && !("deleted" in item2);
+}
+
+// src/connection-queue.ts
+import { randomUUID } from "node:crypto";
 
 // src/connection-paths.ts
 function logicalFiles(root3, source2, allowed, budget = 1e5) {
@@ -3500,10 +3681,18 @@ async function scopedCandidates(root3, view, match, limit3) {
     const projected = logicalFiles(root3, (t) => view.source(t), (path, row) => view.allowed(path, row) === true);
     if (!view.current() || view.requireComplete && !projected.complete) return denied;
     const files = [];
+    const seen = /* @__PURE__ */ new Set();
+    let routes = 0;
     for (const file of projected.files) {
       if (!match(file.path)) continue;
-      if (files.length === limit3) return view.current() ? { status: "partial", files } : denied;
+      const identity2 = JSON.stringify([file.driveId, file.itemId]);
+      if (view.uniquePhysical) {
+        if (!seen.has(identity2) && files.length === limit3) return denied;
+        if (++routes > 200) return denied;
+      } else if (files.length === limit3) return view.current() ? { status: "partial", files } : denied;
       if (!view.current() || await view.revalidate(Object.freeze(file)) !== true || !view.current()) return denied;
+      if (view.uniquePhysical && seen.has(identity2)) continue;
+      seen.add(identity2);
       files.push(file);
     }
     return view.current() ? { status: "partial", files } : denied;
@@ -3546,6 +3735,12 @@ function stageFeed(host, base) {
           cursor2 = page3.next;
           continue;
         }
+        if ("partial" in page3 && page3.partial === true) {
+          fence();
+          closed = true;
+          if (!host.partial?.([...changes.values()])) throw Error("unavailable_snapshot");
+          return "published";
+        }
         if (!page3.checkpoint) throw Error("missing_checkpoint");
         fence();
         closed = true;
@@ -3580,13 +3775,16 @@ var FeedFailure = class extends Error {
   retryAt;
 };
 var key = (t) => JSON.stringify([t.drive, t.item]);
-function connectionQueue(roots, current, load, store2) {
+function connectionQueue(roots, current, load, store2, children2) {
+  const probes = /* @__PURE__ */ new Set();
+  const scans = /* @__PURE__ */ new Map();
   if (roots.length > 1024) throw Error("target_limit");
   const snapshots = /* @__PURE__ */ new Map();
   const pending = /* @__PURE__ */ new Map();
   const due = /* @__PURE__ */ new Map();
   let targets2 = /* @__PURE__ */ new Map();
   let revision = 0;
+  const instance = randomUUID();
   const failed = /* @__PURE__ */ new Set();
   const confirmed = /* @__PURE__ */ new Set();
   const dormant = /* @__PURE__ */ new Map();
@@ -3608,7 +3806,7 @@ function connectionQueue(roots, current, load, store2) {
     invalid2 = true;
     const feeds = [...snapshots.keys()].flatMap((id4) => {
       const s = snapshots.get(id4);
-      return s ? [[id4, s.checkpoint, [...s.rows]]] : [];
+      return s?.checkpoint ? [[id4, s.checkpoint, [...s.rows]]] : [];
     });
     const data = Buffer.from(JSON.stringify({ format: 1, roots: rootIds, feeds }));
     if (!store2.publish(version3, data)) throw Error("stale_generation");
@@ -3620,15 +3818,15 @@ function connectionQueue(roots, current, load, store2) {
     for (const [id4, anchor] of reachable) {
       const snapshot2 = snapshots.get(id4);
       if (!snapshot2 || !confirmed.has(id4)) continue;
-      const children2 = /* @__PURE__ */ new Map();
+      const children3 = /* @__PURE__ */ new Map();
       for (const row of snapshot2.rows.values()) {
-        const siblings = children2.get(row.parent) ?? [];
+        const siblings = children3.get(row.parent) ?? [];
         siblings.push(row);
-        children2.set(row.parent, siblings);
+        children3.set(row.parent, siblings);
       }
       const folders = /* @__PURE__ */ new Set([anchor.item]);
       for (const folder of folders) {
-        for (const row of children2.get(folder) ?? []) {
+        for (const row of children3.get(folder) ?? []) {
           if (!row.folder) continue;
           if (row.target) reachable.set(key(row.target), row.target);
           else folders.add(row.id);
@@ -3640,6 +3838,8 @@ function connectionQueue(roots, current, load, store2) {
       confirmed.delete(id4);
       snapshots.delete(id4);
       pending.delete(id4);
+      scans.delete(id4);
+      probes.delete(id4);
       due.delete(id4);
     }
     for (const id4 of reachable.keys()) {
@@ -3666,33 +3866,49 @@ function connectionQueue(roots, current, load, store2) {
       if (id4 !== void 0) {
         const target = targets2.get(id4);
         const prior = snapshots.get(id4);
+        const publish = (changes, checkpoint, successMs) => {
+          if (!targets2.has(id4) || snapshots.get(id4) !== prior || !current()) return false;
+          const rows = new Map(checkpoint && prior?.checkpoint ? prior.rows : void 0);
+          for (const row of changes) {
+            if ("deleted" in row && row.id === target.item) throw new FeedFailure(404, null);
+            if ("deleted" in row) rows.delete(row.id);
+            else rows.set(row.id, row);
+          }
+          const unique = new Set(targets2.keys());
+          let total = rows.size;
+          for (const [k, s] of snapshots) if (k !== id4) total += s.rows.size;
+          if (total > 25e4) throw Error("partition_limit");
+          for (const row of rows.values()) if (row.target && unique.add(key(row.target)).size > 1024) throw Error("target_limit");
+          snapshots.set(id4, { revision: String(++revision), rows, checkpoint, successMs });
+          failed.delete(id4);
+          confirmed.add(id4);
+          reconcile();
+          persist();
+          return true;
+        };
+        const scan = scans.get(id4);
+        const probing = probes.has(id4);
         const pass = pending.get(id4) ?? stageFeed({
           current,
           load: (cursor2, s) => load(target, cursor2, s),
-          commit: (_, changes, checkpoint, successMs) => {
-            if (!targets2.has(id4) || snapshots.get(id4) !== prior || !current()) return false;
-            const rows = new Map(prior?.rows);
-            for (const row of changes) {
-              if ("deleted" in row && row.id === target.item) throw new FeedFailure(404, null);
-              if ("deleted" in row) rows.delete(row.id);
-              else rows.set(row.id, row);
-            }
-            const unique = new Set(targets2.keys());
-            let total = rows.size;
-            for (const [k, s] of snapshots) if (k !== id4) total += s.rows.size;
-            if (total > 25e4) throw Error("partition_limit");
-            for (const row of rows.values()) if (row.target && unique.add(key(row.target)).size > 1024) throw Error("target_limit");
-            snapshots.set(id4, { revision: String(++revision), rows, checkpoint, successMs });
-            failed.delete(id4);
-            confirmed.add(id4);
-            reconcile();
-            persist();
-            return true;
-          }
+          partial: (changes) => publish(changes, void 0, 0),
+          commit: (_, changes, checkpoint, successMs) => publish(changes, checkpoint, successMs)
         }, prior ?? { revision: "0" });
         due.delete(id4);
         try {
-          if (await pass(signal, 1) === "pending") {
+          if (probes.delete(id4) && children2) {
+            if (await confirmedFolder(target, children2, signal, current)) {
+              scans.set(id4, folderSnapshot(target, current, children2));
+              due.set(id4, 0);
+            } else due.set(id4, Date.now() + 3e4);
+          } else if (scan) {
+            const rows = await scan(signal);
+            if (rows) {
+              if (!publish(rows, void 0, 0)) throw Error("obsolete_snapshot");
+              scans.delete(id4);
+            }
+            due.set(id4, rows ? Date.now() + 12e4 : 0);
+          } else if (await pass(signal, 1) === "pending") {
             pending.set(id4, pass);
             due.set(id4, 0);
           } else {
@@ -3700,7 +3916,19 @@ function connectionQueue(roots, current, load, store2) {
             due.set(id4, Date.now() + 12e4);
           }
         } catch (e) {
+          scans.delete(id4);
           failed.add(id4);
+          if (!scan && children2 && e instanceof FeedFailure && e.status === 501 && current()) {
+            pending.delete(id4);
+            confirmed.delete(id4);
+            snapshots.delete(id4);
+            revision++;
+            reconcile();
+            persist();
+            scans.set(id4, folderSnapshot(target, current, children2));
+            due.set(id4, 0);
+            return Date.now();
+          }
           pending.delete(id4);
           if (e instanceof FeedFailure && [401, 403, 404, 410].includes(e.status)) {
             dormant.clear();
@@ -3709,6 +3937,11 @@ function connectionQueue(roots, current, load, store2) {
             revision++;
             reconcile();
             persist();
+          }
+          if (!probing && !scan && children2 && e instanceof FeedFailure && (e.status === 403 || e.status === 404) && !rootIds.includes(id4) && targets2.has(id4) && current()) {
+            probes.add(id4);
+            due.set(id4, 0);
+            return Date.now();
           }
           if (e instanceof FeedFailure && e.status === 429) throttledUntil = e.retryAt;
           due.set(id4, e instanceof FeedFailure ? e.retryAt : Date.now() + 3e4);
@@ -3725,7 +3958,7 @@ function connectionQueue(roots, current, load, store2) {
   return Object.assign(run, {
     // Host-only: a miss over the entire reachable tree implies a miss in
     // any narrower authorized projection. Never disclose a hit or its path.
-    proveMiss(root3, authorized, match, onStale) {
+    proveMiss(root3, authorized, allowed, match, onStale) {
       const start2 = revision;
       const ready = () => !invalid2 && !busy && revision === start2 && current() && authorized() && rootIds.includes(key(root3)) && confirmed.has(key(root3));
       if (!ready()) return void 0;
@@ -3733,7 +3966,7 @@ function connectionQueue(roots, current, load, store2) {
       const tree = logicalFiles(root3, (t) => {
         const id4 = key(t);
         const snapshot2 = snapshots.get(id4);
-        if (!snapshot2 || !confirmed.has(id4) || failed.has(id4) || pending.has(id4)) return void 0;
+        if (!snapshot2?.checkpoint || !confirmed.has(id4) || failed.has(id4) || pending.has(id4)) return void 0;
         evidence.push({
           kind: "delta",
           terminal: !!snapshot2.checkpoint,
@@ -3742,12 +3975,13 @@ function connectionQueue(roots, current, load, store2) {
           checkpointGeneration: snapshot2.revision
         });
         return snapshot2.rows.values();
-      }, () => true);
+      }, (path, row) => allowed(path, row) === true);
       if (!tree.complete || tree.files.some((file) => match(file.path)) || !ready()) return void 0;
       const proof = connectionCoverage(evidence, true, Date.now(), { deterministic: true, exhausted: true, anyHit: false });
       if (proof.status === "stale") onStale?.();
       return proof.status === "synced" && proof.noMatch ? proof.oldest : void 0;
     },
+    pageGeneration: () => instance + ":" + revision,
     candidates(root3, gate, match, limit3) {
       const start2 = revision;
       const active = () => !invalid2 && revision === start2 && current() && gate.current() && rootIds.includes(key(root3)) && confirmed.has(key(root3));
@@ -3758,79 +3992,6 @@ function connectionQueue(roots, current, load, store2) {
       }, match, limit3);
     }
   });
-}
-
-// src/connection-page.ts
-function identifier(value) {
-  if (typeof value !== "string" || !/^[a-zA-Z0-9!_-]{1,512}$/.test(value)) throw Error("invalid_identity");
-  return value;
-}
-function feedUrl(t, cursor2) {
-  const base = "https://graph.microsoft.com/v1.0/drives/" + identifier(t.drive) + "/items/" + identifier(t.item) + "/delta";
-  if (cursor2 === void 0) return base + "?$select=id,parentReference,name,folder,file,remoteItem,deleted,eTag";
-  if (!cursor2.startsWith(base + "?") || cursor2.length <= base.length + 1 || cursor2.length > 16384 || /[#\s\\]/.test(cursor2)) throw Error("invalid_cursor");
-  return cursor2;
-}
-function record2(v) {
-  if (!v || typeof v !== "object" || Array.isArray(v)) throw Error("invalid_metadata");
-  return v;
-}
-function decodePage(t, raw) {
-  const page3 = record2(raw);
-  if (!Array.isArray(page3.value)) throw Error("invalid_page");
-  const changes = page3.value.flatMap((value) => {
-    const row = record2(value);
-    const id4 = identifier(row.id);
-    if (row.deleted !== void 0) {
-      record2(row.deleted);
-      return { id: id4, deleted: true };
-    }
-    if (id4 === t.item) {
-      record2(row.folder);
-      if (row.remoteItem !== void 0 || row.file !== void 0 || row.parentReference !== void 0 && record2(row.parentReference).driveId !== t.drive)
-        throw Error("invalid_anchor");
-      return [];
-    }
-    const parent = record2(row.parentReference);
-    if (parent.driveId !== t.drive || typeof row.name !== "string" || !row.name || /[\\/\x00]/.test(row.name)) throw Error("invalid_metadata");
-    const remote = row.remoteItem === void 0 ? void 0 : record2(row.remoteItem);
-    const data = remote ?? row;
-    const folder = data.folder !== void 0;
-    record2(folder ? data.folder : data.file);
-    return {
-      id: id4,
-      parent: identifier(parent.id),
-      name: row.name,
-      folder,
-      ...remote && folder ? { target: { drive: identifier(record2(remote.parentReference).driveId), item: identifier(remote.id) } } : {},
-      ...typeof row.eTag === "string" ? { version: row.eTag } : {}
-    };
-  });
-  const next = page3["@odata.nextLink"], end = page3["@odata.deltaLink"];
-  if (typeof next === "string" && end === void 0) return { changes, next: feedUrl(t, next) };
-  if (typeof end === "string" && next === void 0) return { changes, checkpoint: feedUrl(t, end) };
-  throw Error("invalid_page");
-}
-async function boundedFeedBody(response, limit3 = 4194304) {
-  if (!response.body || !Number.isSafeInteger(limit3) || limit3 <= 0) throw Error("invalid_body");
-  const reader = response.body.getReader();
-  const chunks = [];
-  let size = 0;
-  try {
-    for (; ; ) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit3) {
-        await reader.cancel();
-        throw Error("oversize_page");
-      }
-      chunks.push(Buffer.from(value));
-    }
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
-  } finally {
-    reader.releaseLock();
-  }
 }
 
 // src/calendar-replay.ts
@@ -4820,7 +4981,7 @@ function summarizeCatalog(health, snapshot2, now = Date.now()) {
 }
 
 // src/onedrive-search-setup.ts
-import { createHash as createHash11, randomUUID } from "node:crypto";
+import { createHash as createHash11, randomUUID as randomUUID2 } from "node:crypto";
 import { lstatSync as lstatSync5, realpathSync as realpathSync3, renameSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname, join as join5 } from "node:path";
 
@@ -5050,7 +5211,7 @@ function searchMode(scope) {
 }
 function setMode(scope, mode2) {
   const path = marker(scope);
-  const temp = path + "." + randomUUID();
+  const temp = path + "." + randomUUID2();
   if (mode2 === "disabled" && searchMode(scope) === "disabled") return;
   writeFileSync3(temp, mode2 === "disabled" ? "disabled:" + Date.now() : mode2, { mode: 384, flag: "wx", flush: true });
   renameSync(temp, path);
@@ -7871,7 +8032,7 @@ import { createServer } from "node:net";
 import { Type as Type4 } from "typebox";
 
 // src/transfer-cleanup.ts
-import { randomUUID as randomUUID3 } from "node:crypto";
+import { randomUUID as randomUUID4 } from "node:crypto";
 import { hostname as hostname2 } from "node:os";
 import { basename as basename2, resolve as resolve2 } from "node:path";
 import { withFileLock } from "@openclaw/fs-safe/file-lock";
@@ -7880,7 +8041,7 @@ import { saveMediaStream as saveMediaStream2 } from "openclaw/plugin-sdk/media-s
 
 // src/stage-workspace-file.ts
 import { execFile as execFile2 } from "node:child_process";
-import { createHash as createHash16, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash16, randomUUID as randomUUID3 } from "node:crypto";
 import { constants as constants3 } from "node:fs";
 import { lstat, mkdir, open as open2, readFile as readFile2, readdir, readlink, realpath, statfs } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -8426,7 +8587,7 @@ async function withQuotaLock(stateDir, action) {
     }
   }
   const identity2 = await lstat(lock);
-  const token2 = randomUUID2();
+  const token2 = randomUUID3();
   let marked = false;
   try {
     const owned = await checkedLock(stateDir, identity2);
@@ -8466,7 +8627,7 @@ async function stagingOwnerStatus(lease) {
   return { ownerActive, ownerGone };
 }
 var WorkspaceStagingStore = class {
-  runId = randomUUID2();
+  runId = randomUUID3();
   reservedBytes = 0;
   reservations = 0;
   pending = /* @__PURE__ */ new Map();
@@ -8560,7 +8721,7 @@ var WorkspaceStagingStore = class {
   }
   async reserveShared(size, stateDir, sandbox = false) {
     const releaseLocal = this.reserve(size, sandbox);
-    const name3 = `.workspace-staging-reservation-${randomUUID2()}`;
+    const name3 = `.workspace-staging-reservation-${randomUUID3()}`;
     const runPath = join7(resolve(stateDir), "media", STAGING_SUBDIR, this.runId);
     let created = false;
     try {
@@ -8955,7 +9116,7 @@ async function history(state) {
 async function updateHistory(state, event) {
   await withFileLock(resolve2(state.rootReal, HISTORY), {
     managerKey: "microsoft-graph-transfer-storage",
-    reentrantOwner: randomUUID3(),
+    reentrantOwner: randomUUID4(),
     staleMs: 6e4,
     timeoutMs: 5e3,
     payload: () => ({ pid: process.pid })
@@ -9095,7 +9256,7 @@ async function withTransfer(kind, work) {
   const state = await root(dir, secure);
   await state.mkdir(JOURNAL, mutation);
   const record5 = {
-    batch: randomUUID3(),
+    batch: randomUUID4(),
     pid: process.pid,
     host: hostname2(),
     created: Date.now(),
@@ -9133,7 +9294,7 @@ async function withTransfer(kind, work) {
 }
 
 // src/documents.ts
-import { randomUUID as randomUUID4 } from "node:crypto";
+import { randomUUID as randomUUID5 } from "node:crypto";
 
 // src/accounts.ts
 import { join as join8 } from "node:path";
@@ -9642,7 +9803,7 @@ async function processDocument(config, context, account, p, read, signal, rechec
             expires: job.expires,
             pins: task.pins,
             plannedChange: plannedChange(task.request.intent.action, result3),
-            operationId: randomUUID4(),
+            operationId: randomUUID5(),
             ...destination,
             sourceMediaUri: artifact2.uri,
             sourceSha256: artifact2.sha256,
@@ -9935,7 +10096,7 @@ function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = 
 }
 
 // src/onedrive-shortcut-target-cache.ts
-import { createHash as createHash19, randomUUID as randomUUID5 } from "node:crypto";
+import { createHash as createHash19, randomUUID as randomUUID6 } from "node:crypto";
 import { link as link2, mkdir as mkdir2, open as open3, unlink as unlink2, writeFile } from "node:fs/promises";
 import { constants as constants5 } from "node:fs";
 import { join as join9 } from "node:path";
@@ -9963,7 +10124,7 @@ async function shortcutTargetKnown(file, identity2) {
 }
 async function rememberShortcutTarget(file, identity2) {
   if (await shortcutTargetKnown(file, identity2)) return;
-  const temp = file + "." + randomUUID5();
+  const temp = file + "." + randomUUID6();
   await mkdir2(join9(file, ".."), { recursive: true, mode: 448 });
   await writeFile(temp, createHash19("sha256").update(identity2).digest("hex"), { mode: 384, flag: "wx" });
   try {
@@ -10667,7 +10828,7 @@ async function openSandboxSnapshot(sandbox, relativePath, maxBytes2, signal) {
 }
 
 // src/sandbox-download.ts
-import { createHash as createHash21, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash21, randomUUID as randomUUID7 } from "node:crypto";
 import { basename as basename3, dirname as dirname3 } from "node:path";
 import { root as root2 } from "@openclaw/fs-safe";
 import { resolveMediaBufferPath } from "openclaw/plugin-sdk/media-store";
@@ -10720,7 +10881,7 @@ async function stageDownloadedCopy(context, requested, artifact, sha256, signal)
   if (requested !== true) return {};
   const { sandbox, assertInvocationCurrent } = context;
   if (!sandbox || !assertInvocationCurrent) return { sandboxCopy: { ok: false, error: "sandbox_unavailable" } };
-  const name3 = randomUUID6() + (/\.[A-Za-z0-9]{1,12}$/u.exec(artifact.name)?.[0] ?? ".bin");
+  const name3 = randomUUID7() + (/\.[A-Za-z0-9]{1,12}$/u.exec(artifact.name)?.[0] ?? ".bin");
   const run = async (op, offset, input) => {
     if (op !== "cleanup") {
       signal?.throwIfAborted();
@@ -10918,7 +11079,7 @@ function microsoftErrorCodes(value) {
 }
 
 // src/device-code.ts
-import { randomUUID as randomUUID7 } from "node:crypto";
+import { randomUUID as randomUUID8 } from "node:crypto";
 
 // src/device-verification.ts
 function isMicrosoftDeviceVerificationUri(value) {
@@ -11047,7 +11208,7 @@ var DeviceCodeSignIn = class {
       }
       if (typeof value.device_code !== "string" || !value.device_code || value.device_code.length > 4096 || typeof value.user_code !== "string" || !/^[A-Za-z0-9-]{4,32}$/.test(value.user_code) || !isMicrosoftDeviceVerificationUri(value.verification_uri) || !Number.isSafeInteger(value.expires_in) || Number(value.expires_in) < 30 || Number(value.expires_in) > 3600 || !Number.isSafeInteger(value.interval) || Number(value.interval) < 1 || Number(value.interval) > 60) throw new Error("device_authorization_invalid_response");
       const now = Date.now();
-      const session = { id: randomUUID7(), state: "pending", expiresAt: now + Math.min(Number(value.expires_in) * 1e3, MAX_LIFETIME_MS), interval: Number(value.interval) * 1e3, deviceCode: value.device_code, userCode: value.user_code, verificationUri: value.verification_uri, clientId, tenant, scopes, mode: mode2, oneDriveSetup, expectedBinding, recoveryMarkerMac };
+      const session = { id: randomUUID8(), state: "pending", expiresAt: now + Math.min(Number(value.expires_in) * 1e3, MAX_LIFETIME_MS), interval: Number(value.interval) * 1e3, deviceCode: value.device_code, userCode: value.user_code, verificationUri: value.verification_uri, clientId, tenant, scopes, mode: mode2, oneDriveSetup, expectedBinding, recoveryMarkerMac };
       this.session = session;
       void this.poll(session, key4).catch(() => {
         if (this.session === session && session.state === "pending") {
@@ -11624,7 +11785,7 @@ Use the SAME Microsoft account as the existing connection. Open ${started.verifi
 import { ensureDirectoryWithinRoot as ensureDirectoryWithinRoot2 } from "@openclaw/fs-safe/advanced";
 
 // src/config-activation.ts
-import { createHash as createHash24, randomUUID as randomUUID8 } from "node:crypto";
+import { createHash as createHash24, randomUUID as randomUUID9 } from "node:crypto";
 import { join as join10 } from "node:path";
 import { readSecureFile as readSecureFile2 } from "@openclaw/fs-safe/secure-file";
 import { createSecretFileAtomic as createSecretFileAtomic2 } from "@openclaw/fs-safe/secret";
@@ -11872,7 +12033,7 @@ var ActivationJournal = class {
       const plan2 = planChangedToolExposure(before, after, s.config.agents?.entries, s.config.tools?.deny);
       const required = Object.fromEntries(Object.entries(plan2.expected).map(([id4, e]) => [id4, e.value.filter((n) => !(s.config.agents?.entries?.[id4]?.tools?.[e.key] ?? []).includes(n))]));
       if (!Object.keys(required).length) throw Error("activation_no_tools");
-      const record5 = { version: 1, ownerHash: this.ownerHash, id: randomUUID8(), createdAt: Date.now(), targetHash: policyHash(after), sourceHash: sourceHash(s, this.accountId), beforeToolsHash: toolsHash(s, required), required, managed: current?.managed, state: "prepared" };
+      const record5 = { version: 1, ownerHash: this.ownerHash, id: randomUUID9(), createdAt: Date.now(), targetHash: policyHash(after), sourceHash: sourceHash(s, this.accountId), beforeToolsHash: toolsHash(s, required), required, managed: current?.managed, state: "prepared" };
       await write(record5);
       return record5;
     });
@@ -11892,7 +12053,7 @@ var ActivationJournal = class {
       const skillChecks = this.accountId === void 0 && !Object.keys(configEntry(s)?.accounts ?? {}).length ? syncWorkflow(s, plan2, desired, managed) : {};
       if (!Object.keys(plan2.patch).length) return null;
       const required = Object.fromEntries(Object.keys(plan2.patch).map((agent) => [agent, desired[agent] ?? []]));
-      const record5 = { version: 1, ownerHash: this.ownerHash, id: randomUUID8(), createdAt: Date.now(), targetHash, sourceHash: sourceHash(s, this.accountId), beforeToolsHash: toolsHash(s, required), required, managed, skillChecks, expected: plan2.expected, state: "issued" };
+      const record5 = { version: 1, ownerHash: this.ownerHash, id: randomUUID9(), createdAt: Date.now(), targetHash, sourceHash: sourceHash(s, this.accountId), beforeToolsHash: toolsHash(s, required), required, managed, skillChecks, expected: plan2.expected, state: "issued" };
       await write(record5);
       return { record: record5, patch: plan2.patch, expected: plan2.expected, baseHash };
     });
@@ -14908,8 +15069,9 @@ var plugin = defineToolPlugin({
             if (state === "stale" && requestReason === "rebuilding") return "stale";
             return requestReason ?? (state === "ready" ? "request_unavailable" : state ?? "unavailable");
           };
-          const ordinaryFilename = enumerate && !ranked && !discovery && !search.exhaustive && !searchState && !directOnly && catalogWorkers.has(api) && ["filename_exact", "filename_stem", "filename_contains"].includes(search.mode);
-          if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog)) {
+          const resume = searchState?.connectionPage;
+          const ordinaryFilename = enumerate && !ranked && !discovery && !search.exhaustive && (!searchState || !!resume) && !directOnly && catalogWorkers.has(api) && ["filename_exact", "filename_stem", "filename_contains"].includes(search.mode);
+          if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog || resume)) {
             const rootPin = root3.agents_instructions === "trusted" ? instructionRootPin(root3) : void 0;
             if ((ranked || discovery) && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey && toolContext.sessionId && (searchMode2 === "managed" || searchMode2 === "legacy") && localCatalogRoot(root3, account) && rootPin && !bounded2.aborted && oneDriveAgentsSessionCache.cachedAcknowledgement({
               sessionId: toolContext.sessionId,
@@ -15039,18 +15201,45 @@ var plugin = defineToolPlugin({
                   }
                   return valid2();
                 });
-                if (hits.length && valid2()) return {
-                  ok: true,
-                  operation: "search",
-                  root_label: rootLabel2,
-                  ...searchPage({ ...cached, items: hits.slice(0, max), truncated: cached.truncated || hits.length > max, match_satisfied: true, scan_complete: false }),
-                  ...accountScopedParams({ location: location2 })
-                };
+                if (hits.length && valid2()) {
+                  const digest6 = createHmac7("sha256", searchEpochKey).update(JSON.stringify([reader.pageGeneration(), hits])).digest("hex");
+                  if (resume && resume.digest !== digest6) throw Error("invalid_continuation");
+                  const offset = resume?.offset ?? 0;
+                  const end = offset + max;
+                  const more = end < hits.length;
+                  return {
+                    ok: true,
+                    operation: "search",
+                    root_label: rootLabel2,
+                    ...searchPage({
+                      ...cached,
+                      items: hits.slice(offset, end),
+                      truncated: more,
+                      ...more ? { continuationState: { connectionPage: { offset: end, digest: digest6 } } } : {},
+                      match_satisfied: true,
+                      scan_complete: false
+                    }),
+                    ...accountScopedParams({ location: location2 })
+                  };
+                }
               }
+              if (resume) throw Error("invalid_continuation");
               let expiredProof = false;
+              let completeScope = true;
               const oldest = reader?.proveMiss(
                 { drive: root3.drive_id, item: root3.item_id },
-                ready,
+                () => ready() && completeScope,
+                (relative2, row) => {
+                  if (!row.folder) return true;
+                  const visible = oneDriveAgentsSessionCache.cachedAcknowledgement({
+                    sessionId,
+                    agentId: agent,
+                    rootPin,
+                    relativeDirectories: [relative2]
+                  }) === "ready";
+                  if (!visible) completeScope = false;
+                  return visible;
+                },
                 (relative2) => {
                   const name3 = fold2(relative2.slice(relative2.lastIndexOf("/") + 1));
                   return name3 === exact || name3 === "agents.md";
@@ -15083,6 +15272,7 @@ var plugin = defineToolPlugin({
                 };
               }
             }
+            if (resume) throw Error("invalid_continuation");
             if (cached) return {
               ok: true,
               operation: "search",
@@ -18513,11 +18703,17 @@ plugin.register = (api) => {
     const partitions = /* @__PURE__ */ new Map();
     let turn = 0;
     const retryUntil = /* @__PURE__ */ new Map();
+    const retirePartition = (id4) => {
+      const previous2 = partitions.get(id4);
+      if (!previous2) return;
+      previous2.retire();
+      partitions.delete(id4);
+    };
     const connectionMaintenance = async (abort) => {
       const live = api.pluginConfig;
       const dir = stateResolver(process.env);
       const accounts = Object.keys(live.accounts ?? {}).filter((id5) => live.enabled === true && !live.retiredAccountIds?.[id5] && live.accounts?.[id5]?.connectionCatalog === true);
-      for (const id5 of partitions.keys()) if (!accounts.includes(id5)) partitions.delete(id5);
+      for (const id5 of partitions.keys()) if (!accounts.includes(id5)) retirePartition(id5);
       if (!accounts.length) return Date.now() + 6e4;
       const id4 = accounts[turn++ % accounts.length];
       for (const [key4, until] of retryUntil) if (until <= Date.now()) retryUntil.delete(key4);
@@ -18527,7 +18723,7 @@ plugin.register = (api) => {
       const policy = validatePolicy(config.policy);
       const lease = isolatedGeneration(dir, id4);
       if (!lease || lease.account !== id4) {
-        partitions.delete(id4);
+        retirePartition(id4);
         return Date.now() + 1e4;
       }
       const generation2 = JSON.stringify([dir, lease.tenant, lease.principal, lease.epoch, catalogAuthority(policy)]);
@@ -18536,11 +18732,11 @@ plugin.register = (api) => {
         return c.enabled === true && Object.hasOwn(c.accounts ?? {}, id4) && c.accounts?.[id4]?.connectionCatalog === true && stateResolver(process.env) === dir && !c.retiredAccountIds?.[id4] && isolatedGeneration(dir, id4) === lease && lease.account === id4 && JSON.stringify([dir, lease.tenant, lease.principal, lease.epoch, catalogAuthority(validatePolicy(selectAccount(c, id4).policy))]) === generation2;
       };
       if (partitions.get(id4)?.generation !== generation2 || partitions.get(id4)?.lease !== lease) {
+        retirePartition(id4);
         const roots = policy.services.onedrive.allowed_roots.filter((r) => r.permissions.read && r.path === "/" && r.drive_id && r.item_id).map((r) => ({ drive: r.drive_id, item: r.item_id }));
-        const pass = connectionQueue(roots, current, (target, cursor2, signal) => accountContext.run(id4, () => withConcurrency(config.maxConcurrent ?? 4, async () => {
+        const request = (url, signal) => accountContext.run(id4, () => withConcurrency(config.maxConcurrent ?? 4, async () => {
           const requestTimeoutMs = config.requestTimeoutMs ?? 5e3;
           const bounded2 = deadlineSignal(signal, requestTimeoutMs, requestTimeoutMs);
-          const url = feedUrl(target, cursor2);
           if (!current() || bounded2.aborted) throw Error("obsolete_partition");
           const token2 = await tokenForAuthorizedOperation({
             config,
@@ -18558,9 +18754,17 @@ plugin.register = (api) => {
             });
             throw failure;
           }
-          return decodePage(target, await boundedFeedBody(response, Math.min(4194304, config.maxReadBytes ?? 4194304)));
-        })), generationStore(lease.db, lease.key, lease, current));
-        partitions.set(id4, { generation: generation2, lease, pass });
+          return boundedFeedBody(response, Math.min(4194304, config.maxReadBytes ?? 4194304));
+        }));
+        const store2 = generationStore(lease.db, lease.key, lease, current);
+        const pass = connectionQueue(
+          roots,
+          current,
+          async (target, cursor2, signal) => checkpointPage(target, await request(resumeFeedUrl(target, cursor2), signal)),
+          store2,
+          request
+        );
+        partitions.set(id4, { generation: generation2, lease, pass, close: store2.close, retire: store2.retire });
       }
       const next = await partitions.get(id4).pass(abort).catch((error) => {
         if (!(error instanceof FeedFailure) || error.status !== 429) throw error;
@@ -18634,13 +18838,16 @@ plugin.register = (api) => {
     }, connectionMaintenance, () => {
       const live = api.pluginConfig;
       if (live.enabled !== true) {
-        partitions.clear();
+        for (const id4 of partitions.keys()) retirePartition(id4);
         return false;
       }
       const enabled = Object.keys(live.accounts ?? {}).filter((id4) => !live.retiredAccountIds?.[id4] && live.accounts?.[id4]?.connectionCatalog === true);
-      for (const id4 of partitions.keys()) if (!enabled.includes(id4)) partitions.delete(id4);
+      for (const id4 of partitions.keys()) if (!enabled.includes(id4)) retirePartition(id4);
       return enabled.length > 0;
-    }, () => partitions.clear()) : void 0;
+    }, () => {
+      for (const partition of partitions.values()) partition.close();
+      partitions.clear();
+    }) : void 0;
     if (worker) {
       serviceApi.registerService(worker.service);
       catalogWorkers.set(registrationApi, worker);

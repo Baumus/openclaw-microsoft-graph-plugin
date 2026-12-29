@@ -6,6 +6,7 @@ type FileRef={driveId:string;itemId:string;path:string};
 type View={
   current:()=>boolean;
   requireComplete?:boolean;
+  uniquePhysical?:boolean;
   preflight:(root:Target)=>Promise<boolean>;
   source:(target:Target)=>Iterable<FeedItem>|undefined;
   allowed:(path:string,row:FeedItem)=>boolean;
@@ -22,10 +23,18 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
     const projected=logicalFiles(root,t=>view.source(t),(path,row)=>view.allowed(path,row)===true);
     if(!view.current() || (view.requireComplete && !projected.complete)) return denied;
     const files:FileRef[]=[];
+    const seen=new Set<string>();
+    let routes=0;
     for(const file of projected.files){
       if(!match(file.path)) continue;
-      if(files.length===limit) return view.current()?{status:"partial" as const,files}:denied;
+      const identity=JSON.stringify([file.driveId,file.itemId]);
+      if(view.uniquePhysical){
+        if(!seen.has(identity) && files.length===limit) return denied;
+        if(++routes>200) return denied;
+      } else if(files.length===limit) return view.current()?{status:"partial" as const,files}:denied;
       if(!view.current()||await view.revalidate(Object.freeze(file))!==true||!view.current()) return denied;
+      if(view.uniquePhysical && seen.has(identity)) continue;
+      seen.add(identity);
       files.push(file);
     }
     // Traversal alone cannot establish synchronized coverage or a definitive miss.
