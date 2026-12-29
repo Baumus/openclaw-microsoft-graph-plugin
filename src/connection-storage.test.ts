@@ -78,3 +78,19 @@ it("retires restart identity payloads and fences old writers across identity rou
     } finally {stale.close();restarted.close();replacement.close();}
   } finally {rmSync(state,{recursive:true});}
 });
+it("rejects a first insert when identity switches immediately before the write lock",()=>{
+  const state=realpathSync(mkdtempSync(join(tmpdir(),"connection-race-")));
+  const a="a".repeat(64),b="b".repeat(64);
+  const first=openConnectionStorage(state,"work",key,a);
+  let replacement:ReturnType<typeof openConnectionStorage>|undefined;
+  const store=generationStore(first.db,first.key,{account:"work",tenant:a,principal:a,epoch:"v1"},()=>first.current(key));
+  try {
+    const prepare=first.db.prepare.bind(first.db);
+    const exec=first.db.exec.bind(first.db);
+    const switchIdentity=()=>{replacement??=openConnectionStorage(state,"work",key,b);};
+    first.db.exec=(sql:string)=>{if(sql.startsWith("BEGIN IMMEDIATE"))switchIdentity();return exec(sql);};
+    first.db.prepare=(sql:string)=>{if(sql.startsWith("INSERT INTO connection_v1"))switchIdentity();return prepare(sql);};
+    expect(()=>store.publish(0,Buffer.from("stale"))).toThrow("obsolete_partition");
+    expect(replacement!.db.prepare("SELECT count(*) AS n FROM connection_v1 WHERE payload IS NOT NULL").get()?.n).toBe(0);
+  } finally {store.close();first.close();replacement?.close();rmSync(state,{recursive:true});}
+});
