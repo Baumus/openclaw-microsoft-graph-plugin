@@ -2798,7 +2798,7 @@ const plugin = defineToolPlugin({
           }
           if (search_strategy === "fast" || (ordinaryFilename && search_strategy === undefined)) return { ok: true, operation: "search", root_label: rootLabel,
             items: [], truncated: false, scan_complete: false, match_satisfied: false,
-            coverage: { status: "partial", terminal_reason: "catalog_inconclusive", catalog_status: requestReason === "stale" ? "stale" : "unavailable" } };
+            coverage: { status: "partial", terminal_reason: "catalog_inconclusive", catalog_reason: catalogReason(), catalog_status: requestReason === "stale" ? "stale" : "unavailable" } };
           // Never bypass a failed preflight or a managed catalog gate.
           const liveRank = (discovery || ranked) && !search.exhaustive &&
             root.agents_instructions !== "trusted" && (root.shortcut_bindings !== undefined || root.path !== "/");

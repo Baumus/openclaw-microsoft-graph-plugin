@@ -4795,17 +4795,28 @@ async function scopedCandidates(root3, view, match, limit3) {
     if (view.uniquePhysical && (routes.length > 200 || identities.size > limit3)) return denied;
     if (routes.length && view.prepareRoutes && (!await view.prepareRoutes(routes.map((f) => f.path)) || !view.current())) return denied;
     const output = new Set(selected);
+    const rejected = /* @__PURE__ */ new Set();
     for (const file of routes) {
       const identity2 = JSON.stringify([file.driveId, file.itemId]);
       if (view.uniquePhysical) {
         if (!seen.has(identity2) && files.length === limit3) return denied;
       } else if (files.length === limit3) return view.current() ? { status: "partial", files } : denied;
-      if (!view.current() || await view.revalidate(Object.freeze(file)) !== true || !view.current()) return denied;
+      if (!view.current()) return denied;
+      if (rejected.has(identity2)) continue;
+      const verified = await view.revalidate(Object.freeze(file));
+      if (!view.current()) return denied;
+      if (verified !== true) {
+        if (!view.uniquePhysical || verified !== false) return denied;
+        rejected.add(identity2);
+        continue;
+      }
       if (!output.has(file) || view.uniquePhysical && seen.has(identity2)) continue;
       seen.add(identity2);
       files.push(file);
     }
-    return view.current() ? { status: "partial", files } : denied;
+    const accepted = files.filter((file) => !rejected.has(key4(file)));
+    if (rejected.size && !accepted.length) return denied;
+    return view.current() ? { status: "partial", files: accepted } : denied;
   } catch {
     return denied;
   }
@@ -15791,7 +15802,7 @@ var plugin = defineToolPlugin({
             truncated: false,
             scan_complete: false,
             match_satisfied: false,
-            coverage: { status: "partial", terminal_reason: "catalog_inconclusive", catalog_status: requestReason === "stale" ? "stale" : "unavailable" }
+            coverage: { status: "partial", terminal_reason: "catalog_inconclusive", catalog_reason: catalogReason(), catalog_status: requestReason === "stale" ? "stale" : "unavailable" }
           };
           const liveRank = (discovery || ranked) && !search.exhaustive && root3.agents_instructions !== "trusted" && (root3.shortcut_bindings !== void 0 || root3.path !== "/");
           const recoverable = !blockLiveFallback && root3.agents_instructions === "trusted" && enumerate && !pathQuery && !search.exhaustive && (discovery || ranked) && searchMode2 === "legacy" && !strategy && root3.path !== "/" && !requestReason && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query);

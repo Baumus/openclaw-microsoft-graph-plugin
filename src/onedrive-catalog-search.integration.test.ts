@@ -3334,6 +3334,7 @@ it.each(["hit", "synced-miss", "overdue", "inaccessible-link", "missing-catalog"
             expect(result.coverage.catalog_no_match).toBeUndefined();
             if (kind === "hit") expect(result).toMatchObject({ verification: "live_metadata", freshness: "catalog_snapshot" });
             else expect(result.coverage).toMatchObject({ terminal_reason: "catalog_inconclusive",
+              catalog_reason: expect.any(String),
               catalog_status: kind === "overdue" ? "stale" : "unavailable" });
           }
         }
