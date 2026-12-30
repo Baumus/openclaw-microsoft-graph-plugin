@@ -230,11 +230,14 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
     needsReload:()=>invalid,
     // Host-only: a miss over the entire reachable tree implies a miss in
     // any narrower authorized projection. Never disclose a hit or its path.
-    proveMiss(root:Target, authorized:()=>boolean, allowed:(path:string,row:FeedItem)=>boolean, match:(path:string)=>boolean, onStale?:()=>void) {
+    proveMiss(root:Target, authorized:()=>boolean, allowed:(path:string,row:FeedItem)=>boolean, match:(path:string)=>boolean, onStale?:()=>void, scope?:{directory:string;directOnly:boolean}) {
       const start=revision;
       const ready=()=>!invalid && !busy && revision===start && current() && authorized() &&
         rootIds.includes(key(root)) && confirmed.has(key(root));
       if(!ready()) return undefined;
+      const directory=scope?.directory ?? "";
+      const prefix=directory ? directory+"/" : "";
+      let reached=0;
       const evidence:SourceEvidence[]=[];
       const tree=logicalFiles(root,t=>{
         const id=key(t);
@@ -243,7 +246,15 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
         evidence.push({kind:"delta",terminal:!!snapshot.checkpoint,successMs:snapshot.successMs,
           generation:snapshot.revision,checkpointGeneration:snapshot.revision});
         return snapshot.rows.values();
-      },(path,row)=>allowed(path,row)===true);
+      },(path,row)=>{
+        const parent=path.slice(0,Math.max(0,path.lastIndexOf("/")));
+        // Ancestor instructions apply even when ordinary sibling files do not.
+        const ancestor=row.folder ? prefix.startsWith(path+"/") :
+          (parent==="" || prefix.startsWith(parent+"/")) && path.slice(path.lastIndexOf("/")+1).toLowerCase()==="agents.md";
+        const within=path.startsWith(prefix) && (!scope?.directOnly || (!row.folder && parent===directory));
+        return (ancestor || within) && allowed(path,row)===true;
+      },100000,path=>{if(path===directory) reached++;});
+      if(reached!==1) return undefined;
       if(!tree.complete || tree.files.some(file=>match(file.path)) || !ready()) return undefined;
       const proof=connectionCoverage(evidence,true,Date.now(),{deterministic:true,exhausted:true,anyHit:false});
       if(proof.status==="stale") onStale?.();

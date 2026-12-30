@@ -2617,7 +2617,13 @@ const plugin = defineToolPlugin({
               if (!current()) throw Error("access_denied");
             }
             if (current() && connectionReaders.has(api)) await driveProof(bounded,token);
-            const cached = await catalogSearch(api, {
+            const preferExact = ranked && search_strategy===undefined && !discovery && !search.exhaustive &&
+              !variants?.length && (!searchState || !!resume) && !root.shortcut_bindings &&
+              root.agents_instructions==="trusted" && root.include_descendants &&
+              !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced &&
+              catalogWorkers.has(api) && (searchMode==="managed" || searchMode==="legacy") &&
+              !!connectionReaders.get(api)?.(account ?? "@legacy",bounded,token);
+            const lookupCatalog = () => catalogSearch(api, {
               account, agent, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey,
               root, token, signal: bounded, path, query: search.query, variants, mode: ranked ? mode : search.mode,
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
@@ -2652,6 +2658,7 @@ const plugin = defineToolPlugin({
                   relativeDirectories: [directory],
                 }) === "ready",
             });
+            let cached=preferExact ? undefined : await lookupCatalog();
             const pinnedFolder=root.path!=="/" &&
               root.agents_instructions==="trusted" && root.include_descendants && !root.shortcut_bindings &&
               !cached && !directOnly && !blockLiveFallback && searchMode==="legacy";
@@ -2663,9 +2670,9 @@ const plugin = defineToolPlugin({
               catalogWorkers.has(api) && root.path==="/" && root.include_descendants &&
               root.agents_instructions==="trusted" &&
               (searchMode==="managed" || searchMode==="legacy");
-            const hintPage=cached ?? (pinnedFolder || defaultDrive || scopedExact ? {items:[],truncated:false,match_satisfied:false,scan_complete:false,
+            const hintPage=cached ?? (preferExact || pinnedFolder || defaultDrive || scopedExact ? {items:[],truncated:false,match_satisfied:false,scan_complete:false,
               coverage:{status:"partial" as const,terminal_reason:"children_snapshot" as const,catalog_status:"partial" as const}} : undefined);
-            if (hintPage && ((ordinaryFilename && !path && search.mode==="filename_exact") || (scopedExact && (ranked || search.mode==="filename_exact"))) &&
+            if (hintPage && (preferExact || (ordinaryFilename && !path && search.mode==="filename_exact") || (scopedExact && (ranked || search.mode==="filename_exact"))) &&
                 !variants?.length && !hintPage.items.length && !hintPage.match_satisfied && !hintPage.truncated &&
                 !("continuationState" in hintPage && hintPage.continuationState) && hintPage.coverage?.catalog_status==="partial" &&
                 agent && toolContext.sessionId && toolContext.sessionKey && rootPin &&
@@ -2734,7 +2741,7 @@ const plugin = defineToolPlugin({
                   return relative!=="AGENTS.md" || oneDriveAgentsSessionCache.cachedAcknowledgement({
                     sessionId,agentId:agent,rootPin,relativeDirectories:[""],requirePresentRoot:true
                   })!=="ready";
-                },()=>{expiredProof=true;});
+                },()=>{expiredProof=true;},{directory:path,directOnly:!!directOnly});
               if(expiredProof && ready()) {
                 return {ok:true,operation:"search",root_label:rootLabel,
                   ...searchPage({...hintPage,coverage:{...hintPage.coverage,catalog_status:"stale"}}),
@@ -2748,6 +2755,7 @@ const plugin = defineToolPlugin({
               }
             }
             if(resume) throw Error("invalid_continuation");
+            if(preferExact) cached=await lookupCatalog();
             if (cached) return { ok: true, operation: "search", root_label: rootLabel,
               ...searchPage(cached), ...accountScopedParams({ location }) };
             if (searchState?.catalog) return { ok: true, operation: "search", root_label: rootLabel,
