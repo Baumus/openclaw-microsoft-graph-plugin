@@ -167,7 +167,7 @@ function retentionAuthority(policy:GraphPolicy) {
   return [catalogAuthority(policy),policy.services.onedrive.allowed_roots.map(r=>retentionViews([r]).length>0)];
 }
 function searchPolicyDigest(config:RuntimeConfig,agent:string|undefined){
-  const policy=config.policy?.connectionCatalog===true && agent
+  const policy=agent
     ? catalogAuthority(validatePolicy(config.policy),agent) : config.policy;
   return createHash("sha256").update(normalizedCriteria(policy)).digest("hex");
 }
@@ -2615,7 +2615,7 @@ const plugin = defineToolPlugin({
               bounded.throwIfAborted();
               if (!current()) throw Error("access_denied");
             }
-            const cached = await catalogSearch(api, {connectionCatalog: config.policy?.connectionCatalog === true,
+            const cached = await catalogSearch(api, {
               account, agent, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey,
               root, token, signal: bounded, path, query: search.query, variants, mode: ranked ? mode : search.mode,
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
@@ -2645,10 +2645,10 @@ const plugin = defineToolPlugin({
                   relativeDirectories: [directory],
                 }) === "ready",
             });
-            const pinnedFolder=config.policy?.connectionCatalog===true && root.path!=="/" &&
+            const pinnedFolder=root.path!=="/" &&
               root.agents_instructions==="trusted" && root.include_descendants && !root.shortcut_bindings &&
               !cached && !directOnly && !blockLiveFallback && searchMode==="legacy";
-            const defaultDrive = account === undefined && config.policy?.connectionCatalog === true &&
+            const defaultDrive = account === undefined &&
               root.path === "/" && root.include_descendants && root.agents_instructions === "trusted" &&
               !root.shortcut_bindings && !directOnly && !blockLiveFallback && searchMode === "legacy";
             const hintPage=cached ?? (pinnedFolder || defaultDrive ? {items:[],truncated:false,match_satisfied:false,scan_complete:false,
@@ -2656,7 +2656,7 @@ const plugin = defineToolPlugin({
             if (hintPage && ordinaryFilename && search.mode==="filename_exact" && !path &&
                 !variants?.length && !hintPage.items.length && !hintPage.match_satisfied && !hintPage.truncated &&
                 !("continuationState" in hintPage && hintPage.continuationState) && hintPage.coverage?.catalog_status==="partial" &&
-                (account || config.policy?.connectionCatalog === true) && agent && toolContext.sessionId && toolContext.sessionKey && rootPin &&
+                agent && toolContext.sessionId && toolContext.sessionKey && rootPin &&
                 (root.path==="/" || pinnedFolder) && !root.shortcut_bindings && root.drive_id && root.item_id) {
               const sessionId=toolContext.sessionId;
               const ready=()=>!bounded.aborted && current() &&
@@ -5970,12 +5970,33 @@ plugin.register = (api) => {
       try { previous.retire(); } finally { partitions.delete(id); previous.lease.close?.(); }
     };
     // @legacy is a partition key only, never a credential selector.
-    const optedInConnections = (config: RuntimeConfig) => {
+    const readerPolicy = (config: RuntimeConfig, id: string): GraphPolicy => {
+      const policy = validatePolicy(selectAccount(config,id === "@legacy" ? undefined : id).policy);
+      const routes = config.sessionAccounts;
+      if (routes === undefined) return policy;
+      const readers = new Set<string>();
+      if (id !== "@legacy" && Array.isArray(routes)) {
+        for (const route of routes) {
+          if (route?.accountId !== id) continue;
+          try {
+            if (routedAccountId(config,route,id) === id) readers.add(route.agentId);
+          } catch { /* Missing or ambiguous binding grants no access. */ }
+        }
+      }
+      const allowed_roots = policy.services.onedrive.allowed_roots.map(root => ({
+        ...root, agents:Object.fromEntries(Object.entries(root.agents).filter(([agent])=>readers.has(agent)))
+      }));
+      return {...policy,services:{...policy.services,onedrive:{...policy.services.onedrive,allowed_roots}}};
+    };
+    const readableConnections = (config: RuntimeConfig) => {
       if (config.enabled !== true) return [];
-      const ids = Object.keys(config.accounts ?? {}).filter(id =>
-        id !== "@legacy" && !config.retiredAccountIds?.[id] && config.accounts?.[id]?.connectionCatalog === true);
-      if (config.policy?.connectionCatalog === true) ids.unshift("@legacy");
-      return ids;
+      const ids = Object.keys(config.accounts ?? {}).filter(id=>id !== "@legacy");
+      if (config.policy) ids.unshift("@legacy");
+      return ids.filter(id=>{
+        try { return !config.retiredAccountIds?.[id] &&
+          retentionViews(readerPolicy(config,id).services.onedrive.allowed_roots).length > 0; }
+        catch { return false; }
+      });
     };
     type ConnectionStage = "policy" | "storage" | "credential" | "identity" | "sync";
     const warningDue = new Map<ConnectionStage, number>();
@@ -5989,7 +6010,7 @@ plugin.register = (api) => {
     const maintain = async (abort:AbortSignal, mark:(stage:ConnectionStage)=>void) => {
       const live = api.pluginConfig as RuntimeConfig;
       const dir = stateResolver(process.env);
-      const accounts = optedInConnections(live);
+      const accounts = readableConnections(live);
       for (const id of partitions.keys()) if (!accounts.includes(id)) retirePartition(id);
       if (!accounts.length) return Date.now()+60000;
       const id = accounts[turn++ % accounts.length];
@@ -5998,7 +6019,7 @@ plugin.register = (api) => {
       if (embargo!==undefined) return accounts.length>1 ? Date.now()+1000 : embargo;
       const selector = id === "@legacy" ? undefined : id;
       const config = selectAccount(live,selector);
-      const policy = validatePolicy(config.policy);
+      const policy = readerPolicy(live,id);
       const previous=partitions.get(id);
       mark("storage");
       let candidate=isolatedGeneration(dir,id,previous?.lease,config.credentialVaultKey);
@@ -6013,11 +6034,11 @@ plugin.register = (api) => {
         mark("policy");
         const active=api.pluginConfig as RuntimeConfig;
         if(signal.aborted || abort.aborted || active.enabled!==true || active.retiredAccountIds?.[id] ||
-           !optedInConnections(active).includes(id) || stateResolver(process.env)!==dir ||
+           !readableConnections(active).includes(id) || stateResolver(process.env)!==dir ||
            partitions.has(id)) return Date.now()+10000;
         const selected=selectAccount(active,selector);
         if(selected.credentialVaultKey!==config.credentialVaultKey ||
-           JSON.stringify(retentionAuthority(validatePolicy(selected.policy)))!==authority) return Date.now()+10000;
+           JSON.stringify(retentionAuthority(readerPolicy(active,id)))!==authority) return Date.now()+10000;
         mark("storage");
         candidate=isolatedGeneration(dir,id,undefined,config.credentialVaultKey,{signal,token});
       }
@@ -6025,19 +6046,20 @@ plugin.register = (api) => {
       if (!lease || lease.account!==id) {
         retirePartition(id);
         if (!abort.aborted) warnConnection(config.credentialVaultKey ? "identity" : "credential");
+        if (!lease && !config.credentialVaultKey) return {idleUntil:Date.now()+10000};
         return Date.now()+10000;
       }
       const generation = JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,retentionAuthority(policy)]);
       const current = () => {
         const c = api.pluginConfig as RuntimeConfig;
-        return c.enabled===true && optedInConnections(c).includes(id) && stateResolver(process.env)===dir && !c.retiredAccountIds?.[id] &&
+        return c.enabled===true && readableConnections(c).includes(id) && stateResolver(process.env)===dir && !c.retiredAccountIds?.[id] &&
           isolatedGeneration(dir,id,lease,selectAccount(c,selector).credentialVaultKey)===lease && lease.account===id &&
-          JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,retentionAuthority(validatePolicy(selectAccount(c,selector).policy))])===generation;
+          JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,retentionAuthority(readerPolicy(c,id))])===generation;
       };
       if (partitions.get(id)?.generation !== generation || partitions.get(id)?.lease !== lease) {
         retirePartition(id);
         if(previous && previous.lease===lease && lease.close) return Date.now()+1000;
-        const roots = policy.services.onedrive.allowed_roots.filter(r=>r.permissions.read && r.drive_id && r.item_id &&
+        const roots = policy.services.onedrive.allowed_roots.filter(r=>retentionViews([r]).length && r.drive_id && r.item_id &&
           (r.path==="/" || (r.include_descendants && r.agents_instructions==="trusted" && !r.shortcut_bindings)))
           .map(r=>({drive:r.drive_id!,item:r.item_id!,localOnly:r.path!=="/"}));
         const request=(url:string,signal:AbortSignal)=>accountContext.run(selector,()=>
@@ -6104,7 +6126,7 @@ plugin.register = (api) => {
       const yieldAt = performance.now() + (config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS) / 2;
       return accountContext.run(accountId, () => withDrive(config,scope.agent,scope.root,"read",abort,async (root,token,signal): Promise<CatalogHealth> => {
         let health: CatalogHealth = {state:"failed"};
-        await catalogSearch(registrationApi,{connectionCatalog: config.policy?.connectionCatalog === true,account:accountId,agent:scope.agent,root,token,signal,
+        await catalogSearch(registrationApi,{account:accountId,agent:scope.agent,root,token,signal,
           path:"",query:"",mode:"filename_contains",filters:{},limit:1,policyDigest,current,discovery:true,
           exhaustive:false,automatic:true,yieldAt,maintenance:value=>{health=value;}});
         return health;
@@ -6114,7 +6136,7 @@ plugin.register = (api) => {
       const repair = {hint,repaired:false};
       await accountContext.run(accountId, () => withDrive(config,scope.agent,scope.root,"read",abort,async (root,token,signal) => {
         if (!current()) return;
-        await catalogSearch(registrationApi,{connectionCatalog: config.policy?.connectionCatalog === true,account:accountId,agent:scope.agent,root,token,signal,
+        await catalogSearch(registrationApi,{account:accountId,agent:scope.agent,root,token,signal,
           path:"",query:"",mode:"filename_contains",filters:{},limit:1,policyDigest,current,discovery:true,
           exhaustive:false,automatic:true,repair,maintenance:()=>{}});
       },()=>{if (!current()) throw Error("access_denied");}));
@@ -6122,7 +6144,7 @@ plugin.register = (api) => {
     }, connectionMaintenance, () => {
       const live = api.pluginConfig as RuntimeConfig;
       if (live.enabled !== true) { for(const id of partitions.keys()) retirePartition(id); return false; }
-      const enabled = optedInConnections(live);
+      const enabled = readableConnections(live);
       // Provider backoff must not delay local lease revocation.
       for (const [id,partition] of partitions) {
         let valid = false;
@@ -6165,7 +6187,7 @@ plugin.register = (api) => {
           return withDrive(config, agent, rootLabel, "read", undefined,
           async (root, token, signal) => {
             let health: CatalogHealth = { state: "failed" };
-            await catalogSearch(registrationApi, {connectionCatalog: config.policy?.connectionCatalog === true,
+            await catalogSearch(registrationApi, {
               account: accountId, agent, ...session, root, token, signal, path: "", query: "",
               mode: "filename_contains", filters: {}, limit: 1, policyDigest, current,
               discovery: true, exhaustive: false, probe: value => { health = value; },

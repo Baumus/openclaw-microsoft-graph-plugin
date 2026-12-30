@@ -9,18 +9,19 @@ import {DatabaseSync} from "node:sqlite";
 import entry from "./index.js";
 const dirs:string[]=[];
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();for(const d of dirs.splice(0))rmSync(d,{recursive:true,force:true});});
-it.each(["start","revoke-oauth","stop-oauth","revoke-fetch","stop-fetch","restart"])("registered connection service: %s",async(mode)=>{
+it.each(["start","route-oauth","route-fetch","first-route","revoke-oauth","stop-oauth","revoke-fetch","stop-fetch","restart"])("registered connection service: %s",async(mode)=>{
   const outer=realpathSync(mkdtempSync(join(process.platform==="linux"?"/tmp":tmpdir(),"connection-service-")));dirs.push(outer);
   const state=join(outer,"private");mkdirSync(state,{mode:0o700});
   vi.stubEnv("OPENCLAW_STATE_DIR",state);
   const key=Buffer.alloc(32,17).toString("base64url");
-  const policy=graphPolicyFixture();policy.connectionCatalog=true;
+  const policy=graphPolicyFixture();
   const root=policy.services.onedrive.allowed_roots[0]!;
   root.path="/";delete root.agents_instructions;
   await createVaultCredential(accountStateDir(state,"work"),{clientId:"synthetic-client",tenant:"common",
     refreshToken:"synthetic-refresh",scopes:["Files.Read","offline_access"]},key);
   let service:any;
-  const config={enabled:true,credentialVaultKey:key,accounts:{work:policy}};
+  const route={agentId:"fixture-reader",sessionKey:"synthetic",accountId:"work"};
+  const config={sessionAccounts:mode==="first-route"?[]:mode.startsWith("route-")?[route]:undefined,enabled:true,credentialVaultKey:key,accounts:{work:policy}};
   const api={pluginConfig:config,runtime:{state:{resolveStateDir:()=>state}},
     registerService(s:any){service=s;},registerGatewayMethod(){},registerTool(){},on(){},
     logger:{info(){},warn(){},error(){}}};
@@ -48,10 +49,20 @@ it.each(["start","revoke-oauth","stop-oauth","revoke-fetch","stop-fetch","restar
   vi.useFakeTimers({toFake:["setTimeout","clearTimeout"]});
   try {
     await service.start();
+    if(mode==="first-route"){
+      for(const routes of [[],[{...route,accountId:"other"}],[{...route,agentId:"main"}],[route,route]]) {
+        config.sessionAccounts=routes;
+        await vi.advanceTimersByTimeAsync(65000);
+        expect(entered).toBe(false);
+      }
+      config.sessionAccounts=[route];
+      await vi.advanceTimersByTimeAsync(65000);
+    }
     await vi.advanceTimersByTimeAsync(1000);
     for(let i=0;i<30&&!entered;i++)await new Promise(r=>sleep(r,20));
     expect(entered).toBe(true);
     let stopped:Promise<void>|undefined;
+    if(mode==="route-oauth")config.sessionAccounts=[];
     if(mode==="revoke-oauth")config.enabled=false;
     if(mode==="stop-oauth")stopped=service.stop();
     release();
@@ -75,7 +86,8 @@ it.each(["start","revoke-oauth","stop-oauth","revoke-fetch","stop-fetch","restar
       finally {db.close();}
     };
     if(mode.endsWith("-fetch")){
-      if(mode==="revoke-fetch")policy.connectionCatalog=false;
+      if(mode==="route-fetch")config.sessionAccounts=[];
+      else if(mode==="revoke-fetch")root.agents={};
       else stopped=service.stop();
       unblock();
       await new Promise(r=>sleep(r,50));

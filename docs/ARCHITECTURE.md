@@ -498,9 +498,12 @@ Native draft attachment prompts fit the 512-character host limit. Long or unsafe
 
 Owner decision (2026-12-29): session-independent acquisition of required
 metadata beyond individual agent grants is approved within existing Microsoft
-permissions only. Disclosure remains agent-scoped. No broader Graph reads until
-separate operator opt-in per connection and verified account identity. Existing
-installs stay unchanged. A query or agent grant cannot switch modes. The reason
+permissions only. Disclosure remains agent-scoped. Update (2026-12-30):
+on upgrade and new installs, start automatically per enabled connection with
+at least one pinned OneDrive root readable by both root policy and an agent.
+Stop on last-reader withdrawal; fence pending results. No separate switch.
+Legacy connectionCatalog values are accepted for migration only and ignored.
+Verified identity remains mandatory for acquisition. The reason
 for separating acquisition from disclosure is to keep shortcut discovery current
 without crawling at query time or borrowing a caller session.
 

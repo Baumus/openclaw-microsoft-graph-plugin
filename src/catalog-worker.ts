@@ -11,7 +11,7 @@ const slot = (s: SearchScope) => JSON.stringify([s.stateDir,s.account,s.agent,s.
 export function catalogWorker(list: () => SearchScope[], revision: (scope: SearchScope) => string,
   build: (scope: SearchScope, signal: AbortSignal, current: () => boolean) => Promise<CatalogHealth>,
   authority?: () => {stateDir: string; scopes: SearchScope[]} | undefined, repair?: Repair,
-  connectionPass?: (signal: AbortSignal) => Promise<number>,
+  connectionPass?: (signal: AbortSignal) => Promise<number | { idleUntil: number }>,
   connectionEnabled: () => boolean = () => true,
   clearConnectionViews?: () => void) {
   let connectionController: AbortController | undefined;
@@ -77,14 +77,18 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
       connectionController = controller;
       preferScope = true;
       try {
-        const deadline = await connectionPass(controller.signal);
+        const result = await connectionPass(controller.signal);
+        const deadline = typeof result === "number" ? result : result.idleUntil;
         connectionDue = Number.isFinite(deadline) ? Math.max(Date.now() + 1000, deadline) : Date.now() + 60000;
+        // Only a local no-op may share a tick with due folder maintenance.
+        if (typeof result === "number" || controller.signal.aborted || !running || !job ||
+            !safeReconcile() || jobs.get(slot(job.scope)) !== job) return;
       } catch {
         connectionDue = Date.now() + 60000;
+        return;
       } finally {
         connectionController = undefined;
       }
-      return;
     }
     if (!initial) preferScope = false;
     if (!job || (initial && (job.health.state !== "queued" || job.lastAttempt !== undefined || eligible(job) > Date.now()))) return;
