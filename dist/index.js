@@ -1,5 +1,5 @@
 // src/connection-paths.ts
-function logicalFiles(root3, source2, allowed, budget = 1e5) {
+function logicalFiles(root3, source2, allowed, budget = 1e5, entered) {
   const files = [];
   let complete = true;
   const stack = [{ target: root3, folder: root3.item, prefix: "", ancestors: /* @__PURE__ */ new Set() }];
@@ -26,6 +26,7 @@ function logicalFiles(root3, source2, allowed, budget = 1e5) {
       }
       indexes.set(key4, index);
     }
+    entered?.(prefix.slice(0, -1));
     for (const row of index.get(folder) ?? []) {
       if (--budget < 0) return { files, complete: false, exhausted: true };
       if (!row.name || row.name === "." || row.name === ".." || /[\\/\x00]/.test(row.name)) {
@@ -5083,10 +5084,13 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     needsReload: () => invalid2,
     // Host-only: a miss over the entire reachable tree implies a miss in
     // any narrower authorized projection. Never disclose a hit or its path.
-    proveMiss(root3, authorized, allowed, match, onStale) {
+    proveMiss(root3, authorized, allowed, match, onStale, scope) {
       const start2 = revision;
       const ready = () => !invalid2 && !busy && revision === start2 && current() && authorized() && rootIds.includes(key(root3)) && confirmed.has(key(root3));
       if (!ready()) return void 0;
+      const directory = scope?.directory ?? "";
+      const prefix = directory ? directory + "/" : "";
+      let reached = 0;
       const evidence = [];
       const tree = logicalFiles(root3, (t) => {
         const id4 = key(t);
@@ -5100,7 +5104,15 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
           checkpointGeneration: snapshot2.revision
         });
         return snapshot2.rows.values();
-      }, (path, row) => allowed(path, row) === true);
+      }, (path, row) => {
+        const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+        const ancestor = row.folder ? prefix.startsWith(path + "/") : (parent === "" || prefix.startsWith(parent + "/")) && path.slice(path.lastIndexOf("/") + 1).toLowerCase() === "agents.md";
+        const within = path.startsWith(prefix) && (!scope?.directOnly || !row.folder && parent === directory);
+        return (ancestor || within) && allowed(path, row) === true;
+      }, 1e5, (path) => {
+        if (path === directory) reached++;
+      });
+      if (reached !== 1) return void 0;
       if (!tree.complete || tree.files.some((file) => match(file.path)) || !ready()) return void 0;
       const proof = connectionCoverage(evidence, true, Date.now(), { deterministic: true, exhausted: true, anyHit: false });
       if (proof.status === "stale") onStale?.();
@@ -15371,7 +15383,8 @@ var plugin = defineToolPlugin({
               if (!current()) throw Error("access_denied");
             }
             if (current() && connectionReaders.has(api)) await driveProof(bounded2, token2);
-            const cached = await catalogSearch(api, {
+            const preferExact = ranked && search_strategy === void 0 && !discovery && !search.exhaustive && !variants?.length && (!searchState || !!resume) && !root3.shortcut_bindings && root3.agents_instructions === "trusted" && root3.include_descendants && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced && catalogWorkers.has(api) && (searchMode2 === "managed" || searchMode2 === "legacy") && !!connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2);
+            const lookupCatalog = () => catalogSearch(api, {
               account,
               agent,
               sessionId: toolContext.sessionId,
@@ -15440,17 +15453,18 @@ var plugin = defineToolPlugin({
                 relativeDirectories: [directory]
               }) === "ready"
             });
+            let cached = preferExact ? void 0 : await lookupCatalog();
             const pinnedFolder = root3.path !== "/" && root3.agents_instructions === "trusted" && root3.include_descendants && !root3.shortcut_bindings && !cached && !directOnly && !blockLiveFallback && searchMode2 === "legacy";
             const defaultDrive = account === void 0 && root3.path === "/" && root3.include_descendants && root3.agents_instructions === "trusted" && !root3.shortcut_bindings && !directOnly && !blockLiveFallback && searchMode2 === "legacy";
             const scopedExact = connectionHint && search_strategy === "fast" && !discovery && !search.exhaustive && (!searchState || !!resume) && catalogWorkers.has(api) && root3.path === "/" && root3.include_descendants && root3.agents_instructions === "trusted" && (searchMode2 === "managed" || searchMode2 === "legacy");
-            const hintPage = cached ?? (pinnedFolder || defaultDrive || scopedExact ? {
+            const hintPage = cached ?? (preferExact || pinnedFolder || defaultDrive || scopedExact ? {
               items: [],
               truncated: false,
               match_satisfied: false,
               scan_complete: false,
               coverage: { status: "partial", terminal_reason: "children_snapshot", catalog_status: "partial" }
             } : void 0);
-            if (hintPage && (ordinaryFilename && !path && search.mode === "filename_exact" || scopedExact && (ranked || search.mode === "filename_exact")) && !variants?.length && !hintPage.items.length && !hintPage.match_satisfied && !hintPage.truncated && !("continuationState" in hintPage && hintPage.continuationState) && hintPage.coverage?.catalog_status === "partial" && agent && toolContext.sessionId && toolContext.sessionKey && rootPin && (root3.path === "/" || pinnedFolder) && !root3.shortcut_bindings && root3.drive_id && root3.item_id) {
+            if (hintPage && (preferExact || ordinaryFilename && !path && search.mode === "filename_exact" || scopedExact && (ranked || search.mode === "filename_exact")) && !variants?.length && !hintPage.items.length && !hintPage.match_satisfied && !hintPage.truncated && !("continuationState" in hintPage && hintPage.continuationState) && hintPage.coverage?.catalog_status === "partial" && agent && toolContext.sessionId && toolContext.sessionKey && rootPin && (root3.path === "/" || pinnedFolder) && !root3.shortcut_bindings && root3.drive_id && root3.item_id) {
               const sessionId = toolContext.sessionId;
               const ready = () => !bounded2.aborted && current() && oneDriveAgentsSessionCache.cachedAcknowledgement({
                 sessionId,
@@ -15551,7 +15565,8 @@ var plugin = defineToolPlugin({
                 },
                 () => {
                   expiredProof = true;
-                }
+                },
+                { directory: path, directOnly: !!directOnly }
               );
               if (expiredProof && ready()) {
                 return {
@@ -15578,6 +15593,7 @@ var plugin = defineToolPlugin({
               }
             }
             if (resume) throw Error("invalid_continuation");
+            if (preferExact) cached = await lookupCatalog();
             if (cached) return {
               ok: true,
               operation: "search",
