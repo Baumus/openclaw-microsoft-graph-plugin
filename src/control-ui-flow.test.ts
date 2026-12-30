@@ -564,3 +564,19 @@ it("removes only the confirmed connection and never reuses its ID", async () => 
     vi.useRealTimers();
   }
 });
+
+it("rechecks unavailable default credentials before offering recovery", async () => {
+  localStorage.clear();
+  const view = mount();
+  try {
+    view.responses["microsoft-graph.credentials.status"] = { ok: false, error: "internal_error" };
+    await view.settle();
+    clickByText(view.container, "Konten");
+    expect(view.container.textContent).not.toContain("Wiederherstellung starten");
+    view.responses["microsoft-graph.credentials.status"] = { ok: true, value: { policyVersion: 2, credential: { result: "quarantined" } } };
+    clickByText(view.container, "Kontostatus erneut prüfen");
+    await view.settle();
+    expect(view.container.textContent).toContain("Wiederherstellung starten");
+    expect(view.calls.some(c => c.method.endsWith("-start"))).toBe(false);
+  } finally { view.dispose(); }
+});
