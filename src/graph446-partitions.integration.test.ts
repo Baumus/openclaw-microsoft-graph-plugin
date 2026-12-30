@@ -52,6 +52,7 @@ cases.push({relativePath:"",directOnly:false,j:3,mode:"filename_exact"});
 cases.push(...[0,1,2].map(j=>({relativePath:"",directOnly:false,j,mode:"filename_ranked"})));
 
 cases.push({relativePath:"",directOnly:false,j:4,mode:"filename_ranked"});
+cases.push({relativePath:"",directOnly:false,j:5,mode:"filename_ranked"});
 const suite=[...cases.map(c=>({...c,equivalent:false})), ...[true,false].map(directOnly=>({
   relativePath:"Shared",directOnly,j:1,mode:"filename_exact",equivalent:true
 }))];
@@ -76,7 +77,7 @@ it.each(suite)("446: $mode $relativePath direct=$directOnly file=$j equivalent=$
   const parent=(i:number)=>({driveId:drives[i],id:drives[i].toLowerCase()});
   const folder=(i:number)=>({...stamp,id:parent(i).id,name:"Library",folder:{},parentReference:{driveId:drives[i],id:"parent"}});
   const files=targets.map((name,i)=>({...stamp,id:"f"+i,name,file:{},parentReference:parent(i)}));
-  if(j===4) files[2].name=files[1].name;
+  if(j===4 || j===5) files[2].name=files[1].name;
   const links=[1,2].map(i=>({...stamp,id:scopes[i],name:scopes[i],folder:{},remoteItem:folder(equivalent?1:i),parentReference:parent(0)}));
   const rule={...files[0],name:"AGENTS.md",id:"rule",size:20};
   vi.stubGlobal("fetch",async(input:string)=>{
@@ -135,8 +136,8 @@ it.each(suite)("446: $mode $relativePath direct=$directOnly file=$j equivalent=$
     }
     expect(calls.filter(p=>p.endsWith("/children"))).toEqual([]);
     const pre=calls.splice(0).length;
-    if(j===4){
-      const params={...scope,mode,query:"First.pdf",findAll:false,search_strategy:"fast",directOnly,limit:1};
+    if(j===4 || j===5){
+      const params={...scope,mode,query:"First.pdf",findAll:false,...(j===4?{search_strategy:"fast"}:{}),directOnly,limit:1};
       const first=(await search.execute("first",params)).details;
       expect(first.continuation).toEqual(expect.any(String));
       expect(first.items).toHaveLength(1);

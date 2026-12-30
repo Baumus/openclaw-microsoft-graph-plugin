@@ -2,7 +2,7 @@ import type {FeedItem} from "./connection-feed.js";
 type Target={drive:string;item:string};
 // Internal candidates only, never a disclosure decision.
 export function logicalFiles(root:Target, source:(t:Target)=>Iterable<FeedItem>|undefined,
-  allowed:(path:string,row:FeedItem)=>boolean, budget=100000) {
+  allowed:(path:string,row:FeedItem)=>boolean, budget=100000, entered?:(directory:string)=>void) {
   const files:{driveId:string;itemId:string;path:string}[]=[];
   let complete=true;
   const stack=[{target:root,folder:root.item,prefix:"",ancestors:new Set<string>()}];
@@ -26,6 +26,7 @@ export function logicalFiles(root:Target, source:(t:Target)=>Iterable<FeedItem>|
       }
       indexes.set(key,index);
     }
+    entered?.(prefix.slice(0,-1));
     for(const row of index.get(folder)??[]) {
       if(--budget<0) return {files,complete:false,exhausted:true};
       if(!row.name || row.name==="." || row.name===".." || /[\\/\x00]/.test(row.name)) {complete=false;continue;}
