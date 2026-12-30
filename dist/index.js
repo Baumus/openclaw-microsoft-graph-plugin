@@ -11823,7 +11823,7 @@ function requiredPolicyScopes(policy) {
   }
   const mappings = {
     calendar: { read: "Calendars.Read", create: "Calendars.ReadWrite", update: "Calendars.ReadWrite", respond: "Calendars.ReadWrite", attach: "Calendars.ReadWrite", delete: "Calendars.ReadWrite" },
-    mail: { read: "Mail.Read", draft: "Mail.ReadWrite", update: "Mail.ReadWrite", move: "Mail.ReadWrite", mark: "Mail.ReadWrite", send: "Mail.Send", delete: "Mail.ReadWrite" },
+    mail: { read: "Mail.Read", delta_messages: "Mail.Read", remove_attachment: "Mail.ReadWrite", replace_attachment: "Mail.ReadWrite", sync_attachments: "Mail.ReadWrite", draft: "Mail.ReadWrite", update: "Mail.ReadWrite", move: "Mail.ReadWrite", mark: "Mail.ReadWrite", send: "Mail.Send", delete: "Mail.ReadWrite" },
     contacts: { read: "Contacts.Read", create: "Contacts.ReadWrite", update: "Contacts.ReadWrite", delete: "Contacts.ReadWrite" },
     todo: { read: "Tasks.Read", create: "Tasks.ReadWrite", update: "Tasks.ReadWrite", delete: "Tasks.ReadWrite" }
   };

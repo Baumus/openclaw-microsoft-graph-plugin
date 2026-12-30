@@ -318,3 +318,10 @@ describe("single credential operator surfaces", () => {
     expect(child.kill).toHaveBeenCalledWith("SIGKILL");
   });
 });
+
+it.each(["delta_messages", "remove_attachment", "replace_attachment", "sync_attachments"])("maps %s to a defined delegated mail scope", operation => {
+  const policy = graphPolicyFixture();
+  policy.services.mail.agents = { main: { operations: ["read", operation], resources: ["me"] } };
+  expect(requiredPolicyScopes(policy).filter(scope => !scope || scope.startsWith("Mail.")))
+    .toEqual([operation === "delta_messages" ? "Mail.Read" : "Mail.ReadWrite"]);
+});

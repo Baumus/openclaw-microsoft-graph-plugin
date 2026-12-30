@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.31
+
+- Restore credential status for mail delta and attachment policies and offer an account status retry when unavailable.
+
 ## 3.54.0-rc.7.30
 
 - Keep unrelated verified OneDrive matches when a route is rejected, retain revalidated candidates through checkpoint-only refreshes and explain inconclusive fast searches.

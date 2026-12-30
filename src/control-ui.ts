@@ -1769,7 +1769,12 @@ class ConfigurationPage {
     }
     const card = el("section", "mg-section mg-auth"); card.id = "microsoft-connect";
     const result = this.credential?.result;
-    if (result === "unavailable" || !result) return;
+    if (result === "unavailable") {
+      append(main, el("p", "mg-banner", "Der Zugangsstatus ist nicht verfügbar. Prüfe SecretRef und Gateway-Verbindung."),
+        this.action("Kontostatus erneut prüfen", () => { void this.refreshCredential().then(() => this.render()); }, "secondary"));
+      return;
+    }
+    if (!result) return;
     if (this.accountId !== undefined && result === "missing" && this.authState !== "pending" && !this.signInReady) return;
     append(card, el("p", "mg-kicker", "MICROSOFT-KONTO VERBINDEN"));
     if (this.authState === "pending" && this.device) {
