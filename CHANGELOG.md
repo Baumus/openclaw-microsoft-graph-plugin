@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.25
+
+- Bind the OneDrive connection catalog to drive and owner when Microsoft omits client_info. The delegated drive lookup may provision a licensed drive on first access. Recheck authority before and after the lookup.
+
 ## 3.54.0-rc.7.24
 
 - Distinguish missing, malformed and insufficient OAuth catalog proofs in rate-limited service warnings without logging provider values or changing access checks.

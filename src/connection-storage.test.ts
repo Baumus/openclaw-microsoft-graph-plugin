@@ -95,7 +95,7 @@ it("rejects a first insert when identity switches immediately before the write l
   } finally {store.close();first.close();replacement?.close();rmSync(state,{recursive:true});}
 });
 
-import {catalogPrincipal,catalogProofFailure} from "./credential.js";
+import {resolveDriveProof,catalogPrincipal,catalogProofFailure} from "./credential.js";
 
 const orgUid = "11111111-1111-1111-1111-111111111111";
 const orgTenant = "22222222-2222-2222-2222-222222222222";
@@ -185,7 +185,7 @@ it("binds a cached opaque identity to each operation and fences the previous lea
 it("retains only fixed proof failure categories across durable cache hits", async()=>{
   const valid = Buffer.from(JSON.stringify({uid:orgUid,utid:orgTenant})).toString("base64url");
   for (const [client_info,scope,reason] of [
-    [undefined,"Files.Read","missing_info"],["private!","Files.Read","encoding"],
+    [undefined,"Files.Read","missing_info"],[undefined,"Mail.Read","grants"],["private!","Files.Read","encoding"],
     ["W10","Files.Read","shape"],["e30","Files.Read","components"],
     [valid,undefined,"missing_scope"],[valid,"private-grant","grants"]
   ] as const) {
@@ -201,6 +201,16 @@ it("retains only fixed proof failure categories across durable cache hits", asyn
           fetchFn:async()=>{calls++;return Response.json({access_token:"synthetic-access",scope,expires_in:3600,client_info});}});
         expect(catalogPrincipal(c.signal,token)).toBeUndefined();
         expect(catalogProofFailure(c.signal)).toBe(reason);
+        let reads=0;
+        const read = async()=>{reads++;return {id:"drive",owner:{user:{id:"owner"}}};};
+        await resolveDriveProof(c.signal,"wrong",read);
+        expect(reads).toBe(0);
+        await resolveDriveProof(c.signal,token,async()=>({id:"drive"}));
+        expect(catalogPrincipal(c.signal,token)).toBeUndefined();
+        await resolveDriveProof(c.signal,token,read);
+        expect(reads).toBe(reason==="missing_info"?1:0);
+        if(reason==="missing_info") expect(catalogPrincipal(c.signal,token)).toMatch(/^[a-f0-9]{64}$/);
+        else expect(catalogPrincipal(c.signal,token)).toBeUndefined();
         c.abort();
         expect(catalogProofFailure(c.signal)).toBeUndefined();
       }

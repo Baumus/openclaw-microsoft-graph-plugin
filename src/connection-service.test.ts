@@ -9,7 +9,7 @@ import {DatabaseSync} from "node:sqlite";
 import entry from "./index.js";
 const dirs:string[]=[];
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();for(const d of dirs.splice(0))rmSync(d,{recursive:true,force:true});});
-it.each(["start","route-oauth","route-fetch","first-route","revoke-oauth","stop-oauth","revoke-fetch","stop-fetch","restart"])("registered connection service: %s",async(mode)=>{
+it.each(["start","route-oauth","route-fetch","first-route","revoke-oauth","stop-oauth","revoke-fetch","stop-fetch","restart","drive-restart","drive-revoke-oauth","drive-revoke-proof"])("registered connection service: %s",async(mode)=>{
   const outer=realpathSync(mkdtempSync(join(process.platform==="linux"?"/tmp":tmpdir(),"connection-service-")));dirs.push(outer);
   const state=join(outer,"private");mkdirSync(state,{mode:0o700});
   vi.stubEnv("OPENCLAW_STATE_DIR",state);
@@ -27,6 +27,7 @@ it.each(["start","route-oauth","route-fetch","first-route","revoke-oauth","stop-
     logger:{info(){},warn(){},error(){}}};
   let entered=false,release!:()=>void;
   const gate=new Promise<void>(resolve=>{release=resolve;});
+  let proofs=0;
   let graphCalls=0,second=false;
   let unblock!:()=>void;
   const pending=new Promise<void>(resolve=>{unblock=resolve;});
@@ -35,8 +36,13 @@ it.each(["start","route-oauth","route-fetch","first-route","revoke-oauth","stop-
     if(url.hostname==="login.microsoftonline.com"){
       entered=true;await gate;
       return Response.json({access_token:"synthetic-service-access",scope:"Files.Read",expires_in:30,
-        client_info:Buffer.from(JSON.stringify({uid:second?"33333333-3333-4333-8333-333333333333":"11111111-1111-4111-8111-111111111111",
+        client_info:mode.startsWith("drive-")?undefined:Buffer.from(JSON.stringify({uid:second?"33333333-3333-4333-8333-333333333333":"11111111-1111-4111-8111-111111111111",
           utid:"22222222-2222-4222-8222-222222222222"})).toString("base64url")});
+    }
+    if(url.pathname==="/v1.0/me/drive"){
+      proofs++;
+      if(mode==="drive-revoke-proof")config.enabled=false;
+      return Response.json({id:"synthetic-drive",owner:{user:{id:second?"other":"original"}}});
     }
     graphCalls++;
     if(mode.endsWith("-fetch"))await pending;
@@ -63,7 +69,7 @@ it.each(["start","route-oauth","route-fetch","first-route","revoke-oauth","stop-
     expect(entered).toBe(true);
     let stopped:Promise<void>|undefined;
     if(mode==="route-oauth")config.sessionAccounts=[];
-    if(mode==="revoke-oauth")config.enabled=false;
+    if(mode==="revoke-oauth" || mode==="drive-revoke-oauth")config.enabled=false;
     if(mode==="stop-oauth")stopped=service.stop();
     release();
     const directory=join(state,"microsoft-graph-connections");
@@ -71,7 +77,9 @@ it.each(["start","route-oauth","route-fetch","first-route","revoke-oauth","stop-
       for(let i=0;i<150&&!check();i++)await new Promise(r=>sleep(r,20));
       expect(check()).toBe(true);
     };
-    if(mode.endsWith("-oauth")){
+    if(mode==="drive-revoke-proof")await until(()=>proofs>0);
+    if(mode.endsWith("-oauth") || mode==="drive-revoke-proof"){
+      expect(proofs).toBe(mode==="drive-revoke-proof"?1:0);
       await (stopped??service.stop());
       expect(graphCalls).toBe(0);
       expect(existsSync(directory)).toBe(false);
@@ -97,7 +105,8 @@ it.each(["start","route-oauth","route-fetch","first-route","revoke-oauth","stop-
     }
     await until(()=>count()===1);
     await service.stop();
-    if(mode==="restart"){
+    if(mode==="drive-restart")expect(proofs).toBeGreaterThanOrEqual(2);
+    if(mode==="restart" || mode==="drive-restart"){
       second=true;graphCalls=0;
       entry.register({...api} as any);
       await service.start();
