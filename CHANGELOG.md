@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.26
+
+- Distinguish a failed OneDrive identity request from an invalid drive ID or missing or invalid owner ID without logging provider details.
+
 ## 3.54.0-rc.7.25
 
 - Bind the OneDrive connection catalog to drive and owner when Microsoft omits client_info. The delegated drive lookup may provision a licensed drive on first access. Recheck authority before and after the lookup.

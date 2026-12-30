@@ -185,12 +185,18 @@ export async function resolveDriveProof(signal:AbortSignal, token:string, read:(
     const owner = drive?.owner?.user?.id;
     const valid = (id:unknown) => typeof id === "string" && /^[!-~]{1,512}$/.test(id) &&
       id !== "00000000-0000-0000-0000-000000000000";
-    if (!valid(drive?.id) || !valid(owner) || signal.aborted || pendingDrive.get(signal)!==pending) return;
+    if (signal.aborted || pendingDrive.get(signal)!==pending) return;
+    if (!valid(drive?.id) || !valid(owner)) {
+      proofFailures.set(signal,valid(drive?.id) ? "drive_owner" : "drive_id");
+      return;
+    }
     const principal = createHash("sha256").update(JSON.stringify([pending.seed,drive.id,owner])).digest("hex");
     principals.set(signal,{token,principal});
     proofFailures.delete(signal);
     pendingDrive.delete(signal);
-  } catch { /* No identity, no catalog reuse. */ }
+  } catch {
+    if (!signal.aborted && pendingDrive.get(signal)===pending) proofFailures.set(signal,"drive_request");
+  }
 }
 const principals = new WeakMap<AbortSignal, { token: string; principal: string }>();
 export function catalogPrincipal(signal: AbortSignal, token: string) {
@@ -200,7 +206,7 @@ export function catalogPrincipal(signal: AbortSignal, token: string) {
 }
 
 // Diagnostic only. No provider values, identity or token in failure state.
-type ProofFailure = "missing_info" | "encoding" | "shape" | "components" | "missing_scope" | "grants" | "cached_without_proof";
+type ProofFailure = "drive_request" | "drive_id" | "drive_owner" | "missing_info" | "encoding" | "shape" | "components" | "missing_scope" | "grants" | "cached_without_proof";
 const proofFailures = new WeakMap<AbortSignal, ProofFailure>();
 export function catalogProofFailure(signal: AbortSignal) {
   return signal.aborted ? undefined : proofFailures.get(signal);
