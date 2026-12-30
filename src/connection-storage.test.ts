@@ -173,9 +173,9 @@ it("binds a cached opaque identity to each operation and fences the previous lea
       const lease = isolatedGeneration(state,"work",undefined,key,{signal,token})!;
       expect(lease).toBeDefined();
       leases.push(lease);
-      expect(lease.valid(key)).toBe(true);
+      expect(lease.valid!(key)).toBe(true);
     }
-    expect(leases[0]!.valid(key)).toBe(false);
+    expect(leases[0]!.valid!(key)).toBe(false);
   } finally {
     for (const lease of leases) lease.close?.();
     for (const path of [state,...credentials]) rmSync(path,{recursive:true});
