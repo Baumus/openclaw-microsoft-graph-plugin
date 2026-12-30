@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.30
+
+- Keep unrelated verified OneDrive matches when a route is rejected, retain revalidated candidates through checkpoint-only refreshes and explain inconclusive fast searches.
+
 ## 3.54.0-rc.7.29
 
 - Reuse bounded OneDrive maintenance responses without extending freshness. Recheck scoped folder instructions before reporting a dated miss.
