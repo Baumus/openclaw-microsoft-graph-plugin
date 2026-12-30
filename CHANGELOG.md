@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.23
+
+- Recognize opaque Microsoft account identifiers and equivalent Graph scope names when binding OneDrive catalogs, without changing access grants (#446, #479).
+
 ## 3.54.0-rc.7.22
 
 - Start OneDrive catalog sync automatically for connections with an effective reader and stop it when the last reader loses access. Legacy connectionCatalog flags no longer control sync (#446, #477).
