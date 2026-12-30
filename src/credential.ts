@@ -12,7 +12,7 @@ const ACCESS_TOKEN_MAX_LENGTH = 16 * 1024;
 const ACCESS_TOKEN_PATTERN = /^[A-Za-z0-9._~+\/-]+=*$/;
 const EXPIRES_IN_MAX_SECONDS = 86_400;
 
-type CachedAccessToken = { failure?: ProofFailure; principal?: string; token: string; expiresAt: number };
+type CachedAccessToken = { driveSeed?: string; failure?: ProofFailure; principal?: string; token: string; expiresAt: number };
 export type TokenExchangeResult = { principal?: string; accessToken: string; replacementRefreshToken?: string; expiresAt?: number };
 type AccessTokenRefresh = { promise: Promise<TokenExchangeResult>; controller: AbortController; waiters: number; settled: boolean };
 const accessTokenCache = new Map<string, CachedAccessToken>();
@@ -41,7 +41,7 @@ function cachedAccessToken(key: string): CachedAccessToken | undefined {
   return cached;
 }
 
-function cacheAccessToken(key: string, token: string, expiresAt: number, principal?: string, failure?: ProofFailure): void {
+function cacheAccessToken(key: string, token: string, expiresAt: number, principal?: string, failure?: ProofFailure, driveSeed?: string): void {
   pruneAccessTokenCache();
   if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
   accessTokenCache.delete(key);
@@ -50,7 +50,7 @@ function cacheAccessToken(key: string, token: string, expiresAt: number, princip
     if (oldest === undefined) break;
     accessTokenCache.delete(oldest);
   }
-  accessTokenCache.set(key, { token, expiresAt, principal, failure });
+  accessTokenCache.set(key, { token, expiresAt, principal, failure, driveSeed });
 }
 
 async function waitForToken(refresh: AccessTokenRefresh, signal?: AbortSignal): Promise<TokenExchangeResult> {
@@ -175,6 +175,23 @@ export type TokenExchangeOptions = {
 };
 
 // Trust client_info only from the fixed Microsoft token endpoint, never a decoded access token.
+const driveSeeds = new WeakMap<AbortSignal,string>();
+const pendingDrive = new WeakMap<AbortSignal,{token:string; seed:string}>();
+export async function resolveDriveProof(signal:AbortSignal, token:string, read:()=>Promise<unknown>) {
+  const pending = pendingDrive.get(signal);
+  if (!pending || pending.token !== token || signal.aborted) return;
+  try {
+    const drive = await read() as {id?:unknown; owner?:{user?:{id?:unknown}}};
+    const owner = drive?.owner?.user?.id;
+    const valid = (id:unknown) => typeof id === "string" && /^[!-~]{1,512}$/.test(id) &&
+      id !== "00000000-0000-0000-0000-000000000000";
+    if (!valid(drive?.id) || !valid(owner) || signal.aborted || pendingDrive.get(signal)!==pending) return;
+    const principal = createHash("sha256").update(JSON.stringify([pending.seed,drive.id,owner])).digest("hex");
+    principals.set(signal,{token,principal});
+    proofFailures.delete(signal);
+    pendingDrive.delete(signal);
+  } catch { /* No identity, no catalog reuse. */ }
+}
 const principals = new WeakMap<AbortSignal, { token: string; principal: string }>();
 export function catalogPrincipal(signal: AbortSignal, token: string) {
   if (signal.aborted) return;
@@ -195,9 +212,19 @@ function exchangePrincipal(credential: Credential, payload: Record<string, unkno
     return undefined;
   };
   const info = payload.client_info;
-  if (info === undefined) return reject("missing_info");
-  if (typeof info !== "string" || info.length > 4096 || !/^[a-zA-Z0-9_-]+={0,2}$/.test(info)) return reject("encoding");
+  if (info !== undefined && (typeof info !== "string" || info.length > 4096 ||
+      !/^[a-zA-Z0-9_-]+={0,2}$/.test(info))) return reject("encoding");
   if (typeof payload.scope !== "string") return reject("missing_scope");
+  const scopeName = (v: string) => v.toLowerCase().replace(/^https:\/\/graph\.microsoft\.com\//, "");
+  const grants = [...new Set(payload.scope.split(/\s+/).filter(Boolean).map(scopeName))].sort();
+  if (!requested.length || !grants.every(v => /^[a-z0-9_.-]+$/.test(v)) ||
+      !requested.every(scope => grants.includes(scopeName(scope)))) return reject("grants");
+  if (info === undefined) {
+    if (signal) driveSeeds.set(signal, createHash("sha256").update(JSON.stringify([
+      "ms-drive-v1",credential.clientId,credential.tenant.toLowerCase(),grants
+    ])).digest("hex"));
+    return reject("missing_info");
+  }
   try {
     const bytes = Buffer.from(info, "base64url");
     const encoded = bytes.toString("base64url");
@@ -210,10 +237,6 @@ function exchangePrincipal(credential: Credential, payload: Record<string, unkno
     if (!component(uid) || !component(utid) || uid === "00000000-0000-0000-0000-000000000000") return reject("components");
     const canonicalId = (v: string) => /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(v)
       ? v.toLowerCase() : v;
-    const scopeName = (v: string) => v.toLowerCase().replace(/^https:\/\/graph\.microsoft\.com\//, "");
-    const grants = [...new Set(payload.scope.split(/\s+/).filter(Boolean).map(scopeName))].sort();
-    if (!requested.length || !grants.every(v => /^[a-z0-9_.-]+$/.test(v)) ||
-        !requested.every(scope => grants.includes(scopeName(scope)))) return reject("grants");
     return createHash("sha256").update(JSON.stringify(["ms-client-v1",credential.clientId,
       credential.tenant.toLowerCase(),canonicalId(uid),canonicalId(utid),grants])).digest("hex");
   } catch { return reject("encoding"); }
@@ -302,6 +325,7 @@ export async function exchangeRefreshTokenDetailed(credential: Credential, reque
   if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 30_000) throw new Error("invalid_request_timeout");
   const cacheKey = accessTokenCacheKey(credential, exchangeScopes, options.transactionalCacheIdentity);
   const cached = cachedAccessToken(cacheKey);
+  if (cached?.driveSeed && signal) driveSeeds.set(signal,cached.driveSeed);
   if (cached && !cached.principal && signal) proofFailures.set(signal, cached.failure ?? "cached_without_proof");
   if (cached) return { accessToken: cached.token, expiresAt: cached.expiresAt, ...(cached.principal && {principal: cached.principal}) };
   if (options.transactionalCacheIdentity) {
@@ -364,7 +388,7 @@ export async function tokenForAuthorizedOperation(params: {
   const key = params.config.credentialVaultKey;
   decodeVaultKey(key);
   let principal: string | undefined;
-  if (params.signal) { principals.delete(params.signal); proofFailures.delete(params.signal); }
+  if (params.signal) { pendingDrive.delete(params.signal); driveSeeds.delete(params.signal); principals.delete(params.signal); proofFailures.delete(params.signal); }
   let exchangedCredential: Credential | undefined;
   let exchangedScopes: string[] | undefined;
   return refreshVaultCredential({
@@ -389,7 +413,10 @@ export async function tokenForAuthorizedOperation(params: {
       const oldKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(predecessor));
       const durableKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(durable));
       if (oldKey !== durableKey) accessTokenCache.delete(oldKey);
-      cacheAccessToken(durableKey, result.accessToken, result.expiresAt, principal, params.signal && catalogProofFailure(params.signal));
+      const seed = params.signal && driveSeeds.get(params.signal);
+      if (params.signal && seed && !principal && catalogProofFailure(params.signal)==="missing_info")
+        pendingDrive.set(params.signal,{token:result.accessToken,seed});
+      cacheAccessToken(durableKey, result.accessToken, result.expiresAt, principal, params.signal && catalogProofFailure(params.signal), seed);
       if (params.signal && principal) principals.set(params.signal, { token: result.accessToken, principal });
     },
     testHooks: params.vaultTestHooks,

@@ -40,7 +40,7 @@ import { stageDownloadedCopy } from "./sandbox-download.js";
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 import { WorkspaceStagingError, stageUploadStream, stageWorkspaceFile, validateWorkspaceRelativeFilePath, workspaceFileContentType, workspaceStagingStore, type WorkspaceStagingLease } from "./stage-workspace-file.js";
 import { downloadOneDriveFile, downloadOutlookFileAttachment, exportMessageMime, publishPrivateMediaBytes } from "./attachment-download.js";
-import { catalogProofFailure, catalogPrincipal, exchangeRefreshToken, readCredential, selectScope, tokenForAuthorizedOperation } from "./credential.js";
+import { resolveDriveProof, catalogProofFailure, catalogPrincipal, exchangeRefreshToken, readCredential, selectScope, tokenForAuthorizedOperation } from "./credential.js";
 import { automaticServiceHealth, failureCategory, type Service } from "./service-health.js";
 import { registerCredentialCli, registerCredentialGatewayMethods } from "./credential-cli.js";
 import { registerConfigurationUiMethods } from "./config-ui-rpc.js";
@@ -2615,6 +2615,7 @@ const plugin = defineToolPlugin({
               bounded.throwIfAborted();
               if (!current()) throw Error("access_denied");
             }
+            if (current() && connectionReaders.has(api)) await driveProof(bounded,token);
             const cached = await catalogSearch(api, {
               account, agent, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey,
               root, token, signal: bounded, path, query: search.query, variants, mode: ranked ? mode : search.mode,
@@ -6032,6 +6033,7 @@ plugin.register = (api) => {
         const token=await accountContext.run(selector,()=>withConcurrency(config.maxConcurrent ?? 4,()=>
           tokenForAuthorizedOperation({config,policy,allowedScopes:SCOPES.onedrive_read,
             signal,stateDir:stateDirForVault(),requestTimeoutMs})));
+        await driveProof(signal,token);
         mark("policy");
         const active=api.pluginConfig as RuntimeConfig;
         if(signal.aborted || abort.aborted || active.enabled!==true || active.retiredAccountIds?.[id] ||
@@ -6072,6 +6074,8 @@ plugin.register = (api) => {
             if(!current() || bounded.aborted) throw Error("obsolete_partition");
             const token=await tokenForAuthorizedOperation({config,policy,allowedScopes:SCOPES.onedrive_read,
               signal:bounded,stateDir:stateDirForVault(),requestTimeoutMs});
+            if(!current() || bounded.aborted) throw Error("obsolete_partition");
+            await driveProof(bounded,token);
             if(!current() || bounded.aborted) throw Error("obsolete_partition");
             const proof = catalogPrincipal(bounded,token);
             if (!proof || proof !== lease.principal) {
@@ -6249,5 +6253,9 @@ export { syncOneDriveCatalog, inspectOneDriveCatalog } from "./onedrive-sync.js"
 export { manageOneDriveCatalog, readOneDriveCatalog, replaceOneDriveCatalog } from "./onedrive-catalog.js";
 export { authorizeOperation, authorizeRoot, normalizeRelativePath, validatePolicy } from "./policy.js";
 
+function driveProof(signal:AbortSignal,token:string) {
+  return resolveDriveProof(signal,token,()=>graphRequest(token,"/me/drive?$select=id,owner",
+    {signal,redirect:"error",maxBytes:16384}));
+}
 const connectionReaders = new WeakMap<object,(id:string,signal:AbortSignal,token:string)=>ReturnType<typeof connectionQueue>|undefined>();
 const catalogWorkers = new WeakMap<object, ReturnType<typeof catalogWorker>>();
