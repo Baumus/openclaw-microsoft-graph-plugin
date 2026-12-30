@@ -4034,12 +4034,17 @@ async function resolveDriveProof(signal, token2, read) {
     const drive = await read();
     const owner3 = drive?.owner?.user?.id;
     const valid2 = (id4) => typeof id4 === "string" && /^[!-~]{1,512}$/.test(id4) && id4 !== "00000000-0000-0000-0000-000000000000";
-    if (!valid2(drive?.id) || !valid2(owner3) || signal.aborted || pendingDrive.get(signal) !== pending) return;
+    if (signal.aborted || pendingDrive.get(signal) !== pending) return;
+    if (!valid2(drive?.id) || !valid2(owner3)) {
+      proofFailures.set(signal, valid2(drive?.id) ? "drive_owner" : "drive_id");
+      return;
+    }
     const principal2 = createHash6("sha256").update(JSON.stringify([pending.seed, drive.id, owner3])).digest("hex");
     principals.set(signal, { token: token2, principal: principal2 });
     proofFailures.delete(signal);
     pendingDrive.delete(signal);
   } catch {
+    if (!signal.aborted && pendingDrive.get(signal) === pending) proofFailures.set(signal, "drive_request");
   }
 }
 var principals = /* @__PURE__ */ new WeakMap();

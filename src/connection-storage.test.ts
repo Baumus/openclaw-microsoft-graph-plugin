@@ -205,7 +205,14 @@ it("retains only fixed proof failure categories across durable cache hits", asyn
         const read = async()=>{reads++;return {id:"drive",owner:{user:{id:"owner"}}};};
         await resolveDriveProof(c.signal,"wrong",read);
         expect(reads).toBe(0);
+        if (reason==="missing_info") {
+          await resolveDriveProof(c.signal,token,async()=>{throw new Error("private-provider-detail");});
+          expect(catalogProofFailure(c.signal)).toBe("drive_request");
+          await resolveDriveProof(c.signal,token,async()=>({}));
+          expect(catalogProofFailure(c.signal)).toBe("drive_id");
+        }
         await resolveDriveProof(c.signal,token,async()=>({id:"drive"}));
+        expect(catalogProofFailure(c.signal)).toBe(reason==="missing_info"?"drive_owner":reason);
         expect(catalogPrincipal(c.signal,token)).toBeUndefined();
         await resolveDriveProof(c.signal,token,read);
         expect(reads).toBe(reason==="missing_info"?1:0);
