@@ -9,7 +9,11 @@ import type { FeedItem } from "./connection-feed.js";
 // before disclosing even one logical path.
 export async function exactConnectionHits(queue:ReturnType<typeof connectionQueue>,root:AllowedRoot,
   token:string,signal:AbortSignal,exact:string,current:()=>boolean,
-  prepare:(directories:string[])=>Promise<boolean>) {
+  prepare:(directories:string[])=>Promise<boolean>, directory="", directOnly=false) {
+  const prefix=directory ? directory+"/" : "";
+  const matches=(path:string)=>path.startsWith(prefix) &&
+    (!directOnly || !path.slice(prefix.length).includes("/")) &&
+    fold(path.slice(path.lastIndexOf("/")+1))===exact;
   const pins:NonNullable<AllowedRoot["shortcut_bindings"]>=[];
   const rows=new Map<string,FeedItem>();
   const routes = new Map<string, Set<string>>();
@@ -23,7 +27,7 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
     return fetch(url,init);
   };
   const fold=(s:string)=>s.normalize("NFC").toLocaleLowerCase("en-US");
-  let prepared=false;
+
   const result=await queue.candidates({drive:root.drive_id,item:root.item_id},{
     current,uniquePhysical:true,requireComplete:true,preflight:async()=>current(),
     allowed:(path,row)=>{
@@ -38,17 +42,15 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
       }
       return true;
     },
-    revalidate:async file=>{
-      if(!prepared){
-        for(const [path,row] of rows){
-          if(row.folder || fold(row.name)!==exact) continue;
+    prepareRoutes:async paths=>{
+        for(const path of paths){
           const parts=path.split("/");
           for(let i=1;i<parts.length;i++) directories.add(parts.slice(0,i).join("/"));
           if(directories.size>101) return false;
         }
-        if(!await prepare([...directories]) || !current()) return false;
-        prepared=true;
-      }
+      return await prepare([...directories]) && current();
+    },
+    revalidate:async file=>{
       const row=rows.get(file.path);
       if(!row?.version) return false;
       const {metadata,ref}=await resolveOneDriveShortcutPath(strict,file.path,token,signal,guarded,
@@ -58,12 +60,12 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
         metadata.name!==row.name) return false;
       const key = identity(file);
       const paths = routes.get(key) ?? new Set<string>();
-      paths.add(file.path);
+      if(matches(file.path)) paths.add(file.path);
       routes.set(key, paths);
       verified.set(file.path,safeDriveItem(root,metadata));
       return true;
     }
-  },path=>fold(path.slice(path.lastIndexOf("/")+1))===exact,100);
+  },matches,100);
   if(!result.files.length || !current()) return [];
   return result.files.map(f => ({
     ...verified.get(f.path)!,

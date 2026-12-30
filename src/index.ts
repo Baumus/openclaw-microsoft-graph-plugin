@@ -2584,6 +2584,7 @@ const plugin = defineToolPlugin({
           };
           if (!current()) throw Error("access_denied");
           let snapshotMiss = false;
+          let connectionHint = false;
           let blockLiveFallback = false;
           let omission: { generation:string; oldest:number } | undefined;
           let requestReason: string | undefined;
@@ -2625,6 +2626,11 @@ const plugin = defineToolPlugin({
               preferSnapshot: catalogWorkers.has(api),
               omission: (generation, oldest) => { omission = {generation, oldest}; },
               snapshotMiss: () => { snapshotMiss = true; },
+              connectionHint: () => { connectionHint = true; },
+              rankedConnectionReady: () => ranked && !variants?.length && !discovery && !search.exhaustive &&
+                (!searchState || !!resume) && !root.shortcut_bindings && root.agents_instructions==="trusted" &&
+                !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced &&
+                !!connectionReaders.get(api)?.(account ?? "@legacy",bounded,token),
               blockLiveFallback: () => { blockLiveFallback = true; },
               unavailable: reason => { requestReason = reason; },
               prepareDirectories: async relativeDirectories => {
@@ -2652,9 +2658,14 @@ const plugin = defineToolPlugin({
             const defaultDrive = account === undefined &&
               root.path === "/" && root.include_descendants && root.agents_instructions === "trusted" &&
               !root.shortcut_bindings && !directOnly && !blockLiveFallback && searchMode === "legacy";
-            const hintPage=cached ?? (pinnedFolder || defaultDrive ? {items:[],truncated:false,match_satisfied:false,scan_complete:false,
+            const scopedExact=connectionHint && search_strategy==="fast" &&
+              !discovery && !search.exhaustive && (!searchState || !!resume) &&
+              catalogWorkers.has(api) && root.path==="/" && root.include_descendants &&
+              root.agents_instructions==="trusted" &&
+              (searchMode==="managed" || searchMode==="legacy");
+            const hintPage=cached ?? (pinnedFolder || defaultDrive || scopedExact ? {items:[],truncated:false,match_satisfied:false,scan_complete:false,
               coverage:{status:"partial" as const,terminal_reason:"children_snapshot" as const,catalog_status:"partial" as const}} : undefined);
-            if (hintPage && ordinaryFilename && search.mode==="filename_exact" && !path &&
+            if (hintPage && ((ordinaryFilename && !path && search.mode==="filename_exact") || (scopedExact && (ranked || search.mode==="filename_exact"))) &&
                 !variants?.length && !hintPage.items.length && !hintPage.match_satisfied && !hintPage.truncated &&
                 !("continuationState" in hintPage && hintPage.continuationState) && hintPage.coverage?.catalog_status==="partial" &&
                 agent && toolContext.sessionId && toolContext.sessionKey && rootPin &&
@@ -2686,7 +2697,7 @@ const plugin = defineToolPlugin({
                     checked.push(batch);
                   }
                   return valid();
-                });
+                },path,directOnly);
                 if(hits.length && valid()) {
                   const digest=createHmac("sha256",searchEpochKey)
                     .update(JSON.stringify([reader.pageGeneration(),hits])).digest("hex");
@@ -2704,7 +2715,7 @@ const plugin = defineToolPlugin({
               if(resume) throw Error("invalid_continuation");
               let expiredProof=false;
               let completeScope=true;
-              const oldest=pinnedFolder ? undefined : reader?.proveMiss(
+              const oldest=ranked || pinnedFolder || (scopedExact && (oneDriveAgentsSessionCache.cachedAcknowledgement({sessionId,agentId:agent,rootPin,relativeDirectories:["",path]})!=="ready")) ? undefined : reader?.proveMiss(
                 {drive:root.drive_id,item:root.item_id},()=>ready() && completeScope,
                 (relative,row)=>{
                   if(!row.folder) return true;

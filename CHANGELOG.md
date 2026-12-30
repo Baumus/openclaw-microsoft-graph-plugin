@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.27
+
+- Use the available shared OneDrive catalog for fast scoped filename searches. Check equivalent routes before returning only in-scope paths and preserve existing ranked lookup when the shared reader is unavailable.
+
 ## 3.54.0-rc.7.26
 
 - Distinguish a failed OneDrive identity request from an invalid drive ID or missing or invalid owner ID without logging provider details.

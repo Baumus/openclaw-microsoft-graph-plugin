@@ -127,6 +127,8 @@ type CatalogRequest = {
   catalogOnly?: boolean;
   preferSnapshot?: boolean;
   snapshotMiss?: () => void;
+  connectionHint?: () => void;
+  rankedConnectionReady?: () => boolean;
   blockLiveFallback?: () => void;
   unavailable?: (reason: "busy" | "session_required" | "policy-blocked" | "preflight_failed" |
     "snapshot_missing" | "rebuilding" | "stale" | "verification_failed" | "snapshot_changed") => void;
@@ -284,7 +286,11 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       if (!localDriveRoot || !request.automatic || !authorized()) return;
       // Never discover mounts for a cold deterministic catalog lookup.
       // Let the caller use the independently authorized local snapshot.
-      if (request.catalogOnly && deterministic && !cursor && host.cached?.linkedHint !== linkedHint()) return;
+      if (request.catalogOnly && !cursor && (deterministic || (request.mode==="filename_ranked" && request.rankedConnectionReady?.())) &&
+          host.cached?.linkedHint !== linkedHint()) {
+        request.connectionHint?.();
+        return;
+      }
       if (request.catalogOnly && deterministic && !cursor && !path && localSnapshot?.current() &&
           host.cached?.linkedHint === linkedHint() &&
           !host.cached.find(request.mode, request.query, path, request.filters, request.variants).length &&
@@ -516,6 +522,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       return;
     }
     if (request.catalogOnly && status !== "fresh") {
+      if (direct && deterministic && !cursor && status !== "stale" && authorized()) request.connectionHint?.();
       if (!blocked && status === "stale" && authorized()) request.unavailable?.("stale");
       return;
     }
