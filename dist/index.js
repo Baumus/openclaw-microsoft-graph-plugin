@@ -4905,6 +4905,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
   const due = /* @__PURE__ */ new Map();
   let targets2 = /* @__PURE__ */ new Map();
   let revision = 0;
+  let candidateRevision = 0;
   const instance = randomUUID();
   const failed = /* @__PURE__ */ new Set();
   const confirmed = /* @__PURE__ */ new Set();
@@ -5012,6 +5013,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
             for (const [item2, row] of rows) if (!accepted.has(row)) rows.delete(item2);
           }
           const mixed = rows.size !== before;
+          if (changes.length || mixed || !checkpoint || !prior?.checkpoint || !confirmed.has(id4) || failed.has(id4)) candidateRevision++;
           snapshots.set(id4, { revision: String(++revision), rows, checkpoint: mixed ? void 0 : checkpoint, successMs: mixed ? 0 : successMs });
           failed.delete(id4);
           confirmed.add(id4);
@@ -5056,6 +5058,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
             confirmed.delete(id4);
             snapshots.delete(id4);
             revision++;
+            candidateRevision++;
             reconcile();
             persist();
             scans.set(id4, folderSnapshot(target, current, children2));
@@ -5064,6 +5067,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
           }
           pending.delete(id4);
           if (e instanceof FeedFailure && [401, 403, 404, 410].includes(e.status)) {
+            candidateRevision++;
             dormant.clear();
             confirmed.delete(id4);
             snapshots.delete(id4);
@@ -5131,8 +5135,8 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     },
     pageGeneration: () => instance + ":" + revision,
     candidates(root3, gate, match, limit3) {
-      const start2 = revision;
-      const active = () => !invalid2 && revision === start2 && current() && gate.current() && rootIds.includes(key(root3)) && confirmed.has(key(root3));
+      const start2 = candidateRevision;
+      const active = () => !invalid2 && candidateRevision === start2 && current() && gate.current() && rootIds.includes(key(root3)) && confirmed.has(key(root3));
       return scopedCandidates(root3, {
         ...gate,
         current: active,

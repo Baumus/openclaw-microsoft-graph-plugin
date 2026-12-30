@@ -198,3 +198,28 @@ it.each([true,false])("450: linked folder requires independent access after deni
   expect(urls.filter(url=>url.includes("/children?"))).toHaveLength(allowed?1:0);
   expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
 });
+
+it.each(["empty","delete","revoke"] as const)("446: in-flight candidate during %s delta",async kind=>{
+  vi.useFakeTimers();
+  try {
+    const signal=new AbortController().signal;
+    const pass=connectionQueue([a],()=>true,async(_,cursor)=>{
+      if(!cursor) return {changes:[{id:"f",parent:"p",name:"hit",folder:false}],checkpoint:"first"};
+      if(kind==="revoke") throw new FeedFailure(403,null);
+      return {changes:kind==="delete"?[{id:"f",deleted:true}]:[],checkpoint:"second"};
+    });
+    await pass(signal);
+    const before=pass.pageGeneration();
+    const result=await pass.candidates(a,{current:()=>true,preflight:async()=>true,
+      allowed:()=>true,uniquePhysical:true,requireComplete:true,revalidate:async()=>{
+        vi.advanceTimersByTime(121000);
+        if(kind==="revoke") await expect(pass(signal)).rejects.toThrow("feed_unavailable");
+        else await pass(signal);
+        return true;
+      }},()=>true,100);
+    expect(pass.pageGeneration()).not.toBe(before);
+    expect(result).toEqual(kind==="empty"
+      ? {status:"partial",files:[{driveId:"A",itemId:"f",path:"hit"}]}
+      : {status:"unavailable",files:[]});
+  } finally {vi.useRealTimers();}
+});

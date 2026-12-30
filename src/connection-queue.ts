@@ -34,6 +34,9 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
   const due = new Map<string,number>();
   let targets = new Map<string,Target>();
   let revision = 0;
+  // Only in-flight positive hints may survive a checkpoint-only refresh.
+  // Cursors and negative evidence remain bound to every publication.
+  let candidateRevision = 0;
   const instance=randomUUID();
   const failed = new Set<string>();
   const confirmed = new Set<string>();
@@ -148,6 +151,8 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
               for(const [item,row] of rows) if(!accepted.has(row)) rows.delete(item);
             }
             const mixed=rows.size!==before;
+            if(changes.length || mixed || !checkpoint || !prior?.checkpoint ||
+               !confirmed.has(id) || failed.has(id)) candidateRevision++;
             snapshots.set(id,{revision:String(++revision),rows,checkpoint:mixed?undefined:checkpoint,successMs:mixed?0:successMs});
             failed.delete(id);
             confirmed.add(id);
@@ -191,6 +196,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
             confirmed.delete(id);
             snapshots.delete(id);
             revision++;
+            candidateRevision++;
             reconcile();
             persist();
             scans.set(id,folderSnapshot(target,current,children));
@@ -199,6 +205,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
           }
           pending.delete(id);
           if (e instanceof FeedFailure && [401,403,404,410].includes(e.status)) {
+            candidateRevision++;
             dormant.clear();
             confirmed.delete(id);
             snapshots.delete(id);
@@ -263,8 +270,8 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
     pageGeneration:()=>instance+":"+revision,
     candidates(root:Target, gate:Omit<Parameters<typeof scopedCandidates>[1],"source">,
       match:(path:string)=>boolean, limit:number) {
-      const start=revision;
-      const active=()=>!invalid && revision===start && current() && gate.current() &&
+      const start=candidateRevision;
+      const active=()=>!invalid && candidateRevision===start && current() && gate.current() &&
         rootIds.includes(key(root)) && confirmed.has(key(root));
       return scopedCandidates(root,{
         ...gate,current:active,
