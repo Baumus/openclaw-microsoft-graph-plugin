@@ -18874,6 +18874,16 @@ plugin.register = (api) => {
     registerCredentialCli(api);
   }
   if (typeof api.registerGatewayMethod === "function" && stateResolver) {
+    let warnConnection2 = function(stage) {
+      const now = Date.now();
+      if (now < (warningDue.get(stage) ?? 0)) return;
+      warningDue.set(stage, now + 3e5);
+      try {
+        api.logger.warn("Microsoft Graph connection catalog unavailable: " + stage);
+      } catch {
+      }
+    };
+    var warnConnection = warnConnection2;
     registerConfigurationUiMethods(api, runtimeConfig, () => stateResolver(process.env));
     registerDocumentSetup(api);
     const setupGrant = ({ account, agent, root: rootLabel2 }) => {
@@ -18944,7 +18954,8 @@ plugin.register = (api) => {
       if (config.policy?.connectionCatalog === true) ids.unshift("@legacy");
       return ids;
     };
-    const connectionMaintenance = async (abort) => {
+    const warningDue = /* @__PURE__ */ new Map();
+    const maintain = async (abort, mark) => {
       const live = api.pluginConfig;
       const dir = stateResolver(process.env);
       const accounts = optedInConnections(live);
@@ -18958,11 +18969,13 @@ plugin.register = (api) => {
       const config = selectAccount(live, selector);
       const policy = validatePolicy(config.policy);
       const previous2 = partitions.get(id4);
+      mark("storage");
       let candidate = isolatedGeneration(dir, id4, previous2?.lease, config.credentialVaultKey);
       if (!candidate && !previous2 && config.credentialVaultKey && !abort.aborted) {
         const requestTimeoutMs = config.requestTimeoutMs ?? 5e3;
         const signal = deadlineSignal(abort, requestTimeoutMs, requestTimeoutMs);
         const authority2 = JSON.stringify(retentionAuthority(policy));
+        mark("credential");
         const token2 = await accountContext.run(selector, () => withConcurrency(config.maxConcurrent ?? 4, () => tokenForAuthorizedOperation({
           config,
           policy,
@@ -18971,15 +18984,18 @@ plugin.register = (api) => {
           stateDir: stateDirForVault(),
           requestTimeoutMs
         })));
+        mark("policy");
         const active2 = api.pluginConfig;
         if (signal.aborted || abort.aborted || active2.enabled !== true || active2.retiredAccountIds?.[id4] || !optedInConnections(active2).includes(id4) || stateResolver(process.env) !== dir || partitions.has(id4)) return Date.now() + 1e4;
         const selected = selectAccount(active2, selector);
         if (selected.credentialVaultKey !== config.credentialVaultKey || JSON.stringify(retentionAuthority(validatePolicy(selected.policy))) !== authority2) return Date.now() + 1e4;
+        mark("storage");
         candidate = isolatedGeneration(dir, id4, void 0, config.credentialVaultKey, { signal, token: token2 });
       }
       const lease = candidate;
       if (!lease || lease.account !== id4) {
         retirePartition(id4);
+        if (!abort.aborted) warnConnection2(config.credentialVaultKey ? "identity" : "credential");
         return Date.now() + 1e4;
       }
       const generation2 = JSON.stringify([dir, lease.tenant, lease.principal, lease.epoch, retentionAuthority(policy)]);
@@ -19036,6 +19052,7 @@ plugin.register = (api) => {
         }
       }
       const active = partitions.get(id4);
+      mark("sync");
       const next = await active.pass(abort).catch((error) => {
         if (active.pass.needsReload() && partitions.get(id4) === active) {
           active.close();
@@ -19047,6 +19064,17 @@ plugin.register = (api) => {
         return error.retryAt;
       });
       return accounts.length > 1 ? Math.min(next, Date.now() + 1e3) : next;
+    };
+    const connectionMaintenance = async (abort) => {
+      let stage = "policy";
+      try {
+        return await maintain(abort, (value) => {
+          stage = value;
+        });
+      } catch (error) {
+        if (!abort.aborted) warnConnection2(stage);
+        throw error;
+      }
     };
     const worker = serviceApi.registerService ? catalogWorker(() => authority()?.scopes ?? [], (scope) => {
       if (api.pluginConfig.enabled !== true || stateResolver(process.env) !== scope.stateDir) throw Error("access_denied");

@@ -4179,3 +4179,23 @@ it("446: registered default search returns linked hits and dated misses without 
     vi.useRealTimers();
   }
 });
+
+it("446: reports a bounded connection startup failure without raw details", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, {label:"documents", policyOnly:true}, true);
+  if (!("policy" in f.config)) throw Error("missing default policy");
+  Object.assign(f.config.policy!, {connectionCatalog:true});
+  isolated.mockImplementation(()=>{ throw Error("sensitive-fixture"); });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(130000);
+    expect(f.logger.warn.mock.calls.filter(([s])=>String(s).includes("connection catalog")))
+      .toEqual([["Microsoft Graph connection catalog unavailable: storage"]]);
+    expect(JSON.stringify(f.logger.warn.mock.calls)).not.toContain("sensitive-fixture");
+    expect(f.calls.some(path=>path.endsWith("/delta"))).toBe(false);
+  } finally {
+    await f.service().stop();
+    isolated.mockReset();
+    vi.useRealTimers();
+  }
+});
