@@ -114,13 +114,12 @@ async function run() {
   const noop = () => {};
   // #454: no caller session; OAuth fixture lacks verified principal and scopes.
   if (linked && initial) {
-    for (const optIn of [false, true]) {
+    for (const hasReader of [false, true]) {
       const connection = structuredClone(policy);
-      // Exclude the legacy per-agent worker; connection sync must not depend on grants.
-      connection.services.onedrive.allowed_roots[0].agents = {};
+      // No caller session or separate catalog switch.
+      if (!hasReader) for (const root of connection.services.onedrive.allowed_roots) root.agents = {};
       delete connection.services.onedrive.allowed_roots[0].shortcut_bindings;
       connection.services.onedrive.allowed_roots[0].path = "/";
-      if (optIn) connection.connectionCatalog = true;
       let service, resolutions = 0;
       entry.register({
         runtime: { state: { resolveStateDir: () => { resolutions++; return stateDir; } } },
@@ -138,8 +137,8 @@ async function run() {
         await new Promise(resolve => setTimeout(resolve, 1500));
       } finally { await service.stop(); }
       assert(resolutions > before, "no startup reconciliation observed");
-      assert.equal(requests, optIn ? 1 : 0, "unexpected startup request count");
-      assert.equal(oauth, optIn ? 1 : 0, "identity bootstrap requires opt-in");
+      assert.equal(requests, hasReader ? 1 : 0, "unexpected startup request count");
+      assert.equal(oauth, hasReader ? 1 : 0, "identity bootstrap requires a reader");
       assert.equal(graph, 0, "Graph access before verified identity");
       assert.equal(unexpected, 0, "unknown startup request");
       assert(!readdirSync(stateDir).includes("microsoft-graph-connections"),

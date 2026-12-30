@@ -3363,7 +3363,6 @@ it("449: sessionless connection sync discovers unpinned aliases before the first
   delete f.root.shortcut_bindings;
   f.root.agents_instructions = "trusted";
   const db=syntheticLease();
-  Object.assign(f.config.accounts!.work!, { connectionCatalog: true });
   try {
     f.service().start();
     await vi.advanceTimersByTimeAsync(5000);
@@ -3386,7 +3385,6 @@ it("449: opt-in alone cannot start acquisition without host isolation", async ()
   f.root.path="/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
-  Object.assign(f.config.accounts!.work!, {connectionCatalog:true});
   try {
     f.service().start();
     await vi.advanceTimersByTimeAsync(5000);
@@ -3405,11 +3403,11 @@ it.each(["token","response"])("449: revocation during %s fences in-flight work",
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
   const db=syntheticLease();
-  const account=Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
+  const account=f.config.accounts!.work!;
   const original=fetch;
   publishedFeed.mockClear();
   let revoked=false;
-  const revoke=()=>{ revoked=true; account.connectionCatalog=false; };
+  const revoke=()=>{ revoked=true; account.services.onedrive.allowed_roots.forEach(root=>{root.agents={};}); };
   if(phase==="token") vi.mocked(tokenForAuthorizedOperation).mockImplementationOnce(async()=>{
     await Promise.resolve(); revoke(); return "test-only";
   });
@@ -3438,7 +3436,6 @@ it.each(["wrong-account","replaced"])("449: fences a %s host lease before public
   f.root.path="/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const lease=isolated("synthetic","work")!;
   publishedFeed.mockClear();
@@ -3469,7 +3466,6 @@ it("449: registered exact miss changes from partial to synced without fixed moun
   f.root.path="/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   let release!:()=>void;
@@ -3526,7 +3522,6 @@ it("451: revoking one reader preserves another session's dated miss",async()=>{
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
   f.root.agents.other=structuredClone(f.root.agents["fixture-reader"]);
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   vi.stubGlobal("fetch",async(input:string)=>input.includes("AGENTS.md")
@@ -3556,7 +3551,6 @@ it("451: positive dynamic alias search",async()=>{
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
   f.root.agents.other=structuredClone(f.root.agents["fixture-reader"]);
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   vi.stubGlobal("fetch",async(input:string)=>input.includes("AGENTS.md")
@@ -3584,7 +3578,6 @@ it("451: physical pages",async()=>{
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
   f.root.agents.other=structuredClone(f.root.agents["fixture-reader"]);
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   const local={id:"local",name:"Müller-007.txt",file:{},eTag:"v1",
@@ -3627,7 +3620,6 @@ it("451: limit one",async()=>{
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
   f.root.agents.other=structuredClone(f.root.agents["fixture-reader"]);
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   vi.stubGlobal("fetch",async(input:string)=>input.includes("AGENTS.md")
@@ -3656,7 +3648,6 @@ it("451: nested alias",async()=>{
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
   f.root.agents.other=structuredClone(f.root.agents["fixture-reader"]);
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   vi.stubGlobal("fetch",async(input:string)=>{
@@ -3694,7 +3685,6 @@ it("453: registered nested final hit after 65 shortcuts",async()=>{
   const {root,pages}=connectionCatalogOracle(65,"initial",true);
   Object.assign(f.root,{path:"/",drive_id:root.driveId,item_id:root.itemId,agents_instructions:"trusted"});
   delete f.root.shortcut_bindings;
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const paths:string[]=[];
   vi.stubGlobal("fetch",async(input:string)=>{
@@ -3751,7 +3741,6 @@ it("452: service restart fences dated misses until linked checkpoint reconfirmat
   f.root.path="/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   const feeds:string[]=[];
@@ -3783,7 +3772,6 @@ it("452: 429 Retry-After survives service restart",async()=>{
   f.root.path="/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   const attempts:number[]=[];
@@ -3814,7 +3802,6 @@ it("450: embargo survives fresh registration",async()=>{
   f.root.path="/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   const attempts:number[]=[];
@@ -3846,7 +3833,6 @@ it("452: maintenance rebuilds after payload expiry without restart",async()=>{
   f.root.path="/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const cursors:string[]=[];
   vi.stubGlobal("fetch",async(input:string)=>{
@@ -3873,7 +3859,6 @@ it.each([403,410])("R005: linked delta %i invalidates established absence",async
   f.root.path="/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   let fail=false, failures=0;
@@ -3907,7 +3892,6 @@ it("R005: replaced account cannot reuse established absence",async()=>{
   f.root.path="/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   vi.stubGlobal("fetch",async(input:string)=>input.includes("AGENTS.md")
@@ -3935,7 +3919,6 @@ it("R005: disjoint roots isolate results and reject reuse of another reader's hi
   const second={...structuredClone(f.root),label:"second",drive_id:"C",item_id:"c",
     agents:{other:structuredClone(f.root.agents["fixture-reader"])}};
   f.config.accounts!.work!.services.onedrive.allowed_roots.push(second);
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   let added=false, requests=0;
@@ -3981,7 +3964,6 @@ it("452: late Delta response cannot publish through a stopped worker",async()=>{
   f.root.path="/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   let release!:()=>void;
@@ -4019,7 +4001,6 @@ it("452: retire revoked lease during provider embargo",async()=>{
   f.root.path="/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const original=globalThis.fetch;
   let fail=false, failures=0;
@@ -4053,7 +4034,6 @@ it.each([undefined,"another-user"])("452: no acquisition with invalid identity %
   f.root.path="/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const identity=vi.mocked(credentialProof.catalogPrincipal).mockReturnValue(proof);
   const original=globalThis.fetch;
@@ -4076,7 +4056,6 @@ it.each([false,true])("449: pinned local folder snapshot excludes unbound links 
   const f=fixture(false,shortcut,true,undefined,true);
   Object.assign(f.root,{path:"/Library",agents_instructions:"trusted"});
   delete f.root.shortcut_bindings;
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const provider=globalThis.fetch;
   vi.stubGlobal("fetch",async(input:string)=>decodeURIComponent(new URL(input).pathname)==="/v1.0/drives/A/items/a:/AGENTS.md:/content"
     ? Response.json({error:{code:"itemNotFound"}},{status:404}) : provider(input));
@@ -4104,7 +4083,6 @@ it.each([403,501,200])("449: unconfirmed pinned folder (%i) never enumerates",as
   const f=fixture(false,false,true,undefined,true);
   Object.assign(f.root,{path:"/Library",agents_instructions:"trusted"});
   delete f.root.shortcut_bindings;
-  Object.assign(f.config.accounts!.work!,{connectionCatalog:true});
   const db=syntheticLease();
   const paths:string[]=[];
   vi.stubGlobal("fetch",async(input:string)=>{
@@ -4118,13 +4096,15 @@ it.each([403,501,200])("449: unconfirmed pinned folder (%i) never enumerates",as
   } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
 });
 
-it("446: default connection acquires only after opt-in and stops on withdrawal", async () => {
+it("446: default connection follows first and last reader without setup", async () => {
   vi.useFakeTimers();
   const f = fixture(false, true, true, {label:"documents", policyOnly:true}, true);
   if (!("policy" in f.config)) throw Error("missing default policy");
   f.root.path = "/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions = "trusted";
+  const readers = f.root.agents;
+  f.root.agents = {};
   const db = syntheticLease();
   isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
   try {
@@ -4132,10 +4112,10 @@ it("446: default connection acquires only after opt-in and stops on withdrawal",
     await vi.advanceTimersByTimeAsync(5000);
     const feeds = () => f.calls.filter(path => path.endsWith("/delta"));
     expect(feeds()).toHaveLength(0);
-    Object.assign(f.config.policy!, {connectionCatalog:true});
+    f.root.agents = readers;
     await vi.advanceTimersByTimeAsync(65000);
     expect(feeds().some(path => path.startsWith("/drives/A/"))).toBe(true);
-    Object.assign(f.config.policy!, {connectionCatalog:false});
+    f.root.agents = {};
     const count = feeds().length;
     await vi.advanceTimersByTimeAsync(65000);
     expect(feeds()).toHaveLength(count);
@@ -4151,7 +4131,6 @@ it("446: registered default search returns linked hits and dated misses without 
   const f = fixture(false, true, true, {label:"documents", policyOnly:true, unpinned:true}, true);
   if (!("policy" in f.config)) throw Error("missing default policy");
   f.root.agents_instructions = "trusted";
-  f.config.policy.connectionCatalog = true;
   const db = syntheticLease();
   isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
   const original = globalThis.fetch;
@@ -4184,7 +4163,6 @@ it("446: reports a bounded connection startup failure without raw details", asyn
   vi.useFakeTimers();
   const f = fixture(false, true, true, {label:"documents", policyOnly:true}, true);
   if (!("policy" in f.config)) throw Error("missing default policy");
-  Object.assign(f.config.policy!, {connectionCatalog:true});
   isolated.mockImplementation(()=>{ throw Error("sensitive-fixture"); });
   try {
     f.service().start();
@@ -4205,7 +4183,6 @@ it.each([true,false])("446: confirmed root instructions allow a dated miss only 
   const f=fixture(false,true,true,{label:"documents",policyOnly:true,unpinned:true},true);
   if(!("policy" in f.config)) throw Error("missing default policy");
   f.root.agents_instructions="trusted";
-  f.config.policy.connectionCatalog=true;
   const db=syntheticLease();
   isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
   const provider=globalThis.fetch;

@@ -58,9 +58,10 @@ Do not interpret component timings as Microsoft service guarantees.
    host installer, reload as required, verify version and repeat the hit controls.
    Publish only sanitized counts and limitations; leave unmet criteria open.
 
-## Proposed connection mode (#446; not enabled)
+## Automatic connection catalog (#446)
 
-Host-only opt-in, migration and rollback gates: see the owner-approved (2026-12-29) connection
+First reader starts the catalog; last reader removal stops it. No separate setup.
+For migration and rollback gates see the connection
 catalog boundary in ARCHITECTURE.md. Advance root Delta to a terminal checkpoint
 through validated pages; atomically publish rows, generation, checkpoint and
 success time. Reconcile nested shortcuts separately by drive and item, preserving
