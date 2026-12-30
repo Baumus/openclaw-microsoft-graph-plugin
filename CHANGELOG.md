@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.22
+
+- Start OneDrive catalog sync automatically for connections with an effective reader and stop it when the last reader loses access. Legacy connectionCatalog flags no longer control sync (#446, #477).
+
 ## 3.54.0-rc.7.21
 
 - Report bounded OneDrive catalog startup stages and allow dated exact-name misses after confirmed root instructions and complete linked checks. Unresolved nested rules still block a dated miss (#446).
