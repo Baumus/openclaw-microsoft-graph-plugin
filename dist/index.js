@@ -3917,7 +3917,7 @@ function cachedAccessToken(key4) {
   accessTokenCache.set(key4, cached);
   return cached;
 }
-function cacheAccessToken(key4, token2, expiresAt, principal2) {
+function cacheAccessToken(key4, token2, expiresAt, principal2, failure) {
   pruneAccessTokenCache();
   if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
   accessTokenCache.delete(key4);
@@ -3926,7 +3926,7 @@ function cacheAccessToken(key4, token2, expiresAt, principal2) {
     if (oldest === void 0) break;
     accessTokenCache.delete(oldest);
   }
-  accessTokenCache.set(key4, { token: token2, expiresAt, principal: principal2 });
+  accessTokenCache.set(key4, { token: token2, expiresAt, principal: principal2, failure });
 }
 async function waitForToken(refresh, signal) {
   signal?.throwIfAborted();
@@ -4031,22 +4031,32 @@ function catalogPrincipal(signal, token2) {
   const proof = principals.get(signal);
   return proof?.token === token2 ? proof.principal : void 0;
 }
-function exchangePrincipal(credential, payload, requested) {
+var proofFailures = /* @__PURE__ */ new WeakMap();
+function catalogProofFailure(signal) {
+  return signal.aborted ? void 0 : proofFailures.get(signal);
+}
+function exchangePrincipal(credential, payload, requested, signal) {
+  const reject = (reason) => {
+    if (signal) proofFailures.set(signal, reason);
+    return void 0;
+  };
   const info = payload.client_info;
-  if (typeof info !== "string" || info.length > 4096 || !/^[a-zA-Z0-9_-]+={0,2}$/.test(info) || typeof payload.scope !== "string") return;
+  if (info === void 0) return reject("missing_info");
+  if (typeof info !== "string" || info.length > 4096 || !/^[a-zA-Z0-9_-]+={0,2}$/.test(info)) return reject("encoding");
+  if (typeof payload.scope !== "string") return reject("missing_scope");
   try {
     const bytes = Buffer.from(info, "base64url");
     const encoded = bytes.toString("base64url");
-    if (info !== encoded && info !== encoded.padEnd(Math.ceil(encoded.length / 4) * 4, "=")) return;
+    if (info !== encoded && info !== encoded.padEnd(Math.ceil(encoded.length / 4) * 4, "=")) return reject("encoding");
     const identity2 = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-    if (!identity2 || typeof identity2 !== "object" || Array.isArray(identity2)) return;
+    if (!identity2 || typeof identity2 !== "object" || Array.isArray(identity2)) return reject("shape");
     const { uid, utid } = identity2;
     const component = (v) => typeof v === "string" && /^[!-~]{1,512}$/.test(v);
-    if (!component(uid) || !component(utid) || uid === "00000000-0000-0000-0000-000000000000") return;
+    if (!component(uid) || !component(utid) || uid === "00000000-0000-0000-0000-000000000000") return reject("components");
     const canonicalId = (v) => /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(v) ? v.toLowerCase() : v;
     const scopeName = (v) => v.toLowerCase().replace(/^https:\/\/graph\.microsoft\.com\//, "");
     const grants = [...new Set(payload.scope.split(/\s+/).filter(Boolean).map(scopeName))].sort();
-    if (!requested.length || !grants.every((v) => /^[a-z0-9_.-]+$/.test(v)) || !requested.every((scope) => grants.includes(scopeName(scope)))) return;
+    if (!requested.length || !grants.every((v) => /^[a-z0-9_.-]+$/.test(v)) || !requested.every((scope) => grants.includes(scopeName(scope)))) return reject("grants");
     return createHash6("sha256").update(JSON.stringify([
       "ms-client-v1",
       credential.clientId,
@@ -4056,7 +4066,7 @@ function exchangePrincipal(credential, payload, requested) {
       grants
     ])).digest("hex");
   } catch {
-    return;
+    return reject("encoding");
   }
 }
 async function performTokenExchange(credential, requestedScopes, signal, fetchFn, requestTimeoutMs, quarantineOnTransportFailure) {
@@ -4117,7 +4127,7 @@ async function performTokenExchange(credential, requestedScopes, signal, fetchFn
       if (typeof payload.expires_in !== "number" || !Number.isSafeInteger(payload.expires_in) || payload.expires_in < 1 || payload.expires_in > EXPIRES_IN_MAX_SECONDS) throw new Error("authentication_failed");
       const cacheResidencyMs = Math.min(payload.expires_in * 1e3, ACCESS_TOKEN_CACHE_MAX_RESIDENCY_MS);
       const expiresAt = Date.now() + cacheResidencyMs - ACCESS_TOKEN_EXPIRY_SKEW_MS;
-      const principal2 = exchangePrincipal(credential, payload, requestedScopes);
+      const principal2 = exchangePrincipal(credential, payload, requestedScopes, signal);
       return {
         ...principal2 && { principal: principal2 },
         accessToken: payload.access_token,
@@ -4141,6 +4151,7 @@ async function exchangeRefreshTokenDetailed(credential, requestedScopes, signal,
   if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 3e4) throw new Error("invalid_request_timeout");
   const cacheKey = accessTokenCacheKey(credential, exchangeScopes, options.transactionalCacheIdentity);
   const cached = cachedAccessToken(cacheKey);
+  if (cached && !cached.principal && signal) proofFailures.set(signal, cached.failure ?? "cached_without_proof");
   if (cached) return { accessToken: cached.token, expiresAt: cached.expiresAt, ...cached.principal && { principal: cached.principal } };
   if (options.transactionalCacheIdentity) {
     try {
@@ -4181,7 +4192,10 @@ async function tokenForAuthorizedOperation(params) {
   const key4 = params.config.credentialVaultKey;
   decodeVaultKey(key4);
   let principal2;
-  if (params.signal) principals.delete(params.signal);
+  if (params.signal) {
+    principals.delete(params.signal);
+    proofFailures.delete(params.signal);
+  }
   let exchangedCredential;
   let exchangedScopes;
   return refreshVaultCredential({
@@ -4208,7 +4222,7 @@ async function tokenForAuthorizedOperation(params) {
       const oldKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(predecessor));
       const durableKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(durable));
       if (oldKey !== durableKey) accessTokenCache.delete(oldKey);
-      cacheAccessToken(durableKey, result2.accessToken, result2.expiresAt, principal2);
+      cacheAccessToken(durableKey, result2.accessToken, result2.expiresAt, principal2, params.signal && catalogProofFailure(params.signal));
       if (params.signal && principal2) principals.set(params.signal, { token: result2.accessToken, principal: principal2 });
     },
     testHooks: params.vaultTestHooks
@@ -18890,12 +18904,12 @@ plugin.register = (api) => {
     registerCredentialCli(api);
   }
   if (typeof api.registerGatewayMethod === "function" && stateResolver) {
-    let warnConnection2 = function(stage) {
+    let warnConnection2 = function(stage, reason) {
       const now = Date.now();
       if (now < (warningDue.get(stage) ?? 0)) return;
       warningDue.set(stage, now + 3e5);
       try {
-        api.logger.warn("Microsoft Graph connection catalog unavailable: " + stage);
+        api.logger.warn("Microsoft Graph connection catalog unavailable: " + stage + (reason ? ":" + reason : ""));
       } catch {
       }
     };
@@ -19012,6 +19026,7 @@ plugin.register = (api) => {
       const policy = readerPolicy(live, id4);
       const previous2 = partitions.get(id4);
       mark("storage");
+      let failure;
       let candidate = isolatedGeneration(dir, id4, previous2?.lease, config.credentialVaultKey);
       if (!candidate && !previous2 && config.credentialVaultKey && !abort.aborted) {
         const requestTimeoutMs = config.requestTimeoutMs ?? 5e3;
@@ -19033,11 +19048,12 @@ plugin.register = (api) => {
         if (selected.credentialVaultKey !== config.credentialVaultKey || JSON.stringify(retentionAuthority(readerPolicy(active2, id4))) !== authority2) return Date.now() + 1e4;
         mark("storage");
         candidate = isolatedGeneration(dir, id4, void 0, config.credentialVaultKey, { signal, token: token2 });
+        if (!candidate) failure = catalogProofFailure(signal);
       }
       const lease = candidate;
       if (!lease || lease.account !== id4) {
         retirePartition(id4);
-        if (!abort.aborted) warnConnection2(config.credentialVaultKey ? "identity" : "credential");
+        if (!abort.aborted) warnConnection2(config.credentialVaultKey ? "identity" : "credential", failure);
         if (!lease && !config.credentialVaultKey) return { idleUntil: Date.now() + 1e4 };
         return Date.now() + 1e4;
       }
@@ -19070,10 +19086,10 @@ plugin.register = (api) => {
           }
           const response = await fetch(url, { headers: { Authorization: "Bearer " + token2 }, redirect: "error", signal: bounded2 });
           if (!response.ok) {
-            const failure = new FeedFailure(response.status, response.headers.get("retry-after"));
+            const failure2 = new FeedFailure(response.status, response.headers.get("retry-after"));
             void response.body?.cancel().catch(() => {
             });
-            throw failure;
+            throw failure2;
           }
           return boundedFeedBody(response, Math.min(4194304, config.maxReadBytes ?? 4194304));
         }));

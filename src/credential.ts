@@ -12,7 +12,7 @@ const ACCESS_TOKEN_MAX_LENGTH = 16 * 1024;
 const ACCESS_TOKEN_PATTERN = /^[A-Za-z0-9._~+\/-]+=*$/;
 const EXPIRES_IN_MAX_SECONDS = 86_400;
 
-type CachedAccessToken = { principal?: string; token: string; expiresAt: number };
+type CachedAccessToken = { failure?: ProofFailure; principal?: string; token: string; expiresAt: number };
 export type TokenExchangeResult = { principal?: string; accessToken: string; replacementRefreshToken?: string; expiresAt?: number };
 type AccessTokenRefresh = { promise: Promise<TokenExchangeResult>; controller: AbortController; waiters: number; settled: boolean };
 const accessTokenCache = new Map<string, CachedAccessToken>();
@@ -41,7 +41,7 @@ function cachedAccessToken(key: string): CachedAccessToken | undefined {
   return cached;
 }
 
-function cacheAccessToken(key: string, token: string, expiresAt: number, principal?: string): void {
+function cacheAccessToken(key: string, token: string, expiresAt: number, principal?: string, failure?: ProofFailure): void {
   pruneAccessTokenCache();
   if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
   accessTokenCache.delete(key);
@@ -50,7 +50,7 @@ function cacheAccessToken(key: string, token: string, expiresAt: number, princip
     if (oldest === undefined) break;
     accessTokenCache.delete(oldest);
   }
-  accessTokenCache.set(key, { token, expiresAt, principal });
+  accessTokenCache.set(key, { token, expiresAt, principal, failure });
 }
 
 async function waitForToken(refresh: AccessTokenRefresh, signal?: AbortSignal): Promise<TokenExchangeResult> {
@@ -182,29 +182,41 @@ export function catalogPrincipal(signal: AbortSignal, token: string) {
   return proof?.token === token ? proof.principal : undefined;
 }
 
-function exchangePrincipal(credential: Credential, payload: Record<string, unknown>, requested: string[]) {
+// Diagnostic only. No provider values, identity or token in failure state.
+type ProofFailure = "missing_info" | "encoding" | "shape" | "components" | "missing_scope" | "grants" | "cached_without_proof";
+const proofFailures = new WeakMap<AbortSignal, ProofFailure>();
+export function catalogProofFailure(signal: AbortSignal) {
+  return signal.aborted ? undefined : proofFailures.get(signal);
+}
+
+function exchangePrincipal(credential: Credential, payload: Record<string, unknown>, requested: string[], signal?: AbortSignal) {
+  const reject = (reason: ProofFailure) => {
+    if (signal) proofFailures.set(signal, reason);
+    return undefined;
+  };
   const info = payload.client_info;
-  if (typeof info !== "string" || info.length > 4096 || !/^[a-zA-Z0-9_-]+={0,2}$/.test(info) ||
-      typeof payload.scope !== "string") return;
+  if (info === undefined) return reject("missing_info");
+  if (typeof info !== "string" || info.length > 4096 || !/^[a-zA-Z0-9_-]+={0,2}$/.test(info)) return reject("encoding");
+  if (typeof payload.scope !== "string") return reject("missing_scope");
   try {
     const bytes = Buffer.from(info, "base64url");
     const encoded = bytes.toString("base64url");
-    if (info !== encoded && info !== encoded.padEnd(Math.ceil(encoded.length / 4) * 4, "=")) return;
+    if (info !== encoded && info !== encoded.padEnd(Math.ceil(encoded.length / 4) * 4, "=")) return reject("encoding");
     const identity = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
-    if (!identity || typeof identity !== "object" || Array.isArray(identity)) return;
+    if (!identity || typeof identity !== "object" || Array.isArray(identity)) return reject("shape");
     const {uid, utid} = identity;
     // Keep the full provider pair. A tenant sentinel is not an account type.
     const component = (v: unknown): v is string => typeof v === "string" && /^[!-~]{1,512}$/.test(v);
-    if (!component(uid) || !component(utid) || uid === "00000000-0000-0000-0000-000000000000") return;
+    if (!component(uid) || !component(utid) || uid === "00000000-0000-0000-0000-000000000000") return reject("components");
     const canonicalId = (v: string) => /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(v)
       ? v.toLowerCase() : v;
     const scopeName = (v: string) => v.toLowerCase().replace(/^https:\/\/graph\.microsoft\.com\//, "");
     const grants = [...new Set(payload.scope.split(/\s+/).filter(Boolean).map(scopeName))].sort();
     if (!requested.length || !grants.every(v => /^[a-z0-9_.-]+$/.test(v)) ||
-        !requested.every(scope => grants.includes(scopeName(scope)))) return;
+        !requested.every(scope => grants.includes(scopeName(scope)))) return reject("grants");
     return createHash("sha256").update(JSON.stringify(["ms-client-v1",credential.clientId,
       credential.tenant.toLowerCase(),canonicalId(uid),canonicalId(utid),grants])).digest("hex");
-  } catch { return; }
+  } catch { return reject("encoding"); }
 }
 
 async function performTokenExchange(credential: Credential, requestedScopes: string[], signal: AbortSignal | undefined, fetchFn: typeof fetch, requestTimeoutMs: number, quarantineOnTransportFailure: boolean): Promise<TokenExchangeResult> {
@@ -265,7 +277,7 @@ async function performTokenExchange(credential: Credential, requestedScopes: str
       if (typeof payload.expires_in !== "number" || !Number.isSafeInteger(payload.expires_in) || payload.expires_in < 1 || payload.expires_in > EXPIRES_IN_MAX_SECONDS) throw new Error("authentication_failed");
       const cacheResidencyMs = Math.min(payload.expires_in * 1_000, ACCESS_TOKEN_CACHE_MAX_RESIDENCY_MS);
       const expiresAt = Date.now() + cacheResidencyMs - ACCESS_TOKEN_EXPIRY_SKEW_MS;
-      const principal = exchangePrincipal(credential, payload, requestedScopes);
+      const principal = exchangePrincipal(credential, payload, requestedScopes, signal);
       return {
         ...(principal && {principal}),
         accessToken: payload.access_token,
@@ -290,6 +302,7 @@ export async function exchangeRefreshTokenDetailed(credential: Credential, reque
   if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 30_000) throw new Error("invalid_request_timeout");
   const cacheKey = accessTokenCacheKey(credential, exchangeScopes, options.transactionalCacheIdentity);
   const cached = cachedAccessToken(cacheKey);
+  if (cached && !cached.principal && signal) proofFailures.set(signal, cached.failure ?? "cached_without_proof");
   if (cached) return { accessToken: cached.token, expiresAt: cached.expiresAt, ...(cached.principal && {principal: cached.principal}) };
   if (options.transactionalCacheIdentity) {
     try {
@@ -351,7 +364,7 @@ export async function tokenForAuthorizedOperation(params: {
   const key = params.config.credentialVaultKey;
   decodeVaultKey(key);
   let principal: string | undefined;
-  if (params.signal) principals.delete(params.signal);
+  if (params.signal) { principals.delete(params.signal); proofFailures.delete(params.signal); }
   let exchangedCredential: Credential | undefined;
   let exchangedScopes: string[] | undefined;
   return refreshVaultCredential({
@@ -376,7 +389,7 @@ export async function tokenForAuthorizedOperation(params: {
       const oldKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(predecessor));
       const durableKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(durable));
       if (oldKey !== durableKey) accessTokenCache.delete(oldKey);
-      cacheAccessToken(durableKey, result.accessToken, result.expiresAt, principal);
+      cacheAccessToken(durableKey, result.accessToken, result.expiresAt, principal, params.signal && catalogProofFailure(params.signal));
       if (params.signal && principal) principals.set(params.signal, { token: result.accessToken, principal });
     },
     testHooks: params.vaultTestHooks,
