@@ -6196,7 +6196,7 @@ var OneDriveAgentsSessionCache = class {
     if (!root3 || root3.closed || now - root3.lastAccess >= this.limits.ttlMs || root3.firstContentLoadAt !== void 0 && now - root3.firstContentLoadAt >= ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS) return "discover";
     const paths2 = candidatePathsForDirectories([...new Set(params.relativeDirectories)]);
     const entries = paths2.map((path) => root3.entries.get(path));
-    if (entries[0]?.present === false) return "ready";
+    if (entries[0]?.present === false) return params.requirePresentRoot ? "discover" : "ready";
     if (entries.some((entry) => !entry)) return "discover";
     const chain = entries.flatMap((entry) => entry.present ? [{ relativePath: entry.relativePath, bytes: entry.bytes, sha256: entry.sha256 }] : []);
     if (params.acknowledgement !== void 0) {
@@ -15467,7 +15467,15 @@ var plugin = defineToolPlugin({
                 },
                 (relative2) => {
                   const name3 = fold2(relative2.slice(relative2.lastIndexOf("/") + 1));
-                  return name3 === exact || name3 === "agents.md";
+                  if (name3 === exact) return true;
+                  if (name3 !== "agents.md") return false;
+                  return relative2 !== "AGENTS.md" || oneDriveAgentsSessionCache.cachedAcknowledgement({
+                    sessionId,
+                    agentId: agent,
+                    rootPin,
+                    relativeDirectories: [""],
+                    requirePresentRoot: true
+                  }) !== "ready";
                 },
                 () => {
                   expiredProof = true;
