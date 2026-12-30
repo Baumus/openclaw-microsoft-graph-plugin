@@ -133,3 +133,16 @@ it.each([100,101])("fails closed only above the physical result bound (%i)",asyn
   expect(result.status).toBe(count===100?"partial":"unavailable");
   expect(result.files).toHaveLength(count===100?100:0);
 });
+
+it.each([true,false])("isolates rejected identities but not their aliases, reverse=%s",async reverse=>{
+  const folders=["first","second","other"].map(id=>({
+    id,name:id,parent:"root",folder:true,target:{drive:id==="other"?"c":"b",item:"remote"}
+  }));
+  const view={...fixture(),uniquePhysical:true,requireComplete:true,
+    source:({drive}:{drive:string})=>drive==="a"?(reverse?folders.reverse():folders):
+      [{id:"same",name:"hit",parent:"remote",folder:false}],
+    revalidate:async({path}:{path:string})=>path!=="second/hit"};
+  expect(await scopedCandidates(root,view,p=>p.endsWith("/hit"),2)).toEqual({
+    status:"partial",files:[{driveId:"c",itemId:"same",path:"other/hit"}]
+  });
+});

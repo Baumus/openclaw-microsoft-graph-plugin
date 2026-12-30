@@ -34,18 +34,31 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
     if(view.uniquePhysical && (routes.length>200 || identities.size>limit)) return denied;
     if(routes.length && view.prepareRoutes && (!await view.prepareRoutes(routes.map(f=>f.path)) || !view.current())) return denied;
     const output=new Set(selected);
+    // A metadata mismatch invalidates every alias of this identity, including
+    // earlier matches. A lost session/revision or exception still fails the request.
+    const rejected=new Set<string>();
     for(const file of routes){
       const identity=JSON.stringify([file.driveId,file.itemId]);
       if(view.uniquePhysical){
         if(!seen.has(identity) && files.length===limit) return denied;
 
       } else if(files.length===limit) return view.current()?{status:"partial" as const,files}:denied;
-      if(!view.current()||await view.revalidate(Object.freeze(file))!==true||!view.current()) return denied;
+      if(!view.current()) return denied;
+      if(rejected.has(identity)) continue;
+      const verified=await view.revalidate(Object.freeze(file));
+      if(!view.current()) return denied;
+      if(verified!==true){
+        if(!view.uniquePhysical || verified!==false) return denied;
+        rejected.add(identity);
+        continue;
+      }
       if(!output.has(file) || (view.uniquePhysical && seen.has(identity))) continue;
       seen.add(identity);
       files.push(file);
     }
     // Traversal alone cannot establish synchronized coverage or a definitive miss.
-    return view.current()?{status:"partial" as const,files}:denied;
+    const accepted=files.filter(file=>!rejected.has(key(file)));
+    if(rejected.size && !accepted.length) return denied;
+    return view.current()?{status:"partial" as const,files:accepted}:denied;
   } catch {return denied;}
 }
