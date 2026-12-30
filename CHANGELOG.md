@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.20
+
+- Honor explicit OneDrive catalog opt-in for the default connection in maintenance and search without changing credential selection or named-account isolation (#446).
+
 ## 3.54.0-rc.7.19
 
 - Add an opt-in connection catalog for OneDrive filename searches across dynamically discovered shortcuts. Recheck reader access and verify hits live. Keep folder-only snapshots partial; a dated catalog miss is not proof of live absence (#446).
