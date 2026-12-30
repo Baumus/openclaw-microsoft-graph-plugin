@@ -6033,15 +6033,17 @@ plugin.register = (api) => {
         const token=await accountContext.run(selector,()=>withConcurrency(config.maxConcurrent ?? 4,()=>
           tokenForAuthorizedOperation({config,policy,allowedScopes:SCOPES.onedrive_read,
             signal,stateDir:stateDirForVault(),requestTimeoutMs})));
-        await driveProof(signal,token);
         mark("policy");
-        const active=api.pluginConfig as RuntimeConfig;
-        if(signal.aborted || abort.aborted || active.enabled!==true || active.retiredAccountIds?.[id] ||
-           !readableConnections(active).includes(id) || stateResolver(process.env)!==dir ||
-           partitions.has(id)) return Date.now()+10000;
-        const selected=selectAccount(active,selector);
-        if(selected.credentialVaultKey!==config.credentialVaultKey ||
-           JSON.stringify(retentionAuthority(readerPolicy(active,id)))!==authority) return Date.now()+10000;
+        const stillAuthorized=()=>{
+          const active=api.pluginConfig as RuntimeConfig;
+          return !signal.aborted && !abort.aborted && active.enabled===true && !active.retiredAccountIds?.[id] &&
+            readableConnections(active).includes(id) && stateResolver(process.env)===dir && !partitions.has(id) &&
+            selectAccount(active,selector).credentialVaultKey===config.credentialVaultKey &&
+            JSON.stringify(retentionAuthority(readerPolicy(active,id)))===authority;
+        };
+        if(!stillAuthorized()) return Date.now()+10000;
+        await driveProof(signal,token);
+        if(!stillAuthorized()) return Date.now()+10000;
         mark("storage");
         candidate=isolatedGeneration(dir,id,undefined,config.credentialVaultKey,{signal,token});
         if (!candidate) failure=catalogProofFailure(signal);

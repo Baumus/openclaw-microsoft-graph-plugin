@@ -3917,7 +3917,7 @@ function cachedAccessToken(key4) {
   accessTokenCache.set(key4, cached);
   return cached;
 }
-function cacheAccessToken(key4, token2, expiresAt, principal2, failure) {
+function cacheAccessToken(key4, token2, expiresAt, principal2, failure, driveSeed) {
   pruneAccessTokenCache();
   if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
   accessTokenCache.delete(key4);
@@ -3926,7 +3926,7 @@ function cacheAccessToken(key4, token2, expiresAt, principal2, failure) {
     if (oldest === void 0) break;
     accessTokenCache.delete(oldest);
   }
-  accessTokenCache.set(key4, { token: token2, expiresAt, principal: principal2, failure });
+  accessTokenCache.set(key4, { token: token2, expiresAt, principal: principal2, failure, driveSeed });
 }
 async function waitForToken(refresh, signal) {
   signal?.throwIfAborted();
@@ -4025,6 +4025,23 @@ async function boundedJson(response, maximum = 64 * 1024) {
     throw new Error("authentication_failed");
   }
 }
+var driveSeeds = /* @__PURE__ */ new WeakMap();
+var pendingDrive = /* @__PURE__ */ new WeakMap();
+async function resolveDriveProof(signal, token2, read) {
+  const pending = pendingDrive.get(signal);
+  if (!pending || pending.token !== token2 || signal.aborted) return;
+  try {
+    const drive = await read();
+    const owner3 = drive?.owner?.user?.id;
+    const valid2 = (id4) => typeof id4 === "string" && /^[!-~]{1,512}$/.test(id4) && id4 !== "00000000-0000-0000-0000-000000000000";
+    if (!valid2(drive?.id) || !valid2(owner3) || signal.aborted || pendingDrive.get(signal) !== pending) return;
+    const principal2 = createHash6("sha256").update(JSON.stringify([pending.seed, drive.id, owner3])).digest("hex");
+    principals.set(signal, { token: token2, principal: principal2 });
+    proofFailures.delete(signal);
+    pendingDrive.delete(signal);
+  } catch {
+  }
+}
 var principals = /* @__PURE__ */ new WeakMap();
 function catalogPrincipal(signal, token2) {
   if (signal.aborted) return;
@@ -4041,9 +4058,20 @@ function exchangePrincipal(credential, payload, requested, signal) {
     return void 0;
   };
   const info = payload.client_info;
-  if (info === void 0) return reject("missing_info");
-  if (typeof info !== "string" || info.length > 4096 || !/^[a-zA-Z0-9_-]+={0,2}$/.test(info)) return reject("encoding");
+  if (info !== void 0 && (typeof info !== "string" || info.length > 4096 || !/^[a-zA-Z0-9_-]+={0,2}$/.test(info))) return reject("encoding");
   if (typeof payload.scope !== "string") return reject("missing_scope");
+  const scopeName = (v) => v.toLowerCase().replace(/^https:\/\/graph\.microsoft\.com\//, "");
+  const grants = [...new Set(payload.scope.split(/\s+/).filter(Boolean).map(scopeName))].sort();
+  if (!requested.length || !grants.every((v) => /^[a-z0-9_.-]+$/.test(v)) || !requested.every((scope) => grants.includes(scopeName(scope)))) return reject("grants");
+  if (info === void 0) {
+    if (signal) driveSeeds.set(signal, createHash6("sha256").update(JSON.stringify([
+      "ms-drive-v1",
+      credential.clientId,
+      credential.tenant.toLowerCase(),
+      grants
+    ])).digest("hex"));
+    return reject("missing_info");
+  }
   try {
     const bytes = Buffer.from(info, "base64url");
     const encoded = bytes.toString("base64url");
@@ -4054,9 +4082,6 @@ function exchangePrincipal(credential, payload, requested, signal) {
     const component = (v) => typeof v === "string" && /^[!-~]{1,512}$/.test(v);
     if (!component(uid) || !component(utid) || uid === "00000000-0000-0000-0000-000000000000") return reject("components");
     const canonicalId = (v) => /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(v) ? v.toLowerCase() : v;
-    const scopeName = (v) => v.toLowerCase().replace(/^https:\/\/graph\.microsoft\.com\//, "");
-    const grants = [...new Set(payload.scope.split(/\s+/).filter(Boolean).map(scopeName))].sort();
-    if (!requested.length || !grants.every((v) => /^[a-z0-9_.-]+$/.test(v)) || !requested.every((scope) => grants.includes(scopeName(scope)))) return reject("grants");
     return createHash6("sha256").update(JSON.stringify([
       "ms-client-v1",
       credential.clientId,
@@ -4151,6 +4176,7 @@ async function exchangeRefreshTokenDetailed(credential, requestedScopes, signal,
   if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 3e4) throw new Error("invalid_request_timeout");
   const cacheKey = accessTokenCacheKey(credential, exchangeScopes, options.transactionalCacheIdentity);
   const cached = cachedAccessToken(cacheKey);
+  if (cached?.driveSeed && signal) driveSeeds.set(signal, cached.driveSeed);
   if (cached && !cached.principal && signal) proofFailures.set(signal, cached.failure ?? "cached_without_proof");
   if (cached) return { accessToken: cached.token, expiresAt: cached.expiresAt, ...cached.principal && { principal: cached.principal } };
   if (options.transactionalCacheIdentity) {
@@ -4193,6 +4219,8 @@ async function tokenForAuthorizedOperation(params) {
   decodeVaultKey(key4);
   let principal2;
   if (params.signal) {
+    pendingDrive.delete(params.signal);
+    driveSeeds.delete(params.signal);
     principals.delete(params.signal);
     proofFailures.delete(params.signal);
   }
@@ -4222,7 +4250,10 @@ async function tokenForAuthorizedOperation(params) {
       const oldKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(predecessor));
       const durableKey = accessTokenCacheKey(exchangedCredential, exchangedScopes, vaultCacheIdentity(durable));
       if (oldKey !== durableKey) accessTokenCache.delete(oldKey);
-      cacheAccessToken(durableKey, result2.accessToken, result2.expiresAt, principal2, params.signal && catalogProofFailure(params.signal));
+      const seed = params.signal && driveSeeds.get(params.signal);
+      if (params.signal && seed && !principal2 && catalogProofFailure(params.signal) === "missing_info")
+        pendingDrive.set(params.signal, { token: result2.accessToken, seed });
+      cacheAccessToken(durableKey, result2.accessToken, result2.expiresAt, principal2, params.signal && catalogProofFailure(params.signal), seed);
       if (params.signal && principal2) principals.set(params.signal, { token: result2.accessToken, principal: principal2 });
     },
     testHooks: params.vaultTestHooks
@@ -15326,6 +15357,7 @@ var plugin = defineToolPlugin({
               bounded2.throwIfAborted();
               if (!current()) throw Error("access_denied");
             }
+            if (current() && connectionReaders.has(api)) await driveProof(bounded2, token2);
             const cached = await catalogSearch(api, {
               account,
               agent,
@@ -19042,10 +19074,13 @@ plugin.register = (api) => {
           requestTimeoutMs
         })));
         mark("policy");
-        const active2 = api.pluginConfig;
-        if (signal.aborted || abort.aborted || active2.enabled !== true || active2.retiredAccountIds?.[id4] || !readableConnections(active2).includes(id4) || stateResolver(process.env) !== dir || partitions.has(id4)) return Date.now() + 1e4;
-        const selected = selectAccount(active2, selector);
-        if (selected.credentialVaultKey !== config.credentialVaultKey || JSON.stringify(retentionAuthority(readerPolicy(active2, id4))) !== authority2) return Date.now() + 1e4;
+        const stillAuthorized = () => {
+          const active2 = api.pluginConfig;
+          return !signal.aborted && !abort.aborted && active2.enabled === true && !active2.retiredAccountIds?.[id4] && readableConnections(active2).includes(id4) && stateResolver(process.env) === dir && !partitions.has(id4) && selectAccount(active2, selector).credentialVaultKey === config.credentialVaultKey && JSON.stringify(retentionAuthority(readerPolicy(active2, id4))) === authority2;
+        };
+        if (!stillAuthorized()) return Date.now() + 1e4;
+        await driveProof(signal, token2);
+        if (!stillAuthorized()) return Date.now() + 1e4;
         mark("storage");
         candidate = isolatedGeneration(dir, id4, void 0, config.credentialVaultKey, { signal, token: token2 });
         if (!candidate) failure = catalogProofFailure(signal);
@@ -19078,6 +19113,8 @@ plugin.register = (api) => {
             stateDir: stateDirForVault(),
             requestTimeoutMs
           });
+          if (!current() || bounded2.aborted) throw Error("obsolete_partition");
+          await driveProof(bounded2, token2);
           if (!current() || bounded2.aborted) throw Error("obsolete_partition");
           const proof = catalogPrincipal(bounded2, token2);
           if (!proof || proof !== lease.principal) {
@@ -19345,6 +19382,13 @@ plugin.register = (api) => {
   });
 };
 var index_default = plugin;
+function driveProof(signal, token2) {
+  return resolveDriveProof(signal, token2, () => graphRequest(
+    token2,
+    "/me/drive?$select=id,owner",
+    { signal, redirect: "error", maxBytes: 16384 }
+  ));
+}
 var connectionReaders = /* @__PURE__ */ new WeakMap();
 var catalogWorkers = /* @__PURE__ */ new WeakMap();
 export {
