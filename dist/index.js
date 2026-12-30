@@ -3080,7 +3080,9 @@ async function inspectDelete(root3, path, folder, token2, signal) {
 }
 
 // src/connection-hits.ts
-async function exactConnectionHits(queue, root3, token2, signal, exact, current, prepare2) {
+async function exactConnectionHits(queue, root3, token2, signal, exact, current, prepare2, directory = "", directOnly = false) {
+  const prefix = directory ? directory + "/" : "";
+  const matches4 = (path) => path.startsWith(prefix) && (!directOnly || !path.slice(prefix.length).includes("/")) && fold2(path.slice(path.lastIndexOf("/") + 1)) === exact;
   const pins2 = [];
   const rows = /* @__PURE__ */ new Map();
   const routes = /* @__PURE__ */ new Map();
@@ -3093,7 +3095,6 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
     return fetch(url, init);
   };
   const fold2 = (s) => s.normalize("NFC").toLocaleLowerCase("en-US");
-  let prepared = false;
   const result2 = await queue.candidates({ drive: root3.drive_id, item: root3.item_id }, {
     current,
     uniquePhysical: true,
@@ -3115,17 +3116,15 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
       }
       return true;
     },
-    revalidate: async (file) => {
-      if (!prepared) {
-        for (const [path, row2] of rows) {
-          if (row2.folder || fold2(row2.name) !== exact) continue;
-          const parts2 = path.split("/");
-          for (let i = 1; i < parts2.length; i++) directories.add(parts2.slice(0, i).join("/"));
-          if (directories.size > 101) return false;
-        }
-        if (!await prepare2([...directories]) || !current()) return false;
-        prepared = true;
+    prepareRoutes: async (paths2) => {
+      for (const path of paths2) {
+        const parts2 = path.split("/");
+        for (let i = 1; i < parts2.length; i++) directories.add(parts2.slice(0, i).join("/"));
+        if (directories.size > 101) return false;
       }
+      return await prepare2([...directories]) && current();
+    },
+    revalidate: async (file) => {
       const row = rows.get(file.path);
       if (!row?.version) return false;
       const { metadata, ref } = await resolveOneDriveShortcutPath(
@@ -3143,12 +3142,12 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
       if (!current() || ref.drive !== file.driveId || ref.id !== file.itemId || !metadata.file || metadata.folder || metadata.eTag !== row.version || metadata.parentReference?.id !== row.parent || metadata.name !== row.name) return false;
       const key4 = identity2(file);
       const paths2 = routes.get(key4) ?? /* @__PURE__ */ new Set();
-      paths2.add(file.path);
+      if (matches4(file.path)) paths2.add(file.path);
       routes.set(key4, paths2);
       verified.set(file.path, safeDriveItem(root3, metadata));
       return true;
     }
-  }, (path) => fold2(path.slice(path.lastIndexOf("/") + 1)) === exact, 100);
+  }, matches4, 100);
   if (!result2.files.length || !current()) return [];
   return result2.files.map((f) => ({
     ...verified.get(f.path),
@@ -4788,16 +4787,20 @@ async function scopedCandidates(root3, view, match, limit3) {
     if (!view.current() || view.requireComplete && !projected.complete) return denied;
     const files = [];
     const seen = /* @__PURE__ */ new Set();
-    let routes = 0;
-    for (const file of projected.files) {
-      if (!match(file.path)) continue;
+    const selected = projected.files.filter((file) => match(file.path));
+    const key4 = (file) => JSON.stringify([file.driveId, file.itemId]);
+    const identities = new Set(selected.map(key4));
+    const routes = view.uniquePhysical ? projected.files.filter((f) => identities.has(key4(f))) : selected;
+    if (view.uniquePhysical && (routes.length > 200 || identities.size > limit3)) return denied;
+    if (routes.length && view.prepareRoutes && (!await view.prepareRoutes(routes.map((f) => f.path)) || !view.current())) return denied;
+    const output = new Set(selected);
+    for (const file of routes) {
       const identity2 = JSON.stringify([file.driveId, file.itemId]);
       if (view.uniquePhysical) {
         if (!seen.has(identity2) && files.length === limit3) return denied;
-        if (++routes > 200) return denied;
       } else if (files.length === limit3) return view.current() ? { status: "partial", files } : denied;
       if (!view.current() || await view.revalidate(Object.freeze(file)) !== true || !view.current()) return denied;
-      if (view.uniquePhysical && seen.has(identity2)) continue;
+      if (!output.has(file) || view.uniquePhysical && seen.has(identity2)) continue;
       seen.add(identity2);
       files.push(file);
     }
@@ -7172,7 +7175,10 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     ])).digest("hex");
     if (linked) {
       if (!localDriveRoot || !request.automatic || !authorized()) return;
-      if (request.catalogOnly && deterministic && !cursor2 && host.cached?.linkedHint !== linkedHint()) return;
+      if (request.catalogOnly && !cursor2 && (deterministic || request.mode === "filename_ranked" && request.rankedConnectionReady?.()) && host.cached?.linkedHint !== linkedHint()) {
+        request.connectionHint?.();
+        return;
+      }
       if (request.catalogOnly && deterministic && !cursor2 && !path && localSnapshot?.current() && host.cached?.linkedHint === linkedHint() && !host.cached.find(request.mode, request.query, path, request.filters, request.variants).length && !filenameIndex(localSnapshot.items)(request.mode, request.query, path, request.filters, request.variants).length && authorized() && localSnapshot.current())
         return {
           items: [],
@@ -7433,6 +7439,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       return;
     }
     if (request.catalogOnly && status !== "fresh") {
+      if (direct && deterministic && !cursor2 && status !== "stale" && authorized()) request.connectionHint?.();
       if (!blocked && status === "stale" && authorized()) request.unavailable?.("stale");
       return;
     }
@@ -15328,6 +15335,7 @@ var plugin = defineToolPlugin({
           };
           if (!current()) throw Error("access_denied");
           let snapshotMiss = false;
+          let connectionHint = false;
           let blockLiveFallback = false;
           let omission;
           let requestReason;
@@ -15391,6 +15399,10 @@ var plugin = defineToolPlugin({
               snapshotMiss: () => {
                 snapshotMiss = true;
               },
+              connectionHint: () => {
+                connectionHint = true;
+              },
+              rankedConnectionReady: () => ranked && !variants?.length && !discovery && !search.exhaustive && (!searchState || !!resume) && !root3.shortcut_bindings && root3.agents_instructions === "trusted" && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced && !!connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2),
               blockLiveFallback: () => {
                 blockLiveFallback = true;
               },
@@ -15430,14 +15442,15 @@ var plugin = defineToolPlugin({
             });
             const pinnedFolder = root3.path !== "/" && root3.agents_instructions === "trusted" && root3.include_descendants && !root3.shortcut_bindings && !cached && !directOnly && !blockLiveFallback && searchMode2 === "legacy";
             const defaultDrive = account === void 0 && root3.path === "/" && root3.include_descendants && root3.agents_instructions === "trusted" && !root3.shortcut_bindings && !directOnly && !blockLiveFallback && searchMode2 === "legacy";
-            const hintPage = cached ?? (pinnedFolder || defaultDrive ? {
+            const scopedExact = connectionHint && search_strategy === "fast" && !discovery && !search.exhaustive && (!searchState || !!resume) && catalogWorkers.has(api) && root3.path === "/" && root3.include_descendants && root3.agents_instructions === "trusted" && (searchMode2 === "managed" || searchMode2 === "legacy");
+            const hintPage = cached ?? (pinnedFolder || defaultDrive || scopedExact ? {
               items: [],
               truncated: false,
               match_satisfied: false,
               scan_complete: false,
               coverage: { status: "partial", terminal_reason: "children_snapshot", catalog_status: "partial" }
             } : void 0);
-            if (hintPage && ordinaryFilename && search.mode === "filename_exact" && !path && !variants?.length && !hintPage.items.length && !hintPage.match_satisfied && !hintPage.truncated && !("continuationState" in hintPage && hintPage.continuationState) && hintPage.coverage?.catalog_status === "partial" && agent && toolContext.sessionId && toolContext.sessionKey && rootPin && (root3.path === "/" || pinnedFolder) && !root3.shortcut_bindings && root3.drive_id && root3.item_id) {
+            if (hintPage && (ordinaryFilename && !path && search.mode === "filename_exact" || scopedExact && (ranked || search.mode === "filename_exact")) && !variants?.length && !hintPage.items.length && !hintPage.match_satisfied && !hintPage.truncated && !("continuationState" in hintPage && hintPage.continuationState) && hintPage.coverage?.catalog_status === "partial" && agent && toolContext.sessionId && toolContext.sessionKey && rootPin && (root3.path === "/" || pinnedFolder) && !root3.shortcut_bindings && root3.drive_id && root3.item_id) {
               const sessionId = toolContext.sessionId;
               const ready = () => !bounded2.aborted && current() && oneDriveAgentsSessionCache.cachedAcknowledgement({
                 sessionId,
@@ -15484,7 +15497,7 @@ var plugin = defineToolPlugin({
                     checked.push(batch);
                   }
                   return valid2();
-                });
+                }, path, directOnly);
                 if (hits.length && valid2()) {
                   const digest6 = createHmac8("sha256", searchEpochKey).update(JSON.stringify([reader.pageGeneration(), hits])).digest("hex");
                   if (resume && resume.digest !== digest6) throw Error("invalid_continuation");
@@ -15510,7 +15523,7 @@ var plugin = defineToolPlugin({
               if (resume) throw Error("invalid_continuation");
               let expiredProof = false;
               let completeScope = true;
-              const oldest = pinnedFolder ? void 0 : reader?.proveMiss(
+              const oldest = ranked || pinnedFolder || scopedExact && oneDriveAgentsSessionCache.cachedAcknowledgement({ sessionId, agentId: agent, rootPin, relativeDirectories: ["", path] }) !== "ready" ? void 0 : reader?.proveMiss(
                 { drive: root3.drive_id, item: root3.item_id },
                 () => ready() && completeScope,
                 (relative2, row) => {

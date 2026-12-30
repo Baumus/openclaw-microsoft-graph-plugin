@@ -7,6 +7,7 @@ type View={
   current:()=>boolean;
   requireComplete?:boolean;
   uniquePhysical?:boolean;
+  prepareRoutes?:(paths:string[])=>Promise<boolean>;
   preflight:(root:Target)=>Promise<boolean>;
   source:(target:Target)=>Iterable<FeedItem>|undefined;
   allowed:(path:string,row:FeedItem)=>boolean;
@@ -24,16 +25,23 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
     if(!view.current() || (view.requireComplete && !projected.complete)) return denied;
     const files:FileRef[]=[];
     const seen=new Set<string>();
-    let routes=0;
-    for(const file of projected.files){
-      if(!match(file.path)) continue;
+    // Restrict output, not authorization: every alias of a selected item
+    // must pass the same checks, including aliases outside the requested path.
+    const selected=projected.files.filter(file=>match(file.path));
+    const key=(file:FileRef)=>JSON.stringify([file.driveId,file.itemId]);
+    const identities=new Set(selected.map(key));
+    const routes=view.uniquePhysical ? projected.files.filter(f=>identities.has(key(f))) : selected;
+    if(view.uniquePhysical && (routes.length>200 || identities.size>limit)) return denied;
+    if(routes.length && view.prepareRoutes && (!await view.prepareRoutes(routes.map(f=>f.path)) || !view.current())) return denied;
+    const output=new Set(selected);
+    for(const file of routes){
       const identity=JSON.stringify([file.driveId,file.itemId]);
       if(view.uniquePhysical){
         if(!seen.has(identity) && files.length===limit) return denied;
-        if(++routes>200) return denied;
+
       } else if(files.length===limit) return view.current()?{status:"partial" as const,files}:denied;
       if(!view.current()||await view.revalidate(Object.freeze(file))!==true||!view.current()) return denied;
-      if(view.uniquePhysical && seen.has(identity)) continue;
+      if(!output.has(file) || (view.uniquePhysical && seen.has(identity))) continue;
       seen.add(identity);
       files.push(file);
     }
