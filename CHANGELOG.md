@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.29
+
+- Reuse bounded OneDrive maintenance responses without extending freshness. Recheck scoped folder instructions before reporting a dated miss.
+
 ## 3.54.0-rc.7.28
 
 - Require a reachable directory for dated catalog misses and respect search depth. Try verified exact names before default ranked pagination.

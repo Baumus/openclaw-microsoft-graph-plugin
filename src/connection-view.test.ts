@@ -34,6 +34,41 @@ it.each(["revoked","moved","error"])("discards earlier hits on %s",async cause=>
   expect(await scopedCandidates(root,v,()=>true,2)).toEqual({status:"unavailable",files:[]});
   expect(v.revalidate).toHaveBeenCalledTimes(2);
 });
+it.each(["same-drive","transient","nested-denied-route"] as const)(
+  "withholds unverified positives: %s",async cause=>{
+    const v=fixture();
+    const missing={drive:cause==="same-drive"?"a":"b",item:"missing"};
+    const nested={drive:"c",item:"nested"};
+    const link={id:"link",name:"link",folder:true,parent:"root",target:missing};
+    const file={id:"one",name:"one",folder:false,parent:"root"};
+    const result=await scopedCandidates(root,{
+      ...v,requireComplete:true,uniquePhysical:true,allowed:()=>true,
+      source:t=>t.item==="root"?[file,link,...(cause==="nested-denied-route"?
+        [{...link,id:"alias",name:"alias",target:nested}]:[])]:
+        t.item==="nested"?[{...link,parent:"nested",target:{drive:"a",item:"missing"}}]:undefined,
+      // Unknown linked subtrees cannot prove that all aliases were checked.
+    },()=>true,2);
+    expect(result.files).toEqual([]);
+    expect(v.revalidate).not.toHaveBeenCalled();
+  });
+it.each(["One.xlsx","Missing.xlsx"])("does not treat a denied C → B shortcut as an empty subtree: %s",async query=>{
+  const v=fixture();
+  const B={drive:"b",item:"b"}, C={drive:"c",item:"c"};
+  const mirror={id:"mirror",name:"Mirror",parent:"root",folder:true,target:C};
+  const hidden={...mirror,id:"nested",name:"Nested",parent:"c",target:B};
+  const feeds=new Map([
+    ["a",[mirror,{...mirror,id:"shared",name:"Shared",target:B}]],
+    ["c",[hidden]]
+  ]);
+  const view={...v,uniquePhysical:true,requireComplete:true,allowed:()=>true,
+    source:(t:typeof root)=>t.drive==="c"?undefined:t.drive==="b"?
+      [{id:"f1",name:"One.xlsx",parent:"b",folder:false}]:feeds.get(t.drive),
+    deniedLink:(t:typeof root)=>t.drive==="c",
+    prepareRoutes:vi.fn(async(paths:string[])=>!paths.some(p=>p.startsWith("Mirror/Nested/")))
+  };
+  expect(await scopedCandidates(root,view,p=>p.endsWith(query),2)).toEqual({status:"unavailable",files:[]});
+  expect(v.revalidate).not.toHaveBeenCalled();
+});
 it("never upgrades a local miss to synchronized evidence",async()=>{
   expect(await scopedCandidates(root,fixture(),()=>false,2)).toEqual({status:"partial",files:[]});
 });

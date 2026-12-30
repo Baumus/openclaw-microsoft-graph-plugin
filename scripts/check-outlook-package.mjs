@@ -83,9 +83,16 @@ try {
   writeFileSync(config, JSON.stringify(scoped));
   const skills = run(process.execPath, [join(root, "scripts/check-agent-skills.mjs"), installed]);
   const results = join(home, "workflow.jsonl");
+  const candidate = join(installed, "dist/index.js");
+  // Optional operator-provided trusted prior release; never inherit the host environment.
+  const rollback = process.env.GRAPH_ROLLBACK_ENTRY && realpathSync(process.env.GRAPH_ROLLBACK_ENTRY);
+  if (rollback) {
+    assert.ok(!readFileSync(rollback).equals(readFileSync(candidate)), "rollback must differ from candidate");
+  } else console.log("Post-revocation rollback: SKIPPED (no previous distribution)");
   run(process.execPath, [join(root,"node_modules/vitest/vitest.mjs"), "run",
-    "--config", "./vitest.config.ts", "src/workflow-installed.test.ts"], root,
-    { GRAPH_WORKFLOW_REPORT: results, GRAPH_WORKFLOW_ENTRY: join(installed,"dist/index.js") });
+    "--config", "./vitest.config.ts", "src/workflow-installed.test.ts", "src/connection-service.test.ts"], root,
+    { ...(rollback ? { GRAPH_ROLLBACK_ENTRY: rollback } : {}), GRAPH_CONNECTION_ENTRY: candidate, GRAPH_WORKFLOW_REPORT: results, GRAPH_WORKFLOW_ENTRY: join(installed,"dist/index.js") });
+  if (rollback) console.log("Post-revocation rollback: PASS");
   const cases = (skills + "\n" + readFileSync(results, "utf8")).split("\n").filter(line => line.startsWith('{"id":')).map(line => JSON.parse(line));
   if (process.platform === "linux") {
     run(process.execPath, [join(root,"node_modules/vitest/vitest.mjs"),"run",
