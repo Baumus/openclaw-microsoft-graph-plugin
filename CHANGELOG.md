@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.24
+
+- Distinguish missing, malformed and insufficient OAuth catalog proofs in rate-limited service warnings without logging provider values or changing access checks.
+
 ## 3.54.0-rc.7.23
 
 - Recognize opaque Microsoft account identifiers and equivalent Graph scope names when binding OneDrive catalogs, without changing access grants (#446, #479).

@@ -40,7 +40,7 @@ import { stageDownloadedCopy } from "./sandbox-download.js";
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 import { WorkspaceStagingError, stageUploadStream, stageWorkspaceFile, validateWorkspaceRelativeFilePath, workspaceFileContentType, workspaceStagingStore, type WorkspaceStagingLease } from "./stage-workspace-file.js";
 import { downloadOneDriveFile, downloadOutlookFileAttachment, exportMessageMime, publishPrivateMediaBytes } from "./attachment-download.js";
-import { catalogPrincipal, exchangeRefreshToken, readCredential, selectScope, tokenForAuthorizedOperation } from "./credential.js";
+import { catalogProofFailure, catalogPrincipal, exchangeRefreshToken, readCredential, selectScope, tokenForAuthorizedOperation } from "./credential.js";
 import { automaticServiceHealth, failureCategory, type Service } from "./service-health.js";
 import { registerCredentialCli, registerCredentialGatewayMethods } from "./credential-cli.js";
 import { registerConfigurationUiMethods } from "./config-ui-rpc.js";
@@ -6000,11 +6000,11 @@ plugin.register = (api) => {
     };
     type ConnectionStage = "policy" | "storage" | "credential" | "identity" | "sync";
     const warningDue = new Map<ConnectionStage, number>();
-    function warnConnection(stage:ConnectionStage) {
+    function warnConnection(stage:ConnectionStage, reason?:ReturnType<typeof catalogProofFailure>) {
       const now = Date.now();
       if (now < (warningDue.get(stage) ?? 0)) return;
       warningDue.set(stage, now + 300_000);
-      try { api.logger.warn("Microsoft Graph connection catalog unavailable: " + stage); }
+      try { api.logger.warn("Microsoft Graph connection catalog unavailable: " + stage + (reason ? ":" + reason : "")); }
       catch { /* Diagnostics must not change scheduling. */ }
     }
     const maintain = async (abort:AbortSignal, mark:(stage:ConnectionStage)=>void) => {
@@ -6022,6 +6022,7 @@ plugin.register = (api) => {
       const policy = readerPolicy(live,id);
       const previous=partitions.get(id);
       mark("storage");
+      let failure:ReturnType<typeof catalogProofFailure>;
       let candidate=isolatedGeneration(dir,id,previous?.lease,config.credentialVaultKey);
       if(!candidate && !previous && config.credentialVaultKey && !abort.aborted) {
         const requestTimeoutMs=config.requestTimeoutMs ?? 5000;
@@ -6041,11 +6042,12 @@ plugin.register = (api) => {
            JSON.stringify(retentionAuthority(readerPolicy(active,id)))!==authority) return Date.now()+10000;
         mark("storage");
         candidate=isolatedGeneration(dir,id,undefined,config.credentialVaultKey,{signal,token});
+        if (!candidate) failure=catalogProofFailure(signal);
       }
       const lease=candidate;
       if (!lease || lease.account!==id) {
         retirePartition(id);
-        if (!abort.aborted) warnConnection(config.credentialVaultKey ? "identity" : "credential");
+        if (!abort.aborted) warnConnection(config.credentialVaultKey ? "identity" : "credential",failure);
         if (!lease && !config.credentialVaultKey) return {idleUntil:Date.now()+10000};
         return Date.now()+10000;
       }
