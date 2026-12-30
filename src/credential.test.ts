@@ -1,3 +1,4 @@
+import {catalogPrincipal} from "./credential.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { randomBytes } from "node:crypto";
 import { lstat, mkdtemp, rm } from "node:fs/promises";
@@ -188,11 +189,14 @@ describe("Gateway credential handling", () => {
     const state = await temporaryState();
     const read = vaultKey();
     await createVaultCredential(state, vaultCredential, read);
+    const signal = new AbortController().signal;
+    const client_info = Buffer.from(JSON.stringify({uid:"synthetic-id",utid:"synthetic-tenant"})).toString("base64url");
     const fetchFn = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "must-not-cache", refresh_token: "lost-rotation", expires_in: 3600 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ client_info, scope:"Files.Read", access_token: "must-not-cache", refresh_token: "lost-rotation", expires_in: 3600 }), { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 401 }));
     const base = { config: { credentialVaultKey: read }, policy: vaultPolicy(), allowedScopes: ["Files.Read"], stateDir: state, requestTimeoutMs: 1000, fetchFn: fetchFn as typeof fetch };
-    await expect(tokenForAuthorizedOperation({ ...base, vaultTestHooks: { beforePublication: () => { throw new Error("synthetic_publish_failure"); } } })).rejects.toThrow("credential_refresh_outcome_uncertain");
+    await expect(tokenForAuthorizedOperation({ ...base, signal, vaultTestHooks: { beforePublication: () => { throw new Error("synthetic_publish_failure"); } } })).rejects.toThrow("credential_refresh_outcome_uncertain");
+    expect(catalogPrincipal(signal, "must-not-cache")).toBeUndefined();
     expect(accessTokenCacheStateForTests().entries).toBe(0);
     await expect(tokenForAuthorizedOperation(base)).rejects.toThrow("credential_reauthorization_required");
     expect(fetchFn).toHaveBeenCalledTimes(1);

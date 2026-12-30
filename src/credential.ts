@@ -177,6 +177,7 @@ export type TokenExchangeOptions = {
 // Trust client_info only from the fixed Microsoft token endpoint, never a decoded access token.
 const principals = new WeakMap<AbortSignal, { token: string; principal: string }>();
 export function catalogPrincipal(signal: AbortSignal, token: string) {
+  if (signal.aborted) return;
   const proof = principals.get(signal);
   return proof?.token === token ? proof.principal : undefined;
 }
@@ -186,13 +187,23 @@ function exchangePrincipal(credential: Credential, payload: Record<string, unkno
   if (typeof info !== "string" || info.length > 4096 || !/^[a-zA-Z0-9_-]+={0,2}$/.test(info) ||
       typeof payload.scope !== "string") return;
   try {
-    const {uid, utid} = JSON.parse(Buffer.from(info, "base64url").toString("utf8"));
-    const id = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-    if (![uid,utid].every(v => typeof v === "string" && id.test(v) && /[1-9a-f]/i.test(v))) return;
-    const grants = [...new Set(payload.scope.toLowerCase().split(/\s+/).filter(Boolean))].sort();
-    if (!requested.every(scope => grants.includes(scope.toLowerCase()))) return;
+    const bytes = Buffer.from(info, "base64url");
+    const encoded = bytes.toString("base64url");
+    if (info !== encoded && info !== encoded.padEnd(Math.ceil(encoded.length / 4) * 4, "=")) return;
+    const identity = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
+    if (!identity || typeof identity !== "object" || Array.isArray(identity)) return;
+    const {uid, utid} = identity;
+    // Keep the full provider pair. A tenant sentinel is not an account type.
+    const component = (v: unknown): v is string => typeof v === "string" && /^[!-~]{1,512}$/.test(v);
+    if (!component(uid) || !component(utid) || uid === "00000000-0000-0000-0000-000000000000") return;
+    const canonicalId = (v: string) => /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(v)
+      ? v.toLowerCase() : v;
+    const scopeName = (v: string) => v.toLowerCase().replace(/^https:\/\/graph\.microsoft\.com\//, "");
+    const grants = [...new Set(payload.scope.split(/\s+/).filter(Boolean).map(scopeName))].sort();
+    if (!requested.length || !grants.every(v => /^[a-z0-9_.-]+$/.test(v)) ||
+        !requested.every(scope => grants.includes(scopeName(scope)))) return;
     return createHash("sha256").update(JSON.stringify(["ms-client-v1",credential.clientId,
-      credential.tenant.toLowerCase(),uid.toLowerCase(),utid.toLowerCase(),grants])).digest("hex");
+      credential.tenant.toLowerCase(),canonicalId(uid),canonicalId(utid),grants])).digest("hex");
   } catch { return; }
 }
 

@@ -56,7 +56,7 @@ it.each(["start","route-oauth","route-fetch","first-route","revoke-oauth","stop-
         expect(entered).toBe(false);
       }
       config.sessionAccounts=[route];
-      await vi.advanceTimersByTimeAsync(65000);
+      await vi.advanceTimersToNextTimerAsync();
     }
     await vi.advanceTimersByTimeAsync(1000);
     for(let i=0;i<30&&!entered;i++)await new Promise(r=>sleep(r,20));
