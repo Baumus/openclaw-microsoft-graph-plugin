@@ -94,3 +94,90 @@ it("rejects a first insert when identity switches immediately before the write l
     expect(replacement!.db.prepare("SELECT count(*) AS n FROM connection_v1 WHERE payload IS NOT NULL").get()?.n).toBe(0);
   } finally {store.close();first.close();replacement?.close();rmSync(state,{recursive:true});}
 });
+
+import {catalogPrincipal} from "./credential.js";
+
+const orgUid = "11111111-1111-1111-1111-111111111111";
+const orgTenant = "22222222-2222-2222-2222-222222222222";
+const zero = "00000000-0000-0000-0000-000000000000";
+async function proof(uid: unknown, scope = "Files.Read", utid: unknown = orgTenant, raw?: string) {
+  const state = realpathSync(mkdtempSync(join(tmpdir(), "proof-")));
+  try {
+    await createVaultCredential(state, {clientId:"synthetic-client", refreshToken:"synthetic-refresh",
+      tenant:"synthetic-tenant", scopes:["Files.Read","offline_access"]}, key);
+    const controller = new AbortController();
+    const client_info = raw ?? Buffer.from(JSON.stringify({uid, utid})).toString("base64url");
+    const token = await tokenForAuthorizedOperation({stateDir:state, config:{credentialVaultKey:key},
+      policy:graphPolicyFixture(), allowedScopes:["Files.Read"], signal:controller.signal,
+      fetchFn:async()=>Response.json({access_token:"synthetic-access", scope, expires_in:3600, client_info})});
+    const result = catalogPrincipal(controller.signal, token);
+    controller.abort();
+    expect(catalogPrincipal(controller.signal, token)).toBeUndefined();
+    return result;
+  } finally { rmSync(state,{recursive:true}); }
+}
+it("keeps opaque home IDs distinct without inferring the account type", async()=>{
+  const a = await proof("AbC123456789abcd", "Files.Read", zero);
+  expect(a).toBeDefined();
+  expect(a).not.toBe(await proof("abc123456789abcd", "Files.Read", zero));
+  expect(a).not.toBe(await proof("AbC123456789abcd"));
+});
+it("recognizes only equivalent Graph grants", async()=>{
+  const a = await proof(orgUid);
+  expect(a).toBeDefined();
+  expect(await proof(orgUid,"https://graph.microsoft.com/Files.Read")).toBe(a);
+  for (const scope of ["Files.Read.All","https://graph.microsoft.com.example/Files.Read","https://graph.microsoft.com//Files.Read",""])
+    expect(await proof(orgUid, scope)).toBeUndefined();
+});
+it("rejects malformed or empty identity components", async()=>{
+  for (const uid of [null, [], zero, "", "a b", "a\u0000", "x".repeat(513)])
+    expect(await proof(uid)).toBeUndefined();
+});
+
+import {createHash} from "node:crypto";
+it("preserves the original GUID partition and accepts canonical padding", async()=>{
+  const legacy = createHash("sha256").update(JSON.stringify(["ms-client-v1","synthetic-client",
+    "synthetic-tenant",orgUid,orgTenant,["files.read"]])).digest("hex");
+  expect(await proof(orgUid)).toBe(legacy);
+  const bytes = Buffer.from(JSON.stringify({uid:orgUid,utid:orgTenant}));
+  const padded = bytes.toString("base64").replaceAll("+","-").replaceAll("/","_");
+  expect(padded.endsWith("=")).toBe(true);
+  expect(await proof(orgUid,"Files.Read",orgTenant,padded)).toBe(legacy);
+  for (const raw of ["null","[]","{","{}",'{"uid":"x","utid":42}'].map(x=>Buffer.from(x).toString("base64url"))
+      .concat([padded+"=",padded+"!",Buffer.from([0xff]).toString("base64url")]))
+    expect(await proof(orgUid,"Files.Read",orgTenant,raw)).toBeUndefined();
+  for (const tenant of [null, [], "", "a b", "a\u0000", "x".repeat(513)])
+    expect(await proof(orgUid,"Files.Read",tenant)).toBeUndefined();
+});
+it("binds a cached opaque identity to each operation and fences the previous lease", async()=>{
+  const state = realpathSync(mkdtempSync(join(tmpdir(),"lease-proof-")));
+  const credentials = [0,1].map(()=>realpathSync(mkdtempSync(join(tmpdir(),"vault-proof-"))));
+  const leases: NonNullable<ReturnType<typeof isolatedGeneration>>[] = [];
+  try {
+    for (const [i,stateDir] of credentials.entries()) {
+      await createVaultCredential(stateDir,{clientId:"synthetic-client",refreshToken:"synthetic-refresh",
+        tenant:"synthetic-tenant",scopes:["Files.Read","offline_access"]},key);
+      const client_info = Buffer.from(JSON.stringify({uid:"opaque"+i,utid:zero})).toString("base64url");
+      let exchanges = 0;
+      const base = {stateDir, config:{credentialVaultKey:key},policy:graphPolicyFixture(),allowedScopes:["Files.Read"],
+        fetchFn:async()=>{exchanges++; return Response.json({access_token:"access"+i,client_info,
+          expires_in:3600,scope:"https://graph.microsoft.com/Files.Read"});}};
+      const first = new AbortController().signal;
+      const token = await tokenForAuthorizedOperation({...base,signal:first});
+      const signal = new AbortController().signal;
+      expect(catalogPrincipal(signal,token)).toBeUndefined();
+      expect(await tokenForAuthorizedOperation({...base,signal})).toBe(token);
+      expect(exchanges).toBe(1);
+      expect(catalogPrincipal(signal,"wrong")).toBeUndefined();
+      expect(catalogPrincipal(signal,token)).toBe(catalogPrincipal(first,token));
+      const lease = isolatedGeneration(state,"work",undefined,key,{signal,token})!;
+      expect(lease).toBeDefined();
+      leases.push(lease);
+      expect(lease.valid(key)).toBe(true);
+    }
+    expect(leases[0]!.valid(key)).toBe(false);
+  } finally {
+    for (const lease of leases) lease.close?.();
+    for (const path of [state,...credentials]) rmSync(path,{recursive:true});
+  }
+});
