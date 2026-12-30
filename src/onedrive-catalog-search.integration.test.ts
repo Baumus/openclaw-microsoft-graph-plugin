@@ -4199,3 +4199,49 @@ it("446: reports a bounded connection startup failure without raw details", asyn
     vi.useRealTimers();
   }
 });
+
+it.each([true,false])("446: confirmed root instructions allow a dated miss only after linked preflight (present=%s)",async present=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,{label:"documents",policyOnly:true,unpinned:true},true);
+  if(!("policy" in f.config)) throw Error("missing default policy");
+  f.root.agents_instructions="trusted";
+  f.config.policy.connectionCatalog=true;
+  const db=syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const provider=globalThis.fetch;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const path=decodeURIComponent(new URL(input).pathname);
+    if(present && path.endsWith("/A/items/a:/AGENTS.md:/content")) return new Response("Fixture instructions");
+    if(present && path.endsWith("/A/items/a:/AGENTS.md:")) return Response.json({...f.files[0],name:"AGENTS.md",id:"rule",size:20,parentReference:{driveId:"A",id:"a"}});
+    if(path.endsWith("/A/items/rule/content")) return new Response("Fixture instructions");
+    if(path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    const response=await provider(input);
+    if(!path.endsWith("/A/items/a/delta")) return response;
+    const body=await response.json();
+    body.value.push({...f.files[0],name:"AGENTS.md",id:"rule",parentReference:{driveId:"A",id:"a"}});
+    return Response.json(body);
+  });
+  const miss=()=>f.run({mode:"filename_exact",query:"Absent446.pdf",findAll:false});
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    const challenge=await f.acknowledge({relativeDirectory:""});
+    expect(challenge.acknowledgementRequired).toBe(present);
+    if(!present) {
+      expect((await miss()).coverage?.catalog_no_match).not.toBe(true);
+      return;
+    }
+    expect(await f.acknowledge({relativeDirectory:"",acknowledgement:challenge.acknowledgement})).toMatchObject({acknowledgementRequired:false});
+    expect((await miss()).coverage?.catalog_no_match).not.toBe(true);
+    for(const relativeDirectory of ["Shared","Mirror"]) {
+      const result=await f.acknowledge({relativeDirectory});
+      expect(result.ok).toBe(true);
+      if(result.acknowledgementRequired) await f.acknowledge({relativeDirectory,acknowledgement:result.acknowledgement});
+    }
+    f.calls.length=0;
+    expect((await miss()).coverage).toMatchObject({catalog_status:"synced",catalog_no_match:true,catalog_as_of:expect.any(String)});
+    const rule=await f.run({mode:"filename_exact",query:"AGENTS.md",findAll:false});
+    expect(rule.coverage?.catalog_no_match).not.toBe(true);
+    expect(f.calls.filter(path=>/\/(children|delta)$/.test(path))).toEqual([]);
+  } finally { await f.service().stop(); db.close(); vi.useRealTimers(); }
+});

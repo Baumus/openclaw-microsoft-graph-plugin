@@ -200,14 +200,14 @@ export class OneDriveAgentsSessionCache {
   }
 
   /** Approval preflight: inspect only previously discovered instructions; never fetch. */
-  cachedAcknowledgement(params: { sessionId: string; agentId: string; rootPin: string; relativeDirectories: string[]; acknowledgement?: string; now?: number }): "ready" | "discover" | "invalid" {
+  cachedAcknowledgement(params: { requirePresentRoot?: boolean; sessionId: string; agentId: string; rootPin: string; relativeDirectories: string[]; acknowledgement?: string; now?: number }): "ready" | "discover" | "invalid" {
     const root = this.roots.get(rootCacheKey(params.sessionId, params.agentId, params.rootPin));
     const now = params.now ?? Date.now();
     if (!root || root.closed || now - root.lastAccess >= this.limits.ttlMs || (root.firstContentLoadAt !== undefined && now - root.firstContentLoadAt >= ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS)) return "discover";
     const paths = candidatePathsForDirectories([...new Set(params.relativeDirectories)]);
     const entries = paths.map((path) => root.entries.get(path));
     // discoverMany stops at a confirmed absent root and never loads descendants.
-    if (entries[0]?.present === false) return "ready";
+    if (entries[0]?.present === false) return params.requirePresentRoot ? "discover" : "ready";
     if (entries.some((entry) => !entry)) return "discover";
     const chain = entries.flatMap((entry) => entry!.present ? [{ relativePath: entry!.relativePath, bytes: entry!.bytes, sha256: entry!.sha256 }] : []);
     if (params.acknowledgement !== undefined) {

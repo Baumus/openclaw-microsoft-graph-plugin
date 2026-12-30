@@ -2715,7 +2715,13 @@ const plugin = defineToolPlugin({
                   return visible;
                 },relative=>{
                   const name=fold(relative.slice(relative.lastIndexOf("/")+1));
-                  return name===exact || name==="agents.md";
+                  if (name===exact) return true;
+                  if (name!=="agents.md") return false;
+                  // A cached absent root short-circuits descendant discovery.
+                  // Only an acknowledged, present root rule may clear this guard.
+                  return relative!=="AGENTS.md" || oneDriveAgentsSessionCache.cachedAcknowledgement({
+                    sessionId,agentId:agent,rootPin,relativeDirectories:[""],requirePresentRoot:true
+                  })!=="ready";
                 },()=>{expiredProof=true;});
               if(expiredProof && ready()) {
                 return {ok:true,operation:"search",root_label:rootLabel,
