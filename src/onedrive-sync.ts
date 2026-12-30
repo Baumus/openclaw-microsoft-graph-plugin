@@ -11,7 +11,7 @@ type Row = CatalogUnit["rows"][number];
 type State = NonNullable<CatalogSnapshot["sync"]>;
 export type { SyncAccess } from "./onedrive-catalog.js";
 type Options = { token: string; fetchFn?: typeof fetch; signal?: AbortSignal;
-  yieldAt?: number; preview?: SyncAccess; pages?: number; recoverCheckpoint?: boolean; maintenance?: boolean; allowMaintenance?: boolean };
+  observationCeiling?: number; yieldAt?: number; preview?: SyncAccess; pages?: number; recoverCheckpoint?: boolean; maintenance?: boolean; allowMaintenance?: boolean };
 
 function check(condition: unknown): asserts condition {
   if (!condition) throw Error("sync_unavailable");
@@ -270,9 +270,14 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
     if (previous?.retryAt && previous.retryAt > now) return { status: "throttled", retryAt: previous.retryAt };
     if (options.maintenance && previous && routesAllowed(scope, previous.units) && !previous.running && previous.started <= now
       && now - previous.started < catalogFreshMs) return { status: "fresh" };
-    const state: State = previous ?? { started: now, running: true, units: [] };
+    // A follower can consume earlier observations even if a later request
+    // diverges. Bound freshness only, never scheduling, attempts or backoff.
+    const ceiling = options.maintenance ? options.observationCeiling : undefined;
+    const sliceStart = Math.min(now, ceiling ?? now);
+    const state: State = previous ?? { started: sliceStart, running: true, units: [] };
+    if (state.running && ceiling !== undefined) state.started = Math.min(state.started, sliceStart);
     if (!state.running) {
-      state.started = now;
+      state.started = sliceStart;
       state.running = true;
       for (const unit of state.units) unit.phase = "pending";
     }
@@ -313,11 +318,11 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
           })),
         })) return;
       }
-      if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now()-now < catalogFreshMs) {
+      if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now()-sliceStart < catalogFreshMs) {
         // Children units clear their rows on entry. Only reuse visited units
         // inside this traversal's original freshness window.
         const cumulative = state.started <= now && Date.now() - state.started < catalogFreshMs;
-        const observedAt = cumulative ? state.started : now;
+        const observedAt = cumulative ? state.started : sliceStart;
         const units = state.units.map(source => {
           const ids = linkedRecent.get(source) ?? new Set<string>();
           if (cumulative && source !== unit && source.phase !== "pending" && source.mode === "children")
@@ -343,11 +348,11 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
         return;
       }
       if (!preview || !options.maintenance || state.units.length !== 1 || unit.mode !== "children" ||
-          !recent.size || Date.now() < now || Date.now() - now >= catalogFreshMs) return;
+          !recent.size || Date.now() < now || Date.now() - sliceStart >= catalogFreshMs) return;
       // Keep earlier children only within this traversal's original freshness
       // window. Never renew their observation time on a later page.
       const cumulative = state.started <= now && Date.now() - state.started < catalogFreshMs;
-      const observedAt = cumulative ? state.started : now;
+      const observedAt = cumulative ? state.started : sliceStart;
       if (cumulative) for (const row of unit.rows) if (!row.remote) recent.add(row.item);
       const rows = new Map(unit.rows.map(row => [row.item, row]));
       for (const id of [...recent]) {
@@ -388,6 +393,7 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
           unit.folders = [unit.identity.item];
         }
       }
+      if (ceiling !== undefined) unit.observedAt = Math.min(unit.observedAt, sliceStart);
       persist();
       stage = "scope";
       const path = endpoint(unit);

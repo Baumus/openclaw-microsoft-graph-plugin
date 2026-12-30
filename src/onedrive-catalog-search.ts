@@ -116,6 +116,7 @@ function localBinding(host: Host, account: string, root: AllowedRoot, agent: str
 const timing = debuglog("openclaw-onedrive-catalog");
 
 type CatalogRequest = {
+  maintenanceBatch?: { request: typeof fetch; startedAt: number };
   agent?: string; account?: string; sessionId?: string; sessionKey?: string;
   policyDigest: string; current: () => boolean;
   yieldAt?: number;
@@ -200,6 +201,8 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
   const account = routedAccount ?? "@legacy";
   const mode = catalogMode(api, account, agent, root.label);
   if (mode === "disabled" || mode === "invalid") return;
+  const batch = collect && !request.repair && mode === "legacy" ? request.maintenanceBatch : undefined;
+  const maintenanceFetch = batch?.request;
   const bindings = host.bindings.filter(b => b.account === account && b.agent === agent &&
     b.sessionId === sessionId && b.root === root.label);
   const discovery = request.discovery && !request.exhaustive;
@@ -305,7 +308,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
         };
       const observed = await catalogMounts(root, token, signal, (url, init) => {
         if (!authorized()) throw Error("access_denied");
-        return fetch(url, init);
+        return (maintenanceFetch ?? fetch)(url, init);
       }, path, name => request.instructionReady?.(name) === true);
       if (!authorized() || (!path && !observed.every(pin => ready(pin.path)))) return;
       if (!observed.length && !path) return;
@@ -319,7 +322,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     const resolve = (relative: string, pending?: Map<string, Promise<unknown>>, valid = authorized, budget = signal) =>
       resolveOneDriveShortcutPath(strict, relative, token, budget, (url, init) => {
         if (!valid()) throw Error("access_denied");
-        return fetch(url, init);
+        return (maintenanceFetch ?? fetch)(url, init);
       }, undefined, undefined, undefined, false, true, undefined, pending);
     let folderRef: { drive: string; id: string } | undefined;
     let preflightPassed = false;
@@ -465,7 +468,8 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       return;
     }
     if (request.maintenance) {
-      const result = await syncOneDriveCatalog(scope, { token, signal, pages: 16, preview, yieldAt: request.yieldAt,
+      const result = await syncOneDriveCatalog(scope, { token, signal, fetchFn: maintenanceFetch,
+        observationCeiling: batch?.startedAt, pages: 16, preview, yieldAt: request.yieldAt,
         recoverCheckpoint: true, maintenance: true, allowMaintenance: true });
       if (!authorized()) return;
       if (preview && (result.status === "fresh" || ("denied" in result && result.denied))) forgetCatalogProgress(preview);

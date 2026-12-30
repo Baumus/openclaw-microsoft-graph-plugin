@@ -2721,27 +2721,61 @@ const plugin = defineToolPlugin({
               }
               if(resume) throw Error("invalid_continuation");
               let expiredProof=false;
-              let completeScope=true;
-              const oldest=ranked || pinnedFolder || (scopedExact && (oneDriveAgentsSessionCache.cachedAcknowledgement({sessionId,agentId:agent,rootPin,relativeDirectories:["",path]})!=="ready")) ? undefined : reader?.proveMiss(
-                {drive:root.drive_id,item:root.item_id},()=>ready() && completeScope,
-                (relative,row)=>{
-                  if(!row.folder) return true;
-                  const visible=oneDriveAgentsSessionCache.cachedAcknowledgement({
-                    sessionId,agentId:agent,rootPin,relativeDirectories:[relative]
-                  })==="ready";
-                  // Unknown is not an exclusion: never certify an incomplete scope.
-                  if(!visible) completeScope=false;
-                  return visible;
-                },relative=>{
-                  const name=fold(relative.slice(relative.lastIndexOf("/")+1));
-                  if (name===exact) return true;
-                  if (name!=="agents.md") return false;
-                  // A cached absent root short-circuits descendant discovery.
-                  // Only an acknowledged, present root rule may clear this guard.
-                  return relative!=="AGENTS.md" || oneDriveAgentsSessionCache.cachedAcknowledgement({
-                    sessionId,agentId:agent,rootPin,relativeDirectories:[""],requirePresentRoot:true
-                  })!=="ready";
-                },()=>{expiredProof=true;},{directory:path,directOnly:!!directOnly});
+              const missingRules=new Set<string>();
+              const checkMiss=()=>{
+                let completeScope=true;
+                const oldest=ranked || pinnedFolder || (scopedExact && (oneDriveAgentsSessionCache.cachedAcknowledgement({sessionId,agentId:agent,rootPin,relativeDirectories:["",path]})!=="ready")) ? undefined : reader?.proveMiss(
+                  {drive:root.drive_id,item:root.item_id},()=>ready() && completeScope,
+                  (relative,row)=>{
+                    if(!row.folder) return true;
+                    const visible=oneDriveAgentsSessionCache.cachedAcknowledgement({
+                      sessionId,agentId:agent,rootPin,relativeDirectories:[relative]
+                    })==="ready";
+                    // Unknown is not an exclusion: never certify an incomplete scope.
+                    if(!visible) {
+                      completeScope=false;
+                      if(missingRules.size<2) missingRules.add(relative);
+                    }
+                    return visible;
+                  },relative=>{
+                    const name=fold(relative.slice(relative.lastIndexOf("/")+1));
+                    if (name===exact) return true;
+                    if (name!=="agents.md") return false;
+                    // A cached absent root short-circuits descendant discovery.
+                    // Only an acknowledged, present root rule may clear this guard.
+                    return relative!=="AGENTS.md" || oneDriveAgentsSessionCache.cachedAcknowledgement({
+                      sessionId,agentId:agent,rootPin,relativeDirectories:[""],requirePresentRoot:true
+                    })!=="ready";
+                  },()=>{expiredProof=true;},{directory:path,directOnly:!!directOnly});
+                return completeScope ? oldest : undefined;
+              };
+              let oldest=checkMiss();
+              // Only resolve one missing instruction chain under a ready parent.
+              // Never infer acknowledgement from Delta or enumerate the folder.
+              if(oldest===undefined && !expiredProof && missingRules.size===1 && reader &&
+                  scopedExact && !ranked && ready() && !requestReason) {
+                const directory=[...missingRules][0]!;
+                const parent=directory.slice(0,Math.max(0,directory.lastIndexOf("/")));
+                const sameReader=()=>ready() && connectionReaders.get(api)?.(account ?? "@legacy",bounded,token)===reader;
+                if(sameReader() && oneDriveAgentsSessionCache.cachedAcknowledgement({
+                  sessionId,agentId:agent,rootPin,relativeDirectories:[parent]
+                })==="ready"){
+                  try {
+                    const generation=reader.pageGeneration();
+                    await oneDriveAgentsSessionCache.discoverMany({sessionId,agentId:agent,rootPin,rootLabel,
+                      relativeDirectories:[directory],parallelism:1,signal:bounded,
+                      load:async(relative,signal)=>{
+                        if(!sameReader() || reader.pageGeneration()!==generation) throw Error("access_denied");
+                        return driveReadInstructionsCandidate(root,relative,token,ONEDRIVE_AGENTS_MAX_FILE_BYTES,
+                          signal?AbortSignal.any([bounded,signal]):bounded,fetch);
+                      }});
+                    if(sameReader() && generation===reader.pageGeneration()) oldest=checkMiss();
+                  } catch {
+                    bounded.throwIfAborted();
+                    if(!current()) throw Error("access_denied");
+                  }
+                }
+              }
               if(expiredProof && ready()) {
                 return {ok:true,operation:"search",root_label:rootLabel,
                   ...searchPage({...hintPage,coverage:{...hintPage.coverage,catalog_status:"stale"}}),
@@ -5980,7 +6014,7 @@ plugin.register = (api) => {
       }
       return {stateDir, scopes};
     };
-    const partitions = new Map<string,{generation:string; close:()=>void; retire:()=>void; lease:NonNullable<ReturnType<typeof isolatedGeneration>>; current:()=>boolean; pass:ReturnType<typeof connectionQueue>}>();
+    const partitions = new Map<string,{transportId:symbol; generation:string; close:()=>void; retire:()=>void; lease:NonNullable<ReturnType<typeof isolatedGeneration>>; current:()=>boolean; pass:ReturnType<typeof connectionQueue>}>();
     let turn = 0;
     // Provider embargoes outlive volatile views, including service stop/start.
     const retryUntil = new Map<string,number>();
@@ -6117,7 +6151,7 @@ plugin.register = (api) => {
           checkpointPage(target,await request(resumeFeedUrl(target,cursor),signal)),
           store,request,retentionViews(policy.services.onedrive.allowed_roots),
           createHash("sha256").update(generation).digest("hex"));
-        partitions.set(id,{generation,lease,current,pass,close:store.close, retire:store.retire});
+        partitions.set(id,{transportId:Symbol(),generation,lease,current,pass,close:store.close, retire:store.retire});
         } catch(error) { lease.close?.(); throw error; }
       }
       const active = partitions.get(id)!;
@@ -6147,16 +6181,28 @@ plugin.register = (api) => {
     const worker = serviceApi.registerService ? catalogWorker(() => authority()?.scopes ?? [], scope => {
       if ((api.pluginConfig as RuntimeConfig).enabled !== true || stateResolver(process.env) !== scope.stateDir) throw Error("access_denied");
       return setupGrant(scope).policyDigest;
-    }, async (scope, abort, current) => {
+    }, async (scope, abort, current, transport) => {
       const {accountId,config,policyDigest} = setupGrant(scope);
       // Leave room for the final page, authorization and encrypted checkpoint.
       const yieldAt = performance.now() + (config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS) / 2;
       return accountContext.run(accountId, () => withDrive(config,scope.agent,scope.root,"read",abort,async (root,token,signal): Promise<CatalogHealth> => {
+        const partition = partitions.get(scope.account);
+        const sequence = transport && partition?.lease.principal && catalogPrincipal(signal,token) === partition.lease.principal
+          ? transport.begin(partition.transportId, scope.root, scope.agent, () =>
+              !signal.aborted && partitions.get(scope.account) === partition && partition.current() && current())
+          : undefined;
         let health: CatalogHealth = {state:"failed"};
-        await catalogSearch(registrationApi,{account:accountId,agent:scope.agent,root,token,signal,
-          path:"",query:"",mode:"filename_contains",filters:{},limit:1,policyDigest,current,discovery:true,
-          exhaustive:false,automatic:true,yieldAt,maintenance:value=>{health=value;}});
-        return health;
+        let success = false;
+        try {
+          await catalogSearch(registrationApi,{account:accountId,agent:scope.agent,root,token,signal,
+            path:"",query:"",mode:"filename_contains",filters:{},limit:1,policyDigest,current,discovery:true,
+            exhaustive:false,automatic:true,yieldAt,maintenanceBatch:sequence,maintenance:value=>{
+              health=value;
+              success=value.state==="ready" && !value.continuing;
+            }});
+          return health;
+        } catch (error) { success = false; throw error; }
+        finally { sequence?.finish(success); }
       },()=>{if (!current()) throw Error("access_denied");}));
     }, authority, async (scope, abort, current, hint) => {
       const {accountId,config,policyDigest} = setupGrant(scope);

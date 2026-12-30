@@ -9,6 +9,19 @@ import { afterEach, expect, it, vi } from "vitest";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 
 const publishedFeed = vi.hoisted(()=>vi.fn());
+const generation = vi.hoisted(()=>({revision:0,observed:vi.fn()}));
+vi.mock(import("./connection-queue.js"),async importOriginal=>{
+  const original=await importOriginal();
+  return {...original,connectionQueue:(...args)=>{
+    const queue=original.connectionQueue(...args);
+    const read=queue.pageGeneration;
+    queue.pageGeneration=()=>{
+      generation.observed(generation.revision);
+      return read()+":"+generation.revision;
+    };
+    return queue;
+  }};
+});
 vi.mock(import("./connection-feed.js"),async importOriginal=>{
   const original=await importOriginal();
   return {...original,stageFeed:(host,base)=>original.stageFeed({...host,commit:(...args)=>{
@@ -34,6 +47,8 @@ vi.mock("./credential.js", async actual => ({
 }));
 const dirs: string[] = [];
 afterEach(() => {
+  generation.revision=0;
+  generation.observed.mockClear();
   instructions.clear();
   tpm.mockReset();
   isolated.mockReset();
@@ -50,6 +65,11 @@ const healthy = scopes.flatMap((relativePath) =>
   [true, false].map(directOnly => ({ relativePath, directOnly, query: "Absent.pdf", nested: false, outcome: "miss" })));
 const cases = [
   ...healthy,
+  // A fresh Delta tree includes an unvisited ordinary directory with no rule.
+  { relativePath: "", directOnly: false, query: "Absent.pdf", nested: "empty", outcome: "miss" },
+  ...["live-rule","failure","malformed","session","revoked","expired","generation","restart"].map(nested=>({
+    relativePath:"", directOnly:false, query:"Absent.pdf", nested, outcome:"guarded"
+  })),
   ...scopes.map((relativePath,i) => ({
     relativePath, directOnly: true, query: targets[(i+1)%3], nested: false, outcome: "miss"
   })),
@@ -91,13 +111,24 @@ async ({relativePath,directOnly,query,nested,outcome})=>{
     const url=new URL(input);
     const path=decodeURIComponent(url.pathname.slice(5));
     calls.push(path);
+    if(outcome==="guarded" && path==="/drives/A/items/a:/Other/AGENTS.md:/content"){
+      if(nested==="live-rule")return new Response("Unacknowledged rule");
+      if(nested==="restart"){await service.stop();service.start();}
+      if(nested==="generation")generation.revision++;
+      if(nested==="session")instructions.clear();
+      if(nested==="failure")return new Response(null,{status:403});
+      if(nested==="malformed")return new Response(new Uint8Array([255]));
+      if(nested==="revoked")delete root.agents["fixture-reader"];
+      if(nested==="expired")vi.setSystemTime(Date.now()+310000);
+      return Response.json({error:{code:"itemNotFound"}},{status:404});
+    }
     if(path==="/drives/A/items/a:/AGENTS.md:/content"||path==="/drives/A/items/rule/content")return new Response("Fixture instructions");
-    if(nested && path==="/drives/A/items/other/children")return Response.json({value:[nestedRule]});
-    if(nested && path==="/drives/A/items/other:/AGENTS.md:")return Response.json(nestedRule);
+    if(nested && path==="/drives/A/items/other/children")return Response.json({value:nested==="empty"?[]:[nestedRule]});
+    if(nested===true && path==="/drives/A/items/other:/AGENTS.md:")return Response.json(nestedRule);
     if(nested && path==="/drives/A/items/nested-rule/content")return new Response("Fixture instructions");
     for(const i of [0,1,2]){
       const base="/drives/"+drives[i]+"/items/"+parent(i).id;
-      const value=i?[files[i]]:[rule,files[0],...links,...(nested?[other,nestedRule]:[])];
+      const value=i?[files[i]]:[rule,files[0],...links,...(typeof nested==="string"?[other]:nested?[other,nestedRule]:[])];
       if(path===base)return Response.json(folder(i));
       if(path===base+"/delta")return Response.json({value,"@odata.deltaLink":url.origin+url.pathname+"?token=done"});
       if(path===base+"/children")return Response.json({value:value.filter(row=>row.parentReference.id===parent(i).id)});
@@ -145,6 +176,17 @@ async ({relativePath,directOnly,query,nested,outcome})=>{
     const result = (await search.execute("search",params)).details;
     expect(unknown).toEqual([]);
     expect(calls.filter(p=>/\/(children|delta)$/.test(p))).toEqual([]);
+    if(outcome==="guarded"){
+      if(nested==="generation"){
+        expect(generation.observed).toHaveBeenCalledWith(generation.revision-1);
+        expect(generation.observed).toHaveBeenCalledWith(generation.revision);
+      }
+      expect(calls).toContain("/drives/A/items/a:/Other/AGENTS.md:/content");
+      if(nested==="live-rule"){
+        const challenge=(await ack.execute("instructions",{...scope,relativeDirectory:"Other"})).details;
+        expect(challenge.acknowledgementRequired).toBe(true);
+      }
+    }
     if(outcome !== "miss"){
       expect(result.coverage?.catalog_no_match).not.toBe(true);
       expect(result.items?.map((row:any)=>row.relative_path) ?? []).toEqual(

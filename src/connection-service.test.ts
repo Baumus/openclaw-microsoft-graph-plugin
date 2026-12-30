@@ -6,10 +6,33 @@ import {createVaultCredential} from "./credential-vault.js";
 import {accountStateDir} from "./accounts.js";
 import {graphPolicyFixture} from "./fixtures/graph-access-policy.js";
 import {DatabaseSync} from "node:sqlite";
-import entry from "./index.js";
+import {createDecipheriv,createHmac} from "node:crypto";
+const entry=(await import(process.env.GRAPH_CONNECTION_ENTRY ?? "./index.js")).default;
+
+// Read only the temporary synthetic service database, never host state.
+function inspectFixture(path:string,key:string) {
+  const db=new DatabaseSync(path,{readOnly:true});
+  try {
+    const principal=db.prepare("SELECT principal FROM connection_identity WHERE singleton=1").get()!.principal;
+    const rows=db.prepare("SELECT id,rev,written,payload FROM connection_v1 WHERE payload IS NOT NULL").all();
+    expect(rows).toHaveLength(1);
+    const row=rows[0]!;
+    const storage=createHmac("sha256",Buffer.from(key,"base64url"))
+      .update(JSON.stringify(["msgraph-connection-storage-v1","work"])).digest();
+    const secret=createHmac("sha256",storage)
+      .update(JSON.stringify(["connection-v1","payload","work",principal,principal,"oauth-client-info-v1"])).digest();
+    const blob=Buffer.from(row.payload as Uint8Array);
+    const reader=createDecipheriv("aes-256-gcm",secret,blob.subarray(0,12));
+    reader.setAAD(Buffer.concat([row.id as Uint8Array,Buffer.from(JSON.stringify([row.rev,row.written]))]));
+    reader.setAuthTag(blob.subarray(12,28));
+    const data=Buffer.concat([reader.update(blob.subarray(28)),reader.final()]).toString();
+    expect(data).not.toContain("DISCARD_");
+    return JSON.parse(data);
+  } finally {db.close();}
+}
 const dirs:string[]=[];
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();for(const d of dirs.splice(0))rmSync(d,{recursive:true,force:true});});
-it.each(["start","route-oauth","route-fetch","first-route","revoke-oauth","stop-oauth","revoke-fetch","stop-fetch","restart","drive-restart","drive-revoke-oauth","drive-revoke-proof"])("registered connection service: %s",async(mode)=>{
+it.each(["readers","metadata","start","route-oauth","route-fetch","first-route","revoke-oauth","stop-oauth","revoke-fetch","stop-fetch","restart","drive-restart","drive-revoke-oauth","drive-revoke-proof"])("registered connection service: %s",async(mode)=>{
   const outer=realpathSync(mkdtempSync(join(process.platform==="linux"?"/tmp":tmpdir(),"connection-service-")));dirs.push(outer);
   const state=join(outer,"private");mkdirSync(state,{mode:0o700});
   vi.stubEnv("OPENCLAW_STATE_DIR",state);
@@ -23,15 +46,16 @@ it.each(["start","route-oauth","route-fetch","first-route","revoke-oauth","stop-
   const route={agentId:"fixture-reader",sessionKey:"synthetic",accountId:"work"};
   const config={sessionAccounts:mode==="first-route"?[]:mode.startsWith("route-")?[route]:undefined,enabled:true,credentialVaultKey:key,accounts:{work:policy}};
   const api={pluginConfig:config,runtime:{state:{resolveStateDir:()=>state}},
-    registerService(s:any){service=s;},registerGatewayMethod(){},registerTool(){},on(){},
+    registerService(s:any){if(s.id==="microsoft-graph-onedrive-catalog"){expect(service).toBeUndefined();service=s;}},registerGatewayMethod(){},registerTool(){},on(){},
     logger:{info(){},warn(){},error(){}}};
   let entered=false,release!:()=>void;
   const gate=new Promise<void>(resolve=>{release=resolve;});
   let proofs=0;
-  let graphCalls=0,second=false;
+  let requests=0,graphCalls=0,second=false;
   let unblock!:()=>void;
   const pending=new Promise<void>(resolve=>{unblock=resolve;});
   vi.stubGlobal("fetch",async(input:string)=>{
+    requests++;
     const url=new URL(input);
     if(url.hostname==="login.microsoftonline.com"){
       entered=true;await gate;
@@ -44,15 +68,20 @@ it.each(["start","route-oauth","route-fetch","first-route","revoke-oauth","stop-
       if(mode==="drive-revoke-proof")config.enabled=false;
       return Response.json({id:"synthetic-drive",owner:{user:{id:second?"other":"original"}}});
     }
+    if(mode==="readers" && !url.pathname.endsWith("/delta"))return Response.json({},{status:404});
     graphCalls++;
     if(mode.endsWith("-fetch"))await pending;
     if(second)return Response.json({},{status:503});
-    return Response.json({value:[],"@odata.deltaLink":url.href+"&token=synthetic"});
+    const value=mode==="metadata" || mode==="readers"?[{id:"allowed",name:"keep.xlsx",file:{mimeType:"DISCARD_MIME"},
+      parentReference:{driveId:"synthetic-drive",id:"synthetic-root",path:"DISCARD_PATH"},
+      webUrl:"DISCARD_URL",description:"DISCARD_BODY",eTag:"v1"}]:[];
+    url.searchParams.set("token","synthetic");
+    return Response.json({value,"@odata.deltaLink":url.href});
   });
   entry.register(api as any);
   expect(service).toBeDefined();
   const sleep=setTimeout;
-  vi.useFakeTimers({toFake:["setTimeout","clearTimeout"]});
+  vi.useFakeTimers({toFake:mode==="readers"?["Date","setTimeout","clearTimeout"]:["setTimeout","clearTimeout"]});
   try {
     await service.start();
     if(mode==="first-route"){
@@ -104,11 +133,77 @@ it.each(["start","route-oauth","route-fetch","first-route","revoke-oauth","stop-
       return;
     }
     await until(()=>count()===1);
+    if(mode==="readers"){
+      const file=join(directory,files[0]!);
+      const original=inspectFixture(file,key);
+      expect(JSON.stringify(original.feeds)).toContain("keep.xlsx");
+      const grant=root.agents["fixture-reader"]!;
+      const changes: (typeof root.agents)[]=[{"fixture-reader":grant,"secondary-agent":grant},{"secondary-agent":grant}];
+      for(const agents of changes){
+        const before=graphCalls;
+        const revision=()=>{
+          const db=new DatabaseSync(file,{readOnly:true});
+          try{return Number(db.prepare("SELECT rev FROM connection_v1 WHERE payload IS NOT NULL").get()?.rev);}
+          finally{db.close();}
+        };
+        const previous=revision();
+        root.agents={...agents};
+        // Advance in worker-sized steps; allow real vault I/O to finish
+        // before advancing the synthetic clock past a request deadline.
+        for(let i=0;i<12 && graphCalls===before;i++){
+          await vi.advanceTimersByTimeAsync(30000);
+          await new Promise(r=>sleep(r,100));
+        }
+        expect(graphCalls).toBeGreaterThan(before);
+        await until(()=>revision()>previous);
+        expect(inspectFixture(file,key).authority).toEqual(original.authority);
+        expect(inspectFixture(file,key).feeds).toEqual(original.feeds);
+      }
+      const atRevocation=requests;
+      root.agents={};
+      await vi.advanceTimersByTimeAsync(65000);
+      await until(()=>!existsSync(file)||count()===0);
+      await service.stop();
+      const before=graphCalls;
+      // Optional release qualification: boot the previous distribution on
+      // the same synthetic state after the last reader was removed.
+      const restart=process.env.GRAPH_ROLLBACK_ENTRY
+        ? (await import(process.env.GRAPH_ROLLBACK_ENTRY)).default : entry;
+      service=undefined;
+      restart.register({...api} as any);
+      expect(service).toBeDefined();
+      await service.start();
+      await vi.advanceTimersByTimeAsync(65000);
+      await service.stop();
+      expect(requests).toBe(atRevocation);
+      expect(graphCalls).toBe(before);
+      expect(!existsSync(file)||count()===0).toBe(true);
+      if(process.env.GRAPH_ROLLBACK_ENTRY){
+        root.agents={"fixture-reader":grant};
+        service=undefined;
+        restart.register({...api} as any);
+        expect(service).toBeDefined();
+        await service.start();
+        await vi.advanceTimersByTimeAsync(1000);
+        await until(()=>graphCalls>before && count()===1);
+        await service.stop();
+        expect(inspectFixture(file,key).feeds).toEqual(original.feeds);
+      }
+      return;
+    }
     await service.stop();
+    if(mode==="metadata"){
+      const saved=inspectFixture(join(directory,files[0]!),key);
+      expect(Object.keys(saved).sort()).toEqual(["authority","feeds","format","roots"]);
+      expect(saved.feeds).toEqual([[JSON.stringify(["synthetic-drive","synthetic-root"]),"synthetic",
+        [["allowed",{id:"allowed",name:"keep.xlsx",parent:"synthetic-root",folder:false,version:"v1"}]]]]);
+    }
     if(mode==="drive-restart")expect(proofs).toBeGreaterThanOrEqual(2);
     if(mode==="restart" || mode==="drive-restart"){
       second=true;graphCalls=0;
+      service=undefined;
       entry.register({...api} as any);
+      expect(service).toBeDefined();
       await service.start();
       await vi.advanceTimersByTimeAsync(1000);
       await until(()=>graphCalls>0);

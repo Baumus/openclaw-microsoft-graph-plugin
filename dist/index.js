@@ -674,14 +674,14 @@ async function graphStreamRequest(token2, path, options = {}, fetchFn = fetch) {
   }
   return response;
 }
-async function graphDigestRequest(token2, path, maxBytes2, signal, fetchFn = fetch) {
+async function graphDigestRequest(token2, path, maxBytes3, signal, fetchFn = fetch) {
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") || /[\u0000-\u001f\u007f]/.test(path)) throw new Error("invalid_graph_path");
   return fetchGraphValue(`${GRAPH}${path}`, {
     method: "GET",
     headers: { accept: "application/octet-stream", authorization: "Bearer " + token2 }
   }, signal, fetchFn, {}, async (response) => {
     if (!response.ok) throw providerStatusError(response.status, response);
-    return readDigest(response, maxBytes2);
+    return readDigest(response, maxBytes3);
   });
 }
 function canonicalAttachmentUploadUrl(value, kind) {
@@ -1296,7 +1296,7 @@ function metadataItem(root3, path, item2, resolved) {
     etag: typeof item2.eTag === "string" && item2.eTag.trim() && item2.eTag.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(item2.eTag) ? item2.eTag : null
   };
 }
-async function driveRead(root3, relativePath, token2, mode2, maxBytes2, signal, fetchFn = fetch, target) {
+async function driveRead(root3, relativePath, token2, mode2, maxBytes3, signal, fetchFn = fetch, target) {
   if (!relativePath) throw new Error("invalid_relative_path");
   if (mode2 === "metadata") {
     const item2 = target ? target.metadata : await graphRequest(
@@ -1312,12 +1312,12 @@ async function driveRead(root3, relativePath, token2, mode2, maxBytes2, signal, 
   if (metadata.folder) throw new Error("file_required");
   const mime = String(metadata.file?.mimeType ?? "application/octet-stream").toLowerCase();
   if (!contentTypeAllowed(mime) && !(mode2 === "digest" && target?.followedShortcut && mime.split(";", 1)[0].trim() === "application/vnd.openxmlformats-officedocument.wordprocessingml.document")) throw new Error("unsupported_file_type");
-  if (Number(metadata.size) > maxBytes2) throw new Error("file_too_large");
+  if (Number(metadata.size) > maxBytes3) throw new Error("file_too_large");
   if (mode2 === "digest") {
-    const digest6 = await graphDigestRequest(token2, target ? target.pathname + "/content" : drivePath(root3, relativePath, "/content"), maxBytes2, signal, fetchFn);
+    const digest6 = await graphDigestRequest(token2, target ? target.pathname + "/content" : drivePath(root3, relativePath, "/content"), maxBytes3, signal, fetchFn);
     return { ok: true, operation: "read", item: target ? { ...safeDriveItem(root3, metadata), parent: null, relative_path: relativePath } : safeDriveItem(root3, metadata), bytes: digest6.bytes, mode: mode2, sha256: digest6.sha256 };
   }
-  const bytes = await graphRequest(token2, target ? target.pathname + "/content" : drivePath(root3, relativePath, "/content"), { signal, response: "bytes", maxBytes: maxBytes2 }, fetchFn);
+  const bytes = await graphRequest(token2, target ? target.pathname + "/content" : drivePath(root3, relativePath, "/content"), { signal, response: "bytes", maxBytes: maxBytes3 }, fetchFn);
   const base = { ok: true, operation: "read", item: target ? { ...safeDriveItem(root3, metadata), parent: null, relative_path: relativePath } : safeDriveItem(root3, metadata), bytes: bytes.byteLength, mode: mode2 };
   if (mode2 === "base64") return { ...base, content_base64: Buffer.from(bytes).toString("base64") };
   if (!TEXT_MIME.test(mime)) throw new Error("binary_requires_base64_or_digest");
@@ -1327,10 +1327,10 @@ async function driveRead(root3, relativePath, token2, mode2, maxBytes2, signal, 
     throw new Error("invalid_text_encoding");
   }
 }
-async function driveReadInstructionsCandidate(root3, relativePath, token2, maxBytes2, signal, fetchFn = fetch, pathname) {
-  if (!relativePath || !relativePath.endsWith("AGENTS.md") || !Number.isSafeInteger(maxBytes2) || maxBytes2 < 1) throw new Error("invalid_instruction_candidate");
+async function driveReadInstructionsCandidate(root3, relativePath, token2, maxBytes3, signal, fetchFn = fetch, pathname) {
+  if (!relativePath || !relativePath.endsWith("AGENTS.md") || !Number.isSafeInteger(maxBytes3) || maxBytes3 < 1) throw new Error("invalid_instruction_candidate");
   try {
-    return await graphRequest(token2, pathname ? pathname + "/content" : drivePath(root3, relativePath, "/content"), { signal, response: "bytes", maxBytes: maxBytes2, readRetries: 0 }, fetchFn);
+    return await graphRequest(token2, pathname ? pathname + "/content" : drivePath(root3, relativePath, "/content"), { signal, response: "bytes", maxBytes: maxBytes3, readRetries: 0 }, fetchFn);
   } catch (error) {
     if (error instanceof Error && error.message === "item_not_found") return null;
     throw error;
@@ -5566,6 +5566,119 @@ function effectiveLinks(config, dir, label2, legacyEmpty, revision = "", prior) 
   return result2;
 }
 
+// src/maintenance-transport.ts
+import { createHash as createHash12 } from "node:crypto";
+var lifetime = 5e3;
+var maxBytes2 = 4 * 1024 * 1024;
+function maintenanceTransport() {
+  let batch;
+  let timer;
+  function clear() {
+    clearTimeout(timer);
+    batch?.pages.splice(0);
+    batch = void 0;
+  }
+  function begin(generation2, root3, reader, current) {
+    if (!batch || !batch.ready || batch.generation !== generation2 || batch.root !== root3 || batch.readers.has(reader) || batch.readers.size >= 32 || performance.now() >= batch.expires) {
+      clear();
+      batch = {
+        generation: generation2,
+        root: root3,
+        readers: /* @__PURE__ */ new Set(),
+        pages: [],
+        startedAt: Date.now(),
+        expires: performance.now() + lifetime,
+        remaining: maxBytes2,
+        ready: false
+      };
+      timer = setTimeout(clear, lifetime);
+      timer.unref?.();
+    }
+    const active = batch;
+    const replay = active.ready;
+    active.ready = false;
+    active.readers.add(reader);
+    let offset = 0, consumed = 0;
+    function discard() {
+      if (batch === active) clear();
+    }
+    function valid2() {
+      if (batch !== active || performance.now() >= active.expires) return false;
+      try {
+        return current();
+      } catch {
+        return false;
+      }
+    }
+    const request = async (url, init) => {
+      const signal = init?.signal;
+      if (signal?.aborted) {
+        discard();
+        signal.throwIfAborted();
+      }
+      if (!valid2() || typeof url !== "string" || init?.method !== "GET" || init.body !== void 0 || !init.headers || Object.getPrototypeOf(init.headers) !== Object.prototype || !("authorization" in init.headers) || !init.headers.authorization || Object.keys(init).some((k) => !["method", "headers", "redirect", "body", "signal"].includes(k))) {
+        discard();
+        return fetch(url, init);
+      }
+      const { authorization, ...headers } = init.headers;
+      const key4 = createHash12("sha256").update(JSON.stringify([url, init.redirect, headers])).update(authorization).digest("hex");
+      if (replay) {
+        const page4 = active.pages[offset++];
+        if (page4?.key === key4) {
+          let index = 0;
+          return new Response(new ReadableStream({
+            pull(controller) {
+              if (signal?.aborted || !valid2()) {
+                discard();
+                controller.error(signal?.reason ?? Error("obsolete_maintenance"));
+              } else if (index === page4.chunks.length) {
+                consumed++;
+                controller.close();
+              } else controller.enqueue(page4.chunks[index++].slice());
+            },
+            cancel: discard
+          }, { highWaterMark: 0 }));
+        }
+        discard();
+        return fetch(url, init);
+      }
+      const response = await fetch(url, init);
+      if (!valid2() || response.status !== 200 || !response.body || response.redirected || active.pages.length >= 64) {
+        discard();
+        return response;
+      }
+      const page3 = { key: key4, chunks: [], complete: false };
+      active.pages.push(page3);
+      const length = response.headers.get("content-encoding") ? null : response.headers.get("content-length");
+      let received = 0;
+      const body = response.body.pipeThrough(new TransformStream({
+        transform(chunk, controller) {
+          received += chunk.byteLength;
+          if (batch === active) {
+            active.remaining -= chunk.byteLength;
+            if (active.remaining < 0 || page3.chunks.length >= 1024) discard();
+            else page3.chunks.push(new Uint8Array(chunk));
+          }
+          controller.enqueue(chunk);
+        },
+        flush() {
+          if (length !== null && Number(length) !== received) {
+            discard();
+            throw Error("invalid_provider_response");
+          }
+          page3.complete = valid2() && !signal?.aborted;
+        }
+      }), { signal: signal ?? void 0 });
+      return new Response(body, { headers: response.headers });
+    };
+    return { request, startedAt: active.startedAt, finish(success) {
+      if (!success || !valid2() || !active.pages.length || !active.pages.every((p) => p.complete) || replay && (offset !== active.pages.length || consumed !== offset)) discard();
+      else active.ready = true;
+    } };
+  }
+  return { begin, clear };
+}
+
 // src/catalog-summary.ts
 var count = (n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 function sample(input, now) {
@@ -5588,12 +5701,12 @@ function summarizeCatalog(health, snapshot2, now = Date.now()) {
 }
 
 // src/onedrive-search-setup.ts
-import { createHash as createHash13, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash14, randomUUID as randomUUID2 } from "node:crypto";
 import { lstatSync as lstatSync6, realpathSync as realpathSync4, renameSync, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname, join as join6 } from "node:path";
 
 // src/onedrive-search-storage.ts
-import { createHash as createHash12, randomBytes as randomBytes6 } from "node:crypto";
+import { createHash as createHash13, randomBytes as randomBytes6 } from "node:crypto";
 import {
   readdirSync,
   closeSync as closeSync3,
@@ -5649,7 +5762,7 @@ function privateDirectory(path) {
   check2(info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 4095) === 448 && realpathSync3(path) === path);
 }
 function catalogId({ account, root: root3, agent }) {
-  return createHash12("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
+  return createHash13("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
 }
 function paths({ stateDir, account, root: root3, agent }) {
   check2(isAbsolute3(stateDir) && [account, root3, agent].every((v) => typeof v === "string" && v.trim()));
@@ -5789,7 +5902,7 @@ function statusFields(health, diagnostic) {
 }
 var unavailable2 = (reason) => ({ status: "degraded", reason });
 function marker({ stateDir, account, agent, root: root3 }) {
-  const id4 = createHash13("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
+  const id4 = createHash14("sha256").update(JSON.stringify([account, root3, agent])).digest("hex");
   return join6(stateDir, "onedrive-search-" + id4);
 }
 function safeBase(base) {
@@ -5910,6 +6023,7 @@ function registerSearchSetup(api, stateDir, authorize, probe2, stop, automatic =
 var grace = 5 * 6e4;
 var slot = (s) => JSON.stringify([s.stateDir, s.account, s.agent, s.root]);
 function catalogWorker(list, revision, build2, authority, repair, connectionPass, connectionEnabled = () => true, clearConnectionViews) {
+  const transport = maintenanceTransport();
   let connectionController;
   let connectionDue = 0;
   let preferScope = false;
@@ -5921,6 +6035,7 @@ function catalogWorker(list, revision, build2, authority, repair, connectionPass
   let failed = /* @__PURE__ */ new Set();
   function cancel(scope) {
     const id4 = slot(scope);
+    if (jobs2.has(id4)) transport.clear();
     jobs2.get(id4)?.controller.abort();
     jobs2.delete(id4);
   }
@@ -6034,7 +6149,7 @@ function catalogWorker(list, revision, build2, authority, repair, connectionPass
     try {
       if (manageOneDriveSearchStorage(scope, "enable").status !== "enabled") throw Error("storage");
       if (!current()) return;
-      job.health = await build2(scope, controller.signal, current);
+      job.health = await build2(scope, controller.signal, current, initial ? void 0 : transport);
     } catch {
       job.health = { state: "failed" };
     }
@@ -6079,6 +6194,7 @@ function catalogWorker(list, revision, build2, authority, repair, connectionPass
       },
       async stop() {
         running = false;
+        transport.clear();
         clearConnectionViews?.();
         connectionController?.abort();
         clearTimeout(timer);
@@ -6141,7 +6257,7 @@ function catalogWorker(list, revision, build2, authority, repair, connectionPass
 import { debuglog as debuglog2 } from "node:util";
 
 // src/onedrive-agents-instructions.ts
-import { createHash as createHash14, createHmac as createHmac5, randomBytes as randomBytes7, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { createHash as createHash15, createHmac as createHmac5, randomBytes as randomBytes7, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 var ONEDRIVE_AGENTS_MAX_DEPTH = 16;
 var ONEDRIVE_AGENTS_MAX_REQUESTS = ONEDRIVE_AGENTS_MAX_DEPTH + 1;
 var ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES = 3;
@@ -6202,7 +6318,7 @@ function decodeInstruction(relativePath, bytes) {
     relativePath,
     content,
     bytes: bytes.byteLength,
-    sha256: createHash14("sha256").update(bytes).digest("hex")
+    sha256: createHash15("sha256").update(bytes).digest("hex")
   };
 }
 async function mapBounded(values, limit3, action) {
@@ -6275,7 +6391,7 @@ var OneDriveAgentsSessionCache = class {
     if (entries.some((entry) => !entry)) return "discover";
     const chain = entries.flatMap((entry) => entry.present ? [{ relativePath: entry.relativePath, bytes: entry.bytes, sha256: entry.sha256 }] : []);
     if (params.acknowledgement !== void 0) {
-      const chainHash = createHash14("sha256").update(JSON.stringify(chain)).digest("hex");
+      const chainHash = createHash15("sha256").update(JSON.stringify(chain)).digest("hex");
       return receiptMatches(receiptForChain(root3, chainHash), params.acknowledgement) ? "ready" : "invalid";
     }
     return chain.every((entry) => root3.acknowledgedEntries.has(`${entry.relativePath}\0${entry.sha256}`)) ? "ready" : "discover";
@@ -6436,7 +6552,7 @@ var OneDriveAgentsSessionCache = class {
     const outputBytes = resolved.reduce((total, { entry }) => total + (entry.present ? entry.bytes : 0), 0);
     if (outputBytes > ONEDRIVE_AGENTS_MAX_OUTPUT_BYTES) throw new Error("instruction_output_too_large");
     const chain = resolved.flatMap(({ entry }) => entry.present ? [{ relativePath: entry.relativePath, bytes: entry.bytes, sha256: entry.sha256 }] : []);
-    const chainHash = createHash14("sha256").update(JSON.stringify(chain)).digest("hex");
+    const chainHash = createHash15("sha256").update(JSON.stringify(chain)).digest("hex");
     const expectedReceipt = receiptForChain(root3, chainHash);
     if (acknowledgement !== void 0) {
       if (!receiptMatches(expectedReceipt, acknowledgement)) {
@@ -6474,7 +6590,7 @@ var OneDriveAgentsSessionCache = class {
 var oneDriveAgentsSessionCache = new OneDriveAgentsSessionCache();
 
 // src/onedrive-catalog-search.ts
-import { createHash as createHash15, createHmac as createHmac6 } from "node:crypto";
+import { createHash as createHash16, createHmac as createHmac6 } from "node:crypto";
 
 // src/onedrive-sync.ts
 function check3(condition) {
@@ -6715,9 +6831,12 @@ async function syncOneDriveCatalog(scope, options) {
     const previous2 = loadCatalogProgress(scope)?.sync;
     if (previous2?.retryAt && previous2.retryAt > now) return { status: "throttled", retryAt: previous2.retryAt };
     if (options.maintenance && previous2 && routesAllowed(scope, previous2.units) && !previous2.running && previous2.started <= now && now - previous2.started < catalogFreshMs) return { status: "fresh" };
-    const state = previous2 ?? { started: now, running: true, units: [] };
+    const ceiling = options.maintenance ? options.observationCeiling : void 0;
+    const sliceStart = Math.min(now, ceiling ?? now);
+    const state = previous2 ?? { started: sliceStart, running: true, units: [] };
+    if (state.running && ceiling !== void 0) state.started = Math.min(state.started, sliceStart);
     if (!state.running) {
-      state.started = now;
+      state.started = sliceStart;
       state.running = true;
       for (const unit2 of state.units) unit2.phase = "pending";
     }
@@ -6760,9 +6879,9 @@ async function syncOneDriveCatalog(scope, options) {
           }))
         })) return;
       }
-      if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now() - now < catalogFreshMs) {
+      if (preview && scope.linkedChildrenOnly && linkedRecent.size && Date.now() >= now && Date.now() - sliceStart < catalogFreshMs) {
         const cumulative2 = state.started <= now && Date.now() - state.started < catalogFreshMs;
-        const observedAt2 = cumulative2 ? state.started : now;
+        const observedAt2 = cumulative2 ? state.started : sliceStart;
         const units = state.units.map((source2) => {
           const ids = linkedRecent.get(source2) ?? /* @__PURE__ */ new Set();
           if (cumulative2 && source2 !== unit2 && source2.phase !== "pending" && source2.mode === "children") {
@@ -6794,9 +6913,9 @@ async function syncOneDriveCatalog(scope, options) {
           saveCatalogProgress(preview, { sync: sync2, items: items2, targets: sync2.units.map((u) => ({ identity: u.identity, observedAt: observedAt2, coverage: "partial" })) });
         return;
       }
-      if (!preview || !options.maintenance || state.units.length !== 1 || unit2.mode !== "children" || !recent.size || Date.now() < now || Date.now() - now >= catalogFreshMs) return;
+      if (!preview || !options.maintenance || state.units.length !== 1 || unit2.mode !== "children" || !recent.size || Date.now() < now || Date.now() - sliceStart >= catalogFreshMs) return;
       const cumulative = state.started <= now && Date.now() - state.started < catalogFreshMs;
-      const observedAt = cumulative ? state.started : now;
+      const observedAt = cumulative ? state.started : sliceStart;
       if (cumulative) {
         for (const row of unit2.rows) if (!row.remote) recent.add(row.item);
       }
@@ -6846,6 +6965,7 @@ async function syncOneDriveCatalog(scope, options) {
           unit2.folders = [unit2.identity.item];
         }
       }
+      if (ceiling !== void 0) unit2.observedAt = Math.min(unit2.observedAt, sliceStart);
       persist();
       stage = "scope";
       const path = endpoint(unit2);
@@ -6989,7 +7109,7 @@ function catalogMode(api, account, agent, root3) {
   const stateDir = hosts.get(api)?.stateDir?.();
   return stateDir && agent ? searchMode({ stateDir, account: account ?? "@legacy", agent, root: root3 }) : "legacy";
 }
-var digest3 = (value) => createHash15("sha256").update(JSON.stringify(value)).digest("hex");
+var digest3 = (value) => createHash16("sha256").update(JSON.stringify(value)).digest("hex");
 function confirmedFeeds(directory, key4, account, root3, agent) {
   try {
     const bytes = protectedBytes(directory + ".subtree-v1", 65 * 256);
@@ -7108,6 +7228,8 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
   const account = routedAccount ?? "@legacy";
   const mode2 = catalogMode(api, account, agent, root3.label);
   if (mode2 === "disabled" || mode2 === "invalid") return;
+  const batch = collect && !request.repair && mode2 === "legacy" ? request.maintenanceBatch : void 0;
+  const maintenanceFetch = batch?.request;
   const bindings = host.bindings.filter((b) => b.account === account && b.agent === agent && b.sessionId === sessionId && b.root === root3.label);
   const discovery = request.discovery && !request.exhaustive;
   const deterministic = installed && !discovery && ["filename_exact", "filename_stem", "filename_contains"].includes(request.mode);
@@ -7212,7 +7334,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
         };
       const observed = await catalogMounts(root3, token2, signal, (url, init) => {
         if (!authorized()) throw Error("access_denied");
-        return fetch(url, init);
+        return (maintenanceFetch ?? fetch)(url, init);
       }, path, (name3) => request.instructionReady?.(name3) === true);
       if (!authorized() || !path && !observed.every((pin) => ready(pin.path))) return;
       if (!observed.length && !path) return;
@@ -7222,7 +7344,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     const strict2 = { ...root3, shortcut_bindings: pins2 };
     const resolve4 = (relative2, pending2, valid2 = authorized, budget = signal) => resolveOneDriveShortcutPath(strict2, relative2, token2, budget, (url, init) => {
       if (!valid2()) throw Error("access_denied");
-      return fetch(url, init);
+      return (maintenanceFetch ?? fetch)(url, init);
     }, void 0, void 0, void 0, false, true, void 0, pending2);
     let folderRef;
     let preflightPassed = false;
@@ -7330,14 +7452,14 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
           const unseen = aliases.filter((alias) => !directories.has(alias));
           for (let i = 0; i < unseen.length; i += ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES) {
             if (!authorized()) return false;
-            const batch = unseen.slice(i, i + ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES);
+            const batch2 = unseen.slice(i, i + ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES);
             try {
-              await request.prepareDirectories?.(batch);
+              await request.prepareDirectories?.(batch2);
             } catch {
               request.unavailable?.("policy-blocked");
               return false;
             }
-            if (!batch.every(ready) || !authorized()) return false;
+            if (!batch2.every(ready) || !authorized()) return false;
           }
           if (!aliases.every(ready) || !authorized()) return false;
         }
@@ -7381,6 +7503,8 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       const result2 = await syncOneDriveCatalog(scope, {
         token: token2,
         signal,
+        fetchFn: maintenanceFetch,
+        observationCeiling: batch?.startedAt,
         pages: 16,
         preview,
         yieldAt: request.yieldAt,
@@ -7605,14 +7729,14 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       const parents = [...new Set(page3.flatMap((hit) => hit.item.aliases.map((alias) => alias.slice(0, Math.max(0, alias.lastIndexOf("/"))))))];
       for (let i = 0; i < parents.length; i += ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES) {
         if (!authorized()) return;
-        const batch = parents.slice(i, i + ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES);
+        const batch2 = parents.slice(i, i + ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES);
         try {
-          await request.prepareDirectories?.(batch);
+          await request.prepareDirectories?.(batch2);
         } catch (error) {
           request.unavailable?.("policy-blocked");
           throw error;
         }
-        if (!batch.every(ready)) return;
+        if (!batch2.every(ready)) return;
       }
       if (!parents.every(ready) || !current()) return;
     }
@@ -8314,7 +8438,7 @@ ${filename2 === "excel" ? excelProgram(script3) : "exec(" + JSON.stringify(scrip
 }
 
 // src/documents.ts
-import { createHash as createHash18, randomBytes as randomBytes8, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
+import { createHash as createHash19, randomBytes as randomBytes8, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 import { constants as constants4 } from "node:fs";
 import fs from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -8331,7 +8455,7 @@ import { saveMediaStream as saveMediaStream2 } from "openclaw/plugin-sdk/media-s
 
 // src/stage-workspace-file.ts
 import { execFile as execFile2 } from "node:child_process";
-import { createHash as createHash17, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash18, randomUUID as randomUUID3 } from "node:crypto";
 import { constants as constants3 } from "node:fs";
 import { lstat, mkdir, open as open2, readFile as readFile2, readdir, readlink, realpath, statfs } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -8340,7 +8464,7 @@ import { root as secureRoot } from "@openclaw/fs-safe";
 import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 
 // src/attachment-download.ts
-import { createHash as createHash16 } from "node:crypto";
+import { createHash as createHash17 } from "node:crypto";
 var MAX_SAFE_FILENAME_BYTES = 180;
 function fail(message) {
   throw new Error(message);
@@ -8390,15 +8514,15 @@ function sanitizeAttachmentMime(value) {
   for (const parameter of parameters) if (!new RegExp(`^${token2}=(?:${token2}|"[^"\\r\\n]*")$`).test(parameter)) fail("invalid_provider_response");
   return [mediaType.toLowerCase(), ...parameters].join("; ");
 }
-async function publishPrivateMediaBytes(bytes, nameValue, mimeValue, maxBytes2) {
-  if (!Number.isSafeInteger(maxBytes2) || maxBytes2 < 1 || bytes.byteLength > maxBytes2) throw new Error("file_too_large");
+async function publishPrivateMediaBytes(bytes, nameValue, mimeValue, maxBytes3) {
+  if (!Number.isSafeInteger(maxBytes3) || maxBytes3 < 1 || bytes.byteLength > maxBytes3) throw new Error("file_too_large");
   const name3 = sanitizeAttachmentName(nameValue);
   const contentType2 = sanitizeAttachmentMime(mimeValue);
   async function* source2() {
     yield bytes;
   }
   return withTransfer("download", async (saveMediaStream3) => {
-    const saved = await saveMediaStream3(source2(), contentType2, "inbound", maxBytes2, name3, name3);
+    const saved = await saveMediaStream3(source2(), contentType2, "inbound", maxBytes3, name3, name3);
     if (!Number.isSafeInteger(saved.size) || saved.size !== bytes.byteLength) fail("invalid_provider_response");
     const artifact = {
       type: "file",
@@ -8428,7 +8552,7 @@ async function downloadOneDriveFile(options) {
   const name3 = sanitizeAttachmentName(metadata.name);
   const contentType2 = sanitizeAttachmentMime(metadata.file.mimeType ?? "application/octet-stream");
   const response = await graphStreamRequest(options.token, target ? target.pathname + "/content" : drivePath(options.root, options.relativePath, "/content"), { signal: options.signal }, fetchFn);
-  const hash = createHash16("sha256");
+  const hash = createHash17("sha256");
   let streamedBytes = 0;
   async function* source2() {
     if (!response.body && metadata.size !== 0) fail("invalid_provider_response");
@@ -8541,7 +8665,7 @@ async function downloadOutlookFileAttachment(options) {
   const name3 = sanitizeAttachmentName(item2.name);
   const contentType2 = sanitizeAttachmentMime(item2.contentType);
   const response = await graphStreamRequest(options.token, `${base}/$value`, { signal: options.signal }, fetchFn);
-  const hash = createHash16("sha256");
+  const hash = createHash17("sha256");
   async function* hashingSource() {
     for await (const chunk of boundedResponseBody(response, item2.size, options.maxBytes, options.readIdleTimeoutMs)) {
       hash.update(chunk);
@@ -8581,8 +8705,8 @@ async function downloadOutlookFileAttachment(options) {
   });
 }
 async function exportMessageMime(options) {
-  const { token: token2, messageId, expectedChangeKey, signal, maxBytes: maxBytes2, readIdleTimeoutMs, fetchFn = fetch } = options;
-  if (!Number.isSafeInteger(maxBytes2) || maxBytes2 < 1 || maxBytes2 > OUTLOOK_ATTACHMENT_MAX_BYTES) throw new Error("invalid_byte_limit");
+  const { token: token2, messageId, expectedChangeKey, signal, maxBytes: maxBytes3, readIdleTimeoutMs, fetchFn = fetch } = options;
+  if (!Number.isSafeInteger(maxBytes3) || maxBytes3 < 1 || maxBytes3 > OUTLOOK_ATTACHMENT_MAX_BYTES) throw new Error("invalid_byte_limit");
   if (!Number.isSafeInteger(readIdleTimeoutMs) || readIdleTimeoutMs < 1 || readIdleTimeoutMs > 3e4) throw new Error("invalid_request_timeout");
   if (typeof expectedChangeKey !== "string" || !expectedChangeKey.trim() || expectedChangeKey.length > 1024) throw new Error("invalid_change_key");
   const base = "/me/messages/" + safeId(messageId);
@@ -8600,10 +8724,10 @@ async function exportMessageMime(options) {
   return withTransfer("download", async (save) => {
     guard();
     const response = await graphStreamRequest(token2, base + "/$value", { signal, messageMime: true }, fetchFn);
-    const hash = createHash16("sha256");
+    const hash = createHash17("sha256");
     let bytes = 0, complete = false;
     async function* source2() {
-      for await (const chunk of boundedResponseBody(response, 1, maxBytes2, readIdleTimeoutMs)) {
+      for await (const chunk of boundedResponseBody(response, 1, maxBytes3, readIdleTimeoutMs)) {
         guard();
         bytes += chunk.byteLength;
         hash.update(chunk);
@@ -8616,7 +8740,7 @@ async function exportMessageMime(options) {
     try {
       if (response.status !== 200 || response.redirected || response.headers.has("content-range")) fail("invalid_provider_response");
       const storageName = "graphmimeexport.eml";
-      const saved = await save(source2(), mimeType, "inbound", maxBytes2, storageName, storageName);
+      const saved = await save(source2(), mimeType, "inbound", maxBytes3, storageName, storageName);
       guard();
       if (!complete || !bytes || saved.size !== bytes) fail("invalid_provider_response");
       return {
@@ -8687,7 +8811,7 @@ async function processStart(pid) {
   if (fields3?.length && fields3.length > 19 && /^\d+$/.test(fields3[19])) return fields3[19];
   if (process.platform !== "darwin" || !Number.isSafeInteger(pid) || pid <= 0) return void 0;
   const value = await systemText("/bin/ps", ["-o", "lstart=", "-p", String(pid)]);
-  return value ? createHash17("sha256").update(`darwin:${value}`).digest("hex") : void 0;
+  return value ? createHash18("sha256").update(`darwin:${value}`).digest("hex") : void 0;
 }
 function validProcessStart(value) {
   return typeof value === "string" && (/^\d+$/.test(value) || /^[0-9a-f]{64}$/.test(value));
@@ -9247,7 +9371,7 @@ async function stageUploadStream(source2, workspaceDir, contentType2 = "applicat
         releaseLocal();
       };
     }
-    const hash = createHash17("sha256");
+    const hash = createHash18("sha256");
     let count2 = 0;
     async function* chunks() {
       for await (const chunk of source2.chunks()) {
@@ -9757,7 +9881,7 @@ function contentType(name3) {
   }
   return formats[ext] || workspaceFileContentType(name3);
 }
-var digest4 = (data) => createHash18("sha256").update(data).digest("hex");
+var digest4 = (data) => createHash19("sha256").update(data).digest("hex");
 function requireValid2(value) {
   if (!value) throw new Error("invalid_document_request");
 }
@@ -10327,7 +10451,7 @@ function searchResults(page3, indexed, accountId) {
 }
 
 // src/onedrive-request-trace.ts
-import { createHash as createHash19, createHmac as createHmac7, randomBytes as randomBytes9 } from "node:crypto";
+import { createHash as createHash20, createHmac as createHmac7, randomBytes as randomBytes9 } from "node:crypto";
 import { readFileSync as readFileSync2 } from "node:fs";
 var generation = randomBytes9(12).toString("hex");
 var keySymbol = /* @__PURE__ */ Symbol.for("@baumus/graph/onedrive-request-trace-key/v1");
@@ -10336,7 +10460,7 @@ var build;
 var loadedAt = Date.now();
 function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = fetch) {
   const match = process.env.OPENCLAW_GRAPH_TRACE_FOLDER_SHA256;
-  if (!match || Date.now() - loadedAt > 30 * 6e4 || match !== createHash19("sha256").update(JSON.stringify([account ?? null, root3, parent])).digest("hex")) return fetchFn;
+  if (!match || Date.now() - loadedAt > 30 * 6e4 || match !== createHash20("sha256").update(JSON.stringify([account ?? null, root3, parent])).digest("hex")) return fetchFn;
   const key4 = globals2[keySymbol] ??= randomBytes9(32);
   const fingerprint2 = (kind, value) => createHmac7("sha256", key4).update(kind + "\0" + value).digest("hex").slice(0, 24);
   const correlation = fingerprint2("folder", match);
@@ -10368,7 +10492,7 @@ function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = 
     const emit = (status) => {
       if (!details || Date.now() - loadedAt > 30 * 6e4) return;
       try {
-        build ??= createHash19("sha256").update(readFileSync2(new URL(import.meta.url))).digest("hex");
+        build ??= createHash20("sha256").update(readFileSync2(new URL(import.meta.url))).digest("hex");
         log(JSON.stringify({ event: "microsoft_graph_onedrive_target_trace", operation, correlation, call, build, generation, ...details, status }));
       } catch {
       }
@@ -10386,15 +10510,15 @@ function oneDriveRequestTrace(log, operation, account, root3, parent, fetchFn = 
 }
 
 // src/onedrive-shortcut-target-cache.ts
-import { createHash as createHash20, randomUUID as randomUUID6 } from "node:crypto";
+import { createHash as createHash21, randomUUID as randomUUID6 } from "node:crypto";
 import { link as link2, mkdir as mkdir2, open as open3, unlink as unlink2, writeFile } from "node:fs/promises";
 import { constants as constants5 } from "node:fs";
 import { join as join10 } from "node:path";
 function shortcutCacheFile(stateDir, scope) {
-  return join10(stateDir, "onedrive-shortcut-targets-v1", createHash20("sha256").update(JSON.stringify(scope)).digest("hex"));
+  return join10(stateDir, "onedrive-shortcut-targets-v1", createHash21("sha256").update(JSON.stringify(scope)).digest("hex"));
 }
 async function shortcutTargetKnown(file, identity2) {
-  const expected = createHash20("sha256").update(identity2).digest("hex");
+  const expected = createHash21("sha256").update(identity2).digest("hex");
   let handle;
   try {
     handle = await open3(file, constants5.O_RDONLY | constants5.O_NOFOLLOW | constants5.O_NONBLOCK);
@@ -10416,7 +10540,7 @@ async function rememberShortcutTarget(file, identity2) {
   if (await shortcutTargetKnown(file, identity2)) return;
   const temp = file + "." + randomUUID6();
   await mkdir2(join10(file, ".."), { recursive: true, mode: 448 });
-  await writeFile(temp, createHash20("sha256").update(identity2).digest("hex"), { mode: 384, flag: "wx" });
+  await writeFile(temp, createHash21("sha256").update(identity2).digest("hex"), { mode: 384, flag: "wx" });
   try {
     try {
       await link2(temp, file);
@@ -10430,7 +10554,7 @@ async function rememberShortcutTarget(file, identity2) {
 }
 
 // src/onedrive-mutation.ts
-import { createHash as createHash21 } from "node:crypto";
+import { createHash as createHash22 } from "node:crypto";
 async function resolveMutationRoute(root3, relative2, kind, token2, signal, fetchFn = fetch) {
   const path = normalizeRelativePath(relative2);
   const pins2 = root3.shortcut_bindings ?? [];
@@ -10567,7 +10691,7 @@ async function moveVerified(root3, path, source2, destination, changes, token2, 
   };
 }
 function moveFingerprint(identity2) {
-  return createHash21("sha256").update(identity2).digest("hex");
+  return createHash22("sha256").update(identity2).digest("hex");
 }
 async function previewMoves(root3, sources2, directory, token2, signal, fetchFn = fetch) {
   if (!Array.isArray(sources2) || !sources2.length || sources2.length > 4) throw Error("invalid_destination");
@@ -11030,7 +11154,7 @@ async function searchSlice(read, saved, signal, indexed, limit3) {
 }
 
 // src/index.ts
-import { createHash as createHash27, createHmac as createHmac8, randomBytes as randomBytes10 } from "node:crypto";
+import { createHash as createHash28, createHmac as createHmac8, randomBytes as randomBytes10 } from "node:crypto";
 import { resolve as resolve3 } from "node:path";
 import { Type as Type5 } from "typebox";
 import { root as secureRoot2 } from "@openclaw/fs-safe";
@@ -11090,7 +11214,7 @@ function command(op, name3) {
   if (!filename.test(name3)) throw new Error("invalid_sandbox_transfer_filename");
   return ["python3", "-I", "-c", script, op, name3, String(CHUNK_BYTES2)];
 }
-async function openSandboxSnapshot(sandbox, relativePath, maxBytes2, signal) {
+async function openSandboxSnapshot(sandbox, relativePath, maxBytes3, signal) {
   if (!relativePath.startsWith("graph-transfer/")) throw new Error("invalid_sandbox_transfer_filename");
   const name3 = relativePath.slice("graph-transfer/".length);
   const inspect = async () => {
@@ -11102,7 +11226,7 @@ async function openSandboxSnapshot(sandbox, relativePath, maxBytes2, signal) {
   const receipt2 = await inspect();
   const [sizeText, stamp] = receipt2.split(" ");
   const size = Number(sizeText);
-  if (!Number.isSafeInteger(size) || size > maxBytes2) throw new Error("provider_file_too_large");
+  if (!Number.isSafeInteger(size) || size > maxBytes3) throw new Error("provider_file_too_large");
   return { size, async *chunks() {
     for (let offset = 0; offset < size; ) {
       signal?.throwIfAborted();
@@ -11118,7 +11242,7 @@ async function openSandboxSnapshot(sandbox, relativePath, maxBytes2, signal) {
 }
 
 // src/sandbox-download.ts
-import { createHash as createHash22, randomUUID as randomUUID7 } from "node:crypto";
+import { createHash as createHash23, randomUUID as randomUUID7 } from "node:crypto";
 import { basename as basename3, dirname as dirname3 } from "node:path";
 import { root as root2 } from "@openclaw/fs-safe";
 import { resolveMediaBufferPath } from "openclaw/plugin-sdk/media-store";
@@ -11193,7 +11317,7 @@ async function stageDownloadedCopy(context, requested, artifact, sha256, signal)
     const dir = await root2(dirname3(path), { hardlinks: "reject", symlinks: "reject" });
     opened = await dir.open(basename3(path), { hardlinks: "reject", symlinks: "reject" });
     if (!opened.stat.isFile() || opened.stat.size !== artifact.sizeBytes) throw new Error("sandbox_copy_failed");
-    const hash = createHash22("sha256");
+    const hash = createHash23("sha256");
     started = true;
     await run("start", 0);
     for (let offset = 0; offset < artifact.sizeBytes; ) {
@@ -11220,7 +11344,7 @@ async function stageDownloadedCopy(context, requested, artifact, sha256, signal)
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 
 // src/service-health.ts
-import { createHash as createHash23 } from "node:crypto";
+import { createHash as createHash24 } from "node:crypto";
 var cache = /* @__PURE__ */ new Map();
 var flights = /* @__PURE__ */ new Map();
 var unavailable3 = (reason) => ({ status: "unavailable", reason, evidence: "observed_request_failure" });
@@ -11294,7 +11418,7 @@ async function automaticServiceHealth(params) {
     if (Date.now() - started >= budget) return unavailable3("diagnostic_timeout");
     if (!record5.credential.scopes.some((s) => s.toLowerCase() === "servicehealth.read.all")) return noGrant();
     if (["consumers", "common"].includes(record5.credential.tenant.toLowerCase())) return { status: "unsupported", reason: "organizational_tenant_required", evidence: "observed_request_failure" };
-    const key4 = createHash23("sha256").update(JSON.stringify([params.stateDir, record5.envelope.keyId, record5.envelope.generation, record5.digest, params.service])).digest("hex");
+    const key4 = createHash24("sha256").update(JSON.stringify([params.stateDir, record5.envelope.keyId, record5.envelope.generation, record5.digest, params.service])).digest("hex");
     const hit = cache.get(key4);
     if (hit && hit.until > Date.now()) return hit.value;
     const current = flights.get(key4);
@@ -11351,7 +11475,7 @@ function failureCategory(code, status) {
 
 // src/credential-cli.ts
 import { ensureDirectoryWithinRoot } from "@openclaw/fs-safe/advanced";
-import { createHash as createHash24, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
+import { createHash as createHash25, timingSafeEqual as timingSafeEqual4 } from "node:crypto";
 import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import { basename as basename4, isAbsolute as isAbsolute4 } from "node:path";
@@ -11673,7 +11797,7 @@ function resolveHostCliInvocation(execPath = process.execPath, argv = process.ar
 }
 function sameCredential(left, right) {
   const canonical = (value) => JSON.stringify({ clientId: value.clientId, refreshToken: value.refreshToken, tenant: value.tenant, scopes: value.scopes });
-  return timingSafeEqual4(createHash24("sha256").update(canonical(left)).digest(), createHash24("sha256").update(canonical(right)).digest());
+  return timingSafeEqual4(createHash25("sha256").update(canonical(left)).digest(), createHash25("sha256").update(canonical(right)).digest());
 }
 function requiredPolicyScopes(policy) {
   const required = /* @__PURE__ */ new Set();
@@ -12075,7 +12199,7 @@ Use the SAME Microsoft account as the existing connection. Open ${started.verifi
 import { ensureDirectoryWithinRoot as ensureDirectoryWithinRoot2 } from "@openclaw/fs-safe/advanced";
 
 // src/config-activation.ts
-import { createHash as createHash25, randomUUID as randomUUID9 } from "node:crypto";
+import { createHash as createHash26, randomUUID as randomUUID9 } from "node:crypto";
 import { join as join11 } from "node:path";
 import { readSecureFile as readSecureFile2 } from "@openclaw/fs-safe/secure-file";
 import { createSecretFileAtomic as createSecretFileAtomic2 } from "@openclaw/fs-safe/secret";
@@ -12217,7 +12341,7 @@ function planPolicyToolReconciliation(policy, entries, globalDeny = [], preserve
 }
 
 // src/config-activation.ts
-var digest5 = (v) => createHash25("sha256").update(canonicalPolicy(v)).digest("hex");
+var digest5 = (v) => createHash26("sha256").update(canonicalPolicy(v)).digest("hex");
 var policyHash = (v) => digest5(validatePolicy(v));
 var configEntry = (s) => s.config.plugins?.entries?.["microsoft-graph"]?.config;
 var savedPolicy = (s, accountId) => accountId === void 0 ? configEntry(s)?.policy : configEntry(s)?.accounts?.[accountId];
@@ -12396,7 +12520,7 @@ var ActivationJournal = class {
 };
 
 // src/config-ui-rpc.ts
-import { createHash as createHash26 } from "node:crypto";
+import { createHash as createHash27 } from "node:crypto";
 function activationOwner(client) {
   if (typeof client?.authenticatedUserId === "string" && client.authenticatedUserId.trim()) return `user:${client.authenticatedUserId}`;
   const deviceId = client?.connect?.device?.id;
@@ -12428,7 +12552,7 @@ function registerConfigurationUiMethods(api, config, stateDir) {
 }
 function registerConfigurationHandlers(api, config, stateDir) {
   const activeVersion = api.version ?? null;
-  const digest6 = (value) => createHash26("sha256").update(canonicalPolicy(validatePolicy(value))).digest("hex");
+  const digest6 = (value) => createHash27("sha256").update(canonicalPolicy(validatePolicy(value))).digest("hex");
   let activePolicyHash;
   try {
     if (config?.policy) activePolicyHash = digest6(config.policy);
@@ -13002,7 +13126,7 @@ function retentionAuthority(policy) {
 }
 function searchPolicyDigest(config, agent) {
   const policy = agent ? catalogAuthority(validatePolicy(config.policy), agent) : config.policy;
-  return createHash27("sha256").update(normalizedCriteria(policy)).digest("hex");
+  return createHash28("sha256").update(normalizedCriteria(policy)).digest("hex");
 }
 function folderAccess(config, agent, tool, label2) {
   if (!tool.startsWith("onedrive_") || !agent) return config;
@@ -13731,8 +13855,8 @@ function protectedMediaStagingRoot(workspaceDir) {
   if (typeof workspaceDir !== "string" || !workspaceDir) throw new Error("invalid_source_media_uri");
   return resolve3(workspaceDir, "media/inbound");
 }
-async function readProtectedMediaSource(sourceMediaUri, workspaceDir, maxBytes2 = ONEDRIVE_WRITE_MAX_BYTES) {
-  if (!Number.isSafeInteger(maxBytes2) || maxBytes2 < 1) throw new Error("invalid_source_media_uri");
+async function readProtectedMediaSource(sourceMediaUri, workspaceDir, maxBytes3 = ONEDRIVE_WRITE_MAX_BYTES) {
+  if (!Number.isSafeInteger(maxBytes3) || maxBytes3 < 1) throw new Error("invalid_source_media_uri");
   const relativePath = validateProtectedMediaUri(sourceMediaUri);
   try {
     const stagingRoot = protectedMediaStagingRoot(workspaceDir);
@@ -13742,7 +13866,7 @@ async function readProtectedMediaSource(sourceMediaUri, workspaceDir, maxBytes2 
       label: "OneDrive upload staging",
       hardlinks: "reject",
       symlinks: "reject",
-      maxBytes: maxBytes2
+      maxBytes: maxBytes3
     });
     if (!opened) throw new Error("invalid_source_media_uri");
     return opened.buffer;
@@ -13767,7 +13891,7 @@ async function openProtectedMediaUploadSource(sourceMediaUri, workspaceDir) {
       if (bytesRead !== maximumBytes) throw new Error("invalid_source_media_uri");
       return buffer;
     };
-    const hash = createHash27("sha256");
+    const hash = createHash28("sha256");
     for (let offset = 0; offset < initial.size; ) {
       const chunk = await readChunk(offset, Math.min(4 * 1024 * 1024, initial.size - offset));
       hash.update(chunk);
@@ -14901,13 +15025,13 @@ function approvalDisplayValue(value, fallback) {
 function recipientCount(params) {
   return ["to", "cc", "bcc"].reduce((count2, field) => count2 + (Array.isArray(params[field]) ? params[field].length : 0), 0);
 }
-function clipShortcutApprovalField(value, maxBytes2, tail = false) {
-  if (Buffer.byteLength(value) <= maxBytes2) return value;
+function clipShortcutApprovalField(value, maxBytes3, tail = false) {
+  if (Buffer.byteLength(value) <= maxBytes3) return value;
   let kept = "";
   const points = Array.from(value);
   if (tail) points.reverse();
   for (const point of points) {
-    if (Buffer.byteLength(kept + point) > maxBytes2 - 3) break;
+    if (Buffer.byteLength(kept + point) > maxBytes3 - 3) break;
     kept = tail ? point + kept : kept + point;
   }
   return tail ? "..." + kept : kept + "...";
@@ -14932,7 +15056,7 @@ function mutationApprovalText(toolName, rawParams) {
     title: "Prepare offline document Python",
     description: [
       "Offline only, separate native exec. Inspect full code in tool request before approval. No Graph write.",
-      "Code SHA-256: " + createHash27("sha256").update(String(params.code)).digest("hex"),
+      "Code SHA-256: " + createHash28("sha256").update(String(params.code)).digest("hex"),
       ...["inputs", "outputs"].map((field) => {
         const list = params[field];
         if (!Array.isArray(list)) return field + ": invalid";
@@ -15536,38 +15660,85 @@ var plugin = defineToolPlugin({
               }
               if (resume) throw Error("invalid_continuation");
               let expiredProof = false;
-              let completeScope = true;
-              const oldest = ranked || pinnedFolder || scopedExact && oneDriveAgentsSessionCache.cachedAcknowledgement({ sessionId, agentId: agent, rootPin, relativeDirectories: ["", path] }) !== "ready" ? void 0 : reader?.proveMiss(
-                { drive: root3.drive_id, item: root3.item_id },
-                () => ready() && completeScope,
-                (relative2, row) => {
-                  if (!row.folder) return true;
-                  const visible = oneDriveAgentsSessionCache.cachedAcknowledgement({
-                    sessionId,
-                    agentId: agent,
-                    rootPin,
-                    relativeDirectories: [relative2]
-                  }) === "ready";
-                  if (!visible) completeScope = false;
-                  return visible;
-                },
-                (relative2) => {
-                  const name3 = fold2(relative2.slice(relative2.lastIndexOf("/") + 1));
-                  if (name3 === exact) return true;
-                  if (name3 !== "agents.md") return false;
-                  return relative2 !== "AGENTS.md" || oneDriveAgentsSessionCache.cachedAcknowledgement({
-                    sessionId,
-                    agentId: agent,
-                    rootPin,
-                    relativeDirectories: [""],
-                    requirePresentRoot: true
-                  }) !== "ready";
-                },
-                () => {
-                  expiredProof = true;
-                },
-                { directory: path, directOnly: !!directOnly }
-              );
+              const missingRules = /* @__PURE__ */ new Set();
+              const checkMiss = () => {
+                let completeScope = true;
+                const oldest2 = ranked || pinnedFolder || scopedExact && oneDriveAgentsSessionCache.cachedAcknowledgement({ sessionId, agentId: agent, rootPin, relativeDirectories: ["", path] }) !== "ready" ? void 0 : reader?.proveMiss(
+                  { drive: root3.drive_id, item: root3.item_id },
+                  () => ready() && completeScope,
+                  (relative2, row) => {
+                    if (!row.folder) return true;
+                    const visible = oneDriveAgentsSessionCache.cachedAcknowledgement({
+                      sessionId,
+                      agentId: agent,
+                      rootPin,
+                      relativeDirectories: [relative2]
+                    }) === "ready";
+                    if (!visible) {
+                      completeScope = false;
+                      if (missingRules.size < 2) missingRules.add(relative2);
+                    }
+                    return visible;
+                  },
+                  (relative2) => {
+                    const name3 = fold2(relative2.slice(relative2.lastIndexOf("/") + 1));
+                    if (name3 === exact) return true;
+                    if (name3 !== "agents.md") return false;
+                    return relative2 !== "AGENTS.md" || oneDriveAgentsSessionCache.cachedAcknowledgement({
+                      sessionId,
+                      agentId: agent,
+                      rootPin,
+                      relativeDirectories: [""],
+                      requirePresentRoot: true
+                    }) !== "ready";
+                  },
+                  () => {
+                    expiredProof = true;
+                  },
+                  { directory: path, directOnly: !!directOnly }
+                );
+                return completeScope ? oldest2 : void 0;
+              };
+              let oldest = checkMiss();
+              if (oldest === void 0 && !expiredProof && missingRules.size === 1 && reader && scopedExact && !ranked && ready() && !requestReason) {
+                const directory = [...missingRules][0];
+                const parent = directory.slice(0, Math.max(0, directory.lastIndexOf("/")));
+                const sameReader = () => ready() && connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2) === reader;
+                if (sameReader() && oneDriveAgentsSessionCache.cachedAcknowledgement({
+                  sessionId,
+                  agentId: agent,
+                  rootPin,
+                  relativeDirectories: [parent]
+                }) === "ready") {
+                  try {
+                    const generation2 = reader.pageGeneration();
+                    await oneDriveAgentsSessionCache.discoverMany({
+                      sessionId,
+                      agentId: agent,
+                      rootPin,
+                      rootLabel: rootLabel2,
+                      relativeDirectories: [directory],
+                      parallelism: 1,
+                      signal: bounded2,
+                      load: async (relative2, signal2) => {
+                        if (!sameReader() || reader.pageGeneration() !== generation2) throw Error("access_denied");
+                        return driveReadInstructionsCandidate(
+                          root3,
+                          relative2,
+                          token2,
+                          ONEDRIVE_AGENTS_MAX_FILE_BYTES,
+                          signal2 ? AbortSignal.any([bounded2, signal2]) : bounded2,
+                          fetch
+                        );
+                      }
+                    });
+                    if (sameReader() && generation2 === reader.pageGeneration()) oldest = checkMiss();
+                  } catch {
+                    bounded2.throwIfAborted();
+                    if (!current()) throw Error("access_denied");
+                  }
+                }
+              }
               if (expiredProof && ready()) {
                 return {
                   ok: true,
@@ -15868,7 +16039,7 @@ var plugin = defineToolPlugin({
             throw Object.assign(new Error(errorCode(error)), { writeAttempted: false });
           }
           const data = await readProtectedMediaSource(copy.sourceMediaUri, void 0, copy.sourceByteSize);
-          if (data.length !== copy.sourceByteSize || createHash27("sha256").update(data).digest("hex") !== copy.sourceSha256)
+          if (data.length !== copy.sourceByteSize || createHash28("sha256").update(data).digest("hex") !== copy.sourceSha256)
             throw new Error("invalid_source_fingerprint");
           let accepted;
           const report = await dispatch(
@@ -15997,7 +16168,7 @@ var plugin = defineToolPlugin({
           const [pin] = change.pins;
           const target = { rootLabel: rootLabel2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 };
           const data = await readProtectedMediaSource(change.sourceMediaUri, void 0, change.sourceByteSize);
-          if (data.length !== change.sourceByteSize || createHash27("sha256").update(data).digest("hex") !== change.sourceSha256)
+          if (data.length !== change.sourceByteSize || createHash28("sha256").update(data).digest("hex") !== change.sourceSha256)
             throw new Error("invalid_source_fingerprint");
           let accepted;
           const report = await dispatch(state, change.operationId, async () => {
@@ -16202,11 +16373,11 @@ var plugin = defineToolPlugin({
           async ({ relativePath, target }, signal) => {
             const { agentId, sessionId, sandbox, assertInvocationCurrent } = toolContext;
             const stateDir = getResolvePluginStateDir()?.();
-            const maxBytes2 = sandboxUploadLimits.get(target);
-            if (config.enabled !== true || !agentId || !sessionId || !sandbox || !assertInvocationCurrent || !stateDir || maxBytes2 === void 0) throw new Error("sandbox_unavailable");
+            const maxBytes3 = sandboxUploadLimits.get(target);
+            if (config.enabled !== true || !agentId || !sessionId || !sandbox || !assertInvocationCurrent || !stateDir || maxBytes3 === void 0) throw new Error("sandbox_unavailable");
             if (sandboxUploadTokens.size >= 128) throw new Error("workspace_staging_quota_exceeded");
             assertInvocationCurrent();
-            const source2 = await openSandboxSnapshot(sandbox, relativePath, maxBytes2, signal);
+            const source2 = await openSandboxSnapshot(sandbox, relativePath, maxBytes3, signal);
             const staged = await stageUploadStream({ ...source2, name: relativePath.split("/").at(-1) }, stateDir, workspaceFileContentType(relativePath), void 0, signal, workspaceStagingStore, stateDir, true);
             try {
               signal?.throwIfAborted();
@@ -16628,11 +16799,11 @@ function attachmentMimeType(value) {
   for (const parameter of parameters) if (!new RegExp(`^${token2}=(?:${token2}|"[^"\\r\\n]*")$`).test(parameter)) throw new Error("invalid_attachment");
   return mime;
 }
-function attachmentWritePlan(p, type, maxBytes2, content) {
+function attachmentWritePlan(p, type, maxBytes3, content) {
   if (typeof p.attachmentName !== "string" || !p.attachmentName || p.attachmentName.length > 512 || /[\u0000-\u001f\u007f]/.test(p.attachmentName)) throw new Error("invalid_attachment");
   if (!Buffer.isBuffer(content)) throw new Error("invalid_attachment");
   const size = content.byteLength;
-  if (size > maxBytes2) throw new Error("file_too_large");
+  if (size > maxBytes3) throw new Error("file_too_large");
   const contentType2 = attachmentMimeType(p.attachmentContentType);
   const inlineContentId = p.inlineContentId;
   if (inlineContentId !== void 0 && (type !== "#microsoft.graph.fileAttachment" || typeof inlineContentId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(inlineContentId) || !["image/png", "image/jpeg", "image/gif"].includes(contentType2.toLowerCase()))) throw new Error("invalid_inline_image");
@@ -16650,16 +16821,16 @@ function matchesInlineImageSignature(content, contentType2) {
   if (contentType2 === "image/jpeg") return content.length >= 4 && content[0] === 255 && content[1] === 216 && content[2] === 255;
   return content.length >= 6 && ["GIF87a", "GIF89a"].includes(content.toString("ascii", 0, 6));
 }
-function fileAttachmentPayload(p, content, type = "#microsoft.graph.fileAttachment", maxBytes2 = DIRECT_ATTACHMENT_MAX_BYTES - 1) {
-  const plan2 = attachmentWritePlan(p, type, Math.min(maxBytes2, DIRECT_ATTACHMENT_MAX_BYTES - 1), content);
+function fileAttachmentPayload(p, content, type = "#microsoft.graph.fileAttachment", maxBytes3 = DIRECT_ATTACHMENT_MAX_BYTES - 1) {
+  const plan2 = attachmentWritePlan(p, type, Math.min(maxBytes3, DIRECT_ATTACHMENT_MAX_BYTES - 1), content);
   return plan2.directPayload;
 }
-async function prepareAttachmentWritePlan(p, workspaceDir, type, maxBytes2) {
+async function prepareAttachmentWritePlan(p, workspaceDir, type, maxBytes3) {
   if (p.attachmentMediaUri === void 0) throw new Error("invalid_attachment");
-  const content = await readProtectedMediaSource(p.attachmentMediaUri, workspaceDir, maxBytes2);
+  const content = await readProtectedMediaSource(p.attachmentMediaUri, workspaceDir, maxBytes3);
   const fingerprint2 = sourceFingerprint(p);
-  if (fingerprint2 && (fingerprint2.sourceByteSize !== content.length || fingerprint2.sourceSha256 !== createHash27("sha256").update(content).digest("hex"))) throw new Error("invalid_source_fingerprint");
-  return attachmentWritePlan(p, type, maxBytes2, content);
+  if (fingerprint2 && (fingerprint2.sourceByteSize !== content.length || fingerprint2.sourceSha256 !== createHash28("sha256").update(content).digest("hex"))) throw new Error("invalid_source_fingerprint");
+  return attachmentWritePlan(p, type, maxBytes3, content);
 }
 function boundedAttachmentSummary(item2, expected) {
   if (!item2 || typeof item2 !== "object" || Array.isArray(item2)) throw new Error("invalid_provider_response");
@@ -17171,7 +17342,7 @@ function planCalendarMultiwrite(operations) {
     const body = calendarEventPayload(operation);
     if (kind === "create") {
       if (!body.subject || !body.start || !body.end || operation.eventId !== void 0) throw new Error("invalid_event_payload");
-      const transactionId = typeof operation.transactionId === "string" ? operation.transactionId : `openclaw-msgraph-v2-${createHash27("sha256").update(JSON.stringify([operation.operationId, operation.calendarId ?? null, body])).digest("hex")}`;
+      const transactionId = typeof operation.transactionId === "string" ? operation.transactionId : `openclaw-msgraph-v2-${createHash28("sha256").update(JSON.stringify([operation.operationId, operation.calendarId ?? null, body])).digest("hex")}`;
       body.transactionId = transactionId;
       return { operationId: operation.operationId, kind, calendarId: operation.calendarId, transactionId, body, path: calendarCollectionPath(operation.calendarId) };
     }
@@ -17578,7 +17749,7 @@ async function inspectDraftFiles(token2, signal, messageId, key4) {
   const check4 = await graphRequest(token2, path + "?$select=id,isDraft,changeKey", { signal });
   if (check4?.id !== messageId || check4.isDraft !== true || check4.changeKey !== draft.changeKey) throw Error("item_conflict");
   const { changeKey, "@odata.etag": etag, ...fields3 } = draft;
-  const digest6 = (input) => createHash27("sha256").update(normalizedCriteria(input)).digest("hex");
+  const digest6 = (input) => createHash28("sha256").update(normalizedCriteria(input)).digest("hex");
   const content = digest6(fields3);
   return { path, inventory, content, changeKey, identity: digest6([content, changeKey, [...inventory].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)]) };
 }
@@ -17701,7 +17872,7 @@ async function replaceDraftFile(config, token2, signal, p, plan2, identity2) {
     const meta = await graphRequest(token2, path + draftFileMetadataQuery, { signal });
     withoutDraftFile(draftInventory([meta]), newAttachmentId);
     const bytes = await graphRequest(token2, path + "/$value", { signal, response: "bytes", maxBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
-    if (createHash27("sha256").update(Buffer.from(bytes)).digest("hex") !== p.sourceSha256)
+    if (createHash28("sha256").update(Buffer.from(bytes)).digest("hex") !== p.sourceSha256)
       return partial("attachment_digest_mismatch");
     const result2 = await removeDraftFile(token2, signal, { ...p, action: "remove_attachment", expectedChangeKey: after.changeKey }, after.identity);
     if (!result2.ok) return partial("attachment_removal_unverified");
@@ -17762,7 +17933,7 @@ async function reconcileDraft(config, token2, signal, p, workspaceDir, identity2
       const meta = await graphRequest(token2, path + draftFileMetadataQuery, { signal });
       withoutDraftFile(draftInventory([meta]), id4);
       const bytes = await graphRequest(token2, path + "/$value", { signal, response: "bytes", maxBytes: OUTLOOK_ATTACHMENT_MAX_BYTES });
-      if (createHash27("sha256").update(Buffer.from(bytes)).digest("hex") !== file.sourceSha256)
+      if (createHash28("sha256").update(Buffer.from(bytes)).digest("hex") !== file.sourceSha256)
         throw Error("attachment_digest_mismatch");
       const checked = await inspectDraftFiles(token2, signal, p.messageId, after.changeKey);
       if (checked.identity !== after.identity) throw Error("item_conflict");
@@ -18693,7 +18864,7 @@ async function beforeAccountToolCall(runtimeConfig, event, ctx, instructionDepen
         const clip = clipShortcutApprovalField;
         const scope2 = folderDelete ? "Recycle folder and ALL contents (" + folderDelete.descendants + " descendants)." : "Delete file.";
         const link3 = pin ? " Linked original: " + clip(pin.path, 48) + " (drive " + clip(pin.drive_id, 32, true) + ", folder " + clip(pin.item_id, 32, true) + ")." : "";
-        const ref = createHash27("sha256").update(JSON.stringify([accountId, params.rootLabel, path, pin])).digest("hex").slice(0, 16);
+        const ref = createHash28("sha256").update(JSON.stringify([accountId, params.rootLabel, path, pin])).digest("hex").slice(0, 16);
         approval2.description = "Action: delete. Target: OneDrive root " + clip(approvalDisplayValue(params.rootLabel, "unknown"), 32) + ", path " + clip(path.replace(/[\x00-\x1f\x7f]/g, " "), 120, true) + ". Risk: " + scope2 + link3 + " Connection: " + clip(accountId ?? "default", 32) + ". Ref: " + ref + ".";
       } else if (accountId) {
         approval2.description += " Connection: " + accountId + ".";
@@ -19173,9 +19344,9 @@ plugin.register = (api) => {
             store2,
             request,
             retentionViews(policy.services.onedrive.allowed_roots),
-            createHash27("sha256").update(generation2).digest("hex")
+            createHash28("sha256").update(generation2).digest("hex")
           );
-          partitions.set(id4, { generation: generation2, lease, current, pass, close: store2.close, retire: store2.retire });
+          partitions.set(id4, { transportId: /* @__PURE__ */ Symbol(), generation: generation2, lease, current, pass, close: store2.close, retire: store2.retire });
         } catch (error) {
           lease.close?.();
           throw error;
@@ -19209,33 +19380,45 @@ plugin.register = (api) => {
     const worker = serviceApi.registerService ? catalogWorker(() => authority()?.scopes ?? [], (scope) => {
       if (api.pluginConfig.enabled !== true || stateResolver(process.env) !== scope.stateDir) throw Error("access_denied");
       return setupGrant(scope).policyDigest;
-    }, async (scope, abort, current) => {
+    }, async (scope, abort, current, transport) => {
       const { accountId, config, policyDigest } = setupGrant(scope);
       const yieldAt = performance.now() + (config.readOperationTimeoutMs ?? DEFAULT_READ_OPERATION_TIMEOUT_MS) / 2;
       return accountContext.run(accountId, () => withDrive(config, scope.agent, scope.root, "read", abort, async (root3, token2, signal) => {
+        const partition = partitions.get(scope.account);
+        const sequence = transport && partition?.lease.principal && catalogPrincipal(signal, token2) === partition.lease.principal ? transport.begin(partition.transportId, scope.root, scope.agent, () => !signal.aborted && partitions.get(scope.account) === partition && partition.current() && current()) : void 0;
         let health = { state: "failed" };
-        await catalogSearch(registrationApi, {
-          account: accountId,
-          agent: scope.agent,
-          root: root3,
-          token: token2,
-          signal,
-          path: "",
-          query: "",
-          mode: "filename_contains",
-          filters: {},
-          limit: 1,
-          policyDigest,
-          current,
-          discovery: true,
-          exhaustive: false,
-          automatic: true,
-          yieldAt,
-          maintenance: (value) => {
-            health = value;
-          }
-        });
-        return health;
+        let success = false;
+        try {
+          await catalogSearch(registrationApi, {
+            account: accountId,
+            agent: scope.agent,
+            root: root3,
+            token: token2,
+            signal,
+            path: "",
+            query: "",
+            mode: "filename_contains",
+            filters: {},
+            limit: 1,
+            policyDigest,
+            current,
+            discovery: true,
+            exhaustive: false,
+            automatic: true,
+            yieldAt,
+            maintenanceBatch: sequence,
+            maintenance: (value) => {
+              health = value;
+              success = value.state === "ready" && !value.continuing;
+            }
+          });
+          return health;
+        } catch (error) {
+          success = false;
+          throw error;
+        } finally {
+          sequence?.finish(success);
+        }
       }, () => {
         if (!current()) throw Error("access_denied");
       }));

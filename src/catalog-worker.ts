@@ -1,3 +1,4 @@
+import { maintenanceTransport } from "./maintenance-transport.js";
 import { expireDisabled, safeBase, searchMode, type SearchScope, type CatalogHealth } from "./onedrive-search-setup.js";
 import { catalogId, reconcileRevoked, manageOneDriveSearchStorage } from "./onedrive-search-storage.js";
 
@@ -9,11 +10,12 @@ type Pending = { hint?: RepairHint; attempts: number; due: number };
 type Job = { repairs: Map<string, Pending>; lastAttempt?: number; queuedAt: number; progress?: number; scope: SearchScope; revision: string; due: number; failures: number; health: CatalogHealth; controller: AbortController };
 const slot = (s: SearchScope) => JSON.stringify([s.stateDir,s.account,s.agent,s.root]);
 export function catalogWorker(list: () => SearchScope[], revision: (scope: SearchScope) => string,
-  build: (scope: SearchScope, signal: AbortSignal, current: () => boolean) => Promise<CatalogHealth>,
+  build: (scope: SearchScope, signal: AbortSignal, current: () => boolean, transport?: ReturnType<typeof maintenanceTransport>) => Promise<CatalogHealth>,
   authority?: () => {stateDir: string; scopes: SearchScope[]} | undefined, repair?: Repair,
   connectionPass?: (signal: AbortSignal) => Promise<number | { idleUntil: number }>,
   connectionEnabled: () => boolean = () => true,
   clearConnectionViews?: () => void) {
+  const transport = maintenanceTransport();
   let connectionController: AbortController | undefined;
   let connectionDue = 0;
   let preferScope = false;
@@ -25,6 +27,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
   let failed = new Set<string>();
   function cancel(scope: SearchScope) {
     const id = slot(scope);
+    if (jobs.has(id)) transport.clear();
     jobs.get(id)?.controller.abort();
     jobs.delete(id);
   }
@@ -129,7 +132,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
     try {
       if (manageOneDriveSearchStorage(scope,"enable").status !== "enabled") throw Error("storage");
       if (!current()) return;
-      job.health = await build(scope,controller.signal,current);
+      job.health = await build(scope,controller.signal,current, initial ? undefined : transport);
     } catch { job.health = {state:"failed"}; }
     // Reconciliation replaces the entire job on a revision change.
     if (lastSync !== undefined && job.health.state !== "ready") job.health.lastSync = lastSync;
@@ -163,7 +166,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
   return {
     isRunning:()=>running,
     service: { id:"microsoft-graph-onedrive-catalog", start() { if (!running && clearConnectionViews) connectionDue = 0; running = true; schedule(); },
-      async stop() { running = false; clearConnectionViews?.(); connectionController?.abort(); clearTimeout(timer); timer = undefined; for (const j of jobs.values()) cancel(j.scope); await active; } },
+      async stop() { running = false; transport.clear(); clearConnectionViews?.(); connectionController?.abort(); clearTimeout(timer); timer = undefined; for (const j of jobs.values()) cancel(j.scope); await active; } },
     cancel(scope: SearchScope) {
       cancel(scope);
       clearTimeout(timer);

@@ -313,3 +313,47 @@ it.each([false,true])("407: switches generations without extending freshness (ex
   expect((await sync({...access},opts)).status).toBe("fresh");
   expect(names()).toEqual(["Folder","Folder/Moved","New","Same"]);
 });
+
+import { maintenanceTransport } from "./maintenance-transport.js";
+import { catalogFreshMs } from "./onedrive-catalog.js";
+
+it("453: mixed replay and live pages expire at the original batch deadline", async () => {
+  vi.useFakeTimers();
+  const pool = maintenanceTransport(), generation = Symbol();
+  const original = Date.now();
+  const follower = {...access, agent:"peer", directory:realpathSync(mkdtempSync(join(tmpdir(),"sync-peer-")))};
+  vi.stubGlobal("fetch", opts.fetchFn);
+  try {
+    manage(access, "enable");
+    manage(follower, "enable");
+    const first = delta(root, [item("alias","a","Alias","B")]);
+    first.headers.set("Date", new Date(original + 86400000).toUTCString());
+    replies.push(first, children([item("old","b","Old")]), children([item("new","b","New")]));
+    const leader = pool.begin(generation, access.root, access.agent, () => true);
+    const maintenance = {token:opts.token, maintenance:true, allowMaintenance:true};
+    const recorded = await sync(access, {...maintenance, fetchFn:leader.request, observationCeiling:leader.startedAt});
+    expect(recorded.status).toBe("fresh");
+    leader.finish(recorded.status === "fresh");
+    expect(paths()).toEqual([graph + root, graph + linked]);
+    await vi.advanceTimersByTimeAsync(4000);
+    const peer = pool.begin(generation, follower.root, follower.agent, () => true);
+    const mixed = await sync(follower, {...maintenance, observationCeiling:peer.startedAt,
+      fetchFn:(url,init) => peer.request(url, String(url).startsWith(graph + linked)
+        ? {...init, headers:{...init?.headers, Prefer:"synthetic"}} : init)});
+    peer.finish(mixed.status === "fresh");
+    expect(mixed.status).toBe("fresh");
+    expect(paths()).toEqual([graph + root, graph + linked, graph + linked]);
+    expect(read(follower)?.items.flatMap(i=>i.aliases)).toContain("Alias/New");
+    expect(read(follower)?.targets.map(t=>t.observedAt)).toEqual([original,original]);
+    vi.setSystemTime(original + catalogFreshMs - 1);
+    expect(read(follower)).toBeDefined();
+    vi.setSystemTime(original + catalogFreshMs);
+    expect(read(follower)).toBeUndefined();
+    expect(inspect(follower)).toMatchObject({status:"stale", lastSync:original,
+      units:[{status:"stale"},{status:"stale"}]});
+  } finally {
+    pool.clear();
+    vi.unstubAllGlobals();
+    rmSync(follower.directory,{force:true,recursive:true});
+  }
+});
