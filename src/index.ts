@@ -2648,12 +2648,15 @@ const plugin = defineToolPlugin({
             const pinnedFolder=config.policy?.connectionCatalog===true && root.path!=="/" &&
               root.agents_instructions==="trusted" && root.include_descendants && !root.shortcut_bindings &&
               !cached && !directOnly && !blockLiveFallback && searchMode==="legacy";
-            const hintPage=cached ?? (pinnedFolder ? {items:[],truncated:false,match_satisfied:false,scan_complete:false,
+            const defaultDrive = account === undefined && config.policy?.connectionCatalog === true &&
+              root.path === "/" && root.include_descendants && root.agents_instructions === "trusted" &&
+              !root.shortcut_bindings && !directOnly && !blockLiveFallback && searchMode === "legacy";
+            const hintPage=cached ?? (pinnedFolder || defaultDrive ? {items:[],truncated:false,match_satisfied:false,scan_complete:false,
               coverage:{status:"partial" as const,terminal_reason:"children_snapshot" as const,catalog_status:"partial" as const}} : undefined);
             if (hintPage && ordinaryFilename && search.mode==="filename_exact" && !path &&
                 !variants?.length && !hintPage.items.length && !hintPage.match_satisfied && !hintPage.truncated &&
                 !("continuationState" in hintPage && hintPage.continuationState) && hintPage.coverage?.catalog_status==="partial" &&
-                account && agent && toolContext.sessionId && toolContext.sessionKey && rootPin &&
+                (account || config.policy?.connectionCatalog === true) && agent && toolContext.sessionId && toolContext.sessionKey && rootPin &&
                 (root.path==="/" || pinnedFolder) && !root.shortcut_bindings && root.drive_id && root.item_id) {
               const sessionId=toolContext.sessionId;
               const ready=()=>!bounded.aborted && current() &&
@@ -2661,10 +2664,10 @@ const plugin = defineToolPlugin({
                   relativeDirectories:[""]})==="ready";
               const fold=(name:string)=>name.normalize("NFC").toLocaleLowerCase("en-US");
               const exact=fold(search.query);
-              const reader=connectionReaders.get(api)?.(account,bounded,token);
+              const reader=connectionReaders.get(api)?.(account ?? "@legacy",bounded,token);
               if(reader && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced) {
                 const checked:string[][]=[];
-                const valid=()=>ready() && connectionReaders.get(api)?.(account,bounded,token)===reader &&
+                const valid=()=>ready() && connectionReaders.get(api)?.(account ?? "@legacy",bounded,token)===reader &&
                   checked.every(relativeDirectories=>oneDriveAgentsSessionCache.cachedAcknowledgement({sessionId,agentId:agent,rootPin,
                     relativeDirectories})==="ready");
                 const hits=await exactConnectionHits(reader,root,token,bounded,exact,valid,async directories=>{
@@ -2714,14 +2717,14 @@ const plugin = defineToolPlugin({
                   const name=fold(relative.slice(relative.lastIndexOf("/")+1));
                   return name===exact || name==="agents.md";
                 },()=>{expiredProof=true;});
-              if(cached && expiredProof && ready()) {
+              if(expiredProof && ready()) {
                 return {ok:true,operation:"search",root_label:rootLabel,
-                  ...searchPage({...cached,coverage:{...cached.coverage,catalog_status:"stale"}}),
+                  ...searchPage({...hintPage,coverage:{...hintPage.coverage,catalog_status:"stale"}}),
                   ...accountScopedParams({location})};
               }
-              if(cached && oldest!==undefined && ready()) {
+              if(oldest!==undefined && ready()) {
                 return {ok:true,operation:"search",root_label:rootLabel,
-                  ...searchPage({...cached,coverage:{...cached.coverage,catalog_status:"synced",
+                  ...searchPage({...hintPage,coverage:{...hintPage.coverage,catalog_status:"synced",
                     catalog_as_of:new Date(oldest).toISOString(),catalog_no_match:true}}),
                   ...accountScopedParams({location})};
               }
@@ -5960,18 +5963,26 @@ plugin.register = (api) => {
       if(!previous) return;
       try { previous.retire(); } finally { partitions.delete(id); previous.lease.close?.(); }
     };
+    // @legacy is a partition key only, never a credential selector.
+    const optedInConnections = (config: RuntimeConfig) => {
+      if (config.enabled !== true) return [];
+      const ids = Object.keys(config.accounts ?? {}).filter(id =>
+        id !== "@legacy" && !config.retiredAccountIds?.[id] && config.accounts?.[id]?.connectionCatalog === true);
+      if (config.policy?.connectionCatalog === true) ids.unshift("@legacy");
+      return ids;
+    };
     const connectionMaintenance = async (abort:AbortSignal) => {
       const live = api.pluginConfig as RuntimeConfig;
       const dir = stateResolver(process.env);
-      const accounts = Object.keys(live.accounts ?? {}).filter(id =>
-        live.enabled === true && !live.retiredAccountIds?.[id] && live.accounts?.[id]?.connectionCatalog === true);
+      const accounts = optedInConnections(live);
       for (const id of partitions.keys()) if (!accounts.includes(id)) retirePartition(id);
       if (!accounts.length) return Date.now()+60000;
       const id = accounts[turn++ % accounts.length];
       for (const [key,until] of retryUntil) if (until<=Date.now()) retryUntil.delete(key);
       const embargo=retryUntil.get(id);
       if (embargo!==undefined) return accounts.length>1 ? Date.now()+1000 : embargo;
-      const config = selectAccount(live,id);
+      const selector = id === "@legacy" ? undefined : id;
+      const config = selectAccount(live,selector);
       const policy = validatePolicy(config.policy);
       const previous=partitions.get(id);
       let candidate=isolatedGeneration(dir,id,previous?.lease,config.credentialVaultKey);
@@ -5979,14 +5990,14 @@ plugin.register = (api) => {
         const requestTimeoutMs=config.requestTimeoutMs ?? 5000;
         const signal=deadlineSignal(abort,requestTimeoutMs,requestTimeoutMs);
         const authority=JSON.stringify(retentionAuthority(policy));
-        const token=await accountContext.run(id,()=>withConcurrency(config.maxConcurrent ?? 4,()=>
+        const token=await accountContext.run(selector,()=>withConcurrency(config.maxConcurrent ?? 4,()=>
           tokenForAuthorizedOperation({config,policy,allowedScopes:SCOPES.onedrive_read,
             signal,stateDir:stateDirForVault(),requestTimeoutMs})));
         const active=api.pluginConfig as RuntimeConfig;
         if(signal.aborted || abort.aborted || active.enabled!==true || active.retiredAccountIds?.[id] ||
-           active.accounts?.[id]?.connectionCatalog!==true || stateResolver(process.env)!==dir ||
+           !optedInConnections(active).includes(id) || stateResolver(process.env)!==dir ||
            partitions.has(id)) return Date.now()+10000;
-        const selected=selectAccount(active,id);
+        const selected=selectAccount(active,selector);
         if(selected.credentialVaultKey!==config.credentialVaultKey ||
            JSON.stringify(retentionAuthority(validatePolicy(selected.policy)))!==authority) return Date.now()+10000;
         candidate=isolatedGeneration(dir,id,undefined,config.credentialVaultKey,{signal,token});
@@ -5996,9 +6007,9 @@ plugin.register = (api) => {
       const generation = JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,retentionAuthority(policy)]);
       const current = () => {
         const c = api.pluginConfig as RuntimeConfig;
-        return c.enabled===true && Object.hasOwn(c.accounts ?? {},id) && c.accounts?.[id]?.connectionCatalog===true && stateResolver(process.env)===dir && !c.retiredAccountIds?.[id] &&
-          isolatedGeneration(dir,id,lease,selectAccount(c,id).credentialVaultKey)===lease && lease.account===id &&
-          JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,retentionAuthority(validatePolicy(selectAccount(c,id).policy))])===generation;
+        return c.enabled===true && optedInConnections(c).includes(id) && stateResolver(process.env)===dir && !c.retiredAccountIds?.[id] &&
+          isolatedGeneration(dir,id,lease,selectAccount(c,selector).credentialVaultKey)===lease && lease.account===id &&
+          JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,retentionAuthority(validatePolicy(selectAccount(c,selector).policy))])===generation;
       };
       if (partitions.get(id)?.generation !== generation || partitions.get(id)?.lease !== lease) {
         retirePartition(id);
@@ -6006,7 +6017,7 @@ plugin.register = (api) => {
         const roots = policy.services.onedrive.allowed_roots.filter(r=>r.permissions.read && r.drive_id && r.item_id &&
           (r.path==="/" || (r.include_descendants && r.agents_instructions==="trusted" && !r.shortcut_bindings)))
           .map(r=>({drive:r.drive_id!,item:r.item_id!,localOnly:r.path!=="/"}));
-        const request=(url:string,signal:AbortSignal)=>accountContext.run(id,()=>
+        const request=(url:string,signal:AbortSignal)=>accountContext.run(selector,()=>
           withConcurrency(config.maxConcurrent ?? 4,async()=>{
             const requestTimeoutMs=config.requestTimeoutMs ?? 5000;
             const bounded=deadlineSignal(signal,requestTimeoutMs,requestTimeoutMs);
@@ -6079,8 +6090,7 @@ plugin.register = (api) => {
     }, connectionMaintenance, () => {
       const live = api.pluginConfig as RuntimeConfig;
       if (live.enabled !== true) { for(const id of partitions.keys()) retirePartition(id); return false; }
-      const enabled = Object.keys(live.accounts ?? {}).filter(id =>
-        !live.retiredAccountIds?.[id] && live.accounts?.[id]?.connectionCatalog === true);
+      const enabled = optedInConnections(live);
       // Provider backoff must not delay local lease revocation.
       for (const [id,partition] of partitions) {
         let valid = false;

@@ -4117,3 +4117,65 @@ it.each([403,501,200])("449: unconfirmed pinned folder (%i) never enumerates",as
     expect([...new Set(paths)]).toEqual(["/v1.0/drives/A/items/a"]);
   } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
 });
+
+it("446: default connection acquires only after opt-in and stops on withdrawal", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, {label:"documents", policyOnly:true}, true);
+  if (!("policy" in f.config)) throw Error("missing default policy");
+  f.root.path = "/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const db = syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(5000);
+    const feeds = () => f.calls.filter(path => path.endsWith("/delta"));
+    expect(feeds()).toHaveLength(0);
+    Object.assign(f.config.policy!, {connectionCatalog:true});
+    await vi.advanceTimersByTimeAsync(65000);
+    expect(feeds().some(path => path.startsWith("/drives/A/"))).toBe(true);
+    Object.assign(f.config.policy!, {connectionCatalog:false});
+    const count = feeds().length;
+    await vi.advanceTimersByTimeAsync(65000);
+    expect(feeds()).toHaveLength(count);
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});
+
+it("446: registered default search returns linked hits and dated misses without an account selector", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, {label:"documents", policyOnly:true, unpinned:true}, true);
+  if (!("policy" in f.config)) throw Error("missing default policy");
+  f.root.agents_instructions = "trusted";
+  f.config.policy.connectionCatalog = true;
+  const db = syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const original = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input:string) => input.includes("AGENTS.md")
+    ? Response.json({error:{code:"itemNotFound"}},{status:404}) : original(input));
+  const search = (query:string) => f.run({mode:"filename_exact",query,findAll:false});
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    f.calls.length = 0;
+    const hit = await search("MÜLLER-007.txt");
+    expect(hit.items).toContainEqual(expect.objectContaining({relative_path:expect.stringMatching(/^(Shared|Mirror)\/Müller-007\.txt$/)}));
+    expect(hit.items.every((item:any) => item.accountId === undefined)).toBe(true);
+    expect((await search("Absent446.pdf")).coverage).toMatchObject({
+      catalog_status:"synced",catalog_no_match:true,catalog_as_of:expect.any(String)
+    });
+    expect(f.calls.filter(path => path.endsWith("/delta") || path.endsWith("/children"))).toEqual([]);
+    vi.setSystemTime(Date.now()+300000);
+    const expired = await search("Absent446.pdf");
+    expect(expired.coverage.catalog_status).toBe("stale");
+    expect(expired.coverage.catalog_no_match).not.toBe(true);
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});
