@@ -199,14 +199,16 @@ it.each([true,false])("450: linked folder requires independent access after deni
   expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
 });
 
-it.each(["empty","delete","revoke"] as const)("446: in-flight candidate during %s delta",async kind=>{
+it.each(["empty","replay","version","delete","revoke"] as const)("446: in-flight candidate during %s delta",async kind=>{
   vi.useFakeTimers();
   try {
     const signal=new AbortController().signal;
     const pass=connectionQueue([a],()=>true,async(_,cursor)=>{
       if(!cursor) return {changes:[{id:"f",parent:"p",name:"hit",folder:false}],checkpoint:"first"};
       if(kind==="revoke") throw new FeedFailure(403,null);
-      return {changes:kind==="delete"?[{id:"f",deleted:true}]:[],checkpoint:"second"};
+      return {changes:kind==="delete"?[{id:"f",deleted:true}]:
+        kind==="replay" || kind==="version" ? [{id:"f",parent:"p",name:"hit",folder:false,
+          ...(kind==="version"?{version:"changed"}:{})}]:[],checkpoint:"second"};
     });
     await pass(signal);
     const before=pass.pageGeneration();
@@ -218,7 +220,7 @@ it.each(["empty","delete","revoke"] as const)("446: in-flight candidate during %
         return true;
       }},()=>true,100);
     expect(pass.pageGeneration()).not.toBe(before);
-    expect(result).toEqual(kind==="empty"
+    expect(result).toEqual(kind==="empty" || kind==="replay"
       ? {status:"partial",files:[{driveId:"A",itemId:"f",path:"hit"}]}
       : {status:"unavailable",files:[]});
   } finally {vi.useRealTimers();}
@@ -261,3 +263,61 @@ it("446: completes 1250 pages before exposing late files and linked sources",asy
   expect(hits.files.map(row=>row.driveId).sort()).toEqual(["A","B","C"]);
   expect(miss()).toEqual(expect.any(Number));
 },30000);
+
+it.each(["match","different-id","different-parent","different-name","excluded","duplicate","missing-version","version-change","pagination","403"])(
+  "446: recover a missing root shortcut facet only on an unambiguous listing: %s",async kind=>{
+    const alias={id:"alias",name:"Shared",parent:"p",folder:true,version:kind==="missing-version"?undefined:"v1"};
+    const listed={eTag:kind==="version-change"?"v2":"v1",id:kind==="different-id"?"other":"alias",name:kind==="different-name"?"Other":"Shared",
+      parentReference:{driveId:"A",id:kind==="different-parent"?"other":"p"},
+      remoteItem:{id:"p",parentReference:{driveId:"B"},folder:{}}};
+    const seen:string[]=[];
+    const request=vi.fn(async()=>{
+      if(kind==="403") throw new FeedFailure(403,null);
+      return {value:kind==="duplicate"?[listed,listed]:[listed],...(kind==="pagination"?{"@odata.nextLink":"next"}:{})};
+    });
+    const roots=[{...a,reconcileLinks:kind!=="excluded"}];
+    const pass=connectionQueue(roots,()=>true,async t=>{
+      seen.push(t.drive);
+      return {changes:t.drive==="A"?[alias]:[],checkpoint:"done"};
+    },undefined,request);
+    const signal=new AbortController().signal;
+    await pass(signal);
+    if(kind==="match" || kind==="excluded"){
+      for(let i=0;i<3;i++) await pass(signal);
+    }else{
+      await expect(pass(signal)).rejects.toThrow("unresolved_root_links");
+      expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+    }
+    expect(seen).toEqual(kind==="match"?["A","B"]:["A"]);
+    expect(request).toHaveBeenCalledTimes(kind==="excluded"?0:1);
+  });
+
+it("446: supplemental 403 preserves verified local candidates, blocks misses and retries",async()=>{
+  vi.useFakeTimers();
+  try{
+    let denied=true;
+    const pass=connectionQueue([{...a,reconcileLinks:true}],()=>true,async(_,cursor)=>({
+      changes:cursor?[{id:"dir",parent:"p",folder:true,name:"Shared",version:"v"}]:
+        [{id:"file",parent:"p",folder:false,name:"local",version:"v"}],checkpoint:"one"
+    }),undefined,async()=>{
+      if(denied) throw new FeedFailure(403,null);
+      return {value:[{id:"dir",name:"Shared",parentReference:{driveId:"A",id:"p"},folder:{},eTag:"v"}]};
+    });
+    const signal=new AbortController().signal;
+    const miss=()=>pass.proveMiss(a,()=>true,()=>true,()=>false);
+    await pass(signal);
+    expect(miss()).toBeTruthy();
+    vi.advanceTimersByTime(120001);
+    await pass(signal);
+    await expect(pass(signal)).rejects.toThrow("unresolved_root_links");
+    expect(miss()).toBeUndefined();
+    const hits=await pass.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
+      preflight:async()=>true,revalidate:async()=>true},path=>path==="local",1);
+    expect(hits.files.map(x=>x.itemId)).toEqual(["file"]);
+    denied=false;
+    vi.advanceTimersByTime(30001);
+    await pass(signal);
+    await pass(signal);
+    expect(miss()).toBeTruthy();
+  }finally{vi.useRealTimers();}
+});

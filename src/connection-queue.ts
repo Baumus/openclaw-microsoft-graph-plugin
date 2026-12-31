@@ -1,6 +1,6 @@
 
 import {retainedRows,type RetentionView} from "./connection-retention.js";
-import {confirmedFolder,folderSnapshot} from "./connection-children.js";
+import {confirmedFolder,folderSnapshot,rootLinkCheck} from "./connection-children.js";
 import { randomUUID } from "node:crypto";
 import { logicalFiles } from "./connection-paths.js";
 import { connectionCoverage, type SourceEvidence } from "./connection-coverage.js";
@@ -23,7 +23,7 @@ type Snapshot = {savedAt?:number;revision:string; checkpoint?:string; successMs:
 const key = (t:Target) => JSON.stringify([t.drive,t.item]);
 
 // One partition per immutable connection generation. No agent-facing API.
-export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current:()=>boolean,
+export function connectionQueue(roots:(Target & {localOnly?:boolean;reconcileLinks?:boolean})[], current:()=>boolean,
   load:(target:Target,cursor:string|undefined,signal:AbortSignal)=>Promise<FeedPage>,
   store?:ReturnType<typeof import("./connection-store.js").generationStore>,
   children?:(url:string,signal:AbortSignal)=>Promise<unknown>, retention?:readonly RetentionView[], authority?:string) {
@@ -253,7 +253,10 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
               for(const [item,row] of rows) if(!accepted.has(row)) rows.delete(item);
             }
             const mixed=rows.size!==before;
-            if(changes.length || mixed || !checkpoint || !prior?.checkpoint ||
+            // An identical delta replay advances the cursor, not the candidate view.
+            const changed=changes.some(row=>"deleted" in row ||
+              JSON.stringify(prior?.rows.get(row.id))!==JSON.stringify(row));
+            if(changed || mixed || !checkpoint || !prior?.checkpoint ||
                !confirmed.has(id) || failed.has(id)) candidateRevision++;
             snapshots.set(id,{revision:String(++revision),rows,checkpoint:mixed?undefined:checkpoint,successMs:mixed?0:successMs});
             failed.delete(id);
@@ -268,6 +271,25 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
         const pass = pending.get(id) ?? stageFeed({
           reserve,
           current, load:(cursor,s)=>load(target,cursor,s),
+          supplement:changes=>{
+            if(!children || localOnly.has(id) || !roots.some(r=>r.reconcileLinks && key(r)===id)) return;
+            if(confirmed.has(id) && prior?.checkpoint && !changes.some(row=>!("deleted" in row) &&
+              row.parent===target.item && row.folder && !row.target)) return;
+            const rows=new Map(prior?.checkpoint ? prior.rows : undefined);
+            for(const row of changes){
+              if("deleted" in row){
+                if(row.id===target.item) return;
+                rows.delete(row.id);
+              } else rows.set(row.id,row);
+            }
+            return rootLinkCheck(target,rows,async(url,signal)=>{
+              try {return await children(url,signal);}
+              catch(error){
+                if(error instanceof FeedFailure && [401,429].includes(error.status)) throw error;
+                throw Error("unresolved_root_links");
+              }
+            });
+          },
           partial:changes=>publish(changes,undefined,0),
           commit:(_,changes,checkpoint,successMs)=>publish(changes,checkpoint,successMs)
         }, prior ?? {revision:"0"});
@@ -313,7 +335,10 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
           pending.delete(id);
           if (e instanceof FeedFailure && [401,403,404,410].includes(e.status)) {
             candidateRevision++;
-            dormant.clear();
+            // A 410 expires only this feed. persist() prunes dormant bases
+            // no longer linked from remaining checkpoints; access loss still
+            // quarantines all dormant data before the next publication.
+            if (e.status!==410) dormant.clear();
             confirmed.delete(id);
             snapshots.delete(id);
             revision++;

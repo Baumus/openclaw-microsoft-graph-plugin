@@ -66,3 +66,35 @@ export async function confirmedFolder(target:Target,request:(url:string,s:AbortS
     parent?.driveId===target.drive && !!item.folder && typeof item.folder==="object" &&
     !Array.isArray(item.folder) && !("remoteItem" in item) && !("file" in item) && !("deleted" in item);
 }
+
+// A Delta folder can lack its remoteItem facet. Only supplement a known
+// direct child; never import a new item, replace a binding or follow a URL.
+export function rootLinkCheck(root:Target,rows:ReadonlyMap<string,FeedItem>,
+  request:(url:string,signal:AbortSignal)=>Promise<unknown>) {
+  const candidates=new Map<string,FeedItem>();
+  for(const row of rows.values())
+    if(row.folder && row.parent===root.item && !row.target) candidates.set(row.id,row);
+  for(const row of rows.values()) candidates.delete(row.parent);
+  if(!candidates.size) return;
+  return async (signal:AbortSignal)=>{
+    const raw=await request(feedUrl(root).replace("/delta?","/children?"),signal);
+    if(!raw || typeof raw!=="object" || "@odata.nextLink" in raw || "@odata.deltaLink" in raw)
+      throw Error("unresolved_root_links");
+    const changes=decodeChanges(root,raw);
+    const seen=new Set<string>(),names=new Set<string>();
+    const recovered:FeedItem[]=[];
+    for(const row of changes){
+      if("deleted" in row || row.parent!==root.item || seen.has(row.id) || names.has(row.name)) throw Error("unresolved_root_links");
+      seen.add(row.id);
+      names.add(row.name);
+      const base=candidates.get(row.id);
+      if(!base) continue;
+      if(!row.folder || row.name!==base.name || !base.version?.trim() || base.version!==row.version)
+        throw Error("unresolved_root_links");
+      candidates.delete(row.id);
+      if(row.target) recovered.push({...base,target:row.target});
+    }
+    if(candidates.size) throw Error("unresolved_root_links");
+    return recovered;
+  };
+}

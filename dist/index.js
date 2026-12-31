@@ -1439,6 +1439,7 @@ function stageFeed(host, base) {
   let bytes = 0;
   let closed = false;
   let active = false;
+  let deferred;
   return async function advance(signal, budget) {
     if (closed || active || !Number.isSafeInteger(budget) || budget < 1) throw Error("invalid_feed_pass");
     active = true;
@@ -1448,6 +1449,13 @@ function stageFeed(host, base) {
     try {
       for (let pageNumber = 0; pageNumber < budget; pageNumber++) {
         fence();
+        if (deferred) {
+          const extra = await deferred.check(signal);
+          fence();
+          closed = true;
+          if (!host.commit(base, [...changes.values(), ...extra], deferred.checkpoint, observedAt)) throw Error("obsolete_feed");
+          return "published";
+        }
         if (cursor2) seen.add(cursor2);
         observedAt ??= Date.now();
         const page3 = await host.load(cursor2, signal);
@@ -1473,6 +1481,11 @@ function stageFeed(host, base) {
         }
         if (!page3.checkpoint) throw Error("missing_checkpoint");
         fence();
+        const check4 = host.supplement?.([...changes.values()]);
+        if (check4) {
+          deferred = { checkpoint: page3.checkpoint, check: check4 };
+          continue;
+        }
         closed = true;
         if (!host.commit(base, [...changes.values()], page3.checkpoint, observedAt)) throw Error("obsolete_feed");
         return "published";
@@ -4569,6 +4582,34 @@ async function confirmedFolder(target, request, signal, current) {
   const parent = item2?.parentReference;
   return current() && !signal.aborted && item2?.id === target.item && parent?.driveId === target.drive && !!item2.folder && typeof item2.folder === "object" && !Array.isArray(item2.folder) && !("remoteItem" in item2) && !("file" in item2) && !("deleted" in item2);
 }
+function rootLinkCheck(root3, rows, request) {
+  const candidates = /* @__PURE__ */ new Map();
+  for (const row of rows.values())
+    if (row.folder && row.parent === root3.item && !row.target) candidates.set(row.id, row);
+  for (const row of rows.values()) candidates.delete(row.parent);
+  if (!candidates.size) return;
+  return async (signal) => {
+    const raw = await request(feedUrl(root3).replace("/delta?", "/children?"), signal);
+    if (!raw || typeof raw !== "object" || "@odata.nextLink" in raw || "@odata.deltaLink" in raw)
+      throw Error("unresolved_root_links");
+    const changes = decodeChanges(root3, raw);
+    const seen = /* @__PURE__ */ new Set(), names = /* @__PURE__ */ new Set();
+    const recovered = [];
+    for (const row of changes) {
+      if ("deleted" in row || row.parent !== root3.item || seen.has(row.id) || names.has(row.name)) throw Error("unresolved_root_links");
+      seen.add(row.id);
+      names.add(row.name);
+      const base = candidates.get(row.id);
+      if (!base) continue;
+      if (!row.folder || row.name !== base.name || !base.version?.trim() || base.version !== row.version)
+        throw Error("unresolved_root_links");
+      candidates.delete(row.id);
+      if (row.target) recovered.push({ ...base, target: row.target });
+    }
+    if (candidates.size) throw Error("unresolved_root_links");
+    return recovered;
+  };
+}
 
 // src/connection-queue.ts
 import { randomUUID } from "node:crypto";
@@ -5227,7 +5268,8 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
             for (const [item2, row] of rows) if (!accepted.has(row)) rows.delete(item2);
           }
           const mixed = rows.size !== before;
-          if (changes.length || mixed || !checkpoint || !prior?.checkpoint || !confirmed.has(id4) || failed.has(id4)) candidateRevision++;
+          const changed = changes.some((row) => "deleted" in row || JSON.stringify(prior?.rows.get(row.id)) !== JSON.stringify(row));
+          if (changed || mixed || !checkpoint || !prior?.checkpoint || !confirmed.has(id4) || failed.has(id4)) candidateRevision++;
           snapshots.set(id4, { revision: String(++revision), rows, checkpoint: mixed ? void 0 : checkpoint, successMs: mixed ? 0 : successMs });
           failed.delete(id4);
           confirmed.add(id4);
@@ -5245,6 +5287,25 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
           reserve,
           current,
           load: (cursor2, s) => load(target, cursor2, s),
+          supplement: (changes) => {
+            if (!children2 || localOnly.has(id4) || !roots.some((r) => r.reconcileLinks && key(r) === id4)) return;
+            if (confirmed.has(id4) && prior?.checkpoint && !changes.some((row) => !("deleted" in row) && row.parent === target.item && row.folder && !row.target)) return;
+            const rows = new Map(prior?.checkpoint ? prior.rows : void 0);
+            for (const row of changes) {
+              if ("deleted" in row) {
+                if (row.id === target.item) return;
+                rows.delete(row.id);
+              } else rows.set(row.id, row);
+            }
+            return rootLinkCheck(target, rows, async (url, signal2) => {
+              try {
+                return await children2(url, signal2);
+              } catch (error) {
+                if (error instanceof FeedFailure && [401, 429].includes(error.status)) throw error;
+                throw Error("unresolved_root_links");
+              }
+            });
+          },
           partial: (changes) => publish(changes, void 0, 0),
           commit: (_, changes, checkpoint, successMs) => publish(changes, checkpoint, successMs)
         }, prior ?? { revision: "0" });
@@ -5290,7 +5351,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
           pending.delete(id4);
           if (e instanceof FeedFailure && [401, 403, 404, 410].includes(e.status)) {
             candidateRevision++;
-            dormant.clear();
+            if (e.status !== 410) dormant.clear();
             confirmed.delete(id4);
             snapshots.delete(id4);
             revision++;
@@ -7482,7 +7543,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
   };
   const lock = JSON.stringify([account, root3.label]);
   const readers = host.maintenanceWaiters?.get(lock);
-  if (readers && !collect && !request.probe && !signal.aborted && readers.size < 16) {
+  if (readers && !request.maintenanceBusy && !collect && !request.probe && !signal.aborted && readers.size < 16) {
     await new Promise((resolve4) => {
       const wake = () => {
         readers.delete(wake);
@@ -7499,6 +7560,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
   }
   if (host.busy.has(lock)) {
     timing("stage=lock outcome=busy");
+    if (readers) request.maintenanceBusy?.();
     request.unavailable?.("busy");
     request.probe?.({ state: "refreshing" });
     if (managed || request.discovery || request.mode === "filename_ranked") request.blockLiveFallback?.();
@@ -7807,6 +7869,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       }
     }
     const { status } = inspection;
+    if (linked && request.catalogOnly && !cursor2 && !blocked && request.mode === "filename_ranked" && (status === "stale" || status === "rebuilding") && authorized() && request.rankedConnectionReady?.()) request.connectionHint?.();
     if (request.probe && status !== "fresh") {
       if (!authorized()) return;
       if (status === "stale") request.probe({ state: "stale", freshness: "stale", lastSync: inspection.lastSync });
@@ -15753,6 +15816,7 @@ var plugin = defineToolPlugin({
           }
           let snapshotMiss = false;
           let connectionHint = false;
+          let maintenanceBusy = false;
           let blockLiveFallback = false;
           let omission;
           let requestReason;
@@ -15809,6 +15873,9 @@ var plugin = defineToolPlugin({
               discovery,
               automatic: catalogWorkers.has(api),
               exhaustive: search.exhaustive,
+              maintenanceBusy: search_strategy === "fast" ? () => {
+                maintenanceBusy ||= !blockLiveFallback && !requestReason;
+              } : void 0,
               catalogOnly: search_strategy === "fast" || ordinaryFilename && search_strategy === void 0,
               preferSnapshot: catalogWorkers.has(api),
               omission: (generation2, oldest) => {
@@ -15862,7 +15929,8 @@ var plugin = defineToolPlugin({
             const pinnedFolder = root3.path !== "/" && root3.agents_instructions === "trusted" && root3.include_descendants && !root3.shortcut_bindings && !cached && !directOnly && !blockLiveFallback && searchMode2 === "legacy";
             const defaultDrive = account === void 0 && root3.path === "/" && root3.include_descendants && root3.agents_instructions === "trusted" && !root3.shortcut_bindings && !directOnly && !blockLiveFallback && searchMode2 === "legacy";
             const defaultFast = account === void 0 && !cached && !blockLiveFallback && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced;
-            const scopedExact = (connectionHint || defaultFast) && search_strategy === "fast" && !discovery && !search.exhaustive && (!searchState || !!resume) && catalogWorkers.has(api) && root3.path === "/" && root3.include_descendants && root3.agents_instructions === "trusted" && (searchMode2 === "managed" || searchMode2 === "legacy");
+            const busyConnection = maintenanceBusy && !cached && requestReason === "busy" && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced;
+            const scopedExact = (connectionHint || defaultFast || busyConnection) && search_strategy === "fast" && !discovery && !search.exhaustive && (!searchState || !!resume) && catalogWorkers.has(api) && root3.path === "/" && root3.include_descendants && root3.agents_instructions === "trusted" && (searchMode2 === "managed" || searchMode2 === "legacy");
             const hintPage = cached ?? (preferExact || pinnedFolder || defaultDrive || scopedExact ? {
               items: [],
               truncated: false,
@@ -19588,7 +19656,12 @@ plugin.register = (api) => {
       if (partitions.get(id4)?.generation !== generation2 || partitions.get(id4)?.lease !== lease) {
         retirePartition(id4);
         if (previous2 && previous2.lease === lease && lease.close) return Date.now() + 1e3;
-        const roots = policy.services.onedrive.allowed_roots.filter((r) => retentionViews([r]).length && r.drive_id && r.item_id && (r.path === "/" || r.include_descendants && r.agents_instructions === "trusted" && !r.shortcut_bindings)).map((r) => ({ drive: r.drive_id, item: r.item_id, localOnly: r.path !== "/" }));
+        const roots = policy.services.onedrive.allowed_roots.filter((r) => retentionViews([r]).length && r.drive_id && r.item_id && (r.path === "/" || r.include_descendants && r.agents_instructions === "trusted" && !r.shortcut_bindings)).map((r) => ({
+          drive: r.drive_id,
+          item: r.item_id,
+          localOnly: r.path !== "/",
+          reconcileLinks: r.path === "/" && r.include_descendants && r.agents_instructions === "trusted" && !r.shortcut_bindings
+        }));
         const request = (url, signal) => accountContext.run(selector, () => withConcurrency(config.maxConcurrent ?? 4, async () => {
           const requestTimeoutMs = config.requestTimeoutMs ?? 5e3;
           const bounded2 = deadlineSignal(signal, requestTimeoutMs, requestTimeoutMs);

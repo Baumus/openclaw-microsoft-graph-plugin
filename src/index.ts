@@ -2616,6 +2616,7 @@ const plugin = defineToolPlugin({
           }
           let snapshotMiss = false;
           let connectionHint = false;
+          let maintenanceBusy = false;
           let blockLiveFallback = false;
           let omission: { generation:string; oldest:number } | undefined;
           let requestReason: string | undefined;
@@ -2659,6 +2660,10 @@ const plugin = defineToolPlugin({
               root, token, signal: bounded, path, query: search.query, variants, mode: ranked ? mode : search.mode,
               filters, limit: max, cursor: searchState?.catalog, policyDigest,
               current, discovery, automatic: catalogWorkers.has(api), exhaustive: search.exhaustive,
+              maintenanceBusy: search_strategy === "fast" ? () => {
+                // Local and combined partitions can report the same root lock twice.
+                maintenanceBusy ||= !blockLiveFallback && !requestReason;
+              } : undefined,
               catalogOnly: search_strategy === "fast" || (ordinaryFilename && search_strategy === undefined),
               preferSnapshot: catalogWorkers.has(api),
               omission: (generation, oldest) => { omission = {generation, oldest}; },
@@ -2699,7 +2704,11 @@ const plugin = defineToolPlugin({
             // The named-account catalog cannot emit a connection hint for the default drive.
             const defaultFast=account===undefined && !cached && !blockLiveFallback &&
               !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced;
-            const scopedExact=(connectionHint || defaultFast) && search_strategy==="fast" &&
+            // A busy folder reader cannot attest to absence. It need not block
+            // independently authorized and live-revalidated connection hits.
+            const busyConnection=maintenanceBusy && !cached && requestReason==="busy" &&
+              !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced;
+            const scopedExact=(connectionHint || defaultFast || busyConnection) && search_strategy==="fast" &&
               !discovery && !search.exhaustive && (!searchState || !!resume) &&
               catalogWorkers.has(api) && root.path==="/" && root.include_descendants &&
               root.agents_instructions==="trusted" &&
@@ -6156,7 +6165,8 @@ plugin.register = (api) => {
         if(previous && previous.lease===lease && lease.close) return Date.now()+1000;
         const roots = policy.services.onedrive.allowed_roots.filter(r=>retentionViews([r]).length && r.drive_id && r.item_id &&
           (r.path==="/" || (r.include_descendants && r.agents_instructions==="trusted" && !r.shortcut_bindings)))
-          .map(r=>({drive:r.drive_id!,item:r.item_id!,localOnly:r.path!=="/"}));
+          .map(r=>({drive:r.drive_id!,item:r.item_id!,localOnly:r.path!=="/",
+            reconcileLinks:r.path==="/" && r.include_descendants && r.agents_instructions==="trusted" && !r.shortcut_bindings}));
         const request=(url:string,signal:AbortSignal)=>accountContext.run(selector,()=>
           withConcurrency(config.maxConcurrent ?? 4,async()=>{
             const requestTimeoutMs=config.requestTimeoutMs ?? 5000;
