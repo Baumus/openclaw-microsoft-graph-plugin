@@ -78,7 +78,7 @@ export function catalogMode(api: object, account: string | undefined, agent: str
 }
 
 type LinkedProgress = { checkpoint?: string; seen: string[]; slices: number; advance: boolean };
-export type CatalogCursor = { matched?: boolean; delivered?: string[]; rebased?: boolean; generation: string; offset: number; order?: string; linked?: LinkedProgress };
+export type CatalogCursor = { warmRecursive?: true; matched?: boolean; delivered?: string[]; rebased?: boolean; generation: string; offset: number; order?: string; linked?: LinkedProgress };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 // Only policy supplies identities. An offline confirmation cannot name a new route.
@@ -292,9 +292,10 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       // instructions and live metadata below without enumerating the drive.
       const fastRanked = request.catalogOnly && !cursor && request.mode === "filename_ranked" &&
         request.rankedConnectionReady?.();
-      const warmPins = fastRanked && host.cached?.linkedHint === linkedHint() &&
+      const warmPins = (fastRanked || cursor?.warmRecursive) && host.cached?.linkedHint === linkedHint() &&
         host.cached.find(request.mode, request.query, path, request.filters, request.variants).length
         ? host.cached.linkedPins : undefined;
+      if (cursor?.warmRecursive && !warmPins) return;
       if (warmPins && !warmPins.every(pin => ready(pin.path))) return;
       if ((fastRanked && !warmPins) || (request.catalogOnly && !cursor && deterministic &&
           host.cached?.linkedHint !== linkedHint())) {
@@ -772,6 +773,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       ...(more ? { continuationState: { catalog: {
         matched: items.length > 0 || !!cursor?.matched || seen.size > 0,
         ...(track && delivered.size <= 5000 ? { delivered: [...delivered], rebased } : {}),
+        ...(reuseRecursive ? { warmRecursive: true as const } : {}),
         generation: pageGeneration, offset: next, order, linked: linkedProgress } } } : {}),
     };
   } catch (error) {

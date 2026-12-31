@@ -4420,6 +4420,15 @@ it.each([["",false,false],["Shared",false,false],["Shared",true,false],["Shared"
     const hit = await search("Müller-007.txt");
     expect(hit.items).toContainEqual(expect.objectContaining({relative_path:relativePath ? "Shared/Müller-007.txt" : expect.stringMatching(/^(Shared|Mirror)\/Müller-007\.txt$/)}));
     expect(hit.items.every((item:any) => item.accountId === "work")).toBe(true);
+    if (directOnly) {
+      const pageParams = { accountId:"work", location:undefined, rootLabel:f.root.label, relativePath,
+        directOnly, mode:"filename_ranked", search_strategy:"fast", query:"Müller", findAll:undefined, limit:1 };
+      const first = await f.run(pageParams);
+      expect(first).toMatchObject({items:[{relative_path:expect.stringMatching(/^Shared\//)}], continuation:expect.any(String)});
+      const second = await f.run({...pageParams, continuation:first.continuation});
+      expect(second).toMatchObject({items:[{relative_path:expect.stringMatching(/^Shared\//)}]});
+      expect(second.items[0].relative_path).not.toBe(first.items[0].relative_path);
+    }
     expect(f.calls.filter(path => path.endsWith("/delta") || path.endsWith("/children"))).toEqual([]);
   } finally {
     await f.service().stop();
