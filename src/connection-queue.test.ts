@@ -397,3 +397,195 @@ it("446: supplemental 403 preserves verified local candidates, blocks misses and
     expect(miss()).toBeTruthy();
   }finally{vi.useRealTimers();}
 });
+
+it.each(["ok","duplicate","loop","wrong-root","version"])("446: paged root links %s",async kind=>{
+  const next="https://graph.microsoft.com/v1.0/drives/A/items/p/children?$skiptoken=two";
+  const alias={...edge("alias",b),version:"v1"};
+  const listed={id:"alias",name:"alias",eTag:"v1",parentReference:{driveId:"A",id:"p"},folder:{},
+    remoteItem:{id:"p",parentReference:{driveId:"B"},folder:{}}};
+  const drives:string[]=[],urls:string[]=[];
+  const pass=connectionQueue([{...a,reconcileLinks:true,discoverLinks:true}],()=>true,async t=>{
+    drives.push(t.drive);
+    return {changes:t.drive==="A"?[alias]:[],checkpoint:"done"};
+  },undefined,async url=>{
+    urls.push(url);
+    if(urls.length===1) return {value:kind==="duplicate"?[listed]:[],
+      "@odata.nextLink":kind==="wrong-root"?next.replace("/A/","/B/"):next};
+    return {value:[{...listed,eTag:kind==="version"?"v2":"v1"}],...(kind==="loop"?{"@odata.nextLink":next}:{})};
+  });
+  const s=new AbortController().signal;
+  const proof=()=>pass.proveMiss(a,()=>true,()=>true,path=>path.endsWith("/Needle.pdf"));
+  await pass(s);
+  expect(urls).toHaveLength(0);
+  if(kind!=="wrong-root") await pass(s);
+  expect(proof()).toBeUndefined();
+  expect(drives).toEqual(["A"]);
+  if(kind==="ok"){
+    await pass(s);
+    expect(urls[1]).toBe(next);
+    await pass(s);
+    expect(drives).toEqual(["A","B"]);
+    expect(proof()).toBeTruthy();
+  }else{
+    await expect(pass(s)).rejects.toThrow("unresolved_root_links");
+    expect(urls).toHaveLength(kind==="wrong-root"?1:2);
+    expect(proof()).toBeUndefined();
+  }
+});
+
+it.each(["resume","abort","revoke","retry"])("446: file-only bootstrap page two %s",async kind=>{
+  vi.useFakeTimers();
+  try{
+    const controller=new AbortController(), signal=controller.signal;
+    let valid=true;
+    const next="https://graph.microsoft.com/v1.0/drives/A/items/p/children?$skiptoken=two";
+    const urls:string[]=[];
+    const delta=vi.fn(async()=>({changes:[{id:"file",parent:"p",folder:false,name:"local",version:"v"}],checkpoint:"one"}));
+    const pass=connectionQueue([{...a,reconcileLinks:true,discoverLinks:true}],()=>valid,delta,undefined,async url=>{
+      urls.push(url);
+      if(url!==next) return {value:[],"@odata.nextLink":next};
+      if(kind==="abort") controller.abort();
+      if(kind==="revoke") valid=false;
+      if(kind==="retry" && urls.length===2) throw Error("offline");
+      return {value:[]};
+    });
+    const proof=()=>pass.proveMiss(a,()=>true,()=>true,()=>false);
+    const started=Date.now();
+    await pass(signal);
+    vi.advanceTimersByTime(6000);
+    await pass(signal);
+    await pass(signal);
+    expect(urls).toHaveLength(1);
+    expect(proof()).toBeUndefined();
+    if(kind==="resume") await pass(signal);
+    else {
+      await expect(pass(signal)).rejects.toThrow();
+      expect(proof()).toBeUndefined();
+      if(kind!=="retry") return;
+      vi.advanceTimersByTime(30001);
+      for(let i=0;i<3;i++) await pass(signal);
+      expect(urls).toEqual([urls[0],next,urls[0],next]);
+      expect(delta).toHaveBeenCalledTimes(2);
+      expect(delta).toHaveBeenLastCalledWith(expect.objectContaining(a),"one",signal);
+      expect(proof()).toBe(started+36001);
+      return;
+    }
+    expect(urls[1]).toBe(next);
+    expect(delta).toHaveBeenCalledTimes(1);
+    expect(proof()).toBe(started);
+  }finally{vi.useRealTimers();}
+});
+
+it("446: terminal listing CAS refusal fences the generation",async()=>{
+  const next="https://graph.microsoft.com/v1.0/drives/A/items/p/children?$skiptoken=two";
+  const publish=vi.fn(()=>false);
+  const store={read:()=>undefined,retryAt:()=>0,publish} as unknown as Parameters<typeof connectionQueue>[3];
+  const pass=connectionQueue([{...a,reconcileLinks:true,discoverLinks:true}],()=>true,
+    async()=>({changes:[],checkpoint:"done"}),store,async url=>url===next?{value:[]}:{value:[],"@odata.nextLink":next});
+  const signal=new AbortController().signal;
+  await pass(signal);
+  await pass(signal);
+  expect(publish).not.toHaveBeenCalled();
+  await expect(pass(signal)).rejects.toThrow("stale_generation");
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(pass.needsReload()).toBe(true);
+  expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+});
+
+it("446: combined delta and two listing pages exceed partition budget; retry starts clean",async()=>{
+  vi.useFakeTimers();
+  const next="https://graph.microsoft.com/v1.0/drives/A/items/p/children?$skiptoken=two";
+  const delta={changes:[],checkpoint:"budget"};
+  const first={value:[],"@odata.nextLink":next}, last={value:[]};
+  const sizes=new Map([delta,first,last].map(page=>[JSON.stringify(page),32*1024*1024]));
+  const original=Buffer.byteLength;
+  const spy=vi.spyOn(Buffer,"byteLength").mockImplementation((value,encoding)=>
+    (typeof value==="string"?sizes.get(value):undefined)??original(value,encoding));
+  try{
+    const urls:string[]=[];
+    const pass=connectionQueue([{...a,reconcileLinks:true,discoverLinks:true}],()=>true,async()=>delta,
+      undefined,async url=>{urls.push(url);return url===next?last:first;});
+    const s=new AbortController().signal;
+    const miss=()=>pass.proveMiss(a,()=>true,()=>true,()=>false);
+    sizes.set(JSON.stringify(last),32*1024*1024+1);
+    await pass(s);
+    await pass(s);
+    await expect(pass(s)).rejects.toThrow("partition_limit");
+    expect(miss()).toBeUndefined();
+    vi.advanceTimersByTime(30001);
+    sizes.set(JSON.stringify(last),32*1024*1024);
+    for(let i=0;i<3;i++) await pass(s);
+    expect(urls).toEqual([urls[0],next,urls[0],next]);
+    expect(miss()).toBeTruthy();
+  }finally{spy.mockRestore();vi.useRealTimers();}
+});
+
+it("446: abort during regular supplemental page two prevents publication",async()=>{
+  const controller=new AbortController();
+  const next="https://graph.microsoft.com/v1.0/drives/A/items/p/children?$skiptoken=two";
+  const publish=vi.fn(()=>true);
+  const store={read:()=>undefined,retryAt:()=>0,publish} as unknown as Parameters<typeof connectionQueue>[3];
+  const pass=connectionQueue([{...a,reconcileLinks:true,discoverLinks:true}],()=>true,
+    async()=>({changes:[],checkpoint:"done"}),store,async url=>{
+      if(url!==next) return {value:[],"@odata.nextLink":next};
+      controller.abort();
+      return {value:[]};
+    });
+  await pass(controller.signal);
+  await pass(controller.signal);
+  await expect(pass(controller.signal)).rejects.toThrow();
+  expect(publish).not.toHaveBeenCalled();
+  expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+});
+
+it("446: failed supplement releases staging before a different root reserves",async()=>{
+  vi.useFakeTimers();
+  const next="https://graph.microsoft.com/v1.0/drives/A/items/p/children?$skiptoken=two";
+  const original=Buffer.byteLength;
+  const spy=vi.spyOn(Buffer,"byteLength").mockImplementation((value,encoding)=>
+    typeof value==="string" && value.includes('"checkpoint":"large-')?60*1024*1024:original(value,encoding));
+  try{
+    let bCalls=0;
+    const pass=connectionQueue([{...a,reconcileLinks:true,discoverLinks:true},b],()=>true,
+      async t=>({changes:[],checkpoint:t.drive==="B" && ++bCalls===1?"small":"large-"+t.drive}),
+      undefined,async url=>{
+        if(url===next) throw Error("offline");
+        return {value:[],"@odata.nextLink":next};
+      });
+    const signal=new AbortController().signal;
+    for(let i=0;i<3;i++) await pass(signal);
+    await expect(pass(signal)).rejects.toThrow("unresolved_root_links");
+    vi.advanceTimersByTime(120001);
+    await pass(signal);
+    expect(bCalls).toBe(2);
+  }finally{spy.mockRestore();vi.useRealTimers();}
+});
+
+it.each(["local","seconds","date"])("446: missing linked folder respects %s retry boundary",async kind=>{
+  vi.useFakeTimers();
+  try{
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const delay=kind==="local"?60000:90000;
+    const header=kind==="local"?null:kind==="seconds"?"90":new Date(Date.now()+delay).toUTCString();
+    let attempts=0;
+    const probe=vi.fn(async()=>{throw new FeedFailure(404,header);});
+    const pass=connectionQueue([a],()=>true,async t=>{
+      if(t.drive==="A") return {changes:[edge("link",b)],checkpoint:"root"};
+      attempts++;
+      throw new FeedFailure(404,null);
+    },undefined,probe);
+    const signal=new AbortController().signal;
+    await pass(signal);
+    await pass(signal);
+    if(kind==="local") await pass(signal);
+    else await expect(pass(signal)).rejects.toMatchObject({status:404,retryAt:Date.now()+delay});
+    expect(probe).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(delay-1);
+    await pass(signal);
+    expect(attempts).toBe(1);
+    expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+    vi.advanceTimersByTime(1);
+    await pass(signal);
+    expect(attempts).toBe(2);
+  }finally{vi.useRealTimers();}
+});

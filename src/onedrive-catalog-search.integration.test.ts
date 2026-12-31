@@ -4780,7 +4780,7 @@ it("446: verifies a linked hit while a real refresh holds children",async()=>{
   } finally {mock.mockImplementation(previous);hold=false;release();await vi.advanceTimersByTimeAsync(1000);await f.service().stop();vi.useRealTimers();}
 });
 
-it.each([["fast",false],["reliable",false],["fast",true],["reliable",true]] as const)("446: nine ranked scopes verify identity despite a local namesake (%s, missing=%s)",async (strategy,missing)=>{
+it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["reliable",true,false],["fast",false,true],["fast",true,true]] as const)("446: nine ranked scopes verify identity despite a local namesake (%s, missing=%s, paged=%s)",async (strategy,missing,paged)=>{
   vi.useFakeTimers({shouldAdvanceTime:true});
   const f=fixture(false,true,true,undefined,true);
   f.root.path="/"; delete f.root.shortcut_bindings;
@@ -4801,7 +4801,7 @@ it.each([["fast",false],["reliable",false],["fast",true],["reliable",true]] as c
     fetchFn:async()=>Response.json({access_token:"test-only",scope:"Files.Read",expires_in:3600})}));
   const host=await vi.importActual<typeof import("./connection-host.js")>("./connection-host.js");
   isolated.mockImplementation(host.isolatedGeneration);
-  let proofs=0,probes=0,rechecks=0;
+  let proofs=0,probes=0,rechecks=0,secondPages=0;
   let responseStatus=404,retarget=false;
   const provider=globalThis.fetch;
   const folder={id:"sub",name:"Sub",folder:{},eTag:"v1",parentReference:{driveId:"B",id:"b"}};
@@ -4820,7 +4820,16 @@ it.each([["fast",false],["reliable",false],["fast",true],["reliable",true]] as c
     if(path.endsWith("/me/drive")) {proofs++;return Response.json({id:"A",driveType:"business"});}
     if(path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
     for(const [base,rows] of [["/items/a",[...f.edges.slice(0,1),...(missing ? [{...f.edges[0]!,id:"Other",name:"Other",remoteItem:{...f.edges[0]!.remoteItem,id:"forbidden"}}] : []),...local]],["/items/b",[folder]],["/items/sub",linked]] as const){
+      // A missing sibling must not suspend an unrelated multi-page feed.
+      if(missing && paged && path.endsWith("/items/b/delta")){
+        const page=Number(url.searchParams.get("page")??0);
+        if(page<3) return Response.json({value:[],"@odata.nextLink":url.origin+url.pathname+"?page="+(page+1)});
+      }
       if(path.endsWith(base+"/delta")) return Response.json({value:base==="/items/b"?[folder,...linked]:rows,"@odata.deltaLink":url.origin+url.pathname+"?token=done"});
+      if(paged && base==="/items/a" && path.endsWith(base+"/children")){
+        if(url.searchParams.get("$skiptoken")==="two") {secondPages++;return Response.json({value:rows.slice(0,1)});}
+        return Response.json({value:rows.slice(1),"@odata.nextLink":url.origin+url.pathname+"?$skiptoken=two"});
+      }
       if(path.endsWith(base+"/children")) return Response.json({value:rows});
       for(const row of rows) {
         if(path.endsWith(base+":/"+row.name+":")) return base==="/items/sub"
@@ -4841,9 +4850,32 @@ it.each([["fast",false],["reliable",false],["fast",true],["reliable",true]] as c
       for(let n=0;n<100 && !probes;n++){await vi.advanceTimersByTimeAsync(250);await pause(10);}
       expect(probes).toBeGreaterThan(0);
     }
+    if(paged) expect(secondPages).toBeGreaterThan(0);
     const parent="Shared/Sub";
     for(const relativeDirectory of ["","Shared",parent])
       expect(await f.acknowledge({accountId:"work",relativeDirectory})).toMatchObject({acknowledgementRequired:false});
+    if(strategy==="fast"){
+      const direct=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,
+        mode:"filename_ranked",query:local[0]!.name,search_strategy:"fast",directOnly:true,findAll:false,limit:100});
+      expect(direct.items).toContainEqual(expect.objectContaining({id:local[0]!.id,relative_path:local[0]!.name}));
+      expect(direct.scan_complete).not.toBe(true);
+      const stale=vi.spyOn(syncProbe,"inspectOneDriveCatalog").mockReturnValue({status:"stale",lastSync:0,units:[]});
+      try{
+        const searchDirect=()=>f.run({accountId:"work",location:undefined,rootLabel:f.root.label,
+          mode:"filename_ranked",query:local[0]!.name,search_strategy:"fast",directOnly:true,findAll:false,limit:100});
+        const checked=await searchDirect();
+        expect(stale).toHaveBeenCalled();
+        expect(checked.items).toContainEqual(expect.objectContaining({id:local[0]!.id,relative_path:local[0]!.name}));
+        expect(checked.scan_complete).not.toBe(true);
+        if(missing){
+          retarget=true;
+          const refused=await searchDirect();
+          expect(refused.items).toEqual([]);
+          expect(refused.scan_complete).not.toBe(true);
+          expect(refused.coverage?.catalog_no_match).not.toBe(true);
+        }
+      }finally{retarget=false;stale.mockRestore();}
+    }
     const targets=[...linked,local[0]!];
     const cases=[[0,parent,true],[0,"Shared"],[1,parent],[0,parent],[1,parent,true],[0],[1,"Shared"],[2],[1]] as const;
     for(const [i,relativePath,directOnly] of cases){

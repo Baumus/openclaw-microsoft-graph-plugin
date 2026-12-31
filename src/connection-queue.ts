@@ -9,9 +9,11 @@ import { partitionRows, stageFeed, type FeedItem, type FeedPage } from "./connec
 
 export class FeedFailure extends Error {
   readonly retryAt:number;
+  readonly providerDelay:boolean;
   constructor(readonly status:number, header:string|null) {
     super("feed_unavailable");
     const value=header?.trim() ?? "";
+    this.providerDelay=!!value;
     const now=Date.now();
     const deadline=/^[0-9]+$/.test(value) ? now+Number(value)*1000 : Date.parse(value);
     this.retryAt=Math.max(now+30000,Number.isNaN(deadline)?0:deadline);
@@ -273,13 +275,14 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
         const scan=scans.get(id);
         const probing=probes.has(id);
         let provisional=false;
+        let deltaBudget:{bytes:number;rows:number}|undefined;
         const checkLinks=(rows:Map<string,FeedItem>,deleted?:Set<string>)=>children && rootLinkCheck(target,rows,async(url,signal)=>{
               try {return await children(url,signal);}
               catch(error){
                 if(error instanceof FeedFailure && [401,404,429].includes(error.status)) throw error;
                 throw Error("unresolved_root_links");
               }
-            },deleted);
+            },deleted,(bytes,count)=>reserve(bytes+(deltaBudget?.bytes??0),count+(deltaBudget?.rows??0)));
         const started=prior && bootstrap.get(prior);
         let deferredCheck:ReturnType<typeof rootLinkCheck>;
         const resume:ReturnType<typeof stageFeed>=async s=>{
@@ -291,7 +294,9 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
             return "pending";
           }
           const extra=await deferredCheck(s);
-          if(s.aborted || !publish(extra,prior.checkpoint,started)) throw Error("obsolete_feed");
+          if(s.aborted || !current()) throw Error("obsolete_feed");
+          if(extra===undefined) return "pending";
+          if(!publish(extra,prior.checkpoint,started)) throw Error("obsolete_feed");
           return "published";
         };
         const pass = pending.get(id) ?? (started!==undefined ? resume : stageFeed({
@@ -315,6 +320,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
               provisional=true;
               return;
             }
+            deltaBudget=staged.get(id);
             return checkLinks(rows,discover ? new Set(changes.filter(row=>"deleted" in row).map(row=>row.id)) : undefined);
           },
           partial:changes=>publish(changes,undefined,0),
@@ -391,6 +397,13 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
           if (e instanceof FeedFailure && e.status===429) {
             throttledUntil=e.retryAt;
             store?.defer(throttledUntil);
+          }
+          // A confirmed missing linked folder is target-local. Keep the
+          // previous minute-long delay for it, not for healthy sibling pages.
+          if(probing && e instanceof FeedFailure && e.status===404 && !e.providerDelay &&
+             missingFolders.has(id) && !rootIds.includes(id) && targets.has(id) && current() && !signal.aborted) {
+            due.set(id,Math.max(e.retryAt,Date.now()+60000));
+            return Date.now();
           }
           due.set(id,e instanceof FeedFailure ? e.retryAt : Date.now()+30000);
           throw e;

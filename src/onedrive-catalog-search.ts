@@ -541,7 +541,12 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       return;
     }
     if (request.catalogOnly && status !== "fresh") {
-      if (direct && deterministic && !cursor && status !== "stale" && authorized()) request.connectionHint?.();
+      // A direct root lookup skips the linked partition. Only a separate
+      // live-verified reader may supply ranked hits, never the stale index.
+      if (direct && !cursor && !blocked && authorized() &&
+          ((deterministic && status !== "stale") ||
+           (localDriveRoot && !path && request.mode === "filename_ranked" && request.rankedConnectionReady?.())))
+        request.connectionHint?.();
       if (!blocked && status === "stale" && authorized()) request.unavailable?.("stale");
       return;
     }
