@@ -4377,7 +4377,7 @@ it.each([false,true])("446: fast ranked linked filename fragment named=%s", asyn
   }
 });
 
-it.each([["",false],["Shared",false],["Shared",true]] as const)("446: full linked name at %s direct=%s", async (relativePath,directOnly) => {
+it.each([["",false,false],["Shared",false,false],["Shared",true,false],["Shared",false,true]] as const)("446: full linked name at %s direct=%s incomplete=%s", async (relativePath,directOnly,incomplete) => {
   vi.useFakeTimers();
   const f = fixture(false, true, true, undefined, true);
   f.root.path="/"; delete f.root.shortcut_bindings;
@@ -4391,9 +4391,12 @@ it.each([["",false],["Shared",false],["Shared",true]] as const)("446: full linke
     if(path.endsWith("/A/items/a:/AGENTS.md:")) return Response.json({...f.files[0],name:"AGENTS.md",id:"rule",size:20,parentReference:{driveId:"A",id:"a"}});
     if(path.endsWith("/A/items/rule/content")) return new Response("Fixture instructions");
     if(path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(incomplete && path.includes("/drives/C/")) return Response.json({error:{code:"accessDenied"}},{status:403});
     const response=await provider(input);
     if(!path.endsWith("/A/items/a/delta")) return response;
     const body=await response.json();
+    if(incomplete) body.value.push({...f.edges[0],id:"Other",name:"Other",
+      remoteItem:{...f.edges[0].remoteItem,id:"c",parentReference:{driveId:"C",id:"parent"}}});
     body.value.push({...f.files[0],name:"AGENTS.md",id:"rule",parentReference:{driveId:"A",id:"a"}});
     return Response.json(body);
   });
