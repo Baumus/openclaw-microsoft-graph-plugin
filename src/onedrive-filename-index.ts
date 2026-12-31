@@ -135,6 +135,16 @@ function fusedScore(words: string[], pool: Set<string>, lengths: Set<number>) {
   return score;
 }
 
+// Score one projected route without building a second index.
+export function routeRanker(query: string) {
+  const term = prepare(fold(query));
+  return (path: string) => {
+    if (term.value.includes("/")) return fold(path) === term.value.replace(/^\//, "") ? -1 : Infinity;
+    const split = path.lastIndexOf("/");
+    return rank(prepare(fold(path.slice(split + 1))), prepare(fold(path.slice(0, Math.max(0, split)))), term);
+  };
+}
+
 export function filenameIndex(items: Item[]) {
   const names = new Map<string, Item[]>(), stems = new Map<string, Item[]>();
   const grams = new Map<string, Item[]>();

@@ -22,3 +22,22 @@ it.each([true,false])("preflights only relevant instruction paths, ready=%s",asy
   expect(resolveOneDriveShortcutPath).toHaveBeenCalledTimes(ready?1:0);
   expect(hits).toHaveLength(ready?1:0);
 });
+
+it.each([false,true])("selects the strongest verified alias regardless of traversal order, reverse=%s",async reverse=>{
+  vi.clearAllMocks();
+  const paths=["Shared/hit","Shared Archive/hit"];
+  if(reverse) paths.reverse();
+  const queue={candidates:async (_root:unknown,view:any,match:(path:string)=>boolean)=>{
+    const files=paths.map(path=>({path,driveId:"d",itemId:"f"}));
+    for(const file of files) {
+      expect(match(file.path)).toBe(true);
+      view.allowed(file.path,{parent:"a",name:"hit",version:"v"});
+      expect(await view.revalidate(file)).toBe(true);
+    }
+    return {files:files.slice(0,1)};
+  }} as unknown as ReturnType<typeof connectionQueue>;
+  const hits=await exactConnectionHits(queue,{drive_id:"d",item_id:"r",path:"/",label:"root",include_descendants:true,permissions:{read:true,write:false,delete:false},agents:{}},
+    "mock",new AbortController().signal,"shared archive hit",()=>true,async()=>true,"",false,true);
+  expect(resolveOneDriveShortcutPath).toHaveBeenCalledTimes(2);
+  expect(hits).toMatchObject([{relative_path:"Shared Archive/hit",alias_paths:["Shared Archive/hit","Shared/hit"]}]);
+});
