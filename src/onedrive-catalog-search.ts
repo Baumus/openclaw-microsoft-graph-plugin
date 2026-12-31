@@ -126,6 +126,7 @@ type CatalogRequest = {
   automatic?: boolean;
   probe?: (health: CatalogHealth) => void;
   catalogOnly?: boolean;
+  maintenanceBusy?: () => void;
   preferSnapshot?: boolean;
   snapshotMiss?: () => void;
   connectionHint?: () => void;
@@ -221,7 +222,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
   const lock = JSON.stringify([account, root.label]);
   // Only yield to a maintenance owner, never queue behind other interactive reads.
   const readers = host.maintenanceWaiters?.get(lock);
-  if (readers && !collect && !request.probe && !signal.aborted && readers.size < 16) {
+  if (readers && !request.maintenanceBusy && !collect && !request.probe && !signal.aborted && readers.size < 16) {
     await new Promise<void>(resolve => {
       const wake = () => {
         readers.delete(wake);
@@ -238,6 +239,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
   }
   if (host.busy.has(lock)) {
     timing("stage=lock outcome=busy");
+    if (readers) request.maintenanceBusy?.();
     request.unavailable?.("busy");
     request.probe?.({ state: "refreshing" });
     if (managed || request.discovery || request.mode === "filename_ranked") request.blockLiveFallback?.();
@@ -521,6 +523,10 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       }
     }
     const { status } = inspection;
+    // A non-fresh warm index must not hide an independently verified exact hit.
+    if (linked && request.catalogOnly && !cursor && !blocked &&
+        request.mode === "filename_ranked" && (status === "stale" || status === "rebuilding") &&
+        authorized() && request.rankedConnectionReady?.()) request.connectionHint?.();
     if (request.probe && status !== "fresh") {
       if (!authorized()) return;
       if (status === "stale") request.probe({ state: "stale", freshness: "stale", lastSync: inspection.lastSync });

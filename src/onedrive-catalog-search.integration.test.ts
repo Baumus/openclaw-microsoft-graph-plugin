@@ -2640,6 +2640,34 @@ it("finds a nested linked file by parent and by mount", async () => {
   } finally { await f.service().stop(); vi.useRealTimers(); }
 });
 
+it("453: fast reports a busy folder without waiting for maintenance",async()=>{
+ vi.useFakeTimers();
+ const f=fixture(false,false,true,{label:"library",policyOnly:true},true);
+ delete f.root.shortcut_bindings;
+ f.root.agents_instructions="trusted";
+ const provider=globalThis.fetch;
+ let release!:()=>void;
+ const gate=new Promise<void>(r=>release=r);
+ let held=0;
+ vi.stubGlobal("fetch",async(input:string)=>{
+  if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+  if(new URL(input).pathname.endsWith("/children")) {held++;await gate;return Response.json({value:[f.files[0]]});}
+  return provider(input);
+ });
+ try{
+ f.service().start();
+ await vi.advanceTimersByTimeAsync(1500);
+ expect(held).toBe(1);
+ const start=Date.now();
+ const result=f.run({mode:"filename_ranked",search_strategy:"fast",findAll:false,limit:1}).then(r=>({elapsed:Date.now()-start,reason:r.coverage?.catalog_reason,held,items:r.items?.length}));
+ await vi.advanceTimersByTimeAsync(31000);
+ const observation=await result;
+ expect(observation.elapsed).toBeLessThan(100);
+ expect(observation.items).toBe(0);
+ expect(observation.reason).toBe("busy");
+ }finally{release();await vi.advanceTimersByTimeAsync(100);await f.service().stop();vi.useRealTimers();}
+});
+
 it("waits for active maintenance before ranking a live verified file", async () => {
   vi.useFakeTimers();
   const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
@@ -4435,4 +4463,196 @@ it.each([["",false,false],["Shared",false,false],["Shared",true,false],["Shared"
     db.close();
     vi.useRealTimers();
   }
+});
+
+it.each([
+  ["filename_ranked","Shared"],["filename_exact","Shared"],
+  ["filename_ranked",undefined],["filename_exact",undefined],
+] as const)("453: maintenance allows verified %s linked hits under %s but not denied routes",async(mode,relativePath)=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/"; delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  const db=syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"work",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const provider=globalThis.fetch;
+  let denied=false;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const path=decodeURIComponent(new URL(input).pathname);
+    if(denied && path.endsWith("/A/items/a:/Mirror:")) return Response.json({error:{code:"accessDenied"}},{status:403});
+    if(path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    return provider(input);
+  });
+  const catalog=await import("./onedrive-catalog-search.js");
+  const original=catalog.catalogSearch;
+  let lockOwner="maintenance";
+  const spy=vi.spyOn(catalog,"catalogSearch").mockImplementation(async(api,request)=>{
+    if(!request.maintenanceBusy) return original(api,request);
+    if(lockOwner==="blocked") request.blockLiveFallback?.();
+    // Root searches encounter the same lock in local and combined partitions.
+    for(let i=0;i<(request.path ? 1 : 2);i++){
+      if(lockOwner!=="interactive") request.maintenanceBusy();
+      request.unavailable?.("busy");
+      request.blockLiveFallback?.();
+    }
+    return undefined;
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    for(const relativeDirectory of ["","Shared","Mirror"])
+      expect(await f.acknowledge({accountId:"work",relativeDirectory})).toMatchObject({acknowledgementRequired:false});
+    const search=()=>f.run({accountId:"work",location:undefined,rootLabel:f.root.label,
+      relativePath,mode,query:"Müller-007.txt",search_strategy:"fast",findAll:false,limit:100});
+    f.calls.length=0;
+    for(lockOwner of ["interactive","blocked"]){
+      const stopped=await search();
+      expect(stopped.items).toEqual([]);
+      expect(stopped.coverage.catalog_no_match).not.toBe(true);
+    }
+    lockOwner="maintenance";
+    const found=await search();
+    if(relativePath) expect(found.items).toMatchObject([{relative_path:"Shared/Müller-007.txt"}]);
+    else expect(found.items).toMatchObject([{relative_path:"Mirror/Müller-007.txt",
+      alias_paths:["Mirror/Müller-007.txt","Shared/Müller-007.txt"]}]);
+    denied=true;
+    const rejected=await search();
+    expect(rejected.items).toEqual([]);
+    expect(rejected.coverage.catalog_no_match).not.toBe(true);
+    expect(f.calls.filter(p=>p.endsWith("/children")||p.endsWith("/delta"))).toEqual([]);
+  } finally {spy.mockRestore();await f.service().stop();db.close();vi.useRealTimers();}
+});
+
+it("453: fast linked search withholds unproven aliases and recovers after 403 without reset",async()=>{
+  const relativePath="Shared";
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, undefined, true);
+  f.root.path="/"; delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const db = syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"work",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  let restored=false;
+  const responses:number[]=[];
+  const provider=globalThis.fetch;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const path=decodeURIComponent(new URL(input).pathname);
+    if(path.endsWith("/A/items/a:/AGENTS.md:/content")) return new Response("Fixture instructions");
+    if(path.endsWith("/A/items/a:/AGENTS.md:")) return Response.json({...f.files[0],name:"AGENTS.md",id:"rule",size:20,parentReference:{driveId:"A",id:"a"}});
+    if(path.endsWith("/A/items/rule/content")) return new Response("Fixture instructions");
+    if(path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(path.includes("/drives/C/")) {
+      if(path.endsWith("/delta")) responses.push(restored ? 200 : 403);
+      if(restored && path.endsWith("/delta")) return Response.json({value:[],"@odata.deltaLink":new URL(input).origin+new URL(input).pathname+"?token=done"});
+      return Response.json({error:{code:"accessDenied"}},{status:403});
+    }
+    const response=await provider(input);
+    if(!path.endsWith("/A/items/a/delta")) return response;
+    const body=await response.json();
+    body.value.push({...f.edges[0],id:"Other",name:"Other",
+      remoteItem:{...f.edges[0].remoteItem,id:"c",parentReference:{driveId:"C",id:"parent"}}});
+    body.value.push({...f.files[0],name:"AGENTS.md",id:"rule",parentReference:{driveId:"A",id:"a"}});
+    return Response.json(body);
+  });
+  try {
+    f.service().start();
+    // No timer tick before search.
+    const params={accountId:"work",relativeDirectory:""};
+    const challenge=await f.acknowledge(params);
+    expect(challenge.acknowledgementRequired).toBe(true);
+    expect(await f.acknowledge({...params,acknowledgement:challenge.acknowledgement})).toMatchObject({acknowledgementRequired:false});
+    for(const relativeDirectory of ["Shared","Mirror"]) {
+      expect(await f.acknowledge({accountId:"work",relativeDirectory})).toMatchObject({acknowledgementRequired:false});
+    }
+    for(const ms of [0,10000,60000]) {
+      if(ms===60000) restored=true;
+      if(ms) await vi.advanceTimersByTimeAsync(ms);
+      if(ms) expect(responses.at(-1)).toBe(restored ? 200 : 403);
+      for(const mode of ["filename_exact","filename_ranked"]) {
+        const hit=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,relativePath,mode,query:"Müller-007.txt",search_strategy:"fast",findAll:undefined,limit:100});
+        if(restored) expect(hit.items).toContainEqual(expect.objectContaining({relative_path:"Shared/Müller-007.txt"}));
+        else {
+          expect(hit.items).toEqual([]);
+          expect(hit.coverage).toMatchObject({status:"partial",inventory_complete:false});
+          expect(hit.coverage.catalog_no_match).toBeUndefined();
+          expect(hit.coverage.catalog_as_of).toBeUndefined();
+        }
+      }
+    }
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});
+
+import * as syncProbe from "./onedrive-sync.js";
+it.each(["cold","missing","stale","rebuilding","facet-root","facet-folder"] as const)("446: linked fast exact candidate with %s index or version", async kind=>{
+  const recover=kind.startsWith("facet-");
+  const relativePath=kind==="facet-root"?"":"Shared";
+let removed=0;
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, undefined, true);
+  f.root.path="/"; delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const db = syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"work",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const provider=globalThis.fetch;
+  const local={...f.files[0],id:"localCopy",parentReference:{driveId:"A",id:"a"}};
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const path=decodeURIComponent(new URL(input).pathname);
+    if(path.endsWith("/A/items/a:/AGENTS.md:/content")) return new Response("Fixture instructions");
+    if(path.endsWith("/A/items/a:/AGENTS.md:")) return Response.json({...f.files[0],name:"AGENTS.md",id:"rule",size:20,parentReference:{driveId:"A",id:"a"}});
+    if(path.endsWith("/A/items/rule/content")) return new Response("Fixture instructions");
+    if(path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(recover && (path.endsWith("/A/items/localCopy") || path.endsWith("/A/items/a:/Müller-007.txt:")))
+      return Response.json(local);
+    const response=await provider(input);
+    if(kind==="missing" && path.includes("/drives/B/") && path.endsWith("/delta")){
+      const b=await response.json(); for(const row of b.value) if(row.id==="f0"){delete row.eTag;removed++};return Response.json(b);
+    }
+    if(!path.endsWith("/A/items/a/delta")) return response;
+    const body=await response.json();
+    if(recover){
+      for(const row of body.value) if(row.remoteItem){delete row.remoteItem;row.folder={};removed++;}
+      body.value.push(local);
+    }
+    body.value.push({...f.files[0],name:"AGENTS.md",id:"rule",parentReference:{driveId:"A",id:"a"}});
+    return Response.json(body);
+  });
+  const search = (query:string) => f.run({accountId:"work",location:undefined,rootLabel:f.root.label,
+    mode:"filename_ranked",search_strategy:"fast",query,findAll:undefined,limit:100,
+    relativePath});
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    const params={accountId:"work",relativeDirectory:""};
+    const challenge=await f.acknowledge(params);
+    expect(challenge.acknowledgementRequired).toBe(true);
+    expect(await f.acknowledge({...params,acknowledgement:challenge.acknowledgement})).toMatchObject({acknowledgementRequired:false});
+    for(const relativeDirectory of ["Shared","Mirror"]) {
+      expect(await f.acknowledge({accountId:"work",relativeDirectory})).toMatchObject({acknowledgementRequired:false});
+    }
+if(!recover && !["cold","missing"].includes(kind)){
+await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,mode:"filename_ranked",query:"Müller",findAll:false,variants:["Andere"]});
+await vi.advanceTimersByTimeAsync(10000);}
+let inspections=0;
+if(["stale","rebuilding"].includes(kind)) vi.spyOn(syncProbe,"inspectOneDriveCatalog").mockImplementation(()=>{inspections++;return {status:kind} as any});
+f.calls.length=0;
+const hit=await search("Müller-007.txt");
+expect(hit.ok).toBe(true);
+if(kind==="missing"){
+  expect(removed).toBeGreaterThan(0);
+  expect(hit.items).toEqual([]);
+  expect(hit.coverage?.catalog_no_match).not.toBe(true);
+}else if(recover){
+  expect(removed).toBe(2);
+  expect(hit.items).toHaveLength(relativePath?1:2);
+  if(!relativePath) expect(hit.items).toContainEqual(expect.objectContaining({relative_path:"Müller-007.txt"}));
+  expect(hit.items).toContainEqual(expect.objectContaining({alias_paths:expect.arrayContaining(["Shared/Müller-007.txt"])}));
+}else{
+  if(kind!=="cold") expect(inspections).toBeGreaterThan(0);
+  expect(hit.items).toEqual([expect.objectContaining({relative_path:"Shared/Müller-007.txt"})]);
+}
+expect(f.calls.filter(path=>path.endsWith("/children") || path.endsWith("/delta"))).toEqual([]);
+}finally{vi.restoreAllMocks();await f.service().stop();db.close();vi.useRealTimers();}
 });

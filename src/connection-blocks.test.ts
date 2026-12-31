@@ -74,6 +74,74 @@ it("preserves nested dormant cursors across a second restart without scheduling 
   }finally{db.close();}
 });
 
+
+it("450: HTTP 410 on one root preserves an independent dormant checkpoint after restart",async()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const key=randomBytes(32);
+    const roots=["A","B"].map(drive=>({drive,item:"root"}));
+    const signal=new AbortController().signal;
+    const calls:string[]=[];
+    const open=()=>connectionQueue(roots,()=>true,async({drive},cursor)=>{
+      calls.push(drive+":"+String(cursor));
+      if(drive==="A" && cursor) throw new FeedFailure(410,null);
+      const target={drive:"C",item:"root"};
+      return {changes:drive==="B"&&!cursor?[{id:"edge",name:"link",parent:"root",folder:true,target}]:[],checkpoint:drive};
+    },generationStore(db,key,{account:"a",tenant:"t",principal:"p",epoch:"e"},()=>true));
+    const seed=open();
+    for(let i=0;i<3;i++) await seed(signal);
+    calls.length=0;
+    const resumed=open();
+    await expect(resumed(signal)).rejects.toMatchObject({status:410});
+    expect(calls).toEqual(["A:A"]);
+    const restarted=open();
+    for(let i=0;i<3;i++) await restarted(signal);
+    expect(calls).toEqual(["A:A","A:undefined","B:B","C:C"]);
+  } finally {db.close();}
+});
+
+it.each([410,403])("450: rebuild through linked hit, dated miss and revocation after %i",async status=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const key=randomBytes(32),signal=new AbortController().signal;
+    const [a,b]=[{drive:"A",item:"root"},{drive:"B",item:"root"}] as const;
+    const calls:string[]=[];
+    const open=()=>connectionQueue([a,b],()=>true,async({drive},cursor)=>{
+      calls.push(drive+":"+String(cursor));
+      if(drive==="A" && cursor) throw new FeedFailure(status,null);
+      if(cursor) return {changes:[],checkpoint:drive};
+      if(drive==="C" || drive==="D") return {changes:[{id:"f",parent:"root",name:"hit.txt",folder:false}],checkpoint:drive};
+      return {changes:[{id:"edge",name:"link",parent:"root",folder:true,
+        target:{drive:drive==="B"?"C":"D",item:"root"}}],checkpoint:drive};
+    },generationStore(db,key,{account:"a",tenant:"t",principal:"p",epoch:"e"},()=>true));
+    const seed=open();
+    for(let i=0;i<4;i++) await seed(signal);
+    calls.length=0;
+    const pass=open();
+    await expect(pass(signal)).rejects.toMatchObject({status});
+    let valid=true;
+    const hits=()=>pass.candidates(b,{current:()=>valid,preflight:async()=>true,
+      allowed:()=>true,uniquePhysical:true,requireComplete:true,
+      revalidate:async f=>f.driveId==="C" && f.itemId==="f" && f.path==="link/hit.txt"},
+      path=>path.endsWith("hit.txt"),10);
+    const miss=()=>pass.proveMiss(b,()=>valid,()=>true,p=>p.endsWith("absent.txt"),undefined,{directory:"link",directOnly:false});
+    expect((await hits()).files).toEqual([]);
+    expect(miss()).toBeUndefined();
+    const before=Date.now();
+    await pass(signal);
+    expect((await hits()).files).toEqual([]);
+    expect(miss()).toBeUndefined();
+    await pass(signal);
+    expect(calls).toEqual(["A:A","B:B",status===410?"C:C":"C:undefined"]);
+    expect((await hits()).files).toEqual([{driveId:"C",itemId:"f",path:"link/hit.txt"}]);
+    expect(miss()).toBeGreaterThanOrEqual(before);
+    expect(pass.proveMiss(b,()=>true,()=>true,p=>p.endsWith("hit.txt"))).toBeUndefined();
+    valid=false;
+    expect((await hits()).files).toEqual([]);
+    expect(miss()).toBeUndefined();
+  } finally {db.close();}
+});
+
 it("charges concurrent partial children scans alongside the delta base",async()=>{
   const signal=new AbortController().signal;
   const roots=["A","B","C","D"].map(drive=>({drive,item:"root"}));
