@@ -39,6 +39,10 @@ it("resumes a >32 MiB retained base and rejects aggregate overflow across deltas
       return {changes:Array.from({length:400},(_,i)=>({id:n+"-"+i,parent:"root",folder:false,name:"x".repeat(90000)})),checkpoint:String(n+1)};
     },open(),undefined,[{root,allowed:()=>true}],"auth");
     await queue()(signal);
+    const legacy=JSON.parse(open().read().data!.toString());
+    expect(legacy).toMatchObject({format:1,authority:"auth",feeds:[]});
+    expect(legacy.blocks).toBeGreaterThan(0);
+    expect(legacy.blockFeeds[0][1]).toBe("1");
     await queue()(signal);
     await expect(queue()(signal)).rejects.toThrow("partition_limit");
     let resumed:string|undefined;

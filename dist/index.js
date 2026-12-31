@@ -5031,6 +5031,11 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
   const rootIds = [...new Set(roots.map(key))].sort();
   if (saved?.data) {
     const state = JSON.parse(saved.data.toString("utf8"));
+    if (state.format === 1 && Object.hasOwn(state, "blockFeeds")) {
+      if (!Array.isArray(state.feeds) || state.feeds.length || !Number.isSafeInteger(state.blocks) || state.blocks < 0 || state.blocks > 4096) throw Error("invalid_generation");
+      state.format = 2;
+      state.feeds = state.blockFeeds;
+    }
     if (retention && (!authority || state.authority !== authority)) {
       persist();
     } else {
@@ -5123,11 +5128,12 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     let blocks = 0;
     for (const _ of chunks()) blocks++;
     const data = Buffer.from(JSON.stringify({
-      format: 2,
+      format: 1,
       roots: rootIds,
       authority,
       blocks,
-      feeds: feeds.map(([id4, s]) => [id4, s.checkpoint, s.rows.size, ...stamp(s)])
+      feeds: [],
+      blockFeeds: feeds.map(([id4, s]) => [id4, s.checkpoint, s.rows.size, ...stamp(s)])
     }));
     if (!store2.publish(version3, data, chunks())) throw Error("stale_generation");
     version3++;
