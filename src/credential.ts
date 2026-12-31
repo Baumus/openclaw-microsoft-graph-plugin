@@ -181,16 +181,21 @@ export async function resolveDriveProof(signal:AbortSignal, token:string, read:(
   const pending = pendingDrive.get(signal);
   if (!pending || pending.token !== token || signal.aborted) return;
   try {
-    const drive = await read() as {id?:unknown; owner?:{user?:{id?:unknown}}};
+    const drive = await read() as {id?:unknown; driveType?:unknown; owner?:{user?:{id?:unknown}}};
     const owner = drive?.owner?.user?.id;
     const valid = (id:unknown) => typeof id === "string" && /^[!-~]{1,512}$/.test(id) &&
       id !== "00000000-0000-0000-0000-000000000000";
     if (signal.aborted || pendingDrive.get(signal)!==pending) return;
-    if (!valid(drive?.id) || !valid(owner)) {
+    // Only a delegated default OneDrive can identify the partition.
+    // Never use a shared document library as an account identifier.
+    const typed = drive?.driveType === "personal" || drive?.driveType === "business";
+    if (!valid(drive?.id) || (!typed && (drive?.driveType !== undefined || !valid(owner)))) {
       proofFailures.set(signal,valid(drive?.id) ? "drive_owner" : "drive_id");
       return;
     }
-    const principal = createHash("sha256").update(JSON.stringify([pending.seed,drive.id,owner])).digest("hex");
+    const principal = createHash("sha256").update(JSON.stringify(typed
+      ? ["default-drive-v2",pending.seed,drive.driveType,drive.id]
+      : [pending.seed,drive.id,owner])).digest("hex");
     principals.set(signal,{token,principal});
     proofFailures.delete(signal);
     pendingDrive.delete(signal);

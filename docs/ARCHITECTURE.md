@@ -548,9 +548,9 @@ only. Never grant an agent access to the connection catalog as a fallback.
 ### OneDrive catalog identity fallback
 
 Only when Microsoft omits client_info and confirms the requested scopes,
-the connection catalog can use GET /me/drive?$select=id,owner with the
+the connection catalog can use GET /me/drive?$select=id,driveType with the
 same delegated token. Microsoft [may provision a licensed user's drive](https://learn.microsoft.com/graph/api/drive-get)
-on first access. No extra scopes are requested. The drive and user-owner
-IDs, app, tenant and grants form a distinct partition fingerprint, not
+on first access. No extra scopes are requested. The default OneDrive ID and type (personal or business),
+app, tenant and grants form a distinct partition fingerprint, not
 an access grant. Missing or invalid proof cannot unlock an existing
 connection partition. A change of proof requires a separate generation.

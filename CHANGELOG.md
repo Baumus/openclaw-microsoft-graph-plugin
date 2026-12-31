@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.37
+
+- Identify the delegated default OneDrive by ID and drive type when Microsoft omits client_info. Personal and business drives no longer need a user owner field for catalog access.
+
 ## 3.54.0-rc.7.36
 
 - Revalidate warm linked filename matches without rediscovering mounts and keep the same catalog scope across fast ranked pages.

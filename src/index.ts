@@ -6364,7 +6364,7 @@ export { manageOneDriveCatalog, readOneDriveCatalog, replaceOneDriveCatalog } fr
 export { authorizeOperation, authorizeRoot, normalizeRelativePath, validatePolicy } from "./policy.js";
 
 function driveProof(signal:AbortSignal,token:string) {
-  return resolveDriveProof(signal,token,()=>graphRequest(token,"/me/drive?$select=id,owner",
+  return resolveDriveProof(signal,token,()=>graphRequest(token,"/me/drive?$select=id,driveType",
     {signal,redirect:"error",maxBytes:16384}));
 }
 const connectionReaders = new WeakMap<object,(id:string,signal:AbortSignal,token:string)=>ReturnType<typeof connectionQueue>|undefined>();
