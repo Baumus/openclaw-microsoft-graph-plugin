@@ -1,97 +1,3 @@
-// src/connection-paths.ts
-function logicalFiles(root3, source2, allowed, budget = 1e5, entered) {
-  const files = [];
-  let complete = true;
-  const stack = [{ target: root3, folder: root3.item, prefix: "", ancestors: /* @__PURE__ */ new Set() }];
-  const indexes = /* @__PURE__ */ new Map();
-  while (stack.length) {
-    const { target, folder, prefix, ancestors } = stack.pop();
-    const node = JSON.stringify([target.drive, folder]);
-    if (ancestors.has(node)) continue;
-    const chain = new Set(ancestors).add(node);
-    const key4 = JSON.stringify([target.drive, target.item]);
-    let index = indexes.get(key4);
-    if (!index) {
-      const rows = source2(target);
-      if (!rows) {
-        complete = false;
-        continue;
-      }
-      index = /* @__PURE__ */ new Map();
-      for (const row of rows) {
-        if (--budget < 0) return { files, complete: false, exhausted: true };
-        const children2 = index.get(row.parent) ?? [];
-        children2.push(row);
-        index.set(row.parent, children2);
-      }
-      indexes.set(key4, index);
-    }
-    entered?.(prefix.slice(0, -1));
-    for (const row of index.get(folder) ?? []) {
-      if (--budget < 0) return { files, complete: false, exhausted: true };
-      if (!row.name || row.name === "." || row.name === ".." || /[\\/\x00]/.test(row.name)) {
-        complete = false;
-        continue;
-      }
-      const path = prefix + row.name;
-      if (!allowed(path, row)) continue;
-      if (row.folder) stack.push({ target: row.target ?? target, folder: row.target?.item ?? row.id, prefix: path + "/", ancestors: chain });
-      else files.push({ driveId: target.drive, itemId: row.id, path });
-    }
-  }
-  return { files, complete };
-}
-
-// src/connection-retention.ts
-function retainedRows(views, source2) {
-  const feeds = /* @__PURE__ */ new Map();
-  const accepted = /* @__PURE__ */ new Set();
-  const owners = /* @__PURE__ */ new Set();
-  let budget = 4e6;
-  try {
-    for (const view of views) {
-      if (--budget < 0) throw Error("projection_limit");
-      const traversal = logicalFiles(view.root, (target) => {
-        const id4 = JSON.stringify([target.drive, target.item]);
-        let rows = feeds.get(id4);
-        if (!rows) {
-          const supplied = source2(target);
-          if (!supplied) return;
-          rows = [];
-          for (const row of supplied) {
-            if (--budget < 0 || owners.has(row)) throw Error("invalid_source");
-            owners.add(row);
-            rows.push(row);
-          }
-          feeds.set(id4, rows);
-        }
-        budget -= rows.length;
-        if (budget < 0) throw Error("projection_limit");
-        return rows;
-      }, (path, row) => {
-        if (--budget < 0) throw Error("projection_limit");
-        if (view.allowed(path, row) !== true) return false;
-        accepted.add(row);
-        return true;
-      }, budget);
-      if (traversal.exhausted) throw Error("projection_limit");
-    }
-    return accepted;
-  } catch {
-    throw Error("retention_projection_failed");
-  }
-}
-function retentionViews(roots) {
-  return roots.filter((r) => r.permissions.read && r.drive_id && r.item_id && Object.values(r.agents).some((agent) => agent.permissions.read === true)).map((r) => ({
-    root: { drive: r.drive_id, item: r.item_id },
-    allowed: (path, row) => {
-      if (!r.include_descendants && path.includes("/")) return false;
-      if (row.target) return r.include_descendants && r.path === "/" && r.shortcut_bindings === void 0;
-      return true;
-    }
-  }));
-}
-
 // src/graph.ts
 import { createHash as createHash2 } from "node:crypto";
 
@@ -1521,6 +1427,100 @@ async function driveCreateFolder(root3, parentRelativePath, name3, conflictBehav
     signal
   }, fetchFn);
   return { ok: true, operation: "create_folder", item: safeDriveItem(root3, item2) };
+}
+
+// src/connection-paths.ts
+function logicalFiles(root3, source2, allowed, budget = 1e5, entered) {
+  const files = [];
+  let complete = true;
+  const stack = [{ target: root3, folder: root3.item, prefix: "", ancestors: /* @__PURE__ */ new Set() }];
+  const indexes = /* @__PURE__ */ new Map();
+  while (stack.length) {
+    const { target, folder, prefix, ancestors } = stack.pop();
+    const node = JSON.stringify([target.drive, folder]);
+    if (ancestors.has(node)) continue;
+    const chain = new Set(ancestors).add(node);
+    const key4 = JSON.stringify([target.drive, target.item]);
+    let index = indexes.get(key4);
+    if (!index) {
+      const rows = source2(target);
+      if (!rows) {
+        complete = false;
+        continue;
+      }
+      index = /* @__PURE__ */ new Map();
+      for (const row of rows) {
+        if (--budget < 0) return { files, complete: false, exhausted: true };
+        const children2 = index.get(row.parent) ?? [];
+        children2.push(row);
+        index.set(row.parent, children2);
+      }
+      indexes.set(key4, index);
+    }
+    entered?.(prefix.slice(0, -1));
+    for (const row of index.get(folder) ?? []) {
+      if (--budget < 0) return { files, complete: false, exhausted: true };
+      if (!row.name || row.name === "." || row.name === ".." || /[\\/\x00]/.test(row.name)) {
+        complete = false;
+        continue;
+      }
+      const path = prefix + row.name;
+      if (!allowed(path, row)) continue;
+      if (row.folder) stack.push({ target: row.target ?? target, folder: row.target?.item ?? row.id, prefix: path + "/", ancestors: chain });
+      else files.push({ driveId: target.drive, itemId: row.id, path });
+    }
+  }
+  return { files, complete };
+}
+
+// src/connection-retention.ts
+function retainedRows(views, source2) {
+  const feeds = /* @__PURE__ */ new Map();
+  const accepted = /* @__PURE__ */ new Set();
+  const owners = /* @__PURE__ */ new Set();
+  let budget = 4e6;
+  try {
+    for (const view of views) {
+      if (--budget < 0) throw Error("projection_limit");
+      const traversal = logicalFiles(view.root, (target) => {
+        const id4 = JSON.stringify([target.drive, target.item]);
+        let rows = feeds.get(id4);
+        if (!rows) {
+          const supplied = source2(target);
+          if (!supplied) return;
+          rows = [];
+          for (const row of supplied) {
+            if (--budget < 0 || owners.has(row)) throw Error("invalid_source");
+            owners.add(row);
+            rows.push(row);
+          }
+          feeds.set(id4, rows);
+        }
+        budget -= rows.length;
+        if (budget < 0) throw Error("projection_limit");
+        return rows;
+      }, (path, row) => {
+        if (--budget < 0) throw Error("projection_limit");
+        if (view.allowed(path, row) !== true) return false;
+        accepted.add(row);
+        return true;
+      }, budget);
+      if (traversal.exhausted) throw Error("projection_limit");
+    }
+    return accepted;
+  } catch {
+    throw Error("retention_projection_failed");
+  }
+}
+function retentionViews(roots) {
+  return roots.filter((r) => r.permissions.read && r.drive_id && r.item_id && Object.values(r.agents).some((agent) => agent.permissions.read === true)).map((r) => ({
+    root: { drive: r.drive_id, item: r.item_id },
+    allowed: (path, row) => {
+      if (!r.include_descendants && path.includes("/")) return false;
+      if (row.target) return r.include_descendants && r.path === "/" && r.shortcut_bindings === void 0;
+      return true;
+    }
+  }));
 }
 
 // src/onedrive-filename-index.ts
@@ -15485,6 +15485,38 @@ var plugin = defineToolPlugin({
             return searchPolicyDigest(effective, agent) === policyDigest;
           };
           if (!current()) throw Error("access_denied");
+          if (path && mode2 === "filename_exact" && search_strategy === "reliable" && !continuation2 && !search.exhaustive && !enhanced && !fileExtension && !modifiedAfter && !modifiedBefore && !fileName && !variants && root3.agents_instructions === "trusted" && followsOneDriveShortcuts(root3) && !root3.shortcut_bindings && !/[\\/]/.test(search.query) && search.query !== "." && search.query !== "..") {
+            const relative2 = normalizeRelativePath(path + "/" + search.query);
+            const guarded = (url, init) => {
+              if (!current()) throw Error("access_denied");
+              return fetch(url, init);
+            };
+            const target = await resolveOneDriveShortcutPath(root3, relative2, token2, bounded2, guarded).catch((error) => {
+              bounded2.throwIfAborted();
+              if (!current()) throw Error("access_denied");
+              if (graphHttpErrorStatus(error) !== 404) throw error;
+            });
+            bounded2.throwIfAborted();
+            if (!current()) throw Error("access_denied");
+            if (target && target.metadata.file && !target.metadata.folder && target.canonicalName === search.query) {
+              const item2 = { ...safeDriveItem(root3, target.metadata), relative_path: relative2 };
+              return {
+                ok: true,
+                operation: "search",
+                root_label: rootLabel2,
+                ...searchPage({
+                  items: [item2],
+                  scan_complete: false,
+                  truncated: false,
+                  match_satisfied: true,
+                  match_basis: "filename",
+                  match_rule: "filename_exact",
+                  coverage: { status: "partial", terminal_reason: "match_satisfied" }
+                }),
+                ...accountScopedParams({ location: location2 })
+              };
+            }
+          }
           let snapshotMiss = false;
           let connectionHint = false;
           let blockLiveFallback = false;
@@ -15595,7 +15627,8 @@ var plugin = defineToolPlugin({
             let cached = preferExact ? void 0 : await lookupCatalog();
             const pinnedFolder = root3.path !== "/" && root3.agents_instructions === "trusted" && root3.include_descendants && !root3.shortcut_bindings && !cached && !directOnly && !blockLiveFallback && searchMode2 === "legacy";
             const defaultDrive = account === void 0 && root3.path === "/" && root3.include_descendants && root3.agents_instructions === "trusted" && !root3.shortcut_bindings && !directOnly && !blockLiveFallback && searchMode2 === "legacy";
-            const scopedExact = connectionHint && search_strategy === "fast" && !discovery && !search.exhaustive && (!searchState || !!resume) && catalogWorkers.has(api) && root3.path === "/" && root3.include_descendants && root3.agents_instructions === "trusted" && (searchMode2 === "managed" || searchMode2 === "legacy");
+            const defaultFast = account === void 0 && !cached && !blockLiveFallback && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced;
+            const scopedExact = (connectionHint || defaultFast) && search_strategy === "fast" && !discovery && !search.exhaustive && (!searchState || !!resume) && catalogWorkers.has(api) && root3.path === "/" && root3.include_descendants && root3.agents_instructions === "trusted" && (searchMode2 === "managed" || searchMode2 === "legacy");
             const hintPage = cached ?? (preferExact || pinnedFolder || defaultDrive || scopedExact ? {
               items: [],
               truncated: false,

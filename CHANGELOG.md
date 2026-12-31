@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.54.0-rc.7.33
+
+- Check an exact child by live metadata before catalog lookup for reliable scoped filename searches.
+- Route fast default-drive filename queries through the authorized connection reader for scoped linked hits and dated exact misses.
+
 ## 3.54.0-rc.7.32
 
 - Isolate connection maintenance failure delays so another authorized account can continue syncing.

@@ -4247,3 +4247,54 @@ it("446: isolates connection backoff while preserving the failed account delay",
     vi.useRealTimers();
   }
 });
+
+it.each([true,false])("446: fast default drive scopes linked results and misses (direct=%s)", async directOnly => {
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, {label:"documents", policyOnly:true, unpinned:true}, true);
+  if (!("policy" in f.config)) throw Error("missing default policy");
+  f.root.agents_instructions = "trusted";
+  const db = syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const original = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input:string) => input.includes("AGENTS.md")
+    ? Response.json({error:{code:"itemNotFound"}},{status:404}) : original(input));
+  const search = (query:string) => f.run({mode:"filename_exact",query,findAll:false,search_strategy:"fast",relativePath:"Shared",directOnly});
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    f.calls.length = 0;
+    const hit = await search("MÜLLER-007.txt");
+    expect(hit.items.map((row:any)=>row.relative_path)).toEqual(["Shared/Müller-007.txt"]);
+    const ranked=await f.run({mode:"filename_ranked",query:"Müller-007.txt",findAll:false,search_strategy:"fast",relativePath:"Shared",directOnly});
+    expect(ranked.items.map((row:any)=>row.relative_path)).toEqual(["Shared/Müller-007.txt"]);
+    expect((await search("Absent446.pdf")).coverage).toMatchObject({
+      catalog_status:"synced",catalog_no_match:true,catalog_as_of:expect.any(String)
+    });
+    expect(f.calls.filter(path=>path.endsWith("/delta") || path.endsWith("/children"))).toEqual([]);
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each([false,true])("446: reliable exact scoped hit without waiting for the catalog (revoked=%s)", async revoked => {
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  const original=globalThis.fetch;
+  vi.stubGlobal("fetch",async (input:string)=>input.includes("AGENTS.md")
+    ? Response.json({error:{code:"itemNotFound"}},{status:404}) : original(input));
+  if(revoked) f.revokeOnHit();
+  const result=await f.run({location:undefined,accountId:"work",rootLabel:f.root.label,
+    mode:"filename_exact",search_strategy:"reliable",relativePath:"Shared",query:"Müller-007.txt",findAll:false});
+  if(revoked) {
+    expect(result.code).toBe("access_denied");
+    expect(result.items).toBeUndefined();
+    return;
+  }
+  expect(result.items).toMatchObject([{id:"f0",relative_path:"Shared/Müller-007.txt",verification:"live_metadata"}]);
+  expect(result.scan_complete).toBe(false);
+  expect(f.calls.filter(path=>/\/(children|delta|content)$/.test(path))).toEqual([]);
+});
