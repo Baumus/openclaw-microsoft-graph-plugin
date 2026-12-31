@@ -30,7 +30,7 @@ type Host = {
   busy: Set<string>;
   maintenanceWaiters?: Map<string, Set<() => void>>;
   sessions?: Map<string, { sessionKey: string; sessionId: string }>;
-  cached?: { linkedHint?: string; generation: string; context: string; items: CatalogSnapshot["items"]; targets: CatalogSnapshot["targets"]; find: ReturnType<typeof filenameIndex>; timer: NodeJS.Timeout };
+  cached?: { linkedPins?: AllowedRoot["shortcut_bindings"]; linkedHint?: string; generation: string; context: string; items: CatalogSnapshot["items"]; targets: CatalogSnapshot["targets"]; find: ReturnType<typeof filenameIndex>; timer: NodeJS.Timeout };
 };
 const hosts = new WeakMap<object, Host>();
 
@@ -78,7 +78,7 @@ export function catalogMode(api: object, account: string | undefined, agent: str
 }
 
 type LinkedProgress = { checkpoint?: string; seen: string[]; slices: number; advance: boolean };
-export type CatalogCursor = { matched?: boolean; delivered?: string[]; rebased?: boolean; generation: string; offset: number; order?: string; linked?: LinkedProgress };
+export type CatalogCursor = { warmRecursive?: true; matched?: boolean; delivered?: string[]; rebased?: boolean; generation: string; offset: number; order?: string; linked?: LinkedProgress };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 // Only policy supplies identities. An offline confirmation cannot name a new route.
@@ -285,12 +285,20 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       account, agent, sessionId, request.sessionKey, root, request.policyDigest,
       binding.sessionGrant, binding.principal, catalogPrincipal(signal, token) ?? token,
     ])).digest("hex");
+    let reuseRecursive = false;
     if (linked) {
       if (!localDriveRoot || !request.automatic || !authorized()) return;
-      // Never discover mounts for a cold deterministic catalog lookup.
-      // Let the caller use the independently authorized local snapshot.
-      if (request.catalogOnly && !cursor && (deterministic || (request.mode==="filename_ranked" && request.rankedConnectionReady?.())) &&
-          host.cached?.linkedHint !== linkedHint()) {
+      // A cache hit is a route candidate only. Recheck all bound aliases,
+      // instructions and live metadata below without enumerating the drive.
+      const fastRanked = request.catalogOnly && !cursor && request.mode === "filename_ranked" &&
+        request.rankedConnectionReady?.();
+      const warmPins = (fastRanked || cursor?.warmRecursive) && host.cached?.linkedHint === linkedHint() &&
+        host.cached.find(request.mode, request.query, path, request.filters, request.variants).length
+        ? host.cached.linkedPins : undefined;
+      if (cursor?.warmRecursive && !warmPins) return;
+      if (warmPins && !warmPins.every(pin => ready(pin.path))) return;
+      if ((fastRanked && !warmPins) || (request.catalogOnly && !cursor && deterministic &&
+          host.cached?.linkedHint !== linkedHint())) {
         request.connectionHint?.();
         return;
       }
@@ -306,12 +314,13 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
             scope: "catalog_snapshot", catalog_status: "partial", shortcut_coverage: "verified_partial",
             terminal_reason: "children_snapshot" },
         };
-      const observed = await catalogMounts(root, token, signal, (url, init) => {
+      const observed = warmPins ?? await catalogMounts(root, token, signal, (url, init) => {
         if (!authorized()) throw Error("access_denied");
         return (maintenanceFetch ?? fetch)(url, init);
       }, path, name => request.instructionReady?.(name) === true);
       if (!authorized() || (!path && !observed.every(pin => ready(pin.path)))) return;
       if (!observed.length && !path) return;
+      reuseRecursive = !!warmPins;
       pins.push(...observed);
     }
     const dynamic = linked && pins.length > 0;
@@ -342,7 +351,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       }
     }
     if (!folderRef) return;
-    const direct = managed && request.filters.directOnly && (!!path || localDriveRoot);
+    const direct = !reuseRecursive && managed && request.filters.directOnly && (!!path || localDriveRoot);
     const anchor = direct ? { drive: folderRef.drive, item: folderRef.id } : rootRef;
     const directAliases = new Set([path]);
     if (direct) {
@@ -609,7 +618,10 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       host.cached = { generation, context, items: data.items, targets: data.targets, find, timer };
       rememberCatalogRead(reader, host.cached);
     }
-    if (dynamic && !path && host.cached.context === context) host.cached.linkedHint = linkedHint();
+    if (dynamic && !path && !direct && host.cached.context === context) {
+      host.cached.linkedHint = linkedHint();
+      host.cached.linkedPins = pins.slice();
+    }
     type DiscoveryHit = ReturnType<ReturnType<typeof filenameIndex>>[number];
     const verifyOne = async (hit: DiscoveryHit, pending: Map<string, Promise<unknown>>, valid: () => boolean, budget: AbortSignal) => {
       if (!valid()) return;
@@ -761,6 +773,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       ...(more ? { continuationState: { catalog: {
         matched: items.length > 0 || !!cursor?.matched || seen.size > 0,
         ...(track && delivered.size <= 5000 ? { delivered: [...delivered], rebased } : {}),
+        ...(reuseRecursive ? { warmRecursive: true as const } : {}),
         generation: pageGeneration, offset: next, order, linked: linkedProgress } } } : {}),
     };
   } catch (error) {

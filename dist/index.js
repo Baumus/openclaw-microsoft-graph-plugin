@@ -7545,9 +7545,14 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       binding.principal,
       catalogPrincipal(signal, token2) ?? token2
     ])).digest("hex");
+    let reuseRecursive = false;
     if (linked) {
       if (!localDriveRoot || !request.automatic || !authorized()) return;
-      if (request.catalogOnly && !cursor2 && (deterministic || request.mode === "filename_ranked" && request.rankedConnectionReady?.()) && host.cached?.linkedHint !== linkedHint()) {
+      const fastRanked = request.catalogOnly && !cursor2 && request.mode === "filename_ranked" && request.rankedConnectionReady?.();
+      const warmPins = (fastRanked || cursor2?.warmRecursive) && host.cached?.linkedHint === linkedHint() && host.cached.find(request.mode, request.query, path, request.filters, request.variants).length ? host.cached.linkedPins : void 0;
+      if (cursor2?.warmRecursive && !warmPins) return;
+      if (warmPins && !warmPins.every((pin) => ready(pin.path))) return;
+      if (fastRanked && !warmPins || request.catalogOnly && !cursor2 && deterministic && host.cached?.linkedHint !== linkedHint()) {
         request.connectionHint?.();
         return;
       }
@@ -7570,12 +7575,13 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
             terminal_reason: "children_snapshot"
           }
         };
-      const observed = await catalogMounts(root3, token2, signal, (url, init) => {
+      const observed = warmPins ?? await catalogMounts(root3, token2, signal, (url, init) => {
         if (!authorized()) throw Error("access_denied");
         return (maintenanceFetch ?? fetch)(url, init);
       }, path, (name3) => request.instructionReady?.(name3) === true);
       if (!authorized() || !path && !observed.every((pin) => ready(pin.path))) return;
       if (!observed.length && !path) return;
+      reuseRecursive = !!warmPins;
       pins2.push(...observed);
     }
     const dynamic = linked && pins2.length > 0;
@@ -7602,7 +7608,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       }
     }
     if (!folderRef) return;
-    const direct = managed && request.filters.directOnly && (!!path || localDriveRoot);
+    const direct = !reuseRecursive && managed && request.filters.directOnly && (!!path || localDriveRoot);
     const anchor = direct ? { drive: folderRef.drive, item: folderRef.id } : rootRef;
     const directAliases = /* @__PURE__ */ new Set([path]);
     if (direct) {
@@ -7888,7 +7894,10 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       host.cached = { generation: generation2, context, items: data.items, targets: data.targets, find: find2, timer };
       rememberCatalogRead(reader, host.cached);
     }
-    if (dynamic && !path && host.cached.context === context) host.cached.linkedHint = linkedHint();
+    if (dynamic && !path && !direct && host.cached.context === context) {
+      host.cached.linkedHint = linkedHint();
+      host.cached.linkedPins = pins2.slice();
+    }
     const verifyOne = async (hit, pending2, valid2, budget) => {
       if (!valid2()) return;
       const { ref, metadata } = await resolve4(hit.path, pending2, valid2, budget);
@@ -8052,6 +8061,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       ...more ? { continuationState: { catalog: {
         matched: items.length > 0 || !!cursor2?.matched || seen.size > 0,
         ...track && delivered.size <= 5e3 ? { delivered: [...delivered], rebased } : {},
+        ...reuseRecursive ? { warmRecursive: true } : {},
         generation: pageGeneration,
         offset: next,
         order,

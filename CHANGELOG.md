@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.36
+
+- Revalidate warm linked filename matches without rediscovering mounts and keep the same catalog scope across fast ranked pages.
+
 ## 3.54.0-rc.7.35
 
 - Rank linked filename fragments in fast connection searches and verify matching files across aliases before disclosure.
