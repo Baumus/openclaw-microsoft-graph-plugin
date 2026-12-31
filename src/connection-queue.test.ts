@@ -223,3 +223,41 @@ it.each(["empty","delete","revoke"] as const)("446: in-flight candidate during %
       : {status:"unavailable",files:[]});
   } finally {vi.useRealTimers();}
 });
+
+it("446: projects two linked identities and dates misses behind 50000 local files",async()=>{
+  const file=(id:string,name:string)=>({id,name,parent:"p",folder:false,version:"v1"});
+  const queue=connectionQueue([a],()=>true,async t=>({
+    changes:t.drive==="A" ? [
+      ...Array.from({length:50000},(_,i)=>file(String(i),"local"+i)),
+      edge("Left",b),edge("Right",{drive:"C",item:"p"})
+    ] : [file("needle","Needle.pdf")],checkpoint:"end"
+  }));
+  for(let i=0;i<3;i++) await queue(new AbortController().signal);
+  const hits=await queue.candidates(a,{current:()=>true,preflight:async()=>true,
+    allowed:()=>true,requireComplete:true,uniquePhysical:true,revalidate:async()=>true},
+    path=>path.endsWith("/Needle.pdf"),10);
+  expect.soft(hits.files.map(row=>row.driveId).sort()).toEqual(["B","C"]);
+  expect(queue.proveMiss(a,()=>true,()=>true,()=>false)).toEqual(expect.any(Number));
+  expect(queue.proveMiss(a,()=>true,()=>true,path=>path==="Right/Needle.pdf")).toBeUndefined();
+});
+
+it("446: completes 1250 pages before exposing late files and linked sources",async()=>{
+  let count=0;
+  const file=(id:string,name:string)=>({id,name,parent:"p",folder:false,version:"v1"});
+  const queue=connectionQueue([a],()=>true,async t=>{
+    if(t.drive!=="A") return {changes:[file("needle","Needle.pdf")],checkpoint:"remote"};
+    const changes=Array.from({length:200},()=>file(String(++count),"Document-"+count+".pdf"));
+    return count<250000 ? {changes,next:String(count)} :
+      {changes:[...changes,edge("Left",b),edge("Right",{drive:"C",item:"p"})],checkpoint:"end"};
+  });
+  const signal=new AbortController().signal;
+  const miss=()=>queue.proveMiss(a,()=>true,()=>true,()=>false);
+  for(let i=0;i<1249;i++) await queue(signal);
+  expect(miss()).toBeUndefined();
+  for(let i=0;i<3;i++) await queue(signal);
+  const hits=await queue.candidates(a,{current:()=>true,preflight:async()=>true,
+    allowed:()=>true,requireComplete:true,uniquePhysical:true,revalidate:async()=>true},
+    path=>path.endsWith("/Needle.pdf") || path==="Document-250000.pdf",10);
+  expect(hits.files.map(row=>row.driveId).sort()).toEqual(["A","B","C"]);
+  expect(miss()).toEqual(expect.any(Number));
+},30000);

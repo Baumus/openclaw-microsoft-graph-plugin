@@ -1,5 +1,5 @@
 import {logicalFiles} from "./connection-paths.js";
-import type {FeedItem} from "./connection-feed.js";
+import {partitionRows,type FeedItem} from "./connection-feed.js";
 
 type Target={drive:string;item:string};
 type FileRef={driveId:string;itemId:string;path:string};
@@ -21,19 +21,54 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
   try {
     if(!Number.isSafeInteger(limit)||limit<1||limit>100||!view.current()) return denied;
     if(await view.preflight(root)!==true || !view.current()) return denied;
-    const projected=logicalFiles(root,t=>view.source(t),(path,row)=>view.allowed(path,row)===true);
-    if(!view.current() || (view.requireComplete && !projected.complete)) return denied;
     const files:FileRef[]=[];
     const seen=new Set<string>();
-    // Restrict output, not authorization: every alias of a selected item
-    // must pass the same checks, including aliases outside the requested path.
-    const selected=projected.files.filter(file=>match(file.path));
     const key=(file:FileRef)=>JSON.stringify([file.driveId,file.itemId]);
-    const identities=new Set(selected.map(key));
-    const routes=view.uniquePhysical ? projected.files.filter(f=>identities.has(key(f))) : selected;
-    if(view.uniquePhysical && (routes.length>200 || identities.size>limit)) return denied;
+    const routeKey=(file:FileRef)=>JSON.stringify([file.driveId,file.itemId,file.path]);
+    const identities=new Set<string>(),output=new Set<string>();
+    const routes:FileRef[]=[];
+    // Reuse one physical index for both traversals. Never accumulate all
+    // logical paths merely to find the aliases of a few matching items.
+    const indexes=new Map<string,Map<string,FeedItem[]>>();
+    const decisions=new Uint8Array(Math.ceil(partitionRows/8));
+    let checked=0,replayed=0;
+    const walk=(visit:(file:FileRef)=>void,replay=false)=>logicalFiles(root,t=>{
+      if(replay) return undefined;
+      return view.source(t);
+    },(path,row)=>{
+      // Identical traversal of the same indexes, with no second invocation
+      // of the stateful route/ambiguity guard.
+      const i=replay?replayed++:checked++;
+      const mask=1<<(i%8),slot=i>>3;
+      if(replay){
+        if(i>=checked) throw Error("route_drift");
+        return !!(decisions[slot]!&mask);
+      }
+      if(view.allowed(path,row)!==true) return false;
+      decisions[slot]=decisions[slot]!|mask;
+      return true;
+    },undefined,undefined,visit,indexes);
+    const projected=walk(file=>{
+      if(!match(file.path)) return;
+      if(view.uniquePhysical){
+        identities.add(key(file));
+        if(identities.size>limit || output.size>=200) throw Error("route_limit");
+      } else {
+        if(routes.length>=limit) return;
+        routes.push(file);
+      }
+      output.add(routeKey(file));
+    });
+    if(!view.current() || (view.requireComplete && !projected.complete)) return denied;
+    if(view.uniquePhysical && identities.size){
+      const aliases=walk(file=>{
+        if(!identities.has(key(file))) return;
+        if(routes.length>=200) throw Error("route_limit");
+        routes.push(file);
+      },true);
+      if(replayed!==checked || !view.current() || aliases.exhausted || (view.requireComplete && !aliases.complete)) return denied;
+    }
     if(routes.length && view.prepareRoutes && (!await view.prepareRoutes(routes.map(f=>f.path)) || !view.current())) return denied;
-    const output=new Set(selected);
     // A metadata mismatch invalidates every alias of this identity, including
     // earlier matches. A lost session/revision or exception still fails the request.
     const rejected=new Set<string>();
@@ -52,7 +87,7 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
         rejected.add(identity);
         continue;
       }
-      if(!output.has(file) || (view.uniquePhysical && seen.has(identity))) continue;
+      if(!output.has(routeKey(file)) || (view.uniquePhysical && seen.has(identity))) continue;
       seen.add(identity);
       files.push(file);
     }

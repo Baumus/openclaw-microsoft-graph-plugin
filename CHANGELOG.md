@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.54.0-rc.7.34
+
+- Persist connection inventory in encrypted blocks and retain dormant checkpoints across restarts.
+- Bound combined staged and retained inventory and avoid collecting all projected files before checking aliases. Incomplete traversal cannot certify absence.
+
 ## 3.54.0-rc.7.33
 
 - Check an exact child by live metadata before catalog lookup for reliable scoped filename searches.

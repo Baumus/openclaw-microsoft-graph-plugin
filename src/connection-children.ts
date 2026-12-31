@@ -5,7 +5,8 @@ type Target={drive:string;item:string};
 // Snapshot-only fallback. One authenticated request per worker turn, never
 // a delta checkpoint. The caller must discard this closure on any failure.
 export function folderSnapshot(root:Target,current:()=>boolean,
-  request:(url:string,signal:AbortSignal)=>Promise<unknown>) {
+  request:(url:string,signal:AbortSignal)=>Promise<unknown>,
+  reserve?:(bytes:number,rows:number)=>void) {
   const folders=[root.item];
   const seen=new Set([root.item]);
   const pages=new Set<string>();
@@ -27,6 +28,7 @@ export function folderSnapshot(root:Target,current:()=>boolean,
     bytes+=Buffer.byteLength(JSON.stringify(page));
     if(bytes>32*1024*1024 || !Array.isArray(page.value) || "@odata.deltaLink" in page)
       throw Error("invalid_snapshot");
+    reserve?.(bytes,rows.length+page.value.length);
     for(const entry of page.value) {
       // Reuse the feed's strict metadata decoder, without accepting any
       // provider checkpoint or following a shortcut as a local folder.

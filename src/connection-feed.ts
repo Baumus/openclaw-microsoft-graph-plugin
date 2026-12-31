@@ -1,5 +1,6 @@
 // Host-only staging for one physical feed. The provider owns URL validation,
 // metadata decoding and authentication. The store owns atomic compare-and-swap.
+export const partitionRows=300_000;
 export type FeedItem = { id: string; parent: string; name: string; folder: boolean;
   target?: { drive: string; item: string }; version?: string };
 export type Change = FeedItem | { id: string; deleted: true };
@@ -7,6 +8,7 @@ export type FeedPage = { changes: readonly Change[] } & (
   { next: string; checkpoint?: never } | { checkpoint: string; next?: never } | {partial:true;next?:never;checkpoint?:never});
 export type FeedBase = { revision: string; checkpoint?: string };
 export type FeedHost = {
+  reserve?(bytes:number,rows:number):void;
   partial?(changes:readonly Change[]):boolean;
   current(): boolean;
   load(cursor: string | undefined, signal: AbortSignal): Promise<FeedPage>;
@@ -34,12 +36,13 @@ export function stageFeed(host: FeedHost, base: FeedBase) {
         const page = await host.load(cursor, signal);
         fence();
         bytes+=Buffer.byteLength(JSON.stringify(page));
-        if(bytes>32*1024*1024 || seen.size>2048) throw Error("feed_limit");
+        if(bytes>96*1024*1024 || seen.size>2048) throw Error("feed_limit");
         for (const change of page.changes) {
           if (!change.id) throw Error("invalid_feed_item");
           changes.set(change.id, change);
-          if(changes.size>100000) throw Error("feed_limit");
+          if(changes.size>partitionRows) throw Error("feed_limit");
         }
+        host.reserve?.(bytes,changes.size);
         if (page.next !== undefined) {
           if (!page.next || page.checkpoint !== undefined || seen.has(page.next)) throw Error("invalid_feed_page");
           cursor = page.next;

@@ -1429,12 +1429,74 @@ async function driveCreateFolder(root3, parentRelativePath, name3, conflictBehav
   return { ok: true, operation: "create_folder", item: safeDriveItem(root3, item2) };
 }
 
+// src/connection-feed.ts
+var partitionRows = 3e5;
+function stageFeed(host, base) {
+  const changes = /* @__PURE__ */ new Map();
+  const seen = /* @__PURE__ */ new Set();
+  let cursor2 = base.checkpoint;
+  let observedAt;
+  let bytes = 0;
+  let closed = false;
+  let active = false;
+  return async function advance(signal, budget) {
+    if (closed || active || !Number.isSafeInteger(budget) || budget < 1) throw Error("invalid_feed_pass");
+    active = true;
+    const fence = () => {
+      if (signal.aborted || !host.current()) throw Error("obsolete_feed");
+    };
+    try {
+      for (let pageNumber = 0; pageNumber < budget; pageNumber++) {
+        fence();
+        if (cursor2) seen.add(cursor2);
+        observedAt ??= Date.now();
+        const page3 = await host.load(cursor2, signal);
+        fence();
+        bytes += Buffer.byteLength(JSON.stringify(page3));
+        if (bytes > 96 * 1024 * 1024 || seen.size > 2048) throw Error("feed_limit");
+        for (const change of page3.changes) {
+          if (!change.id) throw Error("invalid_feed_item");
+          changes.set(change.id, change);
+          if (changes.size > partitionRows) throw Error("feed_limit");
+        }
+        host.reserve?.(bytes, changes.size);
+        if (page3.next !== void 0) {
+          if (!page3.next || page3.checkpoint !== void 0 || seen.has(page3.next)) throw Error("invalid_feed_page");
+          cursor2 = page3.next;
+          continue;
+        }
+        if ("partial" in page3 && page3.partial === true) {
+          fence();
+          closed = true;
+          if (!host.partial?.([...changes.values()])) throw Error("unavailable_snapshot");
+          return "published";
+        }
+        if (!page3.checkpoint) throw Error("missing_checkpoint");
+        fence();
+        closed = true;
+        if (!host.commit(base, [...changes.values()], page3.checkpoint, observedAt)) throw Error("obsolete_feed");
+        return "published";
+      }
+      return "pending";
+    } catch (error) {
+      closed = true;
+      throw error;
+    } finally {
+      active = false;
+      if (closed) {
+        changes.clear();
+        seen.clear();
+      }
+    }
+  };
+}
+
 // src/connection-paths.ts
-function logicalFiles(root3, source2, allowed, budget = 1e5, entered) {
+function logicalFiles(root3, source2, allowed, budget = void 0, entered, visit, indexes = /* @__PURE__ */ new Map()) {
+  let indexing = partitionRows, visiting = partitionRows;
   const files = [];
   let complete = true;
   const stack = [{ target: root3, folder: root3.item, prefix: "", ancestors: /* @__PURE__ */ new Set() }];
-  const indexes = /* @__PURE__ */ new Map();
   while (stack.length) {
     const { target, folder, prefix, ancestors } = stack.pop();
     const node = JSON.stringify([target.drive, folder]);
@@ -1450,7 +1512,7 @@ function logicalFiles(root3, source2, allowed, budget = 1e5, entered) {
       }
       index = /* @__PURE__ */ new Map();
       for (const row of rows) {
-        if (--budget < 0) return { files, complete: false, exhausted: true };
+        if ((budget === void 0 ? --indexing : --budget) < 0) return { files, complete: false, exhausted: true };
         const children2 = index.get(row.parent) ?? [];
         children2.push(row);
         index.set(row.parent, children2);
@@ -1459,7 +1521,7 @@ function logicalFiles(root3, source2, allowed, budget = 1e5, entered) {
     }
     entered?.(prefix.slice(0, -1));
     for (const row of index.get(folder) ?? []) {
-      if (--budget < 0) return { files, complete: false, exhausted: true };
+      if ((budget === void 0 ? --visiting : --budget) < 0) return { files, complete: false, exhausted: true };
       if (!row.name || row.name === "." || row.name === ".." || /[\\/\x00]/.test(row.name)) {
         complete = false;
         continue;
@@ -1467,7 +1529,11 @@ function logicalFiles(root3, source2, allowed, budget = 1e5, entered) {
       const path = prefix + row.name;
       if (!allowed(path, row)) continue;
       if (row.folder) stack.push({ target: row.target ?? target, folder: row.target?.item ?? row.id, prefix: path + "/", ancestors: chain });
-      else files.push({ driveId: target.drive, itemId: row.id, path });
+      else {
+        const file = { driveId: target.drive, itemId: row.id, path };
+        if (visit) visit(file);
+        else files.push(file);
+      }
     }
   }
   return { files, complete };
@@ -1504,7 +1570,8 @@ function retainedRows(views, source2) {
         if (view.allowed(path, row) !== true) return false;
         accepted.add(row);
         return true;
-      }, budget);
+      }, budget, void 0, () => {
+      });
       if (traversal.exhausted) throw Error("projection_limit");
     }
     return accepted;
@@ -3160,7 +3227,8 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
 
 // src/connection-store.ts
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
-var limit = 32 * 1024 * 1024;
+var generationBytes = 32 * 1024 * 1024;
+var limit = generationBytes;
 function generationStore(db, key4, binding, current) {
   const tuple = [binding.account, binding.tenant, binding.principal, binding.epoch];
   if (key4.length !== 32 || tuple.some((x) => typeof x !== "string" || !x.trim() || x.length > 512))
@@ -3187,9 +3255,19 @@ function generationStore(db, key4, binding, current) {
     db.prepare("UPDATE connection_v1 SET payload=NULL,rev=rev+1 WHERE id=? AND payload IS NOT NULL AND (written<=? OR written>?)").run(partition, now - 864e5, now);
     fence();
   };
+  db.exec(`CREATE TABLE IF NOT EXISTS connection_blocks (
+    id BLOB NOT NULL, slot INTEGER NOT NULL, body BLOB NOT NULL,
+    PRIMARY KEY(id,slot)) STRICT, WITHOUT ROWID;
+    CREATE TRIGGER IF NOT EXISTS connection_drop_blocks AFTER UPDATE OF payload ON connection_v1
+    BEGIN DELETE FROM connection_blocks WHERE id=OLD.id; END;`);
+  const blockSecret = derive2("block-v1");
+  const blockLimit = 512 * 1024;
+  const maxBlocks = 4096;
+  const blockAAD = (rev, slot2) => Buffer.concat([partition, Buffer.from(JSON.stringify([rev, slot2]))]);
   const close = () => {
     disposed = true;
     secret.fill(0);
+    blockSecret.fill(0);
   };
   return {
     close,
@@ -3220,7 +3298,7 @@ function generationStore(db, key4, binding, current) {
         throw error;
       }
     },
-    read() {
+    read(includeWritten = false) {
       expire();
       const row = db.prepare("SELECT rev, written, substr(payload,1,?) AS payload FROM connection_v1 WHERE id=? UNION ALL SELECT 1,0,NULL FROM connection_empty_fence WHERE id=? AND NOT EXISTS (SELECT 1 FROM connection_v1 WHERE id=?)").get(limit + 29, partition, partition, partition);
       if (!row) return { revision: 0, data: void 0 };
@@ -3233,9 +3311,32 @@ function generationStore(db, key4, binding, current) {
       cipher.setAuthTag(blob.subarray(12, 28));
       const data = Buffer.concat([cipher.update(blob.subarray(28)), cipher.final()]);
       fence();
-      return { revision: rev, data };
+      return { revision: rev, data, ...includeWritten ? { written: Number(row.written) } : {} };
     },
-    publish(base, data) {
+    // Count must come from the authenticated manifest, never from SQLite rows.
+    *blocks(rev, count2) {
+      expire();
+      if (!Number.isSafeInteger(count2) || count2 < 1 || count2 > maxBlocks) throw Error("block_limit");
+      const fetch2 = db.prepare(`SELECT substr(b.body,1,?) AS body FROM connection_blocks b
+        JOIN connection_v1 g ON g.id=b.id WHERE b.id=? AND b.slot=? AND g.rev=?
+        AND g.payload IS NOT NULL AND g.written>? AND g.written<=?`);
+      for (let slot2 = 0; slot2 < count2; slot2++) {
+        fence();
+        const now = Date.now();
+        const row = fetch2.get(blockLimit + 29, partition, slot2, rev, now - 864e5, now);
+        if (!row) throw Error("missing_block");
+        const blob = row.body;
+        if (blob.length < 29 || blob.length > blockLimit + 28) throw Error("invalid_block");
+        const decoder = createDecipheriv("aes-256-gcm", blockSecret, blob.subarray(0, 12));
+        decoder.setAAD(blockAAD(rev, slot2));
+        decoder.setAuthTag(blob.subarray(12, 28));
+        const plain = Buffer.concat([decoder.update(blob.subarray(28)), decoder.final()]);
+        fence();
+        yield plain;
+      }
+      fence();
+    },
+    publish(base, data, blocks) {
       fence();
       if (!Number.isSafeInteger(base + 1) || base < 0 || data.length > limit) throw Error("invalid_generation");
       expire();
@@ -3255,6 +3356,22 @@ function generationStore(db, key4, binding, current) {
             (SELECT 1 FROM connection_empty_fence WHERE id=?), 0)
           ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,
             written=excluded.written,payload=excluded.payload`).run(partition, base + 1, written, payload, base, partition, partition).changes === 1;
+        if (published && blocks) {
+          const insert = db.prepare("INSERT INTO connection_blocks VALUES(?,?,?)");
+          let slot2 = 0, bytes = 0;
+          for (const page3 of blocks) {
+            fence();
+            bytes += page3.length;
+            if (!page3.length || page3.length > blockLimit || slot2 >= maxBlocks || bytes > 512 * 1024 * 1024)
+              throw Error("block_limit");
+            const iv = randomBytes(12);
+            const encoder = createCipheriv("aes-256-gcm", blockSecret, iv);
+            encoder.setAAD(blockAAD(base + 1, slot2));
+            const encrypted = Buffer.concat([encoder.update(page3), encoder.final()]);
+            insert.run(partition, slot2++, Buffer.concat([iv, encoder.getAuthTag(), encrypted]));
+          }
+          fence();
+        }
         db.exec("COMMIT");
         return published;
       } catch (error) {
@@ -4388,7 +4505,7 @@ function checkpointPage(t, raw) {
 }
 
 // src/connection-children.ts
-function folderSnapshot(root3, current, request) {
+function folderSnapshot(root3, current, request, reserve) {
   const folders = [root3.item];
   const seen = /* @__PURE__ */ new Set([root3.item]);
   const pages2 = /* @__PURE__ */ new Set();
@@ -4410,6 +4527,7 @@ function folderSnapshot(root3, current, request) {
     bytes += Buffer.byteLength(JSON.stringify(page3));
     if (bytes > 32 * 1024 * 1024 || !Array.isArray(page3.value) || "@odata.deltaLink" in page3)
       throw Error("invalid_snapshot");
+    reserve?.(bytes, rows.length + page3.value.length);
     for (const entry of page3.value) {
       const row = decodeChanges(target, { value: [entry] })[0];
       if (!row || "deleted" in row || row.parent !== target.item || seen.has(row.id) || rows.length >= 1e5)
@@ -4784,17 +4902,50 @@ async function scopedCandidates(root3, view, match, limit3) {
   try {
     if (!Number.isSafeInteger(limit3) || limit3 < 1 || limit3 > 100 || !view.current()) return denied;
     if (await view.preflight(root3) !== true || !view.current()) return denied;
-    const projected = logicalFiles(root3, (t) => view.source(t), (path, row) => view.allowed(path, row) === true);
-    if (!view.current() || view.requireComplete && !projected.complete) return denied;
     const files = [];
     const seen = /* @__PURE__ */ new Set();
-    const selected = projected.files.filter((file) => match(file.path));
     const key4 = (file) => JSON.stringify([file.driveId, file.itemId]);
-    const identities = new Set(selected.map(key4));
-    const routes = view.uniquePhysical ? projected.files.filter((f) => identities.has(key4(f))) : selected;
-    if (view.uniquePhysical && (routes.length > 200 || identities.size > limit3)) return denied;
+    const routeKey2 = (file) => JSON.stringify([file.driveId, file.itemId, file.path]);
+    const identities = /* @__PURE__ */ new Set(), output = /* @__PURE__ */ new Set();
+    const routes = [];
+    const indexes = /* @__PURE__ */ new Map();
+    const decisions = new Uint8Array(Math.ceil(partitionRows / 8));
+    let checked = 0, replayed = 0;
+    const walk = (visit, replay = false) => logicalFiles(root3, (t) => {
+      if (replay) return void 0;
+      return view.source(t);
+    }, (path, row) => {
+      const i = replay ? replayed++ : checked++;
+      const mask = 1 << i % 8, slot2 = i >> 3;
+      if (replay) {
+        if (i >= checked) throw Error("route_drift");
+        return !!(decisions[slot2] & mask);
+      }
+      if (view.allowed(path, row) !== true) return false;
+      decisions[slot2] = decisions[slot2] | mask;
+      return true;
+    }, void 0, void 0, visit, indexes);
+    const projected = walk((file) => {
+      if (!match(file.path)) return;
+      if (view.uniquePhysical) {
+        identities.add(key4(file));
+        if (identities.size > limit3 || output.size >= 200) throw Error("route_limit");
+      } else {
+        if (routes.length >= limit3) return;
+        routes.push(file);
+      }
+      output.add(routeKey2(file));
+    });
+    if (!view.current() || view.requireComplete && !projected.complete) return denied;
+    if (view.uniquePhysical && identities.size) {
+      const aliases = walk((file) => {
+        if (!identities.has(key4(file))) return;
+        if (routes.length >= 200) throw Error("route_limit");
+        routes.push(file);
+      }, true);
+      if (replayed !== checked || !view.current() || aliases.exhausted || view.requireComplete && !aliases.complete) return denied;
+    }
     if (routes.length && view.prepareRoutes && (!await view.prepareRoutes(routes.map((f) => f.path)) || !view.current())) return denied;
-    const output = new Set(selected);
     const rejected = /* @__PURE__ */ new Set();
     for (const file of routes) {
       const identity2 = JSON.stringify([file.driveId, file.itemId]);
@@ -4810,7 +4961,7 @@ async function scopedCandidates(root3, view, match, limit3) {
         rejected.add(identity2);
         continue;
       }
-      if (!output.has(file) || view.uniquePhysical && seen.has(identity2)) continue;
+      if (!output.has(routeKey2(file)) || view.uniquePhysical && seen.has(identity2)) continue;
       seen.add(identity2);
       files.push(file);
     }
@@ -4820,66 +4971,6 @@ async function scopedCandidates(root3, view, match, limit3) {
   } catch {
     return denied;
   }
-}
-
-// src/connection-feed.ts
-function stageFeed(host, base) {
-  const changes = /* @__PURE__ */ new Map();
-  const seen = /* @__PURE__ */ new Set();
-  let cursor2 = base.checkpoint;
-  let observedAt;
-  let bytes = 0;
-  let closed = false;
-  let active = false;
-  return async function advance(signal, budget) {
-    if (closed || active || !Number.isSafeInteger(budget) || budget < 1) throw Error("invalid_feed_pass");
-    active = true;
-    const fence = () => {
-      if (signal.aborted || !host.current()) throw Error("obsolete_feed");
-    };
-    try {
-      for (let pageNumber = 0; pageNumber < budget; pageNumber++) {
-        fence();
-        if (cursor2) seen.add(cursor2);
-        observedAt ??= Date.now();
-        const page3 = await host.load(cursor2, signal);
-        fence();
-        bytes += Buffer.byteLength(JSON.stringify(page3));
-        if (bytes > 32 * 1024 * 1024 || seen.size > 2048) throw Error("feed_limit");
-        for (const change of page3.changes) {
-          if (!change.id) throw Error("invalid_feed_item");
-          changes.set(change.id, change);
-          if (changes.size > 1e5) throw Error("feed_limit");
-        }
-        if (page3.next !== void 0) {
-          if (!page3.next || page3.checkpoint !== void 0 || seen.has(page3.next)) throw Error("invalid_feed_page");
-          cursor2 = page3.next;
-          continue;
-        }
-        if ("partial" in page3 && page3.partial === true) {
-          fence();
-          closed = true;
-          if (!host.partial?.([...changes.values()])) throw Error("unavailable_snapshot");
-          return "published";
-        }
-        if (!page3.checkpoint) throw Error("missing_checkpoint");
-        fence();
-        closed = true;
-        if (!host.commit(base, [...changes.values()], page3.checkpoint, observedAt)) throw Error("obsolete_feed");
-        return "published";
-      }
-      return "pending";
-    } catch (error) {
-      closed = true;
-      throw error;
-    } finally {
-      active = false;
-      if (closed) {
-        changes.clear();
-        seen.clear();
-      }
-    }
-  };
 }
 
 // src/connection-queue.ts
@@ -4910,34 +5001,141 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
   const failed = /* @__PURE__ */ new Set();
   const confirmed = /* @__PURE__ */ new Set();
   const dormant = /* @__PURE__ */ new Map();
-  const saved = store2?.read();
+  const staged = /* @__PURE__ */ new Map();
+  const sizes = /* @__PURE__ */ new WeakMap();
+  function checkBudget(replace, next) {
+    let bytes = 0, count2 = 0;
+    function charge(s) {
+      let size = sizes.get(s);
+      if (size === void 0) {
+        size = Buffer.byteLength(s.checkpoint ?? "");
+        for (const row of s.rows.values()) size += Buffer.byteLength(JSON.stringify(row)) + 1;
+        sizes.set(s, size);
+      }
+      bytes += size;
+      count2 += s.rows.size;
+    }
+    for (const [k, s] of snapshots) if (k !== replace) charge(s);
+    for (const s of dormant.values()) charge(s);
+    for (const [k, p] of staged) if (k !== replace) {
+      bytes += p.bytes;
+      count2 += p.rows;
+    }
+    if (next) charge(next);
+    if (bytes > 96 * 1024 * 1024 || count2 > partitionRows) throw Error("partition_limit");
+  }
+  const saved = store2?.read(true);
   let version3 = saved?.revision ?? 0;
   let invalid2 = false;
   const localOnly = new Set(roots.filter((r) => r.localOnly).map(key));
   const rootIds = [...new Set(roots.map(key))].sort();
   if (saved?.data) {
     const state = JSON.parse(saved.data.toString("utf8"));
+    if (state.format === 1 && Object.hasOwn(state, "blockFeeds")) {
+      if (!Array.isArray(state.feeds) || state.feeds.length || !Number.isSafeInteger(state.blocks) || state.blocks < 0 || state.blocks > 4096) throw Error("invalid_generation");
+      state.format = 2;
+      state.feeds = state.blockFeeds;
+    }
     if (retention && (!authority || state.authority !== authority)) {
       persist();
     } else {
-      if (state.format !== 1 || JSON.stringify(state.roots) !== JSON.stringify(rootIds) || !Array.isArray(state.feeds) || state.feeds.length > 1024) throw Error("invalid_generation");
-      for (const [id4, checkpoint, rows] of state.feeds) {
-        if (typeof id4 !== "string" || typeof checkpoint !== "string" || !checkpoint || !Array.isArray(rows) || snapshots.has(id4) || dormant.has(id4)) throw Error("invalid_generation");
-        if (localOnly.has(id4)) continue;
-        (rootIds.includes(id4) ? snapshots : dormant).set(id4, { revision: String(version3), successMs: 0, checkpoint, rows: new Map(rows) });
+      if (![1, 2].includes(state.format) || JSON.stringify(state.roots) !== JSON.stringify(rootIds) || !Array.isArray(state.feeds) || state.feeds.length > 1024) throw Error("invalid_generation");
+      if (state.format === 2) {
+        const pages2 = state.blocks ? store2.blocks(version3, state.blocks) : void 0;
+        for (const feed of state.feeds) {
+          const count2 = feed[2];
+          if (!Number.isSafeInteger(count2) || count2 < 0 || count2 > partitionRows) throw Error("invalid_generation");
+          const rows = /* @__PURE__ */ new Map();
+          while (rows.size < count2) {
+            const page3 = pages2?.next();
+            if (!page3 || page3.done) throw Error("missing_block");
+            const items = JSON.parse(page3.value.toString("utf8"));
+            if (!items.length) throw Error("invalid_generation");
+            for (const item2 of items) {
+              if (rows.has(item2.id)) throw Error("invalid_generation");
+              rows.set(item2.id, item2);
+            }
+          }
+          if (rows.size !== count2) throw Error("invalid_generation");
+          feed[2] = rows;
+        }
+        if (pages2 && !pages2.next().done) throw Error("invalid_generation");
       }
+      for (const [id4, checkpoint, rows, savedAt = saved.written] of state.feeds) {
+        if (typeof id4 !== "string" || typeof checkpoint !== "string" || !checkpoint || !(state.format === 2 ? rows instanceof Map : Array.isArray(rows)) || snapshots.has(id4) || dormant.has(id4)) throw Error("invalid_generation");
+        if (localOnly.has(id4)) continue;
+        if (!Number.isSafeInteger(savedAt) || savedAt <= Date.now() - 864e5 || savedAt > Date.now()) continue;
+        (rootIds.includes(id4) ? snapshots : dormant).set(id4, { savedAt, revision: String(version3), successMs: 0, checkpoint, rows: new Map(rows) });
+      }
+      checkBudget();
       revision = version3;
     }
   }
   function persist() {
     if (!store2) return;
     invalid2 = true;
-    const feeds = [...snapshots.keys()].flatMap((id4) => {
-      const s = snapshots.get(id4);
-      return s?.checkpoint ? [[id4, s.checkpoint, [...s.rows]]] : [];
-    });
-    const data = Buffer.from(JSON.stringify({ format: 1, roots: rootIds, authority, feeds }));
-    if (!store2.publish(version3, data)) throw Error("stale_generation");
+    const retained = new Map(snapshots);
+    for (const s of retained.values()) {
+      if (!s.checkpoint) continue;
+      for (const row of s.rows.values()) {
+        if (!row.target) continue;
+        const id4 = key(row.target), child = dormant.get(id4);
+        if (child && child.savedAt > Date.now() - 864e5) retained.set(id4, child);
+      }
+    }
+    for (const id4 of dormant.keys()) if (!retained.has(id4)) dormant.delete(id4);
+    const feeds = [...retained].filter(([, s]) => s.checkpoint);
+    const stamp = (s) => s.savedAt === void 0 ? [] : [s.savedAt];
+    let smallBytes = 0;
+    for (const [, s] of feeds) {
+      smallBytes += Buffer.byteLength(s.checkpoint);
+      for (const row of s.rows.values()) {
+        smallBytes += Buffer.byteLength(JSON.stringify(row)) + Buffer.byteLength(JSON.stringify(row.id)) + 4;
+        if (smallBytes > 524288) break;
+      }
+      if (smallBytes > 524288) break;
+    }
+    if (smallBytes <= 524288) {
+      const compact = Buffer.from(JSON.stringify({
+        format: 1,
+        roots: rootIds,
+        authority,
+        feeds: feeds.map(([id4, s]) => [id4, s.checkpoint, [...s.rows], ...stamp(s)])
+      }));
+      if (!store2.publish(version3, compact)) throw Error("stale_generation");
+      version3++;
+      invalid2 = false;
+      return;
+    }
+    function* chunks() {
+      for (const [, s] of feeds) {
+        let parts2 = [], size = 2;
+        for (const row of s.rows.values()) {
+          const part = JSON.stringify(row);
+          const length = Buffer.byteLength(part) + 1;
+          if (length > 524286) throw Error("block_limit");
+          if (size + length > 524288) {
+            yield Buffer.from("[" + parts2.join(",") + "]");
+            parts2 = [];
+            size = 2;
+          }
+          parts2.push(part);
+          size += length;
+        }
+        if (parts2.length) yield Buffer.from("[" + parts2.join(",") + "]");
+      }
+    }
+    let blocks = 0;
+    for (const _ of chunks()) blocks++;
+    const data = Buffer.from(JSON.stringify({
+      format: 1,
+      roots: rootIds,
+      authority,
+      blocks,
+      feeds: [],
+      blockFeeds: feeds.map(([id4, s]) => [id4, s.checkpoint, s.rows.size, ...stamp(s)])
+    }));
+    if (!store2.publish(version3, data, chunks())) throw Error("stale_generation");
     version3++;
     invalid2 = false;
   }
@@ -4948,6 +5146,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       if (!snapshot2 || !confirmed.has(id4)) continue;
       const children3 = /* @__PURE__ */ new Map();
       for (const row of snapshot2.rows.values()) {
+        if (!row.folder) continue;
         const siblings = children3.get(row.parent) ?? [];
         siblings.push(row);
         children3.set(row.parent, siblings);
@@ -4965,6 +5164,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       failed.delete(id4);
       confirmed.delete(id4);
       snapshots.delete(id4);
+      staged.delete(id4);
       pending.delete(id4);
       scans.delete(id4);
       probes.delete(id4);
@@ -5005,8 +5205,9 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
           const unique = new Set(targets2.keys());
           let total = rows.size;
           for (const [k, s] of snapshots) if (k !== id4) total += s.rows.size;
-          if (total > 25e4) throw Error("partition_limit");
+          if (total > partitionRows) throw Error("partition_limit");
           for (const row of rows.values()) if (row.target && unique.add(key(row.target)).size > 1024) throw Error("target_limit");
+          checkBudget(id4, { rows, checkpoint, revision: "", successMs });
           const before = rows.size;
           if (retention) {
             const accepted = retainedRows(retention, (t) => key(t) === id4 ? rows.values() : snapshots.get(key(t))?.rows.values());
@@ -5021,9 +5222,14 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
           persist();
           return true;
         };
+        const reserve = (bytes, rows) => {
+          staged.set(id4, { bytes, rows });
+          checkBudget();
+        };
         const scan = scans.get(id4);
         const probing = probes.has(id4);
         const pass = pending.get(id4) ?? stageFeed({
+          reserve,
           current,
           load: (cursor2, s) => load(target, cursor2, s),
           partial: (changes) => publish(changes, void 0, 0),
@@ -5033,13 +5239,14 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         try {
           if ((probes.delete(id4) || localOnly.has(id4) && !scan) && children2) {
             if (await confirmedFolder(target, children2, signal, current)) {
-              scans.set(id4, folderSnapshot(target, current, children2));
+              scans.set(id4, folderSnapshot(target, current, children2, reserve));
               due.set(id4, 0);
             } else due.set(id4, Date.now() + 3e4);
           } else if (scan) {
             const rows = await scan(signal);
             if (rows) {
               if (!publish(localOnly.has(id4) ? rows.filter((row) => !row.target) : rows, void 0, 0)) throw Error("obsolete_snapshot");
+              staged.delete(id4);
               scans.delete(id4);
             }
             due.set(id4, rows ? Date.now() + 12e4 : 0);
@@ -5047,10 +5254,12 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
             pending.set(id4, pass);
             due.set(id4, 0);
           } else {
+            staged.delete(id4);
             pending.delete(id4);
             due.set(id4, Date.now() + 12e4);
           }
         } catch (e) {
+          staged.delete(id4);
           scans.delete(id4);
           failed.add(id4);
           if (!localOnly.has(id4) && !scan && children2 && e instanceof FeedFailure && e.status === 501 && current()) {
@@ -5061,7 +5270,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
             candidateRevision++;
             reconcile();
             persist();
-            scans.set(id4, folderSnapshot(target, current, children2));
+            scans.set(id4, folderSnapshot(target, current, children2, reserve));
             due.set(id4, 0);
             return Date.now();
           }
@@ -5105,7 +5314,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       if (!ready()) return void 0;
       const directory = scope?.directory ?? "";
       const prefix = directory ? directory + "/" : "";
-      let reached = 0;
+      let reached = 0, matched = false;
       const evidence = [];
       const tree = logicalFiles(root3, (t) => {
         const id4 = key(t);
@@ -5124,11 +5333,13 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         const ancestor = row.folder ? prefix.startsWith(path + "/") : (parent === "" || prefix.startsWith(parent + "/")) && path.slice(path.lastIndexOf("/") + 1).toLowerCase() === "agents.md";
         const within = path.startsWith(prefix) && (!scope?.directOnly || !row.folder && parent === directory);
         return (ancestor || within) && allowed(path, row) === true;
-      }, 1e5, (path) => {
+      }, void 0, (path) => {
         if (path === directory) reached++;
+      }, (file) => {
+        matched ||= match(file.path);
       });
       if (reached !== 1) return void 0;
-      if (!tree.complete || tree.files.some((file) => match(file.path)) || !ready()) return void 0;
+      if (!tree.complete || matched || !ready()) return void 0;
       const proof = connectionCoverage(evidence, true, Date.now(), { deterministic: true, exhausted: true, anyHit: false });
       if (proof.status === "stale") onStale?.();
       return proof.status === "synced" && proof.noMatch ? proof.oldest : void 0;

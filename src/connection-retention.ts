@@ -37,7 +37,7 @@ export function retainedRows(views:readonly RetentionView[],
         if(view.allowed(path,row)!==true) return false;
         accepted.add(row);
         return true;
-      },budget);
+      },budget,undefined,()=>{});
       if(traversal.exhausted) throw Error("projection_limit");
     }
     return accepted;

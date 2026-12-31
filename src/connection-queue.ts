@@ -1,10 +1,11 @@
+
 import {retainedRows,type RetentionView} from "./connection-retention.js";
 import {confirmedFolder,folderSnapshot} from "./connection-children.js";
 import { randomUUID } from "node:crypto";
 import { logicalFiles } from "./connection-paths.js";
 import { connectionCoverage, type SourceEvidence } from "./connection-coverage.js";
 import { scopedCandidates } from "./connection-view.js";
-import { stageFeed, type FeedItem, type FeedPage } from "./connection-feed.js";
+import { partitionRows, stageFeed, type FeedItem, type FeedPage } from "./connection-feed.js";
 
 export class FeedFailure extends Error {
   readonly retryAt:number;
@@ -18,7 +19,7 @@ export class FeedFailure extends Error {
 }
 
 type Target = {drive:string; item:string};
-type Snapshot = {revision:string; checkpoint?:string; successMs:number; rows:Map<string, FeedItem>};
+type Snapshot = {savedAt?:number;revision:string; checkpoint?:string; successMs:number; rows:Map<string, FeedItem>};
 const key = (t:Target) => JSON.stringify([t.drive,t.item]);
 
 // One partition per immutable connection generation. No agent-facing API.
@@ -41,38 +42,136 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
   const failed = new Set<string>();
   const confirmed = new Set<string>();
   const dormant = new Map<string,Snapshot>();
-  const saved = store?.read();
+  const staged=new Map<string,{bytes:number;rows:number}>();
+  const sizes=new WeakMap<Snapshot,number>();
+  function checkBudget(replace?:string,next?:Snapshot){
+    let bytes=0,count=0;
+    function charge(s:Snapshot){
+      let size=sizes.get(s);
+      if(size===undefined){
+        size=Buffer.byteLength(s.checkpoint??"");
+        for(const row of s.rows.values()) size+=Buffer.byteLength(JSON.stringify(row))+1;
+        sizes.set(s,size);
+      }
+      bytes+=size;
+      count+=s.rows.size;
+    }
+    for(const [k,s] of snapshots) if(k!==replace) charge(s);
+    for(const s of dormant.values()) charge(s);
+    for(const [k,p] of staged) if(k!==replace){bytes+=p.bytes;count+=p.rows;}
+    if(next) charge(next);
+    if(bytes>96*1024*1024 || count>partitionRows) throw Error("partition_limit");
+  }
+  const saved = store?.read(true);
   let version = saved?.revision ?? 0;
   let invalid = false;
   const localOnly = new Set(roots.filter(r=>r.localOnly).map(key));
   const rootIds = [...new Set(roots.map(key))].sort();
   if (saved?.data) {
     const state = JSON.parse(saved.data.toString("utf8"));
+    // A pre-block reader sees no checkpoints and must start from scratch.
+    // Keep roots and authority in the same authenticated envelope.
+    if (state.format===1 && Object.hasOwn(state,"blockFeeds")) {
+      if (!Array.isArray(state.feeds) || state.feeds.length || !Number.isSafeInteger(state.blocks) ||
+          state.blocks<0 || state.blocks>4096) throw Error("invalid_generation");
+      state.format=2;
+      state.feeds=state.blockFeeds;
+    }
     // Discard incompatible bases before restoring even dormant targets.
     if (retention && (!authority || state.authority!==authority)) {
       persist();
     } else {
-      if (state.format !== 1 || JSON.stringify(state.roots)!==JSON.stringify(rootIds) ||
+      if (![1,2].includes(state.format) || JSON.stringify(state.roots)!==JSON.stringify(rootIds) ||
           !Array.isArray(state.feeds) || state.feeds.length>1024) throw Error("invalid_generation");
-      // Never bootstrap remote discovery from disk alone.
-      for (const [id,checkpoint,rows] of state.feeds) {
-        if (typeof id!=="string" || typeof checkpoint!=="string" || !checkpoint ||
-            !Array.isArray(rows) || snapshots.has(id) || dormant.has(id)) throw Error("invalid_generation");
-        if (localOnly.has(id)) continue; // Never import Delta rows into a local-only folder.
-        (rootIds.includes(id)?snapshots:dormant).set(id,{revision:String(version),successMs:0,checkpoint,rows:new Map(rows)});
+      if(state.format===2){
+        const pages=state.blocks ? store!.blocks(version,state.blocks) : undefined;
+        for(const feed of state.feeds){
+          const count=feed[2];
+          if(!Number.isSafeInteger(count)||count<0||count>partitionRows) throw Error("invalid_generation");
+          const rows=new Map<string,FeedItem>();
+          while(rows.size<count){
+            const page=pages?.next();
+            if(!page || page.done) throw Error("missing_block");
+            const items:FeedItem[]=JSON.parse(page.value.toString("utf8"));
+            if(!items.length) throw Error("invalid_generation");
+            for(const item of items){
+              if(rows.has(item.id)) throw Error("invalid_generation");
+              rows.set(item.id,item);
+            }
+          }
+          if(rows.size!==count) throw Error("invalid_generation");
+          feed[2]=rows;
+        }
+        if(pages && !pages.next().done) throw Error("invalid_generation");
       }
+      // Never bootstrap remote discovery from disk alone.
+      for (const [id,checkpoint,rows,savedAt=saved.written] of state.feeds) {
+        if (typeof id!=="string" || typeof checkpoint!=="string" || !checkpoint ||
+            !(state.format===2 ? rows instanceof Map : Array.isArray(rows)) || snapshots.has(id) || dormant.has(id)) throw Error("invalid_generation");
+        if (localOnly.has(id)) continue; // Never import Delta rows into a local-only folder.
+        if(!Number.isSafeInteger(savedAt)||savedAt<=Date.now()-86400000||savedAt>Date.now()) continue;
+        (rootIds.includes(id)?snapshots:dormant).set(id,{savedAt,revision:String(version),successMs:0,checkpoint,rows:new Map(rows)});
+      }
+      checkBudget();
       revision=version;
     }
   }
   function persist() {
     if (!store) return;
     invalid=true;
-    const feeds=[...snapshots.keys()].flatMap(id=>{
-      const s=snapshots.get(id);
-      return s?.checkpoint ? [[id,s.checkpoint,[...s.rows]]] : [];
-    });
-    const data=Buffer.from(JSON.stringify({format:1,roots:rootIds,authority,feeds}));
-    if (!store.publish(version,data)) throw Error("stale_generation");
+    // Retain nested bases only through remaining links. This does not add
+    // targets to the scheduler or grant visibility to unconfirmed feeds.
+    const retained=new Map(snapshots);
+    for(const s of retained.values()){
+      if(!s.checkpoint) continue;
+      for(const row of s.rows.values()){
+        if(!row.target) continue;
+        const id=key(row.target),child=dormant.get(id);
+        if(child && child.savedAt!>Date.now()-86400000) retained.set(id,child);
+      }
+    }
+    for(const id of dormant.keys()) if(!retained.has(id)) dormant.delete(id);
+    const feeds=[...retained].filter(([,s])=>s.checkpoint);
+    const stamp=(s:Snapshot)=>s.savedAt===undefined?[]:[s.savedAt];
+    // Preserve the compact legacy representation for small generations.
+    let smallBytes=0;
+    for(const [,s] of feeds){
+      smallBytes+=Buffer.byteLength(s.checkpoint!);
+      for(const row of s.rows.values()){
+        smallBytes+=Buffer.byteLength(JSON.stringify(row))+Buffer.byteLength(JSON.stringify(row.id))+4;
+        if(smallBytes>524288) break;
+      }
+      if(smallBytes>524288) break;
+    }
+    if(smallBytes<=524288){
+      const compact=Buffer.from(JSON.stringify({format:1,roots:rootIds,authority,
+        feeds:feeds.map(([id,s])=>[id,s.checkpoint,[...s.rows],...stamp(s)])}));
+      if(!store.publish(version,compact)) throw Error("stale_generation");
+      version++;
+      invalid=false;
+      return;
+    }
+    function* chunks(){
+      for(const [,s] of feeds){
+        let parts:string[]=[],size=2;
+        for(const row of s.rows.values()){
+          const part=JSON.stringify(row);
+          const length=Buffer.byteLength(part)+1;
+          if(length>524286) throw Error("block_limit");
+          if(size+length>524288){
+            yield Buffer.from("["+parts.join(",")+"]");
+            parts=[];size=2;
+          }
+          parts.push(part);size+=length;
+        }
+        if(parts.length) yield Buffer.from("["+parts.join(",")+"]");
+      }
+    }
+    let blocks=0;
+    for(const _ of chunks()) blocks++;
+    const data=Buffer.from(JSON.stringify({format:1,roots:rootIds,authority,blocks,feeds:[],
+      blockFeeds:feeds.map(([id,s])=>[id,s.checkpoint,s.rows.size,...stamp(s)])}));
+    if (!store.publish(version,data,chunks())) throw Error("stale_generation");
     version++;
     invalid=false;
   }
@@ -84,6 +183,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
       // Traverse local folders only; remote edges start separate feeds.
       const children = new Map<string, FeedItem[]>();
       for (const row of snapshot.rows.values()) {
+        if(!row.folder) continue;
         const siblings = children.get(row.parent) ?? [];
         siblings.push(row);
         children.set(row.parent,siblings);
@@ -101,6 +201,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
       failed.delete(id);
       confirmed.delete(id);
       snapshots.delete(id);
+      staged.delete(id);
       pending.delete(id);
       scans.delete(id);
       probes.delete(id);
@@ -143,8 +244,9 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
             const unique=new Set(targets.keys());
             let total=rows.size;
             for(const [k,s] of snapshots) if(k!==id) total+=s.rows.size;
-            if(total>250000) throw Error("partition_limit");
+            if(total>partitionRows) throw Error("partition_limit");
             for(const row of rows.values()) if(row.target && unique.add(key(row.target)).size>1024) throw Error("target_limit");
+            checkBudget(id,{rows,checkpoint,revision:"",successMs});
             const before=rows.size;
             if(retention) {
               const accepted=retainedRows(retention,t=>key(t)===id?rows.values():snapshots.get(key(t))?.rows.values());
@@ -160,9 +262,11 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
             persist();
             return true;
         };
+        const reserve=(bytes:number,rows:number)=>{staged.set(id,{bytes,rows});checkBudget();};
         const scan=scans.get(id);
         const probing=probes.has(id);
         const pass = pending.get(id) ?? stageFeed({
+          reserve,
           current, load:(cursor,s)=>load(target,cursor,s),
           partial:changes=>publish(changes,undefined,0),
           commit:(_,changes,checkpoint,successMs)=>publish(changes,checkpoint,successMs)
@@ -171,13 +275,14 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
         try {
           if((probes.delete(id) || (localOnly.has(id) && !scan)) && children) {
             if(await confirmedFolder(target,children,signal,current)) {
-              scans.set(id,folderSnapshot(target,current,children));
+              scans.set(id,folderSnapshot(target,current,children,reserve));
               due.set(id,0);
             } else due.set(id,Date.now()+30000);
           } else if(scan) {
             const rows=await scan(signal);
             if(rows) {
               if(!publish(localOnly.has(id) ? rows.filter(row=>!row.target) : rows,undefined,0)) throw Error("obsolete_snapshot");
+              staged.delete(id);
               scans.delete(id);
             }
             due.set(id,rows ? Date.now()+120000 : 0);
@@ -185,10 +290,12 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
             pending.set(id,pass);
             due.set(id,0);
           } else {
+            staged.delete(id);
             pending.delete(id);
             due.set(id,Date.now()+120000);
           }
         } catch (e) {
+          staged.delete(id);
           scans.delete(id);
           failed.add(id);
           if(!localOnly.has(id) && !scan && children && e instanceof FeedFailure && e.status===501 && current()) {
@@ -199,7 +306,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
             candidateRevision++;
             reconcile();
             persist();
-            scans.set(id,folderSnapshot(target,current,children));
+            scans.set(id,folderSnapshot(target,current,children,reserve));
             due.set(id,0);
             return Date.now();
           }
@@ -244,7 +351,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
       if(!ready()) return undefined;
       const directory=scope?.directory ?? "";
       const prefix=directory ? directory+"/" : "";
-      let reached=0;
+      let reached=0,matched=false;
       const evidence:SourceEvidence[]=[];
       const tree=logicalFiles(root,t=>{
         const id=key(t);
@@ -260,9 +367,9 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean})[], current
           (parent==="" || prefix.startsWith(parent+"/")) && path.slice(path.lastIndexOf("/")+1).toLowerCase()==="agents.md";
         const within=path.startsWith(prefix) && (!scope?.directOnly || (!row.folder && parent===directory));
         return (ancestor || within) && allowed(path,row)===true;
-      },100000,path=>{if(path===directory) reached++;});
+      },undefined,path=>{if(path===directory) reached++;},file=>{matched ||= match(file.path);});
       if(reached!==1) return undefined;
-      if(!tree.complete || tree.files.some(file=>match(file.path)) || !ready()) return undefined;
+      if(!tree.complete || matched || !ready()) return undefined;
       const proof=connectionCoverage(evidence,true,Date.now(),{deterministic:true,exhausted:true,anyHit:false});
       if(proof.status==="stale") onStale?.();
       return proof.status==="synced" && proof.noMatch ? proof.oldest : undefined;
