@@ -1,6 +1,9 @@
 import {decodeChanges,feedUrl} from "./connection-page.js";
-import type {FeedItem} from "./connection-feed.js";
+import type {Change,FeedItem} from "./connection-feed.js";
 
+export class PartialRootLinks extends Error {
+  constructor(readonly changes:Change[]){super("unresolved_root_links");}
+}
 type Target={drive:string;item:string};
 // Snapshot-only fallback. One authenticated request per worker turn, never
 // a delta checkpoint. The caller must discard this closure on any failure.
@@ -68,26 +71,46 @@ export async function confirmedFolder(target:Target,request:(url:string,s:AbortS
 }
 
 // A Delta folder can lack its remoteItem facet. Only supplement a known
-// direct child; never import a new item, replace a binding or follow a URL.
+// direct child unless discovery explicitly permits new versioned root links.
 export function rootLinkCheck(root:Target,rows:ReadonlyMap<string,FeedItem>,
-  request:(url:string,signal:AbortSignal)=>Promise<unknown>) {
+  request:(url:string,signal:AbortSignal)=>Promise<unknown>,deleted?:ReadonlySet<string>) {
   const candidates=new Map<string,FeedItem>();
   for(const row of rows.values())
     if(row.folder && row.parent===root.item && !row.target) candidates.set(row.id,row);
   for(const row of rows.values()) candidates.delete(row.parent);
-  if(!candidates.size) return;
+  if(!deleted && !candidates.size) return;
+  const occupied=new Set<string>();
+  const canonical=(name:string)=>name.normalize("NFC").toLowerCase();
+  for(const row of rows.values()) if(row.parent===root.item && !row.listingOnly) occupied.add(canonical(row.name));
   return async (signal:AbortSignal)=>{
     const raw=await request(feedUrl(root).replace("/delta?","/children?"),signal);
     if(!raw || typeof raw!=="object" || "@odata.nextLink" in raw || "@odata.deltaLink" in raw)
       throw Error("unresolved_root_links");
     const changes=decodeChanges(root,raw);
     const seen=new Set<string>(),names=new Set<string>();
-    const recovered:FeedItem[]=[];
+    const recovered:Change[]=[];
+    // Replace listing-only links atomically, never carry them through empty Delta.
+    if(deleted) for(const row of rows.values())
+      if(row.listingOnly) recovered.push({id:row.id,deleted:true});
     for(const row of changes){
-      if("deleted" in row || row.parent!==root.item || seen.has(row.id) || names.has(row.name)) throw Error("unresolved_root_links");
+      if("deleted" in row || row.parent!==root.item || seen.has(row.id) || names.has(canonical(row.name))) throw Error("unresolved_root_links");
       seen.add(row.id);
-      names.add(row.name);
+      names.add(canonical(row.name));
+      if(deleted && row.target && (!rows.has(row.id) || rows.get(row.id)?.listingOnly)) {
+        if(deleted.has(row.id) || !row.version?.trim() || occupied.has(canonical(row.name)))
+          throw Error("unresolved_root_links");
+        recovered.push({...row,listingOnly:true});
+        continue;
+      }
+      const known=rows.get(row.id);
+      if(deleted && known?.target && !known.listingOnly){
+        if(known.parent!==root.item || known.name!==row.name || !known.version?.trim() ||
+          known.version!==row.version || known.target.drive!==row.target?.drive ||
+          known.target.item!==row.target?.item) throw Error("unresolved_root_links");
+        continue;
+      }
       const base=candidates.get(row.id);
+      if(deleted && row.target && !base) throw Error("unresolved_root_links");
       if(!base) continue;
       if(!row.folder || row.name!==base.name || !base.version?.trim() || base.version!==row.version)
         throw Error("unresolved_root_links");
@@ -95,6 +118,14 @@ export function rootLinkCheck(root:Target,rows:ReadonlyMap<string,FeedItem>,
       if(row.target) recovered.push({...base,target:row.target});
     }
     if(candidates.size) throw Error("unresolved_root_links");
+    let incomplete=false;
+    if(deleted) for(const row of rows.values())
+      if(row.parent===root.item && row.target && !row.listingOnly && !seen.has(row.id)){
+        // Delta-only links can seed live-verified hits but not a checkpoint.
+        if(!row.version?.trim() || names.has(canonical(row.name))) throw Error("unresolved_root_links");
+        incomplete=true;
+      }
+    if(incomplete) throw new PartialRootLinks([...rows.values(),...recovered]);
     return recovered;
   };
 }

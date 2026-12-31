@@ -292,6 +292,53 @@ it.each(["match","different-id","different-parent","different-name","excluded","
     expect(request).toHaveBeenCalledTimes(kind==="excluded"?0:1);
   });
 
+it.each(["drive","item","version","name","local","missing","match"])(
+  "446: known root alias consistency before absence proof: %s",async kind=>{
+    const alias={id:"alias",name:"Shared",parent:"p",folder:true,version:"v1",target:{drive:"B",item:"p"}};
+    const listed={id:"alias",name:kind==="name"?"Other":"Shared",eTag:kind==="version"?"v2":"v1",
+      parentReference:{driveId:"A",id:"p"},folder:{},...(kind==="local"?{}:{
+        remoteItem:{id:kind==="item"?"q":"p",parentReference:{driveId:kind==="drive"?"C":"B"},folder:{}}})};
+    const pass=connectionQueue([{...a,reconcileLinks:true,discoverLinks:true}],()=>true,async t=>({
+      changes:t.drive==="A"?[alias]:[],checkpoint:"done"
+    }),undefined,async()=>({value:kind==="missing"?[]:[listed]}));
+    const signal=new AbortController().signal;
+    await pass(signal);
+    if(kind==="match"){
+      await pass(signal);
+      await pass(signal);
+    }else await expect(pass(signal)).rejects.toThrow("unresolved_root_links");
+    const proof=pass.proveMiss(a,()=>true,()=>true,path=>path.endsWith("/Needle.pdf"));
+    if(kind==="match") expect(proof).toBeTruthy();
+    else expect(proof).toBeUndefined();
+  });
+
+it("446: listing-only links expire on empty Delta and cannot override tombstones",async()=>{
+  vi.useFakeTimers();
+  try {
+    const link={id:"alias",name:"Shared",eTag:"v1",parentReference:{driveId:"A",id:"p"},
+      remoteItem:{id:"p",parentReference:{driveId:"B"},folder:{}}};
+    let phase=0;
+    const pass=connectionQueue([{...a,reconcileLinks:true,discoverLinks:true}],()=>true,async t=>({
+      changes:t.drive==="B"?[{id:"x",name:"file",parent:"p",folder:false,version:"v"}]:
+        phase===2?[{id:"alias",deleted:true as const}]:[],checkpoint:"done"
+    }),undefined,async()=>({value:phase===1?[]:[link]}));
+    const signal=new AbortController().signal;
+    const hits=async()=> (await pass.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
+      preflight:async()=>true,revalidate:async()=>true},()=>true,10)).files;
+    for(let i=0;i<4;i++) await pass(signal);
+    expect(await hits()).toHaveLength(1);
+    phase=1;
+    vi.advanceTimersByTime(120001);
+    for(let i=0;i<4;i++) await pass(signal);
+    expect(await hits()).toHaveLength(0);
+    phase=2;
+    vi.advanceTimersByTime(120001);
+    await pass(signal);
+    await expect(pass(signal)).rejects.toThrow("unresolved_root_links");
+    expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+  }finally{vi.useRealTimers();}
+});
+
 it("446: supplemental 403 preserves verified local candidates, blocks misses and retries",async()=>{
   vi.useFakeTimers();
   try{

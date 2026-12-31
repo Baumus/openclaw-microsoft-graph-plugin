@@ -1,6 +1,6 @@
 
 import {retainedRows,type RetentionView} from "./connection-retention.js";
-import {confirmedFolder,folderSnapshot,rootLinkCheck} from "./connection-children.js";
+import {PartialRootLinks,confirmedFolder,folderSnapshot,rootLinkCheck} from "./connection-children.js";
 import { randomUUID } from "node:crypto";
 import { logicalFiles } from "./connection-paths.js";
 import { connectionCoverage, type SourceEvidence } from "./connection-coverage.js";
@@ -23,7 +23,7 @@ type Snapshot = {savedAt?:number;revision:string; checkpoint?:string; successMs:
 const key = (t:Target) => JSON.stringify([t.drive,t.item]);
 
 // One partition per immutable connection generation. No agent-facing API.
-export function connectionQueue(roots:(Target & {localOnly?:boolean;reconcileLinks?:boolean})[], current:()=>boolean,
+export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLinks?:boolean;reconcileLinks?:boolean})[], current:()=>boolean,
   load:(target:Target,cursor:string|undefined,signal:AbortSignal)=>Promise<FeedPage>,
   store?:ReturnType<typeof import("./connection-store.js").generationStore>,
   children?:(url:string,signal:AbortSignal)=>Promise<unknown>, retention?:readonly RetentionView[], authority?:string) {
@@ -273,7 +273,8 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;reconcileLin
           current, load:(cursor,s)=>load(target,cursor,s),
           supplement:changes=>{
             if(!children || localOnly.has(id) || !roots.some(r=>r.reconcileLinks && key(r)===id)) return;
-            if(confirmed.has(id) && prior?.checkpoint && !changes.some(row=>!("deleted" in row) &&
+            const discover=roots.some(r=>r.reconcileLinks && r.discoverLinks && key(r)===id);
+            if(!discover && confirmed.has(id) && prior?.checkpoint && !changes.some(row=>!("deleted" in row) &&
               row.parent===target.item && row.folder && !row.target)) return;
             const rows=new Map(prior?.checkpoint ? prior.rows : undefined);
             for(const row of changes){
@@ -285,10 +286,10 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;reconcileLin
             return rootLinkCheck(target,rows,async(url,signal)=>{
               try {return await children(url,signal);}
               catch(error){
-                if(error instanceof FeedFailure && [401,429].includes(error.status)) throw error;
+                if(error instanceof FeedFailure && [401,404,429].includes(error.status)) throw error;
                 throw Error("unresolved_root_links");
               }
-            });
+            },discover ? new Set(changes.filter(row=>"deleted" in row).map(row=>row.id)) : undefined);
           },
           partial:changes=>publish(changes,undefined,0),
           commit:(_,changes,checkpoint,successMs)=>publish(changes,checkpoint,successMs)
@@ -319,6 +320,8 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;reconcileLin
         } catch (e) {
           staged.delete(id);
           scans.delete(id);
+          if(e instanceof PartialRootLinks && current() && !signal.aborted)
+            publish(e.changes,undefined,0);
           failed.add(id);
           if(!localOnly.has(id) && !scan && children && e instanceof FeedFailure && e.status===501 && current()) {
             pending.delete(id);

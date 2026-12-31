@@ -2,14 +2,14 @@
 // metadata decoding and authentication. The store owns atomic compare-and-swap.
 export const partitionRows=300_000;
 export type FeedItem = { id: string; parent: string; name: string; folder: boolean;
-  target?: { drive: string; item: string }; version?: string };
+  target?: { drive: string; item: string }; version?: string; listingOnly?:true };
 export type Change = FeedItem | { id: string; deleted: true };
 export type FeedPage = { changes: readonly Change[] } & (
   { next: string; checkpoint?: never } | { checkpoint: string; next?: never } | {partial:true;next?:never;checkpoint?:never});
 export type FeedBase = { revision: string; checkpoint?: string };
 export type FeedHost = {
   reserve?(bytes:number,rows:number):void;
-  supplement?(changes:readonly Change[]):((signal:AbortSignal)=>Promise<FeedItem[]>)|undefined;
+  supplement?(changes:readonly Change[]):((signal:AbortSignal)=>Promise<Change[]>)|undefined;
   partial?(changes:readonly Change[]):boolean;
   current(): boolean;
   load(cursor: string | undefined, signal: AbortSignal): Promise<FeedPage>;
@@ -23,7 +23,7 @@ export function stageFeed(host: FeedHost, base: FeedBase) {
   let bytes=0;
   let closed = false;
   let active = false;
-  let deferred:{checkpoint:string;check:(signal:AbortSignal)=>Promise<FeedItem[]>}|undefined;
+  let deferred:{checkpoint:string;check:(signal:AbortSignal)=>Promise<Change[]>}|undefined;
   return async function advance(signal: AbortSignal, budget: number): Promise<"pending"|"published"> {
     if (closed || active || !Number.isSafeInteger(budget) || budget < 1) throw Error("invalid_feed_pass");
     active = true;

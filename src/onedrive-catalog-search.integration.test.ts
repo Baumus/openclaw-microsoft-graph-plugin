@@ -4569,7 +4569,13 @@ it("453: fast linked search withholds unproven aliases and recovers after 403 wi
       if(ms) expect(responses.at(-1)).toBe(restored ? 200 : 403);
       for(const mode of ["filename_exact","filename_ranked"]) {
         const hit=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,relativePath,mode,query:"Müller-007.txt",search_strategy:"fast",findAll:undefined,limit:100});
-        if(restored) expect(hit.items).toContainEqual(expect.objectContaining({relative_path:"Shared/Müller-007.txt"}));
+        if(restored) {
+          expect(hit.items).toContainEqual(expect.objectContaining({relative_path:"Shared/Müller-007.txt"}));
+          const miss=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,relativePath,
+            mode,query:"Absent-446.txt",search_strategy:"fast",findAll:undefined,limit:100});
+          expect(miss.items).toEqual([]);
+          expect(miss.coverage?.catalog_no_match).not.toBe(true);
+        }
         else {
           expect(hit.items).toEqual([]);
           expect(hit.coverage).toMatchObject({status:"partial",inventory_complete:false});
@@ -4586,9 +4592,11 @@ it("453: fast linked search withholds unproven aliases and recovers after 403 wi
 });
 
 import * as syncProbe from "./onedrive-sync.js";
-it.each(["cold","missing","stale","rebuilding","facet-root","facet-folder"] as const)("446: linked fast exact candidate with %s index or version", async kind=>{
-  const recover=kind.startsWith("facet-");
-  const relativePath=kind==="facet-root"?"":"Shared";
+it.each(["cold","missing","stale","rebuilding","facet-root","facet-folder","hidden-root","hidden-folder","children-root","children-folder"] as const)("446: linked fast exact candidate with %s index or version", async kind=>{
+  const childrenOnly=kind.startsWith("children-");
+  const hidden=childrenOnly || kind.startsWith("hidden-");
+  const recover=hidden || kind.startsWith("facet-");
+  const relativePath=kind.endsWith("-root")?"":"Shared";
 let removed=0;
   vi.useFakeTimers();
   const f = fixture(false, true, true, undefined, true);
@@ -4598,7 +4606,7 @@ let removed=0;
   isolated.mockReturnValue(Object.freeze({account:"work",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
   const provider=globalThis.fetch;
   const local={...f.files[0],id:"localCopy",parentReference:{driveId:"A",id:"a"}};
-  vi.stubGlobal("fetch",async(input:string)=>{
+  vi.stubGlobal("fetch",async(input:string,init?:RequestInit)=>{
     const path=decodeURIComponent(new URL(input).pathname);
     if(path.endsWith("/A/items/a:/AGENTS.md:/content")) return new Response("Fixture instructions");
     if(path.endsWith("/A/items/a:/AGENTS.md:")) return Response.json({...f.files[0],name:"AGENTS.md",id:"rule",size:20,parentReference:{driveId:"A",id:"a"}});
@@ -4612,7 +4620,11 @@ let removed=0;
     }
     if(!path.endsWith("/A/items/a/delta")) return response;
     const body=await response.json();
-    if(recover){
+    if(hidden){
+      if(childrenOnly || new Headers(init?.headers).get("prefer")!=="Include-Feature=AddToOneDrive")
+        body.value=body.value.filter((row:any)=>!row.remoteItem);
+      body.value.push(local);
+    }else if(recover){
       for(const row of body.value) if(row.remoteItem){delete row.remoteItem;row.folder={};removed++;}
       body.value.push(local);
     }
@@ -4645,7 +4657,7 @@ if(kind==="missing"){
   expect(hit.items).toEqual([]);
   expect(hit.coverage?.catalog_no_match).not.toBe(true);
 }else if(recover){
-  expect(removed).toBe(2);
+  if(!hidden) expect(removed).toBe(2);
   expect(hit.items).toHaveLength(relativePath?1:2);
   if(!relativePath) expect(hit.items).toContainEqual(expect.objectContaining({relative_path:"Müller-007.txt"}));
   expect(hit.items).toContainEqual(expect.objectContaining({alias_paths:expect.arrayContaining(["Shared/Müller-007.txt"])}));
