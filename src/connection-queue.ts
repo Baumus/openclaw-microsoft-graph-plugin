@@ -268,6 +268,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
         const reserve=(bytes:number,rows:number)=>{staged.set(id,{bytes,rows});checkBudget();};
         const scan=scans.get(id);
         const probing=probes.has(id);
+        let provisional=false;
         const pass = pending.get(id) ?? stageFeed({
           reserve,
           current, load:(cursor,s)=>load(target,cursor,s),
@@ -283,6 +284,12 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
                 rows.delete(row.id);
               } else rows.set(row.id,row);
             }
+            // Preserve the initial five-second reader batch. A file-only
+            // bootstrap can seed hits, but cannot prove absence until checked.
+            if(discover && !prior && rows.size && changes.every(row=>!("deleted" in row) && !row.folder)){
+              provisional=true;
+              return;
+            }
             return rootLinkCheck(target,rows,async(url,signal)=>{
               try {return await children(url,signal);}
               catch(error){
@@ -292,7 +299,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
             },discover ? new Set(changes.filter(row=>"deleted" in row).map(row=>row.id)) : undefined);
           },
           partial:changes=>publish(changes,undefined,0),
-          commit:(_,changes,checkpoint,successMs)=>publish(changes,checkpoint,successMs)
+          commit:(_,changes,checkpoint,successMs)=>publish(changes,checkpoint,provisional?0:successMs)
         }, prior ?? {revision:"0"});
         due.delete(id);
         try {
@@ -315,7 +322,9 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
           } else {
             staged.delete(id);
             pending.delete(id);
-            due.set(id,Date.now()+120000);
+            const published=snapshots.get(id);
+            // One worker tick to start the reader, then its five-second window.
+            due.set(id,Date.now()+(published?.successMs===0 && published.checkpoint?6000:120000));
           }
         } catch (e) {
           staged.delete(id);

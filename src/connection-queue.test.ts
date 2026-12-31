@@ -312,6 +312,29 @@ it.each(["drive","item","version","name","local","missing","match"])(
     else expect(proof).toBeUndefined();
   });
 
+it("446: file-only bootstrap delays absence until the first reader batch and root check finish",async()=>{
+  vi.useFakeTimers();
+  try{
+    const list=vi.fn(async()=>({value:[]}));
+    const pass=connectionQueue([{...a,reconcileLinks:true,discoverLinks:true}],()=>true,async(_,cursor)=>({
+      changes:cursor?[]:[{id:"file",parent:"p",folder:false,name:"local",version:"v"}],checkpoint:"one"
+    }),undefined,list);
+    const signal=new AbortController().signal;
+    const miss=()=>pass.proveMiss(a,()=>true,()=>true,()=>false);
+    await pass(signal);
+    expect(miss()).toBeUndefined();
+    vi.advanceTimersByTime(5999);
+    await pass(signal);
+    expect(list).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    await pass(signal);
+    expect(miss()).toBeUndefined();
+    await pass(signal);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(miss()).toBeTruthy();
+  }finally{vi.useRealTimers();}
+});
+
 it("446: listing-only links expire on empty Delta and cannot override tombstones",async()=>{
   vi.useFakeTimers();
   try {
