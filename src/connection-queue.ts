@@ -1,6 +1,6 @@
 
 import {retainedRows,type RetentionView} from "./connection-retention.js";
-import {confirmedFolder,folderSnapshot,rootLinkCheck} from "./connection-children.js";
+import {PartialRootLinks,confirmedFolder,folderSnapshot,rootLinkCheck} from "./connection-children.js";
 import { randomUUID } from "node:crypto";
 import { logicalFiles } from "./connection-paths.js";
 import { connectionCoverage, type SourceEvidence } from "./connection-coverage.js";
@@ -23,7 +23,7 @@ type Snapshot = {savedAt?:number;revision:string; checkpoint?:string; successMs:
 const key = (t:Target) => JSON.stringify([t.drive,t.item]);
 
 // One partition per immutable connection generation. No agent-facing API.
-export function connectionQueue(roots:(Target & {localOnly?:boolean;reconcileLinks?:boolean})[], current:()=>boolean,
+export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLinks?:boolean;reconcileLinks?:boolean})[], current:()=>boolean,
   load:(target:Target,cursor:string|undefined,signal:AbortSignal)=>Promise<FeedPage>,
   store?:ReturnType<typeof import("./connection-store.js").generationStore>,
   children?:(url:string,signal:AbortSignal)=>Promise<unknown>, retention?:readonly RetentionView[], authority?:string) {
@@ -31,6 +31,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;reconcileLin
   const scans=new Map<string,ReturnType<typeof folderSnapshot>>();
   if(roots.length>1024) throw Error("target_limit");
   const snapshots = new Map<string, Snapshot>();
+  const bootstrap = new WeakMap<Snapshot,number>();
   const pending = new Map<string,ReturnType<typeof stageFeed>>();
   const due = new Map<string,number>();
   let targets = new Map<string,Target>();
@@ -268,12 +269,35 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;reconcileLin
         const reserve=(bytes:number,rows:number)=>{staged.set(id,{bytes,rows});checkBudget();};
         const scan=scans.get(id);
         const probing=probes.has(id);
-        const pass = pending.get(id) ?? stageFeed({
+        let provisional=false;
+        const checkLinks=(rows:Map<string,FeedItem>,deleted?:Set<string>)=>children && rootLinkCheck(target,rows,async(url,signal)=>{
+              try {return await children(url,signal);}
+              catch(error){
+                if(error instanceof FeedFailure && [401,404,429].includes(error.status)) throw error;
+                throw Error("unresolved_root_links");
+              }
+            },deleted);
+        const started=prior && bootstrap.get(prior);
+        let deferredCheck:ReturnType<typeof rootLinkCheck>;
+        const resume:ReturnType<typeof stageFeed>=async s=>{
+          if(!prior?.checkpoint || started===undefined) throw Error("obsolete_snapshot");
+          if(!deferredCheck){
+            bootstrap.delete(prior);
+            deferredCheck=checkLinks(prior.rows,new Set());
+            if(!deferredCheck) throw Error("unresolved_root_links");
+            return "pending";
+          }
+          const extra=await deferredCheck(s);
+          if(s.aborted || !publish(extra,prior.checkpoint,started)) throw Error("obsolete_feed");
+          return "published";
+        };
+        const pass = pending.get(id) ?? (started!==undefined ? resume : stageFeed({
           reserve,
           current, load:(cursor,s)=>load(target,cursor,s),
           supplement:changes=>{
             if(!children || localOnly.has(id) || !roots.some(r=>r.reconcileLinks && key(r)===id)) return;
-            if(confirmed.has(id) && prior?.checkpoint && !changes.some(row=>!("deleted" in row) &&
+            const discover=roots.some(r=>r.reconcileLinks && r.discoverLinks && key(r)===id);
+            if(!discover && confirmed.has(id) && prior?.checkpoint && !changes.some(row=>!("deleted" in row) &&
               row.parent===target.item && row.folder && !row.target)) return;
             const rows=new Map(prior?.checkpoint ? prior.rows : undefined);
             for(const row of changes){
@@ -282,17 +306,22 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;reconcileLin
                 rows.delete(row.id);
               } else rows.set(row.id,row);
             }
-            return rootLinkCheck(target,rows,async(url,signal)=>{
-              try {return await children(url,signal);}
-              catch(error){
-                if(error instanceof FeedFailure && [401,429].includes(error.status)) throw error;
-                throw Error("unresolved_root_links");
-              }
-            });
+            // Preserve the initial five-second reader batch. A file-only
+            // bootstrap can seed hits, but cannot prove absence until checked.
+            if(discover && !prior && rows.size && changes.every(row=>!("deleted" in row) && !row.folder)){
+              provisional=true;
+              return;
+            }
+            return checkLinks(rows,discover ? new Set(changes.filter(row=>"deleted" in row).map(row=>row.id)) : undefined);
           },
           partial:changes=>publish(changes,undefined,0),
-          commit:(_,changes,checkpoint,successMs)=>publish(changes,checkpoint,successMs)
-        }, prior ?? {revision:"0"});
+          commit:(_,changes,checkpoint,successMs)=>{
+            if(!publish(changes,checkpoint,provisional?0:successMs)) return false;
+            const snapshot=snapshots.get(id);
+            if(provisional && snapshot?.checkpoint) bootstrap.set(snapshot,successMs);
+            return true;
+          }
+        }, prior ?? {revision:"0"}));
         due.delete(id);
         try {
           if((probes.delete(id) || (localOnly.has(id) && !scan)) && children) {
@@ -314,11 +343,15 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;reconcileLin
           } else {
             staged.delete(id);
             pending.delete(id);
-            due.set(id,Date.now()+120000);
+            const published=snapshots.get(id);
+            // One worker tick to start the reader, then its five-second window.
+            due.set(id,Date.now()+(published && bootstrap.has(published)?6000:120000));
           }
         } catch (e) {
           staged.delete(id);
           scans.delete(id);
+          if(e instanceof PartialRootLinks && current() && !signal.aborted)
+            publish(e.changes,undefined,0);
           failed.add(id);
           if(!localOnly.has(id) && !scan && children && e instanceof FeedFailure && e.status===501 && current()) {
             pending.delete(id);

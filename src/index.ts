@@ -3,6 +3,7 @@ import {retentionViews} from "./connection-retention.js";
 import {exactConnectionHits} from "./connection-hits.js";
 import { generationStore } from "./connection-store.js";
 import { isolatedGeneration } from "./connection-host.js";
+import { PartialRootLinks } from "./connection-children.js";
 import { connectionQueue, FeedFailure } from "./connection-queue.js";
 import { resumeFeedUrl, checkpointPage, boundedFeedBody } from "./connection-page.js";
 import { calendarAttempt } from "./calendar-replay.js";
@@ -6166,6 +6167,7 @@ plugin.register = (api) => {
         const roots = policy.services.onedrive.allowed_roots.filter(r=>retentionViews([r]).length && r.drive_id && r.item_id &&
           (r.path==="/" || (r.include_descendants && r.agents_instructions==="trusted" && !r.shortcut_bindings)))
           .map(r=>({drive:r.drive_id!,item:r.item_id!,localOnly:r.path!=="/",
+            discoverLinks:true,
             reconcileLinks:r.path==="/" && r.include_descendants && r.agents_instructions==="trusted" && !r.shortcut_bindings}));
         const request=(url:string,signal:AbortSignal)=>accountContext.run(selector,()=>
           withConcurrency(config.maxConcurrent ?? 4,async()=>{
@@ -6183,7 +6185,9 @@ plugin.register = (api) => {
               if (partitions.get(id)?.lease === lease) retirePartition(id);
               throw Error("obsolete_partition");
             }
-            const response=await fetch(url,{headers:{Authorization:"Bearer "+token},redirect:"error",signal:bounded});
+            // Graph may omit entire shortcut rows unless explicitly requested.
+            const response=await fetch(url,{headers:{Authorization:"Bearer "+token,
+              Prefer:"Include-Feature=AddToOneDrive"},redirect:"error",signal:bounded});
             if(!response.ok) {
               const failure=new FeedFailure(response.status,response.headers.get("retry-after"));
               void response.body?.cancel().catch(()=>{});
@@ -6196,7 +6200,8 @@ plugin.register = (api) => {
         const pass=connectionQueue(roots,current,async(target,cursor,signal)=>
           checkpointPage(target,await request(resumeFeedUrl(target,cursor),signal)),
           store,request,retentionViews(policy.services.onedrive.allowed_roots),
-          createHash("sha256").update(generation).digest("hex"));
+          // Old checkpoints cannot backfill unchanged shortcuts omitted by Graph.
+          createHash("sha256").update("AddToOneDrive:v1:").update(generation).digest("hex"));
         partitions.set(id,{transportId:Symbol(),generation,lease,current,pass,close:store.close, retire:store.retire});
         } catch(error) { lease.close?.(); throw error; }
       }
@@ -6210,6 +6215,7 @@ plugin.register = (api) => {
           active.lease.close?.();
           partitions.delete(id);
         }
+        if(error instanceof PartialRootLinks) return Date.now();
         if (!(error instanceof FeedFailure) || error.status!==429) throw error;
         retryUntil.set(id,error.retryAt);
         return error.retryAt;
