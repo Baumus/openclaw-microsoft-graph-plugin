@@ -287,10 +287,10 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     ])).digest("hex");
     if (linked) {
       if (!localDriveRoot || !request.automatic || !authorized()) return;
-      // Never discover mounts for a cold deterministic catalog lookup.
-      // Let the caller use the independently authorized local snapshot.
+      // A warm linked hint is not a scoped snapshot. Fast ranked requests with
+      // a verified connection reader must not rediscover mounts or list children.
       if (request.catalogOnly && !cursor && (deterministic || (request.mode==="filename_ranked" && request.rankedConnectionReady?.())) &&
-          host.cached?.linkedHint !== linkedHint()) {
+          (request.mode === "filename_ranked" || host.cached?.linkedHint !== linkedHint())) {
         request.connectionHint?.();
         return;
       }

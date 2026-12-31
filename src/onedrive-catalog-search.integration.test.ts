@@ -4376,3 +4376,51 @@ it.each([false,true])("446: fast ranked linked filename fragment named=%s", asyn
     vi.useRealTimers();
   }
 });
+
+it.each([["",false],["Shared",false],["Shared",true]] as const)("446: full linked name at %s direct=%s", async (relativePath,directOnly) => {
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, undefined, true);
+  f.root.path="/"; delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const db = syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"work",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const provider=globalThis.fetch;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const path=decodeURIComponent(new URL(input).pathname);
+    if(path.endsWith("/A/items/a:/AGENTS.md:/content")) return new Response("Fixture instructions");
+    if(path.endsWith("/A/items/a:/AGENTS.md:")) return Response.json({...f.files[0],name:"AGENTS.md",id:"rule",size:20,parentReference:{driveId:"A",id:"a"}});
+    if(path.endsWith("/A/items/rule/content")) return new Response("Fixture instructions");
+    if(path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    const response=await provider(input);
+    if(!path.endsWith("/A/items/a/delta")) return response;
+    const body=await response.json();
+    body.value.push({...f.files[0],name:"AGENTS.md",id:"rule",parentReference:{driveId:"A",id:"a"}});
+    return Response.json(body);
+  });
+  const search = (query:string) => f.run({accountId:"work",location:undefined,rootLabel:f.root.label,
+    mode:"filename_ranked",search_strategy:"fast",query,findAll:undefined,limit:100,
+    ...(relativePath ? {relativePath}:{}),...(directOnly ? {directOnly}: {})});
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    const params={accountId:"work",relativeDirectory:""};
+    const challenge=await f.acknowledge(params);
+    expect(challenge.acknowledgementRequired).toBe(true);
+    expect(await f.acknowledge({...params,acknowledgement:challenge.acknowledgement})).toMatchObject({acknowledgementRequired:false});
+    for(const relativeDirectory of ["Shared","Mirror"]) {
+      expect(await f.acknowledge({accountId:"work",relativeDirectory})).toMatchObject({acknowledgementRequired:false});
+    }
+    const warm=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,mode:"filename_ranked",query:"Müller",findAll:false,variants:["Andere"]});
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(warm.ok).toBe(true);
+    f.calls.length = 0;
+    const hit = await search("Müller-007.txt");
+    expect(hit.items).toContainEqual(expect.objectContaining({relative_path:relativePath ? "Shared/Müller-007.txt" : expect.stringMatching(/^(Shared|Mirror)\/Müller-007\.txt$/)}));
+    expect(hit.items.every((item:any) => item.accountId === "work")).toBe(true);
+    expect(f.calls.filter(path => path.endsWith("/delta") || path.endsWith("/children"))).toEqual([]);
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});
