@@ -2709,7 +2709,11 @@ const plugin = defineToolPlugin({
             // independently authorized and live-revalidated connection hits.
             const busyConnection=maintenanceBusy && !cached && requestReason==="busy" &&
               !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced;
-            const scopedExact=(connectionHint || defaultFast || busyConnection) && search_strategy==="fast" &&
+            // A scoped default exact lookup can receive the same authenticated
+            // connection hint as fast. Do not discard it at the catalog-only exit.
+            const ordinaryScopedHint=connectionHint && !!path && ordinaryFilename &&
+              search_strategy===undefined && search.mode==="filename_exact";
+            const scopedExact=(ordinaryScopedHint || ((connectionHint || defaultFast || busyConnection) && search_strategy==="fast")) &&
               !discovery && !search.exhaustive && (!searchState || !!resume) &&
               catalogWorkers.has(api) && root.path==="/" && root.include_descendants &&
               root.agents_instructions==="trusted" &&

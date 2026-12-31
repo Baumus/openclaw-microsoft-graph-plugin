@@ -60,7 +60,8 @@ export function resolveShortcutRead(root: AllowedRoot, path: string, token: stri
 }
 
 export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: string, token: string, signal?: AbortSignal, fetchFn: typeof fetch = fetch, edge?: Cursor["edge"], folderMemo?: Map<string, any>, preview?: (pin: ShortcutBinding, metadata: any) => void, requireWriteBinding = false, includeEtag: boolean | "metadata" = false, prefixIdentities?: ReadonlySet<string>,
-  pendingAncestors?: Map<string, Promise<unknown>>, recoverReadLeaf = false) {
+  pendingAncestors?: Map<string, Promise<unknown>>, recoverReadLeaf = false,
+  catalogLeaf?: {drive:string; id:string; parent:string; version:string}) {
   const parts = path ? path.split("/") : [];
   if (parts.length > MAX_DEPTH || !parts.every(segment)) throw new Error("invalid_relative_path");
   let ref: ItemRef = { drive: root.drive_id, id: root.item_id };
@@ -111,8 +112,17 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
     } catch (error) {
       // Only a provider 404 on a final read below a verified shortcut can recover.
       // Never use search hits, cached identities or alternate roots as authority.
-      if (!recoverReadLeaf || !followedShortcut || index !== parts.length - 1 || graphHttpErrorStatus(error) !== 404)
+      if (!followedShortcut || index !== parts.length - 1 || graphHttpErrorStatus(error) !== 404)
         throw error;
+      // A catalog ID is a locator only. Bind it to the already live-verified
+      // parent and check the returned file before normal path validation.
+      if (catalogLeaf && pinned && !requireWriteBinding && !preview && !edge &&
+          catalogLeaf.drive === ref.drive && catalogLeaf.parent === ref.id && catalogLeaf.version) {
+        metadata = await load("alias_metadata", itemPath(catalogLeaf), index);
+        if (metadata?.id !== catalogLeaf.id || metadata.name !== part || metadata.remoteItem != null ||
+            !metadata.file || metadata.folder || metadata.package || metadata.eTag !== catalogLeaf.version) throw error;
+      } else {
+      if (!recoverReadLeaf) throw error;
       const prefix = itemPath(ref) + "/children";
       let url = prefix + "?$top=200&$select=" + SELECT;
       let candidate: string | undefined;
@@ -135,6 +145,7 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
       metadata = await load("alias_metadata", itemPath({ drive: ref.drive, id: candidate }), index);
       if (metadata?.id !== candidate || metadata.name !== part || metadata.remoteItem != null ||
           !metadata.file || metadata.folder || metadata.package) throw error;
+      }
     }
     if (metadata?.parentReference?.id !== ref.id || metadata.parentReference.driveId !== ref.drive) throw new Error("invalid_provider_response");
     if (pinned && metadata.name !== part) throw new Error("item_not_found");
