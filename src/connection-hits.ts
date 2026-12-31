@@ -56,7 +56,8 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
       const row=rows.get(file.path);
       if(!row?.version) return false;
       const {metadata,ref}=await resolveOneDriveShortcutPath(strict,file.path,token,signal,guarded,
-        undefined,undefined,undefined,false,true);
+        undefined,undefined,undefined,false,true,undefined,undefined,false,
+        {drive:file.driveId,id:file.itemId,parent:row.parent,version:row.version});
       if(!current() || ref.drive!==file.driveId || ref.id!==file.itemId || !metadata.file ||
         metadata.folder || metadata.eTag!==row.version || metadata.parentReference?.id!==row.parent ||
         metadata.name!==row.name) return false;
