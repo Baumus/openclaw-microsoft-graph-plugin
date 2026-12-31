@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.32
+
+- Isolate connection maintenance failure delays so another authorized account can continue syncing.
+
 ## 3.54.0-rc.7.31
 
 - Restore credential status for mail delta and attachment policies and offer an account status retry when unavailable.

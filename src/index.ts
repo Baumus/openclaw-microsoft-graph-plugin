@@ -6061,7 +6061,7 @@ plugin.register = (api) => {
       try { api.logger.warn("Microsoft Graph connection catalog unavailable: " + stage + (reason ? ":" + reason : "")); }
       catch { /* Diagnostics must not change scheduling. */ }
     }
-    const maintain = async (abort:AbortSignal, mark:(stage:ConnectionStage)=>void) => {
+    const maintain = async (abort:AbortSignal, mark:(stage:ConnectionStage)=>void, selected:(id:string)=>void) => {
       const live = api.pluginConfig as RuntimeConfig;
       const dir = stateResolver(process.env);
       const accounts = readableConnections(live);
@@ -6071,6 +6071,7 @@ plugin.register = (api) => {
       for (const [key,until] of retryUntil) if (until<=Date.now()) retryUntil.delete(key);
       const embargo=retryUntil.get(id);
       if (embargo!==undefined) return accounts.length>1 ? Date.now()+1000 : embargo;
+      if (accounts.length > 1) selected(id);
       const selector = id === "@legacy" ? undefined : id;
       const config = selectAccount(live,selector);
       const policy = readerPolicy(live,id);
@@ -6172,9 +6173,16 @@ plugin.register = (api) => {
     };
     const connectionMaintenance = async (abort:AbortSignal) => {
       let stage:ConnectionStage = "policy";
-      try { return await maintain(abort, value => { stage = value; }); }
+      let selectedAccount: string | undefined;
+      try { return await maintain(abort, value => { stage = value; }, id => { selectedAccount = id; }); }
       catch (error) {
         if (!abort.aborted) warnConnection(stage);
+        // Keep the worker's one-minute error delay local to the failed account.
+        if (selectedAccount !== undefined && !abort.aborted) {
+          retryUntil.set(selectedAccount, Math.max(Date.now()+60000, retryUntil.get(selectedAccount) ?? 0,
+            error instanceof FeedFailure ? error.retryAt : 0));
+          return Date.now()+1000;
+        }
         throw error;
       }
     };

@@ -19263,7 +19263,7 @@ plugin.register = (api) => {
       });
     };
     const warningDue = /* @__PURE__ */ new Map();
-    const maintain = async (abort, mark) => {
+    const maintain = async (abort, mark, selected) => {
       const live = api.pluginConfig;
       const dir = stateResolver(process.env);
       const accounts = readableConnections(live);
@@ -19273,6 +19273,7 @@ plugin.register = (api) => {
       for (const [key4, until] of retryUntil) if (until <= Date.now()) retryUntil.delete(key4);
       const embargo = retryUntil.get(id4);
       if (embargo !== void 0) return accounts.length > 1 ? Date.now() + 1e3 : embargo;
+      if (accounts.length > 1) selected(id4);
       const selector = id4 === "@legacy" ? void 0 : id4;
       const config = selectAccount(live, selector);
       const policy = readerPolicy(live, id4);
@@ -19383,12 +19384,23 @@ plugin.register = (api) => {
     };
     const connectionMaintenance = async (abort) => {
       let stage = "policy";
+      let selectedAccount;
       try {
         return await maintain(abort, (value) => {
           stage = value;
+        }, (id4) => {
+          selectedAccount = id4;
         });
       } catch (error) {
         if (!abort.aborted) warnConnection2(stage);
+        if (selectedAccount !== void 0 && !abort.aborted) {
+          retryUntil.set(selectedAccount, Math.max(
+            Date.now() + 6e4,
+            retryUntil.get(selectedAccount) ?? 0,
+            error instanceof FeedFailure ? error.retryAt : 0
+          ));
+          return Date.now() + 1e3;
+        }
         throw error;
       }
     };

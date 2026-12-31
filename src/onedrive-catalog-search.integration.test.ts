@@ -4223,3 +4223,27 @@ it.each([true,false])("446: confirmed root instructions allow a dated miss only 
     expect(f.calls.filter(path=>/\/(children|delta)$/.test(path))).toEqual([]);
   } finally { await f.service().stop(); db.close(); vi.useRealTimers(); }
 });
+
+it("446: isolates connection backoff while preserving the failed account delay", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, {label:"documents"}, true);
+  const attempts: string[] = [];
+  isolated.mockImplementation((_dir, account) => {
+    attempts.push(account);
+    if (account === "@legacy") throw Error("synthetic unavailable");
+    return undefined;
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(attempts.slice(0,2)).toEqual(["@legacy","legacy"]);
+    await vi.advanceTimersByTimeAsync(50000);
+    expect(attempts.filter(id=>id==="@legacy")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(attempts.filter(id=>id==="@legacy")).toHaveLength(2);
+  } finally {
+    await f.service().stop();
+    isolated.mockReset();
+    vi.useRealTimers();
+  }
+});
