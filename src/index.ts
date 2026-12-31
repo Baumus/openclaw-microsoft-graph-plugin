@@ -1,3 +1,4 @@
+import { graphHttpErrorStatus, safeDriveItem } from "./graph.js";
 import {retentionViews} from "./connection-retention.js";
 import {exactConnectionHits} from "./connection-hits.js";
 import { generationStore } from "./connection-store.js";
@@ -2583,6 +2584,36 @@ const plugin = defineToolPlugin({
             return searchPolicyDigest(effective,agent) === policyDigest;
           };
           if (!current()) throw Error("access_denied");
+          // One exact child can satisfy a scoped request without enumerating linked mounts.
+          // A missing child says nothing about descendants; retain normal search on 404.
+          if (path && mode==="filename_exact" && search_strategy==="reliable" &&
+              !continuation && !search.exhaustive && !enhanced && !fileExtension && !modifiedAfter &&
+              !modifiedBefore && !fileName && !variants && root.agents_instructions==="trusted" &&
+              followsOneDriveShortcuts(root) && !root.shortcut_bindings &&
+              !/[\\/]/.test(search.query) && search.query!=="." && search.query!=="..") {
+            const relative=normalizeRelativePath(path+"/"+search.query);
+            const guarded:typeof fetch=(url,init)=>{
+              if(!current()) throw Error("access_denied");
+              return fetch(url,init);
+            };
+            const target=await resolveOneDriveShortcutPath(root,relative,token,bounded,guarded)
+              .catch(error=>{
+                bounded.throwIfAborted();
+                if(!current()) throw Error("access_denied");
+                if(graphHttpErrorStatus(error)!==404) throw error;
+              });
+            bounded.throwIfAborted();
+            if(!current()) throw Error("access_denied");
+            if(target && target.metadata.file && !target.metadata.folder &&
+                target.canonicalName===search.query) {
+              const item={...safeDriveItem(root,target.metadata),relative_path:relative};
+              return {ok:true,operation:"search",root_label:rootLabel,
+                ...searchPage({items:[item],scan_complete:false,truncated:false,match_satisfied:true,
+                  match_basis:"filename",match_rule:"filename_exact",
+                  coverage:{status:"partial",terminal_reason:"match_satisfied"}}),
+                ...accountScopedParams({location})};
+            }
+          }
           let snapshotMiss = false;
           let connectionHint = false;
           let blockLiveFallback = false;
@@ -2665,7 +2696,10 @@ const plugin = defineToolPlugin({
             const defaultDrive = account === undefined &&
               root.path === "/" && root.include_descendants && root.agents_instructions === "trusted" &&
               !root.shortcut_bindings && !directOnly && !blockLiveFallback && searchMode === "legacy";
-            const scopedExact=connectionHint && search_strategy==="fast" &&
+            // The named-account catalog cannot emit a connection hint for the default drive.
+            const defaultFast=account===undefined && !cached && !blockLiveFallback &&
+              !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced;
+            const scopedExact=(connectionHint || defaultFast) && search_strategy==="fast" &&
               !discovery && !search.exhaustive && (!searchState || !!resume) &&
               catalogWorkers.has(api) && root.path==="/" && root.include_descendants &&
               root.agents_instructions==="trusted" &&
