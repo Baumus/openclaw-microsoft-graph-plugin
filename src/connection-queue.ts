@@ -31,6 +31,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
   const scans=new Map<string,ReturnType<typeof folderSnapshot>>();
   if(roots.length>1024) throw Error("target_limit");
   const snapshots = new Map<string, Snapshot>();
+  const bootstrap = new WeakMap<Snapshot,number>();
   const pending = new Map<string,ReturnType<typeof stageFeed>>();
   const due = new Map<string,number>();
   let targets = new Map<string,Target>();
@@ -269,7 +270,28 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
         const scan=scans.get(id);
         const probing=probes.has(id);
         let provisional=false;
-        const pass = pending.get(id) ?? stageFeed({
+        const checkLinks=(rows:Map<string,FeedItem>,deleted?:Set<string>)=>children && rootLinkCheck(target,rows,async(url,signal)=>{
+              try {return await children(url,signal);}
+              catch(error){
+                if(error instanceof FeedFailure && [401,404,429].includes(error.status)) throw error;
+                throw Error("unresolved_root_links");
+              }
+            },deleted);
+        const started=prior && bootstrap.get(prior);
+        let deferredCheck:ReturnType<typeof rootLinkCheck>;
+        const resume:ReturnType<typeof stageFeed>=async s=>{
+          if(!prior?.checkpoint || started===undefined) throw Error("obsolete_snapshot");
+          if(!deferredCheck){
+            bootstrap.delete(prior);
+            deferredCheck=checkLinks(prior.rows,new Set());
+            if(!deferredCheck) throw Error("unresolved_root_links");
+            return "pending";
+          }
+          const extra=await deferredCheck(s);
+          if(s.aborted || !publish(extra,prior.checkpoint,started)) throw Error("obsolete_feed");
+          return "published";
+        };
+        const pass = pending.get(id) ?? (started!==undefined ? resume : stageFeed({
           reserve,
           current, load:(cursor,s)=>load(target,cursor,s),
           supplement:changes=>{
@@ -290,17 +312,16 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
               provisional=true;
               return;
             }
-            return rootLinkCheck(target,rows,async(url,signal)=>{
-              try {return await children(url,signal);}
-              catch(error){
-                if(error instanceof FeedFailure && [401,404,429].includes(error.status)) throw error;
-                throw Error("unresolved_root_links");
-              }
-            },discover ? new Set(changes.filter(row=>"deleted" in row).map(row=>row.id)) : undefined);
+            return checkLinks(rows,discover ? new Set(changes.filter(row=>"deleted" in row).map(row=>row.id)) : undefined);
           },
           partial:changes=>publish(changes,undefined,0),
-          commit:(_,changes,checkpoint,successMs)=>publish(changes,checkpoint,provisional?0:successMs)
-        }, prior ?? {revision:"0"});
+          commit:(_,changes,checkpoint,successMs)=>{
+            if(!publish(changes,checkpoint,provisional?0:successMs)) return false;
+            const snapshot=snapshots.get(id);
+            if(provisional && snapshot?.checkpoint) bootstrap.set(snapshot,successMs);
+            return true;
+          }
+        }, prior ?? {revision:"0"}));
         due.delete(id);
         try {
           if((probes.delete(id) || (localOnly.has(id) && !scan)) && children) {
@@ -324,7 +345,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
             pending.delete(id);
             const published=snapshots.get(id);
             // One worker tick to start the reader, then its five-second window.
-            due.set(id,Date.now()+(published?.successMs===0 && published.checkpoint?6000:120000));
+            due.set(id,Date.now()+(published && bootstrap.has(published)?6000:120000));
           }
         } catch (e) {
           staged.delete(id);

@@ -316,9 +316,14 @@ it("446: file-only bootstrap delays absence until the first reader batch and roo
   vi.useFakeTimers();
   try{
     const list=vi.fn(async()=>({value:[]}));
-    const pass=connectionQueue([{...a,reconcileLinks:true,discoverLinks:true}],()=>true,async(_,cursor)=>({
-      changes:cursor?[]:[{id:"file",parent:"p",folder:false,name:"local",version:"v"}],checkpoint:"one"
-    }),undefined,list);
+    const started=Date.now();
+    const delta=vi.fn();
+    const pass=connectionQueue([{...a,reconcileLinks:true,discoverLinks:true}],()=>true,async(_,cursor)=>{
+      delta();
+      return {
+        changes:cursor?[]:[{id:"file",parent:"p",folder:false,name:"local",version:"v"}],checkpoint:"one"
+      };
+    },undefined,list);
     const signal=new AbortController().signal;
     const miss=()=>pass.proveMiss(a,()=>true,()=>true,()=>false);
     await pass(signal);
@@ -331,7 +336,8 @@ it("446: file-only bootstrap delays absence until the first reader batch and roo
     expect(miss()).toBeUndefined();
     await pass(signal);
     expect(list).toHaveBeenCalledTimes(1);
-    expect(miss()).toBeTruthy();
+    expect(delta).toHaveBeenCalledTimes(1);
+    expect(miss()).toBe(started);
   }finally{vi.useRealTimers();}
 });
 
