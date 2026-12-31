@@ -9,7 +9,7 @@ export type FeedPage = { changes: readonly Change[] } & (
 export type FeedBase = { revision: string; checkpoint?: string };
 export type FeedHost = {
   reserve?(bytes:number,rows:number):void;
-  supplement?(changes:readonly Change[]):((signal:AbortSignal)=>Promise<Change[]>)|undefined;
+  supplement?(changes:readonly Change[]):((signal:AbortSignal)=>Promise<Change[]|undefined>)|undefined;
   partial?(changes:readonly Change[]):boolean;
   current(): boolean;
   load(cursor: string | undefined, signal: AbortSignal): Promise<FeedPage>;
@@ -23,7 +23,7 @@ export function stageFeed(host: FeedHost, base: FeedBase) {
   let bytes=0;
   let closed = false;
   let active = false;
-  let deferred:{checkpoint:string;check:(signal:AbortSignal)=>Promise<Change[]>}|undefined;
+  let deferred:{checkpoint:string;check:(signal:AbortSignal)=>Promise<Change[]|undefined>}|undefined;
   return async function advance(signal: AbortSignal, budget: number): Promise<"pending"|"published"> {
     if (closed || active || !Number.isSafeInteger(budget) || budget < 1) throw Error("invalid_feed_pass");
     active = true;
@@ -36,6 +36,7 @@ export function stageFeed(host: FeedHost, base: FeedBase) {
         if(deferred){
           const extra=await deferred.check(signal);
           fence();
+          if(extra===undefined) continue;
           closed=true;
           if(!host.commit(base,[...changes.values(),...extra],deferred.checkpoint,observedAt!)) throw Error("obsolete_feed");
           return "published";

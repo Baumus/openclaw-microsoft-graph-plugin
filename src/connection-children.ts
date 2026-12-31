@@ -73,7 +73,8 @@ export async function confirmedFolder(target:Target,request:(url:string,s:AbortS
 // A Delta folder can lack its remoteItem facet. Only supplement a known
 // direct child unless discovery explicitly permits new versioned root links.
 export function rootLinkCheck(root:Target,rows:ReadonlyMap<string,FeedItem>,
-  request:(url:string,signal:AbortSignal)=>Promise<unknown>,deleted?:ReadonlySet<string>) {
+  request:(url:string,signal:AbortSignal)=>Promise<unknown>,deleted?:ReadonlySet<string>,
+  reserve?:(bytes:number,rows:number)=>void) {
   const candidates=new Map<string,FeedItem>();
   for(const row of rows.values())
     if(row.folder && row.parent===root.item && !row.target) candidates.set(row.id,row);
@@ -82,16 +83,26 @@ export function rootLinkCheck(root:Target,rows:ReadonlyMap<string,FeedItem>,
   const occupied=new Set<string>();
   const canonical=(name:string)=>name.normalize("NFC").toLowerCase();
   for(const row of rows.values()) if(row.parent===root.item && !row.listingOnly) occupied.add(canonical(row.name));
+  const first=feedUrl(root).replace("/delta?","/children?");
+  const prefix=first.slice(0,first.indexOf("?")+1);
+  const pages=new Set<string>(),seen=new Set<string>(),names=new Set<string>();
+  const recovered:Change[]=[];
+  if(deleted) for(const row of rows.values())
+    if(row.listingOnly) recovered.push({id:row.id,deleted:true});
+  let cursor=first,bytes=0;
   return async (signal:AbortSignal)=>{
-    const raw=await request(feedUrl(root).replace("/delta?","/children?"),signal);
-    if(!raw || typeof raw!=="object" || "@odata.nextLink" in raw || "@odata.deltaLink" in raw)
+    pages.add(cursor);
+    const raw=await request(cursor,signal);
+    if(!raw || typeof raw!=="object" || Array.isArray(raw) || "@odata.deltaLink" in raw)
       throw Error("unresolved_root_links");
+    const next="@odata.nextLink" in raw ? raw["@odata.nextLink"] : undefined;
+    if("@odata.nextLink" in raw && (typeof next!=="string" || !next.startsWith(prefix) ||
+      next.length<=prefix.length || next.length>16384 || /[#\s\\\x00-\x1f\x7f]/.test(next) ||
+      pages.has(next) || pages.size>=2048)) throw Error("unresolved_root_links");
     const changes=decodeChanges(root,raw);
-    const seen=new Set<string>(),names=new Set<string>();
-    const recovered:Change[]=[];
-    // Replace listing-only links atomically, never carry them through empty Delta.
-    if(deleted) for(const row of rows.values())
-      if(row.listingOnly) recovered.push({id:row.id,deleted:true});
+    bytes+=Buffer.byteLength(JSON.stringify(raw));
+    if(bytes>96*1024*1024 || seen.size+changes.length>300000) throw Error("feed_limit");
+    reserve?.(bytes,seen.size+changes.length);
     for(const row of changes){
       if("deleted" in row || row.parent!==root.item || seen.has(row.id) || names.has(canonical(row.name))) throw Error("unresolved_root_links");
       seen.add(row.id);
@@ -117,6 +128,7 @@ export function rootLinkCheck(root:Target,rows:ReadonlyMap<string,FeedItem>,
       candidates.delete(row.id);
       if(row.target) recovered.push({...base,target:row.target});
     }
+    if(typeof next==="string"){cursor=next;return undefined;}
     if(candidates.size) throw Error("unresolved_root_links");
     let incomplete=false;
     if(deleted) for(const row of rows.values())
