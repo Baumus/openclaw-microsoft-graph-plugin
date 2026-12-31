@@ -4298,3 +4298,81 @@ it.each([false,true])("446: reliable exact scoped hit without waiting for the ca
   expect(result.scan_complete).toBe(false);
   expect(f.calls.filter(path=>/\/(children|delta|content)$/.test(path))).toEqual([]);
 });
+
+it.each(["siblings","overflow","unacknowledged"])("446: fast cold miss: %s", async scenario => {
+  vi.useFakeTimers();
+  const f = fixture(false,true,true,undefined,true);
+  f.root.path="/"; delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const db = syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"work",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  for(const name of (scenario==="overflow" ? ["Docs","Archive","Extra","Other"] : ["Docs","Archive"])) {
+    const {file,...row}=f.files[0]!;
+    f.files.push({...row,id:name,name,folder:{}} as any);
+  }
+  const provider=globalThis.fetch;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const path=decodeURIComponent(new URL(input).pathname);
+    if(path.endsWith("/A/items/a:/AGENTS.md:/content")) return new Response("Fixture instructions");
+    if(path.endsWith("/A/items/a:/AGENTS.md:")) return Response.json({...f.files[0],name:"AGENTS.md",id:"rule",size:20,parentReference:{driveId:"A",id:"a"}});
+    if(path.endsWith("/A/items/rule/content")) return new Response("Fixture instructions");
+    if(scenario==="unacknowledged" && path.includes("Docs") && path.includes("AGENTS.md")) return path.endsWith("content") ? new Response("Nested") : Response.json({...f.files[0],name:"AGENTS.md",id:"nested",size:6,parentReference:{driveId:"A",id:"Docs"}});
+    if(path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    const response=await provider(input);
+    if(!path.endsWith("/A/items/a/delta")) return response;
+    const body=await response.json();
+    body.value.push({...f.files[0],name:"AGENTS.md",id:"rule",parentReference:{driveId:"A",id:"a"}});
+    return Response.json(body);
+  });
+  const search = (query:string) => f.run({accountId:"work",location:undefined,rootLabel:f.root.label,relativePath:"Shared",mode:"filename_exact",query,findAll:false,search_strategy:"fast"});
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    for(const relativeDirectory of ["","Shared"]) {
+      const result=await f.acknowledge({accountId:"work",relativeDirectory});
+      expect(result.ok).toBe(true);
+      if(result.acknowledgementRequired) await f.acknowledge({accountId:"work",relativeDirectory,acknowledgement:result.acknowledgement});
+    }
+    f.calls.length = 0;
+    const result=await search("Absent446.pdf");
+    if(scenario!=="siblings"){
+      expect(result.coverage?.catalog_no_match).not.toBe(true);
+      expect(result.scan_complete).not.toBe(true);
+    } else expect(result.coverage).toMatchObject({
+      catalog_status:"synced",catalog_no_match:true,catalog_as_of:expect.any(String)
+    });
+    expect(f.calls.filter(path => path.endsWith("/delta") || path.endsWith("/children"))).toEqual([]);
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each([false,true])("446: fast ranked linked filename fragment named=%s", async named => {
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, named ? undefined : {label:"documents", policyOnly:true, unpinned:true}, true);
+  if (named) { f.root.path="/"; delete f.root.shortcut_bindings; }
+  f.root.agents_instructions = "trusted";
+  const db = syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:named ? "work" : "@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const original = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input:string) => input.includes("AGENTS.md")
+    ? Response.json({error:{code:"itemNotFound"}},{status:404}) : original(input));
+  const search = (query:string) => f.run({...(named ? {accountId:"work",location:undefined,rootLabel:f.root.label} : {}),mode:"filename_ranked",search_strategy:"fast",query,findAll:false});
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    f.calls.length = 0;
+    const hit = await search("Müller");
+    expect(hit.items).toContainEqual(expect.objectContaining({relative_path:expect.stringMatching(/^(Shared|Mirror)\/Müller-007\.txt$/)}));
+    expect(hit.items.every((item:any) => item.accountId === (named ? "work" : undefined))).toBe(true);
+    const numbered=await search("Müller-008");
+    expect(numbered.items.map((item:any)=>item.relative_path)).toEqual([expect.stringMatching(/^(Shared|Mirror)\/Müller-008\.txt$/)]);
+    expect(f.calls.filter(path => path.endsWith("/delta") || path.endsWith("/children"))).toEqual([]);
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});

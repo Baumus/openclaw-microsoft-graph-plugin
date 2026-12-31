@@ -1,19 +1,21 @@
+import { routeRanker } from "./onedrive-filename-index.js";
 import { safeDriveItem } from "./graph.js";
 import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import type { AllowedRoot } from "./policy.js";
 import type { connectionQueue } from "./connection-queue.js";
 import type { FeedItem } from "./connection-feed.js";
 
-// Narrow fallback for exact-name requests without additional filters.
+// Bounded fallback for exact and ranked filename requests without additional filters.
 // Treat the queue only as a source of hints; verify every equivalent route
 // before disclosing even one logical path.
 export async function exactConnectionHits(queue:ReturnType<typeof connectionQueue>,root:AllowedRoot,
   token:string,signal:AbortSignal,exact:string,current:()=>boolean,
-  prepare:(directories:string[])=>Promise<boolean>, directory="", directOnly=false) {
+  prepare:(directories:string[])=>Promise<boolean>, directory="", directOnly=false, ranked=false) {
+  const score=ranked ? routeRanker(exact) : undefined;
   const prefix=directory ? directory+"/" : "";
   const matches=(path:string)=>path.startsWith(prefix) &&
     (!directOnly || !path.slice(prefix.length).includes("/")) &&
-    fold(path.slice(path.lastIndexOf("/")+1))===exact;
+    (score ? Number.isFinite(score(path)) : fold(path.slice(path.lastIndexOf("/")+1))===exact);
   const pins:NonNullable<AllowedRoot["shortcut_bindings"]>=[];
   const rows=new Map<string,FeedItem>();
   const routes = new Map<string, Set<string>>();
@@ -67,7 +69,13 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
     }
   },matches,100);
   if(!result.files.length || !current()) return [];
-  return result.files.map(f => ({
+  // Only identities accepted after complete alias replay may contribute a route.
+  const compare=(a:string,b:string)=>score ? score(a)-score(b) || (a<b ? -1 : a>b ? 1 : 0) : 0;
+  const files=result.files.map(file=>score
+    ? {...file,path:[...routes.get(identity(file))!].sort(compare)[0]!}
+    : file);
+  if(score) files.sort((a,b)=>compare(a.path,b.path));
+  return files.map(f => ({
     ...verified.get(f.path)!,
     parent: null,
     relative_path: f.path,

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.54.0-rc.7.35
+
+- Rank linked filename fragments in fast connection searches and verify matching files across aliases before disclosure.
+- Check one bounded batch of missing sibling instruction chains before reporting a dated exact miss. Unknown or unacknowledged scope remains inconclusive.
+
 ## 3.54.0-rc.7.34
 
 - Persist connection inventory in encrypted blocks and retain dormant checkpoints across restarts.

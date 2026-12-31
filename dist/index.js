@@ -1699,6 +1699,14 @@ function fusedScore(words, pool, lengths) {
   }
   return score;
 }
+function routeRanker(query) {
+  const term = prepare(fold(query));
+  return (path) => {
+    if (term.value.includes("/")) return fold(path) === term.value.replace(/^\//, "") ? -1 : Infinity;
+    const split = path.lastIndexOf("/");
+    return rank(prepare(fold(path.slice(split + 1))), prepare(fold(path.slice(0, Math.max(0, split)))), term);
+  };
+}
 function filenameIndex(items) {
   const names = /* @__PURE__ */ new Map(), stems = /* @__PURE__ */ new Map();
   const grams = /* @__PURE__ */ new Map();
@@ -3148,9 +3156,10 @@ async function inspectDelete(root3, path, folder, token2, signal) {
 }
 
 // src/connection-hits.ts
-async function exactConnectionHits(queue, root3, token2, signal, exact, current, prepare2, directory = "", directOnly = false) {
+async function exactConnectionHits(queue, root3, token2, signal, exact, current, prepare2, directory = "", directOnly = false, ranked = false) {
+  const score = ranked ? routeRanker(exact) : void 0;
   const prefix = directory ? directory + "/" : "";
-  const matches4 = (path) => path.startsWith(prefix) && (!directOnly || !path.slice(prefix.length).includes("/")) && fold2(path.slice(path.lastIndexOf("/") + 1)) === exact;
+  const matches4 = (path) => path.startsWith(prefix) && (!directOnly || !path.slice(prefix.length).includes("/")) && (score ? Number.isFinite(score(path)) : fold2(path.slice(path.lastIndexOf("/") + 1)) === exact);
   const pins2 = [];
   const rows = /* @__PURE__ */ new Map();
   const routes = /* @__PURE__ */ new Map();
@@ -3217,7 +3226,10 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
     }
   }, matches4, 100);
   if (!result2.files.length || !current()) return [];
-  return result2.files.map((f) => ({
+  const compare = (a, b) => score ? score(a) - score(b) || (a < b ? -1 : a > b ? 1 : 0) : 0;
+  const files = result2.files.map((file) => score ? { ...file, path: [...routes.get(identity2(file))].sort(compare)[0] } : file);
+  if (score) files.sort((a, b) => compare(a.path, b.path));
+  return files.map((f) => ({
     ...verified.get(f.path),
     parent: null,
     relative_path: f.path,
@@ -15894,7 +15906,7 @@ var plugin = defineToolPlugin({
                     checked.push(batch);
                   }
                   return valid2();
-                }, path, directOnly);
+                }, path, directOnly, ranked && search_strategy === "fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query));
                 if (hits.length && valid2()) {
                   const digest6 = createHmac8("sha256", searchEpochKey).update(JSON.stringify([reader.pageGeneration(), hits])).digest("hex");
                   if (resume && resume.digest !== digest6) throw Error("invalid_continuation");
@@ -15935,7 +15947,7 @@ var plugin = defineToolPlugin({
                     }) === "ready";
                     if (!visible) {
                       completeScope = false;
-                      if (missingRules.size < 2) missingRules.add(relative2);
+                      if (missingRules.size <= ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES) missingRules.add(relative2);
                     }
                     return visible;
                   },
@@ -15959,15 +15971,15 @@ var plugin = defineToolPlugin({
                 return completeScope ? oldest2 : void 0;
               };
               let oldest = checkMiss();
-              if (oldest === void 0 && !expiredProof && missingRules.size === 1 && reader && scopedExact && !ranked && ready() && !requestReason) {
-                const directory = [...missingRules][0];
-                const parent = directory.slice(0, Math.max(0, directory.lastIndexOf("/")));
+              if (oldest === void 0 && !expiredProof && missingRules.size > 0 && missingRules.size <= ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES && reader && scopedExact && !ranked && ready() && !requestReason) {
+                const directories = [...missingRules];
+                const parents = directories.map((d) => d.slice(0, Math.max(0, d.lastIndexOf("/"))));
                 const sameReader = () => ready() && connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2) === reader;
                 if (sameReader() && oneDriveAgentsSessionCache.cachedAcknowledgement({
                   sessionId,
                   agentId: agent,
                   rootPin,
-                  relativeDirectories: [parent]
+                  relativeDirectories: parents
                 }) === "ready") {
                   try {
                     const generation2 = reader.pageGeneration();
@@ -15976,7 +15988,7 @@ var plugin = defineToolPlugin({
                       agentId: agent,
                       rootPin,
                       rootLabel: rootLabel2,
-                      relativeDirectories: [directory],
+                      relativeDirectories: directories,
                       parallelism: 1,
                       signal: bounded2,
                       load: async (relative2, signal2) => {

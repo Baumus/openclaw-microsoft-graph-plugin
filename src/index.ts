@@ -2738,7 +2738,7 @@ const plugin = defineToolPlugin({
                     checked.push(batch);
                   }
                   return valid();
-                },path,directOnly);
+                },path,directOnly,ranked && search_strategy==="fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query));
                 if(hits.length && valid()) {
                   const digest=createHmac("sha256",searchEpochKey)
                     .update(JSON.stringify([reader.pageGeneration(),hits])).digest("hex");
@@ -2768,7 +2768,7 @@ const plugin = defineToolPlugin({
                     // Unknown is not an exclusion: never certify an incomplete scope.
                     if(!visible) {
                       completeScope=false;
-                      if(missingRules.size<2) missingRules.add(relative);
+                      if(missingRules.size<=ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES) missingRules.add(relative);
                     }
                     return visible;
                   },relative=>{
@@ -2784,20 +2784,21 @@ const plugin = defineToolPlugin({
                 return completeScope ? oldest : undefined;
               };
               let oldest=checkMiss();
-              // Only resolve one missing instruction chain under a ready parent.
+              // Resolve at most one bounded batch under already checked parents.
               // Never infer acknowledgement from Delta or enumerate the folder.
-              if(oldest===undefined && !expiredProof && missingRules.size===1 && reader &&
+              if(oldest===undefined && !expiredProof && missingRules.size>0 &&
+                  missingRules.size<=ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES && reader &&
                   scopedExact && !ranked && ready() && !requestReason) {
-                const directory=[...missingRules][0]!;
-                const parent=directory.slice(0,Math.max(0,directory.lastIndexOf("/")));
+                const directories=[...missingRules];
+                const parents=directories.map(d=>d.slice(0,Math.max(0,d.lastIndexOf("/"))));
                 const sameReader=()=>ready() && connectionReaders.get(api)?.(account ?? "@legacy",bounded,token)===reader;
                 if(sameReader() && oneDriveAgentsSessionCache.cachedAcknowledgement({
-                  sessionId,agentId:agent,rootPin,relativeDirectories:[parent]
+                  sessionId,agentId:agent,rootPin,relativeDirectories:parents
                 })==="ready"){
                   try {
                     const generation=reader.pageGeneration();
                     await oneDriveAgentsSessionCache.discoverMany({sessionId,agentId:agent,rootPin,rootLabel,
-                      relativeDirectories:[directory],parallelism:1,signal:bounded,
+                      relativeDirectories:directories,parallelism:1,signal:bounded,
                       load:async(relative,signal)=>{
                         if(!sameReader() || reader.pageGeneration()!==generation) throw Error("access_denied");
                         return driveReadInstructionsCandidate(root,relative,token,ONEDRIVE_AGENTS_MAX_FILE_BYTES,
