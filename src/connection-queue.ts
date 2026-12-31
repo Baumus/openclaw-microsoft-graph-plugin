@@ -28,6 +28,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
   store?:ReturnType<typeof import("./connection-store.js").generationStore>,
   children?:(url:string,signal:AbortSignal)=>Promise<unknown>, retention?:readonly RetentionView[], authority?:string) {
   const probes=new Set<string>();
+  const missingFolders=new Set<string>();
   const scans=new Map<string,ReturnType<typeof folderSnapshot>>();
   if(roots.length>1024) throw Error("target_limit");
   const snapshots = new Map<string, Snapshot>();
@@ -206,6 +207,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
       pending.delete(id);
       scans.delete(id);
       probes.delete(id);
+      missingFolders.delete(id);
       due.delete(id);
     }
     // A stored checkpoint never schedules a target. Only a currently
@@ -233,6 +235,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
       const id = [...due.keys()].find(k=>due.get(k)! <= Date.now());
       if (id !== undefined) {
         const target = targets.get(id)!;
+        if(missingFolders.delete(id)) candidateRevision++;
         const prior = snapshots.get(id);
         const publish=(changes:readonly import("./connection-feed.js").Change[],checkpoint:string|undefined,successMs:number)=>{
             if (!targets.has(id) || snapshots.get(id)!==prior || !current()) return false;
@@ -352,6 +355,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
           scans.delete(id);
           if(e instanceof PartialRootLinks && current() && !signal.aborted)
             publish(e.changes,undefined,0);
+          if(probing && e instanceof FeedFailure && e.status===404 && current() && !signal.aborted) missingFolders.add(id);
           failed.add(id);
           if(!localOnly.has(id) && !scan && children && e instanceof FeedFailure && e.status===501 && current()) {
             pending.delete(id);
@@ -434,12 +438,31 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
     },
     pageGeneration:()=>instance+":"+revision,
     candidates(root:Target, gate:Omit<Parameters<typeof scopedCandidates>[1],"source">,
-      match:(path:string)=>boolean, limit:number) {
+      match:(path:string)=>boolean, limit:number,
+      checkMissing?:(target:Target,path:string)=>Promise<boolean>) {
       const start=candidateRevision;
       const active=()=>!invalid && candidateRevision===start && current() && gate.current() &&
         rootIds.includes(key(root)) && confirmed.has(key(root));
+      // Only a failed folder metadata probe qualifies, never a Delta error.
+      // Recheck each excluded edge before positive hints can be released.
+      const excluded=new Map<string,Target>();
       return scopedCandidates(root,{
         ...gate,current:active,
+        allowed:(path,row)=>{
+          if(!gate.allowed(path,row)) return false;
+          if(checkMissing && row.target && missingFolders.has(key(row.target))) {
+            if(path.includes("/") || excluded.size>=8) throw Error("unverified_link");
+            excluded.set(path,row.target);
+            return false;
+          }
+          return true;
+        },
+        prepareRoutes:async paths=>{
+          if(gate.prepareRoutes && !await gate.prepareRoutes(paths)) return false;
+          for(const [path,target] of excluded)
+            if(!active() || !await checkMissing?.(target,path)) return false;
+          return active();
+        },
         source:t=>active() && confirmed.has(key(t)) ? snapshots.get(key(t))?.rows.values() : undefined
       },match,limit);
     }

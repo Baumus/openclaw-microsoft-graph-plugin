@@ -4780,7 +4780,7 @@ it("446: verifies a linked hit while a real refresh holds children",async()=>{
   } finally {mock.mockImplementation(previous);hold=false;release();await vi.advanceTimersByTimeAsync(1000);await f.service().stop();vi.useRealTimers();}
 });
 
-it("446: nine ranked scopes verify identity despite a local namesake",async()=>{
+it.each([["fast",false],["reliable",false],["fast",true],["reliable",true]] as const)("446: nine ranked scopes verify identity despite a local namesake (%s, missing=%s)",async (strategy,missing)=>{
   vi.useFakeTimers({shouldAdvanceTime:true});
   const f=fixture(false,true,true,undefined,true);
   f.root.path="/"; delete f.root.shortcut_bindings;
@@ -4801,7 +4801,8 @@ it("446: nine ranked scopes verify identity despite a local namesake",async()=>{
     fetchFn:async()=>Response.json({access_token:"test-only",scope:"Files.Read",expires_in:3600})}));
   const host=await vi.importActual<typeof import("./connection-host.js")>("./connection-host.js");
   isolated.mockImplementation(host.isolatedGeneration);
-  let proofs=0;
+  let proofs=0,probes=0,rechecks=0;
+  let responseStatus=404,retarget=false;
   const provider=globalThis.fetch;
   const folder={id:"sub",name:"Sub",folder:{},eTag:"v1",parentReference:{driveId:"B",id:"b"}};
   const linked=f.files.slice(0,2).map(row=>({...row,parentReference:{driveId:"B",id:"sub"}}));
@@ -4809,9 +4810,16 @@ it("446: nine ranked scopes verify identity despite a local namesake",async()=>{
     .map(row=>({...row,parentReference:{driveId:"A",id:"a"}}));
   vi.stubGlobal("fetch",async(input:string)=>{
     const url=new URL(input), path=decodeURIComponent(url.pathname);
+    if(retarget && path.endsWith("/items/a:/Other:")) return Response.json({...f.edges[0]!,id:"Other",name:"Other"});
+    if(path.endsWith("/items/forbidden/delta")) return Response.json({}, {status:404});
+    if(path.endsWith("/items/forbidden")) {
+      if(url.searchParams.get("$select")==="id") rechecks++;
+      else probes++;
+      return Response.json({},{status:responseStatus});
+    }
     if(path.endsWith("/me/drive")) {proofs++;return Response.json({id:"A",driveType:"business"});}
     if(path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
-    for(const [base,rows] of [["/items/a",[...f.edges.slice(0,1),...local]],["/items/b",[folder]],["/items/sub",linked]] as const){
+    for(const [base,rows] of [["/items/a",[...f.edges.slice(0,1),...(missing ? [{...f.edges[0]!,id:"Other",name:"Other",remoteItem:{...f.edges[0]!.remoteItem,id:"forbidden"}}] : []),...local]],["/items/b",[folder]],["/items/sub",linked]] as const){
       if(path.endsWith(base+"/delta")) return Response.json({value:base==="/items/b"?[folder,...linked]:rows,"@odata.deltaLink":url.origin+url.pathname+"?token=done"});
       if(path.endsWith(base+"/children")) return Response.json({value:rows});
       for(const row of rows) {
@@ -4829,6 +4837,10 @@ it("446: nine ranked scopes verify identity despite a local namesake",async()=>{
     const {setTimeout:pause}=await import("node:timers/promises");
     for(let n=0;n<200 && publishedFeed.mock.calls.length<2;n++) {await vi.advanceTimersByTimeAsync(100);await pause(10);}
     expect(publishedFeed.mock.calls.length).toBeGreaterThanOrEqual(2);
+    if(missing) {
+      for(let n=0;n<100 && !probes;n++){await vi.advanceTimersByTimeAsync(250);await pause(10);}
+      expect(probes).toBeGreaterThan(0);
+    }
     const parent="Shared/Sub";
     for(const relativeDirectory of ["","Shared",parent])
       expect(await f.acknowledge({accountId:"work",relativeDirectory})).toMatchObject({acknowledgementRequired:false});
@@ -4837,9 +4849,28 @@ it("446: nine ranked scopes verify identity despite a local namesake",async()=>{
     for(const [i,relativePath,directOnly] of cases){
       const target=targets[i]!;
       const result=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,relativePath,directOnly,
-        mode:"filename_ranked",query:target.name,search_strategy:"fast",findAll:false,limit:100});
+        mode:"filename_ranked",query:target.name,search_strategy:strategy,findAll:false,limit:100});
       expect.soft(result.items,JSON.stringify([i,relativePath,result.coverage?.catalog_reason])).toContainEqual(
         expect.objectContaining({id:target.id,relative_path:(i===2?"":parent+"/")+target.name}));
+    }
+    if(missing) {
+      expect(rechecks).toBeGreaterThanOrEqual(9);
+      if(strategy==="fast"){
+        const before=rechecks;
+        retarget=true;
+        const changed=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,
+          mode:"filename_ranked",query:local[0]!.name,search_strategy:"fast",findAll:false,limit:100});
+        expect(changed.items).toEqual([]);
+        expect(rechecks).toBe(before);
+        retarget=false;
+      }
+      if(strategy==="fast") for(responseStatus of [200,403,429,500]) {
+        const denied=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,
+          mode:"filename_ranked",query:local[0]!.name,search_strategy:"fast",findAll:false,limit:100});
+        expect(denied.items).toEqual([]);
+        expect(denied.scan_complete).not.toBe(true);
+        expect(denied.catalog_no_match).not.toBe(true);
+      }
     }
   } finally {mock.mockImplementation(previous);await f.service().stop();vi.useRealTimers();}
 });

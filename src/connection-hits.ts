@@ -1,5 +1,6 @@
+import { feedUrl } from "./connection-page.js";
 import { routeRanker } from "./onedrive-filename-index.js";
-import { safeDriveItem } from "./graph.js";
+import { graphRequest, safeId, safeDriveItem } from "./graph.js";
 import { resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import type { AllowedRoot } from "./policy.js";
 import type { connectionQueue } from "./connection-queue.js";
@@ -68,7 +69,22 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
       verified.set(file.path,safeDriveItem(root,metadata));
       return true;
     }
-  },matches,100);
+  },matches,100,async (target,path)=>{
+    // Only direct links under the prepared drive root; replay each source
+    // before contacting its pinned destination. Never trust a cached edge alone.
+    if(root.path!=="/" || root.shortcut_bindings || !root.include_descendants || !current()) return false;
+    const source=await graphRequest(token,
+      "/drives/"+safeId(root.drive_id)+"/items/"+safeId(root.item_id)+":/"+encodeURIComponent(path)+":?$select=id,name,parentReference,remoteItem",
+      {signal},guarded);
+    if(!current() || source?.id!==rows.get(path)?.id || source.name!==path ||
+      source.parentReference?.driveId!==root.drive_id || source.parentReference?.id!==root.item_id ||
+      source.remoteItem?.id!==target.item || source.remoteItem.parentReference?.driveId!==target.drive ||
+      !source.remoteItem.folder || source.remoteItem.file) return false;
+    const url=feedUrl(target).split("/delta?")[0]+"?$select=id";
+    const response=await guarded(url,{headers:{Authorization:"Bearer "+token},signal,redirect:"error"});
+    await response.body?.cancel();
+    return response.status===404 && current();
+  });
   if(!result.files.length || !current()) return [];
   // Only identities accepted after complete alias replay may contribute a route.
   const compare=(a:string,b:string)=>score ? score(a)-score(b) || (a<b ? -1 : a>b ? 1 : 0) : 0;

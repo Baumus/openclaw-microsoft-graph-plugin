@@ -2650,7 +2650,11 @@ const plugin = defineToolPlugin({
               if (!current()) throw Error("access_denied");
             }
             if (current() && connectionReaders.has(api)) await driveProof(bounded,token);
-            const preferExact = ranked && search_strategy===undefined && !discovery && !search.exhaustive &&
+            // Reliable full-name searches can try the verified connection first.
+            // A miss still runs lookupCatalog. Fast retains its warm-index guards.
+            const explicitFilename = search_strategy==="reliable" &&
+              root.path==="/" && /\.[\p{L}\p{N}]{1,12}$/u.test(search.query);
+            const preferExact = ranked && (search_strategy===undefined || explicitFilename) && !discovery && !search.exhaustive &&
               !variants?.length && (!searchState || !!resume) && !root.shortcut_bindings &&
               root.agents_instructions==="trusted" && root.include_descendants &&
               !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced &&
