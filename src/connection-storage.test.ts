@@ -225,3 +225,54 @@ it("retains only fixed proof failure categories across durable cache hits", asyn
     } finally { rmSync(stateDir,{recursive:true}); }
   }
 });
+
+it("binds ownerless default drives across token rotation but isolates account changes", async()=>{
+  async function proof(id:string,driveType:string,access_token:string) {
+    const stateDir=realpathSync(mkdtempSync(join(tmpdir(),"default-drive-")));
+    try {
+      await createVaultCredential(stateDir,{clientId:"synthetic-client",refreshToken:"synthetic-refresh",
+        tenant:"synthetic-tenant",scopes:["Files.Read","offline_access"]},key);
+      const {signal}=new AbortController();
+      const token=await tokenForAuthorizedOperation({stateDir,config:{credentialVaultKey:key},
+        policy:graphPolicyFixture(),allowedScopes:["Files.Read"],signal,
+        fetchFn:async()=>Response.json({access_token,scope:"Files.Read",expires_in:3600})});
+      await resolveDriveProof(signal,token,async()=>({id,driveType}));
+      return catalogPrincipal(signal,token);
+    } finally { rmSync(stateDir,{recursive:true}); }
+  }
+  const first=await proof("one","business","token-a");
+  expect(first).toBeTruthy();
+  expect(await proof("one","business","token-b")).toBe(first);
+  expect(await proof("two","business","token-b")).not.toBe(first);
+  const personal=await proof("one","personal","token-b");
+  expect(personal).not.toBe(first);
+  expect(personal).toMatch(/^[a-f0-9]{64}$/);
+  expect(await proof("one","documentLibrary","token-b")).toBeUndefined();
+  expect(await proof("","personal","token-b")).toBeUndefined();
+});
+
+it.each(["abort","replace"])("discards a late default drive proof after %s",async action=>{
+  const stateDir=realpathSync(mkdtempSync(join(tmpdir(),"late-drive-")));
+  try {
+    await createVaultCredential(stateDir,{clientId:"synthetic-client",refreshToken:"synthetic-refresh",
+      tenant:"synthetic-tenant",scopes:["Files.Read","offline_access"]},key);
+    const c=new AbortController();
+    const acquire=()=>tokenForAuthorizedOperation({stateDir,config:{credentialVaultKey:key},
+      policy:graphPolicyFixture(),allowedScopes:["Files.Read"],signal:c.signal,
+      fetchFn:async()=>Response.json({access_token:"same-token",scope:"Files.Read",expires_in:3600})});
+    const token=await acquire();
+    let finish!:()=>void;
+    const pending=resolveDriveProof(c.signal,token,()=>new Promise(resolve=>{
+      finish=()=>resolve({id:"old",driveType:"business"});
+    }));
+    if(action==="abort") c.abort();
+    else expect(await acquire()).toBe(token);
+    finish();
+    await pending;
+    expect(catalogPrincipal(c.signal,token)).toBeUndefined();
+    if(action==="replace"){
+      await resolveDriveProof(c.signal,token,async()=>({id:"new",driveType:"business"}));
+      expect(catalogPrincipal(c.signal,token)).toMatch(/^[a-f0-9]{64}$/);
+    }
+  } finally {rmSync(stateDir,{recursive:true});}
+});
