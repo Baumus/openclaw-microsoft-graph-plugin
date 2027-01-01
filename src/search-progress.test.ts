@@ -305,3 +305,16 @@ it.each(["stale", "unavailable"])("446: reports an inconclusive %s catalog witho
     .toMatchObject({ noResults: false, coverage: { sources: [{ source: "catalog", reason: "blocked" }],
       catalog_freshness: catalog_status, enumeration_exhausted: null, inventory_complete: false } });
 });
+
+it.each(["partial", "stale", "synced"])("530: attributes %s connection evidence without claiming exhaustion", catalog_status => {
+  const coverage = { status: "partial", terminal_reason: "children_snapshot", catalog_status,
+    ...(catalog_status === "synced" ? { catalog_no_match: true, catalog_as_of: "2026-12-29T12:00:00.000Z" } : {}) };
+  expect(lifecycleResult("onedrive_search", { ok: true, items: [], scan_complete: false,
+    match_satisfied: false, truncated: false, coverage })).toMatchObject({
+    noResults: false, next_action: "narrow", coverage: { ...coverage,
+      sources: [{ source: "catalog", reason: "incomplete", next_action: "narrow" }],
+      catalog_freshness: catalog_status === "stale" ? "stale" : "snapshot",
+      enumeration_exhausted: null, index_exhausted: null, catalog_exhausted: null,
+      inventory_complete: false, unresolved_count: null, content_verified: false },
+  });
+});

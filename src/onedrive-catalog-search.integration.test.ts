@@ -4479,8 +4479,14 @@ it("446: registered default search returns linked hits and dated misses without 
     const hit = await search("MÜLLER-007.txt");
     expect(hit.items).toContainEqual(expect.objectContaining({relative_path:expect.stringMatching(/^(Shared|Mirror)\/Müller-007\.txt$/)}));
     expect(hit.items.every((item:any) => item.accountId === undefined)).toBe(true);
-    expect((await search("Absent446.pdf")).coverage).toMatchObject({
-      catalog_status:"synced",catalog_no_match:true,catalog_as_of:expect.any(String)
+    expect(await search("Absent446.pdf")).toMatchObject({
+      scan_complete:false, noResults:false, next_action:"narrow",
+      coverage:{
+        status:"partial",terminal_reason:"children_snapshot",
+        catalog_status:"synced",catalog_no_match:true,catalog_as_of:expect.any(String),
+        sources:[{source:"catalog",reason:"incomplete",next_action:"narrow"}],
+        enumeration_exhausted:null,index_exhausted:null,catalog_exhausted:null,inventory_complete:false
+      }
     });
     expect(f.calls.filter(path => path.endsWith("/delta") || path.endsWith("/children"))).toEqual([]);
     vi.setSystemTime(Date.now()+300000);
