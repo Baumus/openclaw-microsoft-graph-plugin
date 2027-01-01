@@ -34,6 +34,27 @@ Changing this contract requires explicit repository owner approval. Explain
 the ownership change, alternatives and security implications here before
 relying on a wider boundary.
 
+## Rule ownership
+
+A rule is critical if it affects access, privacy, integrity, completeness
+or irreversible effects. For each rule in a given context, identify one
+authoritative function or module. Trace every entry point to it, including
+fallbacks and retries. Extend that owner instead of copying its conditions.
+
+- Keep tool registration thin: bind schemas and delegate to the operation.
+  Operation code calls decision functions and coordinates effects. Keep
+  decisions pure: pass in facts, current state and time when relevant.
+  Decisions must not depend on registration, host APIs, storage or Graph
+  clients. Keep I/O in adapters; adapters must not override decisions.
+- Preview without mutation and apply through the same decision. Preview
+  is not permission. At the write boundary, reload current state and
+  recheck authority, approval binding and preconditions before the effect.
+  Reject stale or missing proof. Use atomic conditions where supported;
+  document residual provider races and reconcile uncertain outcomes.
+
+See [scoped search decisions](#scoped-search-decisions) for a worked path
+and [pull requests](../CONTRIBUTING.md#pull-requests) for review evidence.
+
 ## Call flow
 
 1. OpenClaw selects an optional plugin tool.
