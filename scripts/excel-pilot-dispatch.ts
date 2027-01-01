@@ -9,6 +9,7 @@ import { vi } from "vitest";
 import { tokenForAuthorizedOperation } from "../src/credential.js";
 import { documentTool } from "../src/documents.js";
 import { graphPolicyFixture } from "../src/fixtures/graph-access-policy.js";
+import { workspaceStagingStore } from "../src/stage-workspace-file.js";
 import entry from "../src/index.js";
 import { pilotGraph } from "./excel-pilot-graph.js";
 import type { Session } from "./excel-pilot-supervisor.js";
@@ -150,11 +151,16 @@ export async function preparePilotDispatch(sessionId: string, signal: AbortSigna
     await idle;
     try { await hooks.session_end?.({}, ctx); }
     finally {
-      globalThis.fetch = original;
-      if (previous === undefined) delete process.env.OPENCLAW_STATE_DIR;
-      else process.env.OPENCLAW_STATE_DIR = previous;
-      occupied = false;
-      if (dir) await rm(dir, { recursive: true, force: true });
+      try {
+        // Registration starts transfer recovery even when the pilot invokes no tools.
+        await workspaceStagingStore.waitForStartup();
+      } finally {
+        globalThis.fetch = original;
+        if (previous === undefined) delete process.env.OPENCLAW_STATE_DIR;
+        else process.env.OPENCLAW_STATE_DIR = previous;
+        occupied = false;
+        if (dir) await rm(dir, { recursive: true, force: true });
+      }
     }
   }
 }
