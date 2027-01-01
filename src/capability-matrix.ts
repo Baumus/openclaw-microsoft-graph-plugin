@@ -39,9 +39,9 @@ const resource = (slug: string) => "https://learn.microsoft.com/graph/api/resour
 const immutable = "-No v1.0 attachment PATCH; use separate create and delete operations";
 const collection = "-No standalone lookup exposed; bounded list supplies metadata";
 family("driveItem", "onedrive", resource("driveitem"), [
-  "onedrive_upload write", "onedrive_read read", "onedrive_list read", "onedrive_update write", "onedrive_delete delete",
+  "onedrive_upload read write", "onedrive_read read", "onedrive_list read", "onedrive_update read write", "onedrive_delete read delete",
 ], {
-  folder: "onedrive_create_folder write", metadata: "onedrive_metadata_update write",
+  folder: "onedrive_create_folder read write", metadata: "onedrive_metadata_update read write",
   search: "+onedrive_search read", download: "onedrive_download read", instructions: "+onedrive_agents_instructions read",
   copy: "-No asynchronous cross-root jobs", share: "-Sharing would change access outside the granted root",
   delta: "-Only internal scoped catalog maintenance, no caller feed",
