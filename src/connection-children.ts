@@ -1,6 +1,9 @@
 import {decodeChanges,feedUrl} from "./connection-page.js";
 import type {Change,FeedItem} from "./connection-feed.js";
 
+export class RootVersionConflict extends Error {
+  constructor(){super("unresolved_root_links");}
+}
 export class PartialRootLinks extends Error {
   constructor(readonly changes:Change[]){super("unresolved_root_links");}
 }
@@ -114,6 +117,11 @@ export function rootLinkCheck(root:Target,rows:ReadonlyMap<string,FeedItem>,
         continue;
       }
       const known=rows.get(row.id);
+      // A stale Delta cursor may keep replaying the old alias indefinitely.
+      // Never discard just one route: siblings can share descendants.
+      if(deleted && row.target && known && known.parent===root.item &&
+        known.folder && known.name===row.name && known.version?.trim() &&
+        row.version?.trim() && known.version!==row.version) throw new RootVersionConflict();
       if(deleted && known?.target && !known.listingOnly){
         if(known.parent!==root.item || known.name!==row.name || !known.version?.trim() ||
           known.version!==row.version || known.target.drive!==row.target?.drive ||

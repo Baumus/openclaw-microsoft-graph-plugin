@@ -1,3 +1,6 @@
+import {DatabaseSync} from "node:sqlite";
+import {randomBytes} from "node:crypto";
+import {generationStore} from "./connection-store.js";
 import {expect,it,vi} from "vitest";
 import {connectionQueue} from "./connection-queue.js";
 const a={drive:"A",item:"p"}, b={drive:"B",item:"p"};
@@ -588,4 +591,98 @@ it.each(["local","seconds","date"])("446: missing linked folder respects %s retr
     await pass(signal);
     expect(attempts).toBe(2);
   }finally{vi.useRealTimers();}
+});
+
+it("446: invalidates stale root aliases on version conflict and rebuilds without the cursor",async()=>{
+  vi.useFakeTimers();
+  try{
+    let phase=0;
+    const cursors:unknown[]=[];
+    const link=(id:string)=>({id,name:id,parent:"p",folder:true,version:phase && id==="second"?"v2":"v1"});
+    const pass=connectionQueue([{...a,reconcileLinks:true,discoverLinks:true}],()=>true,async(t,cursor)=>{
+      if(t.drive==="B") return {changes:[{id:"x",name:"file",parent:"p",folder:false,version:"v"}],checkpoint:"child"};
+      cursors.push(cursor);
+      return {changes:cursor?[]:[link("first"),link("second")],checkpoint:"root"};
+    },undefined,async()=>({value:(["first","second"]).map(id=>({
+      id,name:id,eTag:link(id).version,parentReference:{driveId:"A",id:"p"},
+      remoteItem:{id:"p",parentReference:{driveId:"B"},folder:{}}
+    }))}));
+    const signal=new AbortController().signal;
+    const hits=async()=> (await pass.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
+      preflight:async()=>true,revalidate:async()=>true},()=>true,10)).files;
+    for(let i=0;i<5;i++) await pass(signal);
+    expect(await hits()).toHaveLength(2);
+    phase=1;
+    vi.advanceTimersByTime(120001);
+    // Trigger reconciliation while a live verification is outstanding.
+    // Assert outside the gate: scopedCandidates catches verifier exceptions.
+    let conflict:unknown;
+    const verify=vi.fn(async()=>{
+      try { for(let i=0;i<5;i++) await pass(signal); }
+      catch(error) { conflict=error; }
+      return true;
+    });
+    const pending=await pass.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
+      preflight:async()=>true,revalidate:verify},()=>true,10);
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(conflict).toBeInstanceOf(Error);
+    expect((conflict as Error).message).toContain("unresolved_root_links");
+    expect(pending).toEqual({status:"unavailable",files:[]});
+    expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+    expect(await hits()).toHaveLength(0);
+    vi.advanceTimersByTime(30001);
+    for(let i=0;i<6;i++) await pass(signal);
+    expect(cursors).toEqual([undefined,"root",undefined]);
+    expect(await hits()).toHaveLength(2);
+  }finally{vi.useRealTimers();}
+});
+
+it("446: reopens without stale root aliases on version conflict and rebuilds without the cursor",async()=>{
+  vi.useFakeTimers();
+  const db=new DatabaseSync(":memory:");
+  const key=randomBytes(32);
+  try{
+    let phase=0;
+    const cursors:unknown[]=[];
+    const link=(id:string)=>({id,name:id,parent:"p",folder:true,version:phase && id==="second"?"v2":"v1"});
+    const open=()=>connectionQueue([{...a,reconcileLinks:true,discoverLinks:true}],()=>true,async(t,cursor)=>{
+      if(t.drive==="B") return {changes:[{id:"x",name:"file",parent:"p",folder:false,version:"v"}],checkpoint:"child"};
+      cursors.push(cursor);
+      return {changes:cursor?[]:[link("first"),link("second")],checkpoint:"root"};
+    },generationStore(db,key,{account:"a",tenant:"t",principal:"p",epoch:"e"},()=>true),async()=>({value:(["first","second"]).map(id=>({
+      id,name:id,eTag:link(id).version,parentReference:{driveId:"A",id:"p"},
+      remoteItem:{id:"p",parentReference:{driveId:"B"},folder:{}}
+    }))}));
+    let pass=open();
+    const signal=new AbortController().signal;
+    const hits=async()=> (await pass.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
+      preflight:async()=>true,revalidate:async()=>true},()=>true,10)).files;
+    for(let i=0;i<5;i++) await pass(signal);
+    expect(await hits()).toHaveLength(2);
+    phase=1;
+    vi.advanceTimersByTime(120001);
+    // Trigger reconciliation while a live verification is outstanding.
+    // Assert outside the gate: scopedCandidates catches verifier exceptions.
+    let conflict:unknown;
+    const verify=vi.fn(async()=>{
+      try { for(let i=0;i<5;i++) await pass(signal); }
+      catch(error) { conflict=error; }
+      return true;
+    });
+    const pending=await pass.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
+      preflight:async()=>true,revalidate:verify},()=>true,10);
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(conflict).toBeInstanceOf(Error);
+    expect((conflict as Error).message).toContain("unresolved_root_links");
+    expect(pending).toEqual({status:"unavailable",files:[]});
+    expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+    expect(await hits()).toHaveLength(0);
+    pass=open();
+    expect(await hits()).toHaveLength(0);
+    expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+    vi.advanceTimersByTime(30001);
+    for(let i=0;i<6;i++) await pass(signal);
+    expect(cursors).toEqual([undefined,"root",undefined]);
+    expect(await hits()).toHaveLength(2);
+  }finally{db.close();vi.useRealTimers();}
 });

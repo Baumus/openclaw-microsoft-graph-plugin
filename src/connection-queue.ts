@@ -1,6 +1,6 @@
 
 import {retainedRows,type RetentionView} from "./connection-retention.js";
-import {PartialRootLinks,confirmedFolder,folderSnapshot,rootLinkCheck} from "./connection-children.js";
+import {RootVersionConflict,PartialRootLinks,confirmedFolder,folderSnapshot,rootLinkCheck} from "./connection-children.js";
 import { randomUUID } from "node:crypto";
 import { logicalFiles } from "./connection-paths.js";
 import { connectionCoverage, type SourceEvidence } from "./connection-coverage.js";
@@ -376,12 +376,13 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
             return Date.now();
           }
           pending.delete(id);
-          if (e instanceof FeedFailure && [401,403,404,410].includes(e.status)) {
+          if ((e instanceof RootVersionConflict && current() && !signal.aborted) ||
+              (e instanceof FeedFailure && [401,403,404,410].includes(e.status))) {
             candidateRevision++;
             // A 410 expires only this feed. persist() prunes dormant bases
             // no longer linked from remaining checkpoints; access loss still
             // quarantines all dormant data before the next publication.
-            if (e.status!==410) dormant.clear();
+            if (e instanceof FeedFailure && e.status!==410) dormant.clear();
             confirmed.delete(id);
             snapshots.delete(id);
             revision++;
