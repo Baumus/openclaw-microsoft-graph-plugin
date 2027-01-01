@@ -1,4 +1,10 @@
-Start with live search. The local metadata catalog is disabled by default.
+# OneDrive search operations
+
+The [connection catalog](ARCHITECTURE.md#approved-connection-catalog-boundary-446-solution-b)
+starts automatically on eligible connections, including upgrades. Acquisition
+is not disclosure. The optional setup and disable/purge procedures below
+concern the separate scoped catalog, not a switch for connection acquisition.
+See [scoped search](scoped-search.md) for current routing and limits.
 A shortcut is not a grant: keep the current caller, account,
 delegated OneDrive read access, allowed root, shortcut policy and folder
 instruction checks. Never widen access to recover a missing result.
@@ -6,7 +12,7 @@ instruction checks. Never widen access to recover a missing result.
 ## Upgrading from a model-enabled build
 
 The legacy `oneDriveSemanticSearch` boolean is accepted but ignored, even
-when true. No model or worker is needed. The upgrade does not automatically
+when true. No semantic model or inference worker is needed. The upgrade does not automatically
 delete old model files. Keep the existing catalog opt-in and authorization
 settings. Start a fresh query rather than reusing an old page token.
 Use the shipped tool instructions; no separate agent skill is required.

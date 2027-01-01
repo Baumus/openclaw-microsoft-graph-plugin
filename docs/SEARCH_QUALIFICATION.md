@@ -1,5 +1,6 @@
 # OneDrive search qualification
 
+Start with the [registered search decision map and focused selectors](ARCHITECTURE.md#scoped-search-decisions).
 Run `npm test -- --maxWorkers=2` with local dependencies. The synthetic
 [traversal oracle](SEARCH_ORACLE.md) covers scoped live search. See
 `src/onedrive-filename-index.test.ts` for lexical ordering and

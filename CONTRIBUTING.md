@@ -2,6 +2,21 @@
 
 Contributions are welcome through normal repository review. Keep changes bounded to the plugin and preserve its fail-closed behavior.
 
+## Where to make a change
+
+- **Usage and operator setup:** [README](README.md#get-started-in-three-steps)
+  links the service guides and [delegated permissions](docs/OAUTH_ACCESS_MATRIX.md).
+- **Contribution and review:** follow [setup](#development-setup),
+  [checks](#required-checks) and [PR guidance](#pull-requests) here.
+  [AGENTS.md](AGENTS.md) is the quick start, not a separate process.
+- **Architecture:** use the [rule map](docs/ARCHITECTURE.md#operation-and-rule-map)
+  and [route inventory](docs/capability-matrix.md) before changing an operation.
+  For search retain the [focused selectors](docs/ARCHITECTURE.md#scoped-search-decisions).
+- **Release verification:** follow [listing verification](#listing-verification)
+  and record observations in [the worksheet](docs/LISTING_CHECKS.md).
+  [Change history](CHANGELOG.md), design notes, pilot measurements and past
+  candidate reports are not current release evidence or publication authority.
+
 ## Development setup
 
 Requirements:
@@ -290,7 +305,7 @@ success. Target at least 5/6 new readers correct on all five in time and zero
 critical misconceptions. If tied, keep the shorter corrected version. Report
 observations, not statistical proof.
 
-### OneDrive catalog scheduling regression
+## OneDrive catalog scheduling regression
 
 Run `npm test -- src/catalog-worker.test.ts` with synthetic time. The worker
 checks active work and explicit cancellation wakes at one second, and
@@ -316,7 +331,10 @@ no routine VACUUM, journal removal or key rotation. File size can remain at
 the high-water mark until explicit purge. Measure allocated file length
 and non-freelist page bytes separately, not as plaintext payload sizes.
 
-### RC10 synthetic package comparison
+## RC10 synthetic package comparison
+
+Historical comparison for the 3.53.0 RC9 → RC10 transition only. For a new
+release use [current verification](#listing-verification), not these receipts.
 
 Use only trusted, digest-checked archives. Unpack RC9 (GitHub tag
 v3.53.0-rc.9, SHA256 b6843c039e2c0a9f27bd2420926705f95a5e02128fd708e307ddae09a4ab0e20)

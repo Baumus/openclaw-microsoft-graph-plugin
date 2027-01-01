@@ -61,8 +61,8 @@ Do not interpret component timings as Microsoft service guarantees.
 ## Automatic connection catalog (#446)
 
 First reader starts the catalog; last reader removal stops it. No separate setup.
-For migration and rollback gates see the connection
-catalog boundary in ARCHITECTURE.md. Advance root Delta to a terminal checkpoint
+For migration and rollback gates see the [connection
+catalog boundary](ARCHITECTURE.md#approved-connection-catalog-boundary-446-solution-b). Advance root Delta to a terminal checkpoint
 through validated pages; atomically publish rows, generation, checkpoint and
 success time. Reconcile nested shortcuts separately by drive and item, preserving
 aliases and rejecting cycles. On moves, retargets or deletions invalidate old
@@ -97,8 +97,9 @@ checkpoint shapes cannot establish dated misses. Runtime retirement removes
 the addressed partition, not historical partitions or host key material. Other provider-specific unsupported
 responses are not yet qualified for fallback.
 
-The connection hit path is limited to unfiltered exact names at a configured
-root. One file can have several verified alias paths. Additional physical
+The original #446 exact-name pilot is not the current routing limit.
+Follow the [registered decision map](ARCHITECTURE.md#scoped-search-decisions)
+for eligible scoped exact and ranked hints. Ranked hits cannot prove absence. One file can have several verified alias paths. Additional physical
 matches use an opaque continuation bound to the caller and search criteria.
 Resume rechecks routes and rejects a replaced queue, changed revision or
 changed result set. A terminal page does not certify complete inventory.

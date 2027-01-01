@@ -7,6 +7,12 @@ to its methods. The baseline is the delegated resource families exposed here,
 not all of Graph, beta endpoints, tenant configuration or generic extensions.
 No network crawl runs in CI.
 
+Use the [operation and rule map](ARCHITECTURE.md#operation-and-rule-map)
+to trace each supported route to its owner, effect and negative check.
+When changing registration, compare the action literals in `src/index.ts`
+and `src/documents.ts` with `matrix` and update the map in the same diff.
+Keep exclusions here in the baseline, not as tool routes in the map.
+
 ## Reading and changing an expectation
 
 1. Review the resource methods. Add a `family` with its reference and five

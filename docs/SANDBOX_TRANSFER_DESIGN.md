@@ -1,5 +1,7 @@
 # Sandbox transfers (proposed; not release-ready)
 
+> **Design record (#120, `3bbc413`).** Proposal wording below is historical; see [registered transfer paths](ARCHITECTURE.md#operation-and-rule-map) for implementation and [required checks](../CONTRIBUTING.md#required-checks). Registration alone does not establish release qualification.
+
 ## Required transfer parity
 
 The sandbox path must cover every existing binary file transfer: OneDrive download, create and replace; Outlook mail and calendar attachment download; and sandbox file input for Outlook mail, Outlook calendar and Microsoft To Do attachment uploads. Existing operation-specific limits, configured limits, authorization and approval remain in force. The 1 MiB limit in the prototype is not a product requirement or an OpenClaw limit. Do not ship it or replace it with another sandbox-specific total file-size cap.
