@@ -512,6 +512,16 @@ If a fresh page opens while plugin RPCs are unavailable during native drain, int
 
 ### Draft attachment reconciliation
 
+For `outlook_mail_write`, start at `src/draft-sync.ts`: `isSyncPreview` classifies
+unvalidated requests conservatively, `validateSyncRequest` checks request
+preconditions and `syncPlan` requires each current ID exactly once. It binds
+the classification and derives one upload-before-removal sequence for both
+writes and recovery labels. `syncPreflight` orders checks, not writes.
+See `src/draft-sync.test.ts` for omission, overlap and stale binding cases.
+In `src/index.ts`, `inspectSync` reloads the snapshot for preview, approval
+and execution; `reconcileDraft` checks the approved identity before writes,
+verifies each effect and stops on uncertainty.
+
 The sync_attachments operation requires explicit read, update, remove_attachment, replace_attachment and sync_attachments grants on the selected mail account. Preview uses read access and cannot mutate. A plan hash binds the account, draft ID, version, content, inventory, directives and staged fingerprints; it is not permission. Apply requires a fresh matching preview binding and native critical allow-once, even with general prompts disabled. Revalidate before execution and between writes. Verify all uploads by identity and downloaded digest before removing any originals. Graph does not provide atomicity across these requests; edits can race the last check. On drift or uncertainty stop, compare receipts against a fresh inventory and never roll back destructively.
 
 Native draft attachment prompts fit the 512-character host limit. Long or unsafe labels show a sanitized prefix and suffix with # and the first 16 hex digits of SHA-256 over the original UTF-8 value. Compare sync counts and the complete binding with the read-only preview before approving; deny if the target or plan cannot be identified. Display references never replace full execution inputs.
@@ -623,7 +633,11 @@ exactConnectionHits maps to ambiguous_alias. Traversal or candidate limits
 map to budget_exhausted. Queue candidateRevision drift takes precedence
 (stale_revision). Other denials remain unknown; never infer a specific
 underlying provider failure. Later prepare/verify phases retain their own
-labels. No reason participates in disclosure or miss proof.
+labels. The optional host-only gap describes the first unresolved queue
+source (root or link): unconfirmed, missing (folder probe 404), probe,
+scan, failed or other. A refused direct-edge proof can carry this same
+class at prepare. This is queue state, not evidence of live absence.
+Neither reason nor gap participates in disclosure or miss proof.
 
 ## Operation and rule map
 
@@ -659,6 +673,16 @@ and rechecks too. No new permission follows from a route or a passing test.
 | UI repair and resume | `control-ui-tool-exposure.ts::planPolicyToolReconciliation`, `config-activation.ts::ActivationJournal.claim` | Claim exact additions after activation, then native config patch | `config-activation`, `control-ui-tool-exposure` | Replay a lost dispatch or override explicit deny |
 | Background acquisition → search | `catalogAuthority`, `retentionAuthority`, `connection-queue.ts::candidates` | Fence publication and separately authorize disclosure per [connection boundary](#approved-connection-catalog-boundary-446-solution-b) | `graph446-readers.integration`, `connection-queue` | Late result survives last-reader withdrawal |
 
+### MIME export key
+
+For a key-limit change, edit `src/message-export-key.ts` and its adjacent
+test. Previously the schema and two runtime guards in two files had to agree;
+the schema now shares the limit and both guards call the same pure rule.
+Run `npm test -- src/message-export-key.test.ts` without provider fixtures.
+Keep the registered and stream tests for ordering, identity and private output.
+Reuse this split when independent entry points must enforce the same input
+rule, not for a single local comparison or similar-looking write policies.
+
 ### Registered routes
 
 Read each action with its tool name. For standalone tools the action column
@@ -669,7 +693,7 @@ follow the named planner or adapter for the narrower decision.
 | --- | --- | --- | --- | --- | --- |
 | `outlook_mail_read` | `list_folders`, `list_messages`, `search_messages`, `get_message` | `mailRead`, `mailListQuery` | Folder and message GETs, bounded output | `continuation.integration` | Change mailbox criteria on resume |
 | `outlook_mail_read` | `delta_messages` | `mailRead`, `policy.ts::mailDeltaScope`, `mail-delta.ts::prepareMailDelta` | Recheck folder before next page | `mail-delta.integration` | Resume after pin withdrawal |
-| `outlook_mail_read` | `export_message` | `mailRead` | MIME to private media | `message-export` | Expose raw MIME inline |
+| `outlook_mail_read` | `export_message` | `mailRead` → `message-export-key.ts::assertExportChangeKey` → `attachment-download.ts::exportMessageMime` | Verify ID and version before and after MIME streaming to private media | `message-export-key`, `outlook-attachment.integration`, `message-export` | Fetch content on stale metadata or publish after drift |
 | `outlook_mail_read` | `list_attachments`, `download_attachment` | `mailRead` | Metadata or bounded private transfer | `outlook-attachment.integration` | Trust an oversized attachment |
 | `outlook_mail_write` | `create_draft`, `update_draft` | `planMailWrite`, `mailWrite` | Create or patch intended draft | `execution-contracts.integration` | Revise the wrong message |
 | `outlook_mail_write` | `reply_draft`, `reply_all_draft`, `forward_draft`, `prepend_reply_draft` | `mailReplyForwardPlan`, `prependNativeReply` | Native draft creation or in-place edit | `index`, `execution-contracts.integration` | Create before validating the patch |
@@ -679,7 +703,7 @@ follow the named planner or adapter for the narrower decision.
 | `outlook_mail_write` | `add_message_attachment` | `planMailWrite`, `mailWrite` | Read MIME and recheck target before POST | `mail-message-attachment.integration` | Target sent during read |
 | `outlook_mail_write` | `remove_attachment` | `inspectRemoval`, `removeDraftFile` | Guarded attachment DELETE and readback | `draft-inventory`, `mail-workspace-attachment.integration` | Remove an unreviewed ID |
 | `outlook_mail_write` | `replace_attachment` | `checkReplacementGrants`, `replaceDraftFile` | Verify upload before removing original | `mail-replacement.integration` | Delete on digest mismatch |
-| `outlook_mail_write` | `sync_attachments` | `inspectSync`, `draft-sync.ts::syncPlan`, `reconcileDraft` | [Preview and apply](#draft-attachment-reconciliation); verify uploads before deletes | `mail-sync.integration`, `draft-sync` | Replay lost DELETE without readback |
+| `outlook_mail_write` | `sync_attachments` | `draft-sync.ts::syncPlan` and `syncPreflight`; `inspectSync` → `reconcileDraft` | [Preview and apply](#draft-attachment-reconciliation); verify uploads before deletes | `mail-sync.integration`, `draft-sync` | Replay lost DELETE without readback |
 | `outlook_calendar_read` | `list_calendars`, `list_events`, `search_events`, `get_event` | `calendarRead`, `eventMatchesSearch` | Scoped calendar and view GETs | `execution-contracts.integration`, `policy` | Leak another calendar |
 | `outlook_calendar_read` | `get_schedule`, `find_slots` | `calendarRead`, `authorizeAvailability`, `outlook-availability.ts::rankSlots` | Schedule requests and coverage projection | `outlook-availability` | Treat missing coverage as free |
 | `outlook_calendar_read` | `list_attachments`, `download_attachment` | `calendarRead` | Event metadata or private media | `outlook-attachment.integration` | Bypass event scope |

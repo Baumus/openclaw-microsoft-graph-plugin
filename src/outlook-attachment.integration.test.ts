@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -328,16 +328,26 @@ describe("registered own-mailbox MIME export", () => {
     expect((await tool.execute("export",params)).details.ok).toBe(false);
     expect(network).not.toHaveBeenCalled();
   });
+  it("rejects a missing expectedChangeKey before network or media I/O", async () => {
+    const network = vi.spyOn(globalThis, "fetch").mockRejectedValue(Error("unexpected"));
+    const {tool} = registeredTool("outlook_mail_read");
+    const result = await tool.execute("export", {action: request.action, messageId: request.messageId});
+    expect(result.details).toMatchObject({ok:false, code:"invalid_change_key"});
+    expect(network).not.toHaveBeenCalled();
+    expect(await readdir(mediaRoot)).toEqual([]);
+  });
+  const metadata = "/v1.0/me/messages/m";
+  const exportPaths = [metadata, metadata + "/$value", metadata];
   it.each([1, 2])("preserves version conflict at metadata check %i", async stale => {
     let count = 0;
-    vi.spyOn(globalThis,"fetch").mockImplementation(async input =>
+    const network = vi.spyOn(globalThis,"fetch").mockImplementation(async input =>
       String(input).endsWith("/$value") ? new Response("fixture") :
         Response.json({id:"m",changeKey:++count === stale ? "v2" : "v1"}));
     const {tool} = registeredTool("outlook_mail_read");
     const result = await tool.execute("export",request);
     expect(result.details).toMatchObject({ok:false,code:"message_version_changed"});
-    expect(count).toBe(stale);
-    await expect(stat(join(mediaRoot,"graphmimeexport.eml"))).rejects.toMatchObject({code:"ENOENT"});
+    expect(network.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(stale === 1 ? [metadata] : exportPaths);
+    expect(await readdir(mediaRoot)).toEqual([]);
   });
   it.each(["retire","remove","rebind","revoke"])("rejects midstream account change: %s", async change => {
     const route = {agentId:"main",sessionKey:"fixture-session",accountId:"work"};
@@ -372,6 +382,7 @@ describe("registered own-mailbox MIME export", () => {
     expect(await readFile(join(mediaRoot,"graphmimeexport.eml"),"utf8")).toBe(raw);
     expect(JSON.stringify([result,...Object.values(logger).map(fn=>fn.mock.calls)])).not.toContain("private-fixture");
     expect(JSON.stringify(result)).not.toContain(mediaRoot);
+    expect(network.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(exportPaths);
     expect(network.mock.calls.map(([,init])=>init?.method)).toEqual(["GET","GET","GET"]);
   });
 });

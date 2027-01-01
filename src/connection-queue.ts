@@ -4,7 +4,7 @@ import {RootVersionConflict,PartialRootLinks,confirmedFolder,folderSnapshot,root
 import { randomUUID } from "node:crypto";
 import { logicalFiles } from "./connection-paths.js";
 import { connectionCoverage, type SourceEvidence } from "./connection-coverage.js";
-import { scopedCandidates } from "./connection-view.js";
+import { scopedCandidates, type ProjectionGap } from "./connection-view.js";
 import { partitionRows, stageFeed, type FeedItem, type FeedPage } from "./connection-feed.js";
 
 export class FeedFailure extends Error {
@@ -225,6 +225,8 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
     for (const id of targets.keys()) if (!due.has(id)) due.set(id,0);
   }
   reconcile();
+  // Diagnostic only: a running probe is no longer eligible for edge proof.
+  let probingId:string|undefined;
   let busy = false;
   const idleWaiters = new Set<()=>void>();
   let throttledUntil=store?.retryAt() ?? 0;
@@ -335,6 +337,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
         due.delete(id);
         try {
           if((probes.delete(id) || (localOnly.has(id) && !scan)) && children) {
+            probingId=id;
             if(await confirmedFolder(target,children,signal,current)) {
               scans.set(id,folderSnapshot(target,current,children,reserve));
               due.set(id,0);
@@ -415,6 +418,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
       for (const time of due.values()) next = Math.min(next,time);
       return next;
     } finally {
+      probingId=undefined;
       busy = false;
       for (const wake of idleWaiters) wake();
     }
@@ -472,20 +476,41 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
     pageGeneration:()=>instance+":"+revision,
     candidates(root:Target, gate:Omit<Parameters<typeof scopedCandidates>[1],"source">,
       match:(path:string)=>boolean, limit:number,
-      checkMissing?:(target:Target,path:string)=>Promise<boolean>) {
+      checkMissing?:(target:Target,path:string,active:()=>boolean)=>Promise<boolean>) {
       const start=candidateRevision;
-      const active=()=>!invalid && candidateRevision===start && current() && gate.current() &&
-        rootIds.includes(key(root)) && confirmed.has(key(root));
-      // Only a failed folder metadata probe qualifies, never a Delta error.
-      // Recheck each excluded edge before positive hints can be released.
+      const rootId=key(root);
+      const classify=(id:string):ProjectionGap=>{
+        const state=scans.has(id)?"scan":probes.has(id) || probingId===id?"probe":
+          missingFolders.has(id)?"missing":failed.has(id)?"failed":
+          !confirmed.has(id)?"unconfirmed":"other";
+        return `${id===rootId?"root":"link"}_${state}`;
+      };
+      let gap:ProjectionGap|undefined;
+      // A scheduled or failed folder probe only nominates an absent feed.
+      // Every excluded edge still needs fresh source and destination proof.
+      const needsProof=(target:Target)=>{
+        const id=key(target);
+        return !snapshots.has(id) && (probes.has(id) || missingFolders.has(id));
+      };
       const excluded=new Map<string,Target>();
+      const active=()=>!invalid && candidateRevision===start && current() && gate.current() &&
+        rootIds.includes(key(root)) && confirmed.has(key(root)) &&
+        [...excluded.values()].every(needsProof);
       return scopedCandidates(root,{
         ...gate,current:active,
-        onFailure:reason=>gate.onFailure?.(candidateRevision!==start?"stale_revision":reason),
+        onFailure:reason=>{
+          if(candidateRevision!==start) return gate.onFailure?.("stale_revision");
+          if(reason==="unknown" && rootIds.includes(rootId) && !confirmed.has(rootId)) gap=classify(rootId);
+          if(gap && (reason==="unknown" || reason==="incomplete_projection")) return gate.onFailure?.(reason,gap);
+          gate.onFailure?.(reason);
+        },
         allowed:(path,row)=>{
           if(!gate.allowed(path,row)) return false;
-          if(checkMissing && row.target && missingFolders.has(key(row.target))) {
-            if(path.includes("/") || excluded.size>=8) throw Error("unverified_link");
+          if(checkMissing && row.target && needsProof(row.target)) {
+            if(path.includes("/") || excluded.size>=8) {
+              gap??=classify(key(row.target));
+              throw Error("unverified_link");
+            }
             excluded.set(path,row.target);
             return false;
           }
@@ -493,11 +518,21 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
         },
         prepareRoutes:async paths=>{
           if(gate.prepareRoutes && !await gate.prepareRoutes(paths)) return false;
-          for(const [path,target] of excluded)
-            if(!active() || !await checkMissing?.(target,path)) return false;
+          for(const [path,target] of excluded) {
+            // Keep the first unresolved source on refusal or exception only.
+            gap=classify(key(target));
+            if(!active() || !await checkMissing?.(target,path,active)) return false;
+            gap=undefined;
+          }
           return active();
         },
-        source:t=>active() && confirmed.has(key(t)) ? snapshots.get(key(t))?.rows.values() : undefined
+        source:t=>{
+          if(!active()) return undefined;
+          const id=key(t);
+          const rows=confirmed.has(id) ? snapshots.get(id)?.rows.values() : undefined;
+          if(!rows) gap??=classify(id);
+          return rows;
+        }
       },match,limit);
     }
   });

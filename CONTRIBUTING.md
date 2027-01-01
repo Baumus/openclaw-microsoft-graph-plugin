@@ -13,7 +13,7 @@ Contributions are welcome through normal repository review. Keep changes bounded
   and [route inventory](docs/capability-matrix.md) before changing an operation.
   For search retain the [focused selectors](docs/ARCHITECTURE.md#scoped-search-decisions).
 - **Release verification:** follow [listing verification](#listing-verification)
-  and record observations in [the worksheet](docs/LISTING_CHECKS.md).
+  and keep one [release evidence record](docs/LISTING_CHECKS.md).
   [Change history](CHANGELOG.md), design notes, pilot measurements and past
   candidate reports are not current release evidence or publication authority.
 
@@ -265,10 +265,10 @@ approvals and human wait separately. CI runs no inference.
 
 ## Listing verification
 
-Use this worksheet in the release record. Never publish as part of these checks.
-Record UTC date, observer, package version, tag, full source SHA, artifact
-digest, surface URL, viewport, sanitized captures, discrepancies and status
-(pass, fail or pending). An unobserved surface is pending, not passed.
+Copy the [release evidence record](docs/LISTING_CHECKS.md) once per candidate
+into the release review. Use it for dependency changes, package checks and
+listing observations together. Never publish, deploy or activate as part of
+verification. The record documents existing checks, not release authority.
 
 ### Before release
 
@@ -277,7 +277,8 @@ For linked filing, separately from automated tests, require explicit operator pe
 - Start from the exact proposed tag in a clean worktree. Record
   `git rev-parse HEAD` and confirm the tag resolves to it. Run the
   [contributor checks](#required-checks) and CI matrix for that revision.
-  Inspect `npm pack --json` and the extracted archive: compare README, package
+  Follow the [local packaging steps](docs/LISTING_CHECKS.md#local-package-dry-run)
+  and inspect the extracted archive: compare README, package
   and manifest descriptions, identity, version, host/API and Node ranges,
   install command, linked documentation and assets byte-for-byte with the tag.
   Check built metadata against source. Record SHA-256 and any differences.

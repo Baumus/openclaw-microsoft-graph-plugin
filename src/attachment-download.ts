@@ -1,5 +1,6 @@
 import { followsOneDriveShortcuts, resolveShortcutRead } from "./onedrive-shortcuts.js";
 import { createHash } from "node:crypto";
+import { assertExportChangeKey } from "./message-export-key.js";
 import { withTransfer } from "./transfer-cleanup.js";
 import { drivePath, graphRequest, graphStreamRequest, ONEDRIVE_READ_MAX_BYTES, OUTLOOK_ATTACHMENT_MAX_BYTES, safeDriveItem, safeId } from "./graph.js";
 import type { AllowedRoot } from "./policy.js";
@@ -280,7 +281,7 @@ export async function exportMessageMime(options: Omit<DownloadOutlookAttachmentO
   const { token, messageId, expectedChangeKey, signal, maxBytes, readIdleTimeoutMs, fetchFn = fetch } = options;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > OUTLOOK_ATTACHMENT_MAX_BYTES) throw new Error("invalid_byte_limit");
   if (!Number.isSafeInteger(readIdleTimeoutMs) || readIdleTimeoutMs < 1 || readIdleTimeoutMs > 30000) throw new Error("invalid_request_timeout");
-  if (typeof expectedChangeKey !== "string" || !expectedChangeKey.trim() || expectedChangeKey.length > 1024) throw new Error("invalid_change_key");
+  assertExportChangeKey(expectedChangeKey);
   const base = "/me/messages/" + safeId(messageId);
   const guard = () => { signal?.throwIfAborted(); options.assertCurrent(); };
   async function verify() {

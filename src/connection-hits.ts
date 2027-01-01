@@ -1,4 +1,4 @@
-import { ambiguousAlias, type ProjectionReason } from "./connection-view.js";
+import { ambiguousAlias, type ProjectionGap, type ProjectionReason } from "./connection-view.js";
 import { feedUrl } from "./connection-page.js";
 import { routeRanker } from "./onedrive-filename-index.js";
 import { graphRequest, safeId, safeDriveItem } from "./graph.js";
@@ -13,7 +13,7 @@ export type ConnectionPhase="projection"|"prepare"|"verify"|"empty";
 // before disclosing even one logical path.
 export async function exactConnectionHits(queue:ReturnType<typeof connectionQueue>,root:AllowedRoot,
   token:string,signal:AbortSignal,exact:string,current:()=>boolean,
-  prepare:(directories:string[])=>Promise<boolean>, directory="", directOnly=false, ranked=false, phase?:(value:ConnectionPhase,reason?:ProjectionReason)=>void) {
+  prepare:(directories:string[])=>Promise<boolean>, directory="", directOnly=false, ranked=false, phase?:(value:ConnectionPhase,reason?:ProjectionReason,gap?:ProjectionGap)=>void) {
   const score=ranked ? routeRanker(exact) : undefined;
   const prefix=directory ? directory+"/" : "";
   const matches=(path:string)=>path.startsWith(prefix) &&
@@ -36,7 +36,10 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
   let projecting=true;
   phase?.("projection");
   const result=await queue.candidates({drive:root.drive_id,item:root.item_id},{
-    onFailure:reason=>{if(projecting) phase?.("projection",reason);},
+    onFailure:(reason,gap)=>{
+      if(projecting) phase?.("projection",reason,gap);
+      else if(gap) phase?.("prepare",undefined,gap);
+    },
     current,uniquePhysical:true,requireComplete:true,preflight:async()=>current(),
     allowed:(path,row)=>{
       if(rows.has(path)) throw ambiguousAlias;
@@ -77,21 +80,21 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
       verified.set(file.path,safeDriveItem(root,metadata));
       return true;
     }
-  },matches,100,async (target,path)=>{
+  },matches,100,async (target,path,active)=>{
     // Only direct links under the prepared drive root; replay each source
     // before contacting its pinned destination. Never trust a cached edge alone.
-    if(root.path!=="/" || root.shortcut_bindings || !root.include_descendants || !current()) return false;
+    if(root.path!=="/" || root.shortcut_bindings || !root.include_descendants || !active()) return false;
     const source=await graphRequest(token,
       "/drives/"+safeId(root.drive_id)+"/items/"+safeId(root.item_id)+":/"+encodeURIComponent(path)+":?$select=id,name,parentReference,remoteItem",
       {signal},guarded);
-    if(!current() || source?.id!==rows.get(path)?.id || source.name!==path ||
+    if(!active() || source?.id!==rows.get(path)?.id || source.name!==path ||
       source.parentReference?.driveId!==root.drive_id || source.parentReference?.id!==root.item_id ||
       source.remoteItem?.id!==target.item || source.remoteItem.parentReference?.driveId!==target.drive ||
       !source.remoteItem.folder || source.remoteItem.file) return false;
     const url=feedUrl(target).split("/delta?")[0]+"?$select=id";
     const response=await guarded(url,{headers:{Authorization:"Bearer "+token},signal,redirect:"error"});
     await response.body?.cancel();
-    return response.status===404 && current();
+    return response.status===404 && active();
   });
   if(result.status==="partial" && !result.files.length) phase?.("empty");
   if(!result.files.length || !current()) return [];

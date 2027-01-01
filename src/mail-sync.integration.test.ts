@@ -126,9 +126,11 @@ async function fixture(fault = "", operations = grants) {
     }
     if (method === "GET" && pathname === path) {
       if (loseReadback) {
+        trace.push("readback:403");
         loseReadback = false;
         return new Response(null, { status: 403 });
       }
+      trace.push(searchParams.get("$select")?.includes("subject") ? "draft" : "version");
       return Response.json(d.message);
     }
     if (method === "GET" && pathname === collection) {
@@ -136,6 +138,7 @@ async function fixture(fault = "", operations = grants) {
         trace.push("page2");
         return Response.json({ value: d.files.slice(2).map(metadata) });
       }
+      trace.push("page1");
       return Response.json({ value: d.files.slice(0, 2).map(metadata),
         "@odata.nextLink": origin + collection + "?$skiptoken=second" });
     }
@@ -160,7 +163,10 @@ async function fixture(fault = "", operations = grants) {
     const item = d.files.find(f => f.id === id);
     if (!item) return reject();
     if (method === "GET") {
-      if (!raw) return Response.json(metadata(item));
+      if (!raw) {
+        trace.push("metadata:" + id);
+        return Response.json(metadata(item));
+      }
       if (raw !== "$value") return reject();
       trace.push("bytes:" + id);
       if (fault === "session-digest" && id === "new-large") return new Response(item.bytes.slice(0, -1) + "!");
@@ -173,6 +179,7 @@ async function fixture(fault = "", operations = grants) {
       d.files = d.files.filter(f => f.id !== id);
       bump();
       if (fault.startsWith("delete-timeout") && id === "old2") {
+        trace.push("lost-delete-response");
         loseReadback = fault === "delete-timeout-unverified";
         throw new DOMException("deadline", "TimeoutError");
       }
@@ -206,8 +213,25 @@ async function fixture(fault = "", operations = grants) {
     await call.gate.requireApproval.onResolution(decision);
     return call;
   };
-  return { d, inbound, prepare, preview, apply, trace, writes, unexpected, large };
+  return { network: x.network, d, inbound, prepare, preview, apply, trace, writes, unexpected, large };
 }
+
+// Expected provider calls for the synthetic two-page draft, independent of the planner.
+const inventory = ["draft", "page1", "page2", "version"];
+const inspectTarget = (id: string) => [...inventory, "metadata:" + id, "version"];
+const review = [...inventory, ...inspectTarget("old2"), ...inspectTarget("old1")];
+const verifyUpload = (key: string) => [...inventory, "post:" + key, ...inventory,
+  "metadata:new-" + key, "bytes:new-" + key, ...inventory];
+const uploads = [...review, ...verifyUpload("plus"), ...verifyUpload("swap")];
+const remove = (id: string) => [...inspectTarget(id), "delete:" + id, ...inventory, ...inventory];
+const completedUploads = [
+  { step: "upload:plus", attachmentId: "new-plus" },
+  { step: "upload:swap", attachmentId: "new-swap" },
+];
+const completedSync = [...completedUploads,
+  { step: "remove:old2", attachmentId: "old2" },
+  { step: "remove:old1", attachmentId: "old1" },
+];
 
 it.each(["session-ok", "session-timeout", "session-digest"])(
   "requires completed upload session and matching downloaded digest before draft deletion: %s", async fault => {
@@ -232,7 +256,7 @@ it.each(["session-ok", "session-timeout", "session-digest"])(
         pending: ["remove:old1"], inventoryAdditionIds: ["new-large"], changeKey: "v2" });
     }
     expect((await call.execute()).ok).toBe(false);
-    expect(f.trace.filter(t => t !== "page2")).toEqual(timeout ? ["partial", "lost-response"] :
+    expect(f.trace.filter(t => !inventory.includes(t) && !t.startsWith("metadata:"))).toEqual(timeout ? ["partial", "lost-response"] :
       ["partial", "201", "bytes:new-large", ...(success ? ["delete:old1"] : [])]);
     const session = "/api/v2.0/AttachmentSessions('synthetic')";
     const collection = "/v1.0/me/messages/alpha/attachments";
@@ -255,11 +279,12 @@ it.each(["account", "session"])("rejects %s substitution after sync approval", a
 it("continues after lost DELETE response only after inventory confirms removal, without replay", async () => {
   const f = await fixture("delete-timeout");
   const call = await f.apply((await f.preview()).binding);
-  expect(await call.execute()).toMatchObject({ ok: true, verified: true, changeKey: "v5",
+  f.trace.length = 0;
+  expect(await call.execute()).toMatchObject({ ok: true, verified: true, changeKey: "v5", completed: completedSync,
     inventory: ["logo", "new-plus", "new-swap", "retain"], pending: [], uncertain: [] });
   expect((await call.execute()).ok).toBe(false);
-  expect(f.trace.filter(t => t.startsWith("delete:"))).toEqual(["delete:old2", "delete:old1"]);
-  expect(f.trace.slice(f.trace.indexOf("delete:old2") + 1, f.trace.indexOf("delete:old1"))).toContain("page2");
+  expect(f.trace).toEqual([...uploads, ...inspectTarget("old2"), "delete:old2", "lost-delete-response",
+    ...inventory, ...inventory, ...remove("old1")]);
   expect(f.writes.map(route => route.split(" ")[0])).toEqual(["POST", "POST", "DELETE", "DELETE"]);
   expect(f.unexpected).toEqual([]);
 });
@@ -267,39 +292,48 @@ it("continues after lost DELETE response only after inventory confirms removal, 
 it("stops after lost DELETE response and failed readback without replay or further deletion", async () => {
   const f = await fixture("delete-timeout-unverified");
   const call = await f.apply((await f.preview()).binding);
+  f.trace.length = 0;
   const result = await call.execute();
-  expect(result).toMatchObject({ ok: false, safeToRetry: false, changeKey: "v4",
+  expect(result).toMatchObject({ ok: false, error: "attachment_sync_unverified", safeToRetry: false,
+    outcomeUnknown: true, writeAttempted: true, completed: completedUploads, changeKey: "v4",
     uncertain: ["remove:old2"], pending: ["remove:old1"],
     inventory: ["logo", "new-plus", "new-swap", "old1", "retain"] });
-  expect(result.completed.map((c: any) => c.step)).toEqual(["upload:plus", "upload:swap"]);
   expect((await call.execute()).ok).toBe(false);
   expect(f.writes.map(route => route.split(" ")[0])).toEqual(["POST", "POST", "DELETE"]);
-  expect(f.trace.filter(t => t.startsWith("delete:"))).toEqual(["delete:old2"]);
+  expect(f.trace).toEqual([...uploads, ...inspectTarget("old2"), "delete:old2", "lost-delete-response",
+    "readback:403", ...inventory]);
   expect(f.unexpected).toEqual([]);
 });
 
 it("previews deterministically, verifies both uploads before deleting by ID, and converges without replay", async () => {
   const f = await fixture();
   const original = structuredClone(f.d);
-  const { plan, binding } = await f.preview();
-  expect(plan).toMatchObject({ keep: ["logo", "retain"], remove: ["old2"],
-    add: [{ clientKey: "plus" }], replace: [{ clientKey: "swap", replaceId: "old1" }] });
+  const preview = await f.preview();
+  const { plan, binding } = preview;
+  expect(preview).toMatchObject({ action: "sync_attachments", messageId: "alpha", preview: true,
+    changeKey: "v1", inventory: ["logo", "old1", "old2", "retain"], binding: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  const { attachmentMediaUri: _plus, ...plus } = upload("plus");
+  const { attachmentMediaUri: _swap, ...swap } = upload("swap", "old1");
+  expect(plan).toEqual({ keep: ["logo", "retain"], remove: ["old2"], add: [plus], replace: [swap] });
+  expect(f.trace).toEqual(review);
+  expect(f.writes).toEqual([]);
   const reordered = desired();
   reordered.keep.reverse();
   reordered.uploads.reverse();
   expect(await f.preview({ desired: reordered })).toMatchObject({ plan, binding });
-  expect(f.trace).toContain("page2");
+  expect(f.trace).toEqual([...review, ...review]);
+  f.trace.length = 0;
   const call = await f.apply(binding);
+  expect(f.trace).toEqual(review);
   const second = await call.repeat();
   expect(second.block, second.blockReason).not.toBe(true);
   expect(second.requireApproval).toBeUndefined();
   expect(f.writes).toEqual([]);
+  f.trace.length = 0;
   const result = await call.execute();
-  expect(result).toMatchObject({ ok: true, mutationApplied: true, pending: [], uncertain: [], changeKey: "v5" });
-  const firstDelete = f.trace.findIndex(s => s.startsWith("delete:"));
-  expect(firstDelete).toBeGreaterThan(0);
-  expect(f.trace.slice(0, firstDelete)).toEqual(expect.arrayContaining(["bytes:new-plus", "bytes:new-swap"]));
-  expect(f.trace.filter(s => s.startsWith("delete:")).sort()).toEqual(["delete:old1", "delete:old2"]);
+  expect(result).toMatchObject({ ok: true, verified: true, mutationApplied: true, plan, binding,
+    completed: completedSync, pending: [], uncertain: [], changeKey: "v5" });
+  expect(f.trace).toEqual([...uploads, ...remove("old2"), ...remove("old1")]);
   expect(f.d.message).toEqual({ ...original.message, changeKey: "v5" });
   const expected = [...original.files.slice(2), file("new-plus", "one.png", "plus"), file("new-swap", "one.png", "swap")];
   expect(f.d.files).toHaveLength(expected.length);
@@ -336,16 +370,24 @@ it.each(["duplicate-key", "duplicate-file", "duplicate-id", "missing", "clear", 
 
 it.each(grants)("requires explicit %s despite wildcard grants", async missing => {
   const f = await fixture("", grants.filter(g => g !== missing));
-  const call = await f.prepare();
-  if (call.gate.block) expect(call.gate.blockReason).toContain("access_denied");
-  else {
-    const result = await call.execute();
-    if (!result.ok) expect(JSON.stringify(result)).toContain("access_denied");
-    else {
-      const { gate } = await f.prepare({ apply: true, binding: result.binding });
-      expect(gate).toMatchObject({ block: true, blockReason: expect.stringContaining("access_denied") });
-    }
+  for (const extra of [{}, { apply: true, binding: "0".repeat(64) }]) {
+    const { gate } = await f.prepare(extra);
+    expect(gate).toMatchObject({ block: true, blockReason: "access_denied" });
+    expect(gate.requireApproval).toBeUndefined();
   }
+  expect(f.network).not.toHaveBeenCalled();
+  expect(f.writes).toEqual([]);
+});
+
+it("rejects a stale change key before listing attachments or requesting approval", async () => {
+  const f = await fixture();
+  const { binding, changeKey } = await f.preview();
+  f.d.message.changeKey = "v2";
+  f.trace.length = 0;
+  const { gate } = await f.prepare({ apply: true, binding, expectedChangeKey: changeKey });
+  expect(gate).toMatchObject({ block: true, blockReason: "item_conflict" });
+  expect(gate.requireApproval).toBeUndefined();
+  expect(f.trace).toEqual(["draft"]);
   expect(f.writes).toEqual([]);
 });
 
@@ -360,13 +402,19 @@ it.each(["version", "inventory", "directive", "binding", "deny", "changed-input"
       const call = await f.apply(binding, mode === "deny" ? "deny" : "allow-once");
       if (mode === "changed-media") await writeFile(join(f.inbound, "swap.png"), "xxxx");
       if (mode === "after-approval") f.d.message.subject = "edit";
-      expect((await call.execute(mode === "changed-input" ? { desired: altered } : {})).ok).toBe(false);
+      f.trace.length = 0;
+      const result = await call.execute(mode === "changed-input" ? { desired: altered } : {});
+      const error = mode === "changed-media" ? "invalid_source_fingerprint" :
+        mode === "after-approval" ? "item_conflict" : "approval_context_invalid_or_changed";
+      expect(result).toMatchObject({ ok: false, error });
+      expect(f.trace).toEqual(mode === "changed-media" ? review : mode === "after-approval" ? inventory : []);
     } else {
       if (mode === "version") f.d.message.changeKey = "v2";
       if (mode === "inventory") f.d.files[2]!.name = "renamed.txt";
       const { gate } = await f.prepare({ apply: true, binding: mode === "binding" ? "0".repeat(64) : binding,
         desired: mode === "directive" ? altered : desired() });
-      expect(gate.block).toBe(true);
+      expect(gate).toMatchObject({ block: true, blockReason: "item_conflict" });
+      expect(f.trace).toEqual([...review, ...inventory]);
       expect(gate.requireApproval).toBeUndefined();
     }
     expect(f.writes).toEqual([]);
@@ -378,12 +426,19 @@ it.each(["timeout", "ambiguous", "conflict", "digest", "edit", "remove"])(
     const original = structuredClone(f.d.files);
     const { binding } = await f.preview();
     const call = await f.apply(binding);
+    f.trace.length = 0;
     const result = await call.execute();
-    expect(result).toMatchObject({ ok: false, safeToRetry: false, changeKey: f.d.message.changeKey,
-      completed: expect.any(Array), uncertain: expect.any(Array), pending: expect.any(Array) });
-    expect(result.completed.length).toBeGreaterThan(0);
-    expect(result.pending.length).toBeGreaterThan(0);
-    if (fault !== "remove") expect(result.uncertain.length).toBeGreaterThan(0);
+    const removing = fault === "remove";
+    expect(result).toMatchObject({ ok: false, error: "attachment_sync_unverified", safeToRetry: false,
+      writeAttempted: true, outcomeUnknown: true, changeKey: "v3",
+      completed: removing ? completedUploads : [completedUploads[0]],
+      uncertain: [removing ? "remove:old2" : "upload:swap"],
+      pending: removing ? ["remove:old1"] : ["remove:old2", "remove:old1"] });
+    expect(f.trace).toEqual(removing ?
+      [...uploads, ...inspectTarget("old2"), "delete:old2", ...inventory, ...inventory] :
+      [...review, ...verifyUpload("plus"), ...inventory, "post:swap",
+        ...(fault === "timeout" ? [] : inventory),
+        ...(fault === "digest" ? ["metadata:new-swap", "bytes:new-swap"] : []), ...inventory]);
     expect([...result.inventory].sort()).toEqual(f.d.files.map(item => item.id).sort());
     if (fault === "conflict") {
       expect(result.uploadResponseId).toBe("reported");

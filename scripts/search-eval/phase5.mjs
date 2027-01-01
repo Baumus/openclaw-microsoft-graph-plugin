@@ -12,8 +12,10 @@ import { checkArchiveEntries, stageArchive } from "./phase5-pins.mjs";
 const [, , action, split, output, archive] = process.argv;
 const dir = import.meta.dirname;
 const repo = resolve(dir, "../..");
-const rules = digest(readFileSync(join(dir, "phase5-score.mjs")));
-const selected = split === "lifecycle" ? ["children", "confirmed", "linked"] : split === "dev" ? modes : ["variants"];
+const qualification = split === "qualification";
+const rules = digest(readFileSync(join(dir, qualification ? "qualification.mjs" : "phase5-score.mjs")));
+const selected = qualification ? ["complete", "pending"] :
+  split === "lifecycle" ? ["children", "confirmed", "linked"] : split === "dev" ? modes : ["variants"];
 
 function measure(staged, pkg, mode) {
   const home = mkdtempSync("/tmp/installed-search-");
@@ -50,23 +52,24 @@ function run() {
     const revision = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
     const results = Object.fromEntries(selected.map(mode => [mode, measure(staged, pkg, mode)]));
     staged.verify();
-    return { seed, split, rules, revision, archive: staged.hash, version: pkg.version, cpu: cpus()[0].model,
+    return { seed: qualification ? "synthetic-530-v1" : seed, split, rules, revision, archive: staged.hash, version: pkg.version, cpu: cpus()[0].model,
       logicalCpus: cpus().length, node: process.version, os: [platform(), release(), arch()], results };
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
 try {
-  assert(["run", "score"].includes(action) && ["dev", "heldout", "lifecycle"].includes(split) && output,
-    "run|score dev|heldout|lifecycle OUTPUT [TARBALL]");
-  const data = split !== "lifecycle" && fixture(split);
+  assert(["run", "score"].includes(action) && (qualification ? action === "run" : ["dev", "heldout", "lifecycle"].includes(split)) && output,
+    "run|score dev|heldout|lifecycle OUTPUT [TARBALL] or run qualification OUTPUT TARBALL");
+  const data = !qualification && split !== "lifecycle" && fixture(split);
   const raw = action === "run" ? run() : JSON.parse(readFileSync(output));
   if (action === "run") writeFileSync(output, JSON.stringify(raw), { flag: "wx", mode: 0o600 });
   const { results, ...metadata } = raw;
-  assert(raw.split === split && raw.seed === seed && raw.rules === rules, "benchmark version mismatch");
+  assert(raw.split === split && raw.seed === (qualification ? "synthetic-530-v1" : seed) && raw.rules === rules, "benchmark version mismatch");
   assert.deepEqual(Object.keys(results), selected);
   const reports = selected.map(mode => {
     const parts = results[mode];
     assert.equal(parts.length, 2);
+    if (qualification) return { mode, parts };
     if (!data) {
       const [first, restart] = parts;
       assert(first.liveDefault && restart.reused && restart.revoked && restart.disabled &&

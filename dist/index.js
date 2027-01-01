@@ -1,10 +1,11 @@
 // src/connection-diagnostic.ts
-function logInconclusive(info, phase, reason) {
+function logInconclusive(info, phase, reason, gap) {
   try {
     info(JSON.stringify({
       event: "microsoft_graph_search_inconclusive",
       phase,
-      reason: phase === "projection" ? reason : void 0
+      reason: phase === "projection" ? reason : void 0,
+      gap: phase === "projection" || phase === "prepare" ? gap : void 0
     }));
   } catch {
   }
@@ -3415,8 +3416,9 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
   let projecting = true;
   phase?.("projection");
   const result2 = await queue.candidates({ drive: root3.drive_id, item: root3.item_id }, {
-    onFailure: (reason) => {
-      if (projecting) phase?.("projection", reason);
+    onFailure: (reason, gap) => {
+      if (projecting) phase?.("projection", reason, gap);
+      else if (gap) phase?.("prepare", void 0, gap);
     },
     current,
     uniquePhysical: true,
@@ -3476,19 +3478,19 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
       verified.set(file.path, safeDriveItem(root3, metadata));
       return true;
     }
-  }, matches4, 100, async (target, path) => {
-    if (root3.path !== "/" || root3.shortcut_bindings || !root3.include_descendants || !current()) return false;
+  }, matches4, 100, async (target, path, active) => {
+    if (root3.path !== "/" || root3.shortcut_bindings || !root3.include_descendants || !active()) return false;
     const source2 = await graphRequest(
       token2,
       "/drives/" + safeId(root3.drive_id) + "/items/" + safeId(root3.item_id) + ":/" + encodeURIComponent(path) + ":?$select=id,name,parentReference,remoteItem",
       { signal },
       guarded
     );
-    if (!current() || source2?.id !== rows.get(path)?.id || source2.name !== path || source2.parentReference?.driveId !== root3.drive_id || source2.parentReference?.id !== root3.item_id || source2.remoteItem?.id !== target.item || source2.remoteItem.parentReference?.driveId !== target.drive || !source2.remoteItem.folder || source2.remoteItem.file) return false;
+    if (!active() || source2?.id !== rows.get(path)?.id || source2.name !== path || source2.parentReference?.driveId !== root3.drive_id || source2.parentReference?.id !== root3.item_id || source2.remoteItem?.id !== target.item || source2.remoteItem.parentReference?.driveId !== target.drive || !source2.remoteItem.folder || source2.remoteItem.file) return false;
     const url = feedUrl(target).split("/delta?")[0] + "?$select=id";
     const response = await guarded(url, { headers: { Authorization: "Bearer " + token2 }, signal, redirect: "error" });
     await response.body?.cancel();
-    return response.status === 404 && current();
+    return response.status === 404 && active();
   });
   if (result2.status === "partial" && !result2.files.length) phase?.("empty");
   if (!result2.files.length || !current()) return [];
@@ -5367,6 +5369,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     for (const id4 of targets2.keys()) if (!due.has(id4)) due.set(id4, 0);
   }
   reconcile();
+  let probingId;
   let busy = false;
   const idleWaiters = /* @__PURE__ */ new Set();
   let throttledUntil = store2?.retryAt() ?? 0;
@@ -5476,6 +5479,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         due.delete(id4);
         try {
           if ((probes.delete(id4) || localOnly.has(id4) && !scan) && children2) {
+            probingId = id4;
             if (await confirmedFolder(target, children2, signal, current)) {
               scans.set(id4, folderSnapshot(target, current, children2, reserve));
               due.set(id4, 0);
@@ -5547,6 +5551,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       for (const time2 of due.values()) next = Math.min(next, time2);
       return next;
     } finally {
+      probingId = void 0;
       busy = false;
       for (const wake of idleWaiters) wake();
     }
@@ -5609,16 +5614,34 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     pageGeneration: () => instance + ":" + revision,
     candidates(root3, gate, match, limit3, checkMissing) {
       const start2 = candidateRevision;
-      const active = () => !invalid2 && candidateRevision === start2 && current() && gate.current() && rootIds.includes(key(root3)) && confirmed.has(key(root3));
+      const rootId = key(root3);
+      const classify = (id4) => {
+        const state = scans.has(id4) ? "scan" : probes.has(id4) || probingId === id4 ? "probe" : missingFolders.has(id4) ? "missing" : failed.has(id4) ? "failed" : !confirmed.has(id4) ? "unconfirmed" : "other";
+        return `${id4 === rootId ? "root" : "link"}_${state}`;
+      };
+      let gap;
+      const needsProof = (target) => {
+        const id4 = key(target);
+        return !snapshots.has(id4) && (probes.has(id4) || missingFolders.has(id4));
+      };
       const excluded = /* @__PURE__ */ new Map();
+      const active = () => !invalid2 && candidateRevision === start2 && current() && gate.current() && rootIds.includes(key(root3)) && confirmed.has(key(root3)) && [...excluded.values()].every(needsProof);
       return scopedCandidates(root3, {
         ...gate,
         current: active,
-        onFailure: (reason) => gate.onFailure?.(candidateRevision !== start2 ? "stale_revision" : reason),
+        onFailure: (reason) => {
+          if (candidateRevision !== start2) return gate.onFailure?.("stale_revision");
+          if (reason === "unknown" && rootIds.includes(rootId) && !confirmed.has(rootId)) gap = classify(rootId);
+          if (gap && (reason === "unknown" || reason === "incomplete_projection")) return gate.onFailure?.(reason, gap);
+          gate.onFailure?.(reason);
+        },
         allowed: (path, row) => {
           if (!gate.allowed(path, row)) return false;
-          if (checkMissing && row.target && missingFolders.has(key(row.target))) {
-            if (path.includes("/") || excluded.size >= 8) throw Error("unverified_link");
+          if (checkMissing && row.target && needsProof(row.target)) {
+            if (path.includes("/") || excluded.size >= 8) {
+              gap ??= classify(key(row.target));
+              throw Error("unverified_link");
+            }
             excluded.set(path, row.target);
             return false;
           }
@@ -5626,11 +5649,20 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         },
         prepareRoutes: async (paths2) => {
           if (gate.prepareRoutes && !await gate.prepareRoutes(paths2)) return false;
-          for (const [path, target] of excluded)
-            if (!active() || !await checkMissing?.(target, path)) return false;
+          for (const [path, target] of excluded) {
+            gap = classify(key(target));
+            if (!active() || !await checkMissing?.(target, path, active)) return false;
+            gap = void 0;
+          }
           return active();
         },
-        source: (t) => active() && confirmed.has(key(t)) ? snapshots.get(key(t))?.rows.values() : void 0
+        source: (t) => {
+          if (!active()) return void 0;
+          const id4 = key(t);
+          const rows = confirmed.has(id4) ? snapshots.get(id4)?.rows.values() : void 0;
+          if (!rows) gap ??= classify(id4);
+          return rows;
+        }
       }, match, limit3);
     }
   });
@@ -5940,7 +5972,25 @@ function verifyDraftInventory(expected, actual) {
 }
 
 // src/draft-sync.ts
-function syncPlan(inventory, snapshot2, account, messageId, desired) {
+function isSyncPreview(p) {
+  const desired = p.desired;
+  return (p.apply === void 0 || p.apply === false) && p.binding === void 0 && typeof p.messageId === "string" && !!p.messageId.trim() && typeof p.expectedChangeKey === "string" && !!p.expectedChangeKey.trim() && Array.isArray(desired?.keep) && Array.isArray(desired.remove) && Array.isArray(desired.uploads);
+}
+function validateSyncRequest(p) {
+  if (!p.desired || p.messageId === "." || p.messageId === ".." || typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024 || (p.apply === true ? typeof p.binding !== "string" : p.binding !== void 0)) throw Error("invalid_attachment_set");
+}
+function* syncPreflight(steps, maxBytes3) {
+  for (const step of steps) if (step.kind === "remove") yield step;
+  let total = 0;
+  for (const step of steps) {
+    if (step.kind !== "upload") continue;
+    total += step.file.sourceByteSize;
+    if (total > maxBytes3) throw Error("invalid_attachment_set");
+    yield step;
+  }
+}
+function syncPlan(inventory, snapshot2, account, request) {
+  const { messageId, desired } = request;
   const { keep, remove, uploads } = desired;
   if (!Array.isArray(keep) || !Array.isArray(remove) || !Array.isArray(uploads) || keep.length > 512 || remove.length + uploads.length > 10 || inventory.size + uploads.length > 512)
     throw Error("invalid_attachment_set");
@@ -5983,7 +6033,12 @@ function syncPlan(inventory, snapshot2, account, messageId, desired) {
     replace: publicUploads.filter((u) => u.replaceId !== void 0)
   };
   const binding = createHash10("sha256").update(JSON.stringify(["sync-v1", account, messageId, snapshot2, plan2, ordered])).digest("hex");
-  return { plan: plan2, binding, ordered };
+  if (request.apply === true && request.binding !== binding) throw Error("item_conflict");
+  const steps = [];
+  for (const file of ordered) steps.push({ kind: "upload", label: "upload:" + file.clientKey, file });
+  const removals = [...plan2.remove, ...plan2.replace.map((file) => file.replaceId)];
+  for (const attachmentId of removals) steps.push({ kind: "remove", label: "remove:" + attachmentId, attachmentId });
+  return { plan: plan2, binding, steps };
 }
 
 // src/shortcut-upgrade.ts
@@ -8983,6 +9038,15 @@ import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 
 // src/attachment-download.ts
 import { createHash as createHash17 } from "node:crypto";
+
+// src/message-export-key.ts
+var MAX_EXPORT_CHANGE_KEY_LENGTH = 1024;
+function assertExportChangeKey(key4) {
+  if (typeof key4 !== "string" || !key4.trim() || key4.length > MAX_EXPORT_CHANGE_KEY_LENGTH)
+    throw new Error("invalid_change_key");
+}
+
+// src/attachment-download.ts
 var MAX_SAFE_FILENAME_BYTES = 180;
 function fail(message) {
   throw new Error(message);
@@ -9226,7 +9290,7 @@ async function exportMessageMime(options) {
   const { token: token2, messageId, expectedChangeKey, signal, maxBytes: maxBytes3, readIdleTimeoutMs, fetchFn = fetch } = options;
   if (!Number.isSafeInteger(maxBytes3) || maxBytes3 < 1 || maxBytes3 > OUTLOOK_ATTACHMENT_MAX_BYTES) throw new Error("invalid_byte_limit");
   if (!Number.isSafeInteger(readIdleTimeoutMs) || readIdleTimeoutMs < 1 || readIdleTimeoutMs > 3e4) throw new Error("invalid_request_timeout");
-  if (typeof expectedChangeKey !== "string" || !expectedChangeKey.trim() || expectedChangeKey.length > 1024) throw new Error("invalid_change_key");
+  assertExportChangeKey(expectedChangeKey);
   const base = "/me/messages/" + safeId(messageId);
   const guard = () => {
     signal?.throwIfAborted();
@@ -15059,7 +15123,7 @@ var calendarWriteSchema = Type5.Object({
 var mailReadSchema = Type5.Object({
   sandboxCopy,
   action: Type5.Union([Type5.Literal("list_folders"), Type5.Literal("delta_messages"), Type5.Literal("list_messages"), Type5.Literal("search_messages"), Type5.Literal("get_message"), Type5.Literal("export_message"), Type5.Literal("list_attachments"), Type5.Literal("download_attachment")]),
-  expectedChangeKey: Type5.Optional(Type5.String({ minLength: 1, maxLength: 1024, description: "For export_message: exact changeKey from get_message on this account." })),
+  expectedChangeKey: Type5.Optional(Type5.String({ minLength: 1, maxLength: MAX_EXPORT_CHANGE_KEY_LENGTH, description: "For export_message: exact changeKey from get_message on this account." })),
   folder: Type5.Optional(Type5.Union([Type5.Literal("all"), Type5.Literal("inbox"), Type5.Literal("drafts"), Type5.Literal("sentitems"), Type5.Literal("deleteditems"), Type5.Literal("archive"), Type5.Literal("junkemail"), Type5.Literal("outbox")])),
   folderId: Type5.Optional(mailFolderId),
   parentFolderId: Type5.Optional(mailFolderId),
@@ -15691,10 +15755,7 @@ function classifyApproval(toolName, rawParams) {
   const mutatingTools = /* @__PURE__ */ new Set(["onedrive_upload", "onedrive_update", "onedrive_metadata_update", "onedrive_create_folder", "onedrive_delete", "outlook_calendar_write", "outlook_mail_write", "outlook_contacts_write", "microsoft_todo_write"]);
   if (!mutatingTools.has(toolName)) return "none";
   if (toolName === "outlook_mail_write" && action === "sync_attachments") {
-    const p = callParams(rawParams);
-    const desired = callParams(p.desired);
-    const preview = (p.apply === void 0 || p.apply === false) && p.binding === void 0 && typeof p.messageId === "string" && !!p.messageId.trim() && typeof p.expectedChangeKey === "string" && !!p.expectedChangeKey.trim() && Array.isArray(desired.keep) && Array.isArray(desired.remove) && Array.isArray(desired.uploads);
-    return preview ? "none" : "critical";
+    return isSyncPreview(callParams(rawParams)) ? "none" : "critical";
   }
   const destructive = toolName === "outlook_mail_write" && (action === "remove_attachment" || action === "replace_attachment") || toolName === "onedrive_delete" || action === "delete" || action?.startsWith("delete_") || action === "send_draft" || action === "respond";
   return destructive ? "critical" : "warning";
@@ -16022,6 +16083,7 @@ var plugin = defineToolPlugin({
           }
           let snapshotMiss = false;
           let connectionHint = false;
+          let projectionGap;
           let projectionReason;
           let phase = "route";
           let maintenanceBusy = false;
@@ -16201,9 +16263,10 @@ var plugin = defineToolPlugin({
                     checked.push(batch);
                   }
                   return valid2();
-                }, path, directOnly, ranked && search_strategy === "fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query), (value, reason) => {
+                }, path, directOnly, ranked && search_strategy === "fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query), (value, reason, gap) => {
                   phase = value;
                   projectionReason = reason;
+                  projectionGap = gap;
                 });
                 if (hits.length && valid2()) {
                   const digest6 = createHmac8("sha256", searchEpochKey).update(JSON.stringify([reader.pageGeneration(), hits])).digest("hex");
@@ -16362,7 +16425,7 @@ var plugin = defineToolPlugin({
             };
           }
           if (search_strategy === "fast" && (ranked || search.mode === "filename_exact")) {
-            logInconclusive((line) => api.logger.info(line), phase, projectionReason);
+            logInconclusive((line) => api.logger.info(line), phase, projectionReason, projectionGap);
           }
           if (search_strategy === "fast" || ordinaryFilename && search_strategy === void 0) return {
             ok: true,
@@ -18155,8 +18218,7 @@ async function mailRead(config, agentId, p, signal, toolContext, currentConfig) 
   if (p.action === "export_message") {
     if (!p.messageId || typeof p.messageId !== "string") throw Error("invalid_resource_id");
     safeId(p.messageId);
-    if (typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024)
-      throw Error("invalid_change_key");
+    assertExportChangeKey(p.expectedChangeKey);
     const account = accountContext.getStore();
     const wasBound = config.sessionAccounts !== void 0;
     const assertCurrent = () => {
@@ -18277,9 +18339,7 @@ function planMailWrite(p) {
     if (typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024)
       throw new Error("invalid_change_key");
   }
-  if (p.action === "sync_attachments") {
-    if (!p.desired || p.messageId === "." || p.messageId === ".." || typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024 || (p.apply === true ? typeof p.binding !== "string" : p.binding !== void 0)) throw Error("invalid_attachment_set");
-  }
+  if (p.action === "sync_attachments") validateSyncRequest(p);
   const operation = p.action === "sync_attachments" ? "sync_attachments" : p.action === "replace_attachment" ? "replace_attachment" : p.action === "remove_attachment" ? "remove_attachment" : p.action === "send_draft" ? "send" : p.action === "move" ? "move" : p.action === "mark_read" ? "mark" : p.action === "delete" ? "delete" : p.action === "create_draft" || p.action.endsWith("_draft") ? "draft" : "update";
   const scope = p.action === "sync_attachments" && p.apply !== true ? "mail_read" : p.action === "send_draft" ? "mail_send" : "mail_write";
   const replyForwardPlan = (/* @__PURE__ */ new Set(["reply_draft", "reply_all_draft", "forward_draft"])).has(p.action) ? mailReplyForwardPlan(p) : void 0;
@@ -18464,30 +18524,26 @@ async function replaceDraftFile(config, token2, signal, p, plan2, identity2) {
 }
 async function inspectSync(token2, signal, p, workspaceDir) {
   const state = await inspectDraftFiles(token2, signal, p.messageId, p.expectedChangeKey);
-  const review = syncPlan(state.inventory, state.identity, accountContext.getStore() ?? null, p.messageId, p.desired);
-  if (p.apply === true && p.binding !== review.binding) throw Error("item_conflict");
-  const removals = [...review.plan.remove, ...review.plan.replace.map((u) => u.replaceId)];
-  for (const attachmentId of removals) {
-    const checked = await inspectRemoval(token2, signal, { ...p, attachmentId });
-    if (checked.identity !== state.identity) throw Error("item_conflict");
+  const review = syncPlan(state.inventory, state.identity, accountContext.getStore() ?? null, p);
+  for (const step of syncPreflight(review.steps, OUTLOOK_ATTACHMENT_MAX_BYTES)) {
+    if (step.kind === "remove") {
+      const checked = await inspectRemoval(token2, signal, { ...p, attachmentId: step.attachmentId });
+      if (checked.identity !== state.identity) throw Error("item_conflict");
+    } else {
+      validateProtectedMediaUri(step.file.attachmentMediaUri);
+      await prepareAttachmentWritePlan(step.file, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
+    }
   }
-  let total = 0;
-  for (const file of review.ordered) {
-    total += file.sourceByteSize;
-    if (total > OUTLOOK_ATTACHMENT_MAX_BYTES) throw Error("invalid_attachment_set");
-    validateProtectedMediaUri(file.attachmentMediaUri);
-    await prepareAttachmentWritePlan(file, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
-  }
-  return { ...review, state, removals };
+  return { ...review, state };
 }
 async function reconcileDraft(config, token2, signal, p, workspaceDir, identity2) {
-  const { plan: plan2, binding, ordered, state, removals } = await inspectSync(token2, signal, p, workspaceDir);
+  const { plan: plan2, binding, steps, state } = await inspectSync(token2, signal, p, workspaceDir);
   const base = { action: p.action, messageId: p.messageId, plan: plan2, binding };
   let current = state;
   const receipt2 = () => ({ inventory: [...current.inventory.keys()].sort(), changeKey: current.changeKey });
   if (p.apply !== true) return { ...base, ...receipt2(), ok: true, preview: true };
   if (identity2 !== binding) throw Error("approval_context_invalid_or_changed");
-  const pending = [...ordered.map((file) => "upload:" + file.clientKey), ...removals.map((id4) => "remove:" + id4)];
+  const pending = steps.map((step) => step.label);
   const completed = [];
   let attempting = false;
   let uploadResponseId;
@@ -18498,7 +18554,26 @@ async function reconcileDraft(config, token2, signal, p, workspaceDir, identity2
     uploadResponseId = inventoryAdditionIds = void 0;
   };
   try {
-    for (const file of ordered) {
+    for (const step of steps) {
+      if (step.kind === "remove") {
+        const { attachmentId } = step;
+        const expected = withoutDraftFile(current.inventory, attachmentId);
+        attempting = true;
+        const result2 = await removeDraftFile(token2, signal, {
+          ...p,
+          action: "remove_attachment",
+          attachmentId,
+          expectedChangeKey: current.changeKey
+        }, current.identity);
+        if (!result2.ok || !("changeKey" in result2) || !result2.changeKey) throw Error("attachment_removal_unverified");
+        const after2 = await inspectDraftFiles(token2, signal, p.messageId, result2.changeKey);
+        verifyDraftInventory(expected, after2.inventory);
+        if (after2.content !== state.content) throw Error("item_conflict");
+        current = after2;
+        finish(attachmentId);
+        continue;
+      }
+      const { file } = step;
       const prepared = await prepareAttachmentWritePlan(file, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
       const before = await inspectDraftFiles(token2, signal, p.messageId, current.changeKey);
       if (before.identity !== current.identity) throw Error("item_conflict");
@@ -18520,22 +18595,6 @@ async function reconcileDraft(config, token2, signal, p, workspaceDir, identity2
       if (checked.identity !== after.identity) throw Error("item_conflict");
       current = checked;
       finish(id4);
-    }
-    for (const attachmentId of removals) {
-      const expected = withoutDraftFile(current.inventory, attachmentId);
-      attempting = true;
-      const result2 = await removeDraftFile(token2, signal, {
-        ...p,
-        action: "remove_attachment",
-        attachmentId,
-        expectedChangeKey: current.changeKey
-      }, current.identity);
-      if (!result2.ok || !("changeKey" in result2) || !result2.changeKey) throw Error("attachment_removal_unverified");
-      const after = await inspectDraftFiles(token2, signal, p.messageId, result2.changeKey);
-      verifyDraftInventory(expected, after.inventory);
-      if (after.content !== state.content) throw Error("item_conflict");
-      current = after;
-      finish(attachmentId);
     }
     return { ...base, ...receipt2(), ok: true, verified: true, completed, pending, uncertain: [] };
   } catch {

@@ -11,7 +11,7 @@ import { resumeFeedUrl, checkpointPage, boundedFeedBody } from "./connection-pag
 import { calendarAttempt } from "./calendar-replay.js";
 import { organizerWarnings } from "./outlook-availability.js";
 import { draftReview } from "./draft-review.js";
-import { syncPlan, type SyncSet } from "./draft-sync.js";
+import { isSyncPreview, syncPlan, syncPreflight, validateSyncRequest } from "./draft-sync.js";
 import { draftInventory, withoutDraftFile, verifyDraftInventory } from "./draft-inventory.js";
 import {extendsLinks,eligible,recordLinks,effectiveLinks} from "./shortcut-upgrade.js";
 import {previewOneDriveShortcutTree} from "./onedrive-shortcuts.js";
@@ -43,6 +43,7 @@ import { openSandboxSnapshot } from "./sandbox-transfer.js";
 import { stageDownloadedCopy } from "./sandbox-download.js";
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 import { WorkspaceStagingError, stageUploadStream, stageWorkspaceFile, validateWorkspaceRelativeFilePath, workspaceFileContentType, workspaceStagingStore, type WorkspaceStagingLease } from "./stage-workspace-file.js";
+import { assertExportChangeKey, MAX_EXPORT_CHANGE_KEY_LENGTH } from "./message-export-key.js";
 import { downloadOneDriveFile, downloadOutlookFileAttachment, exportMessageMime, publishPrivateMediaBytes } from "./attachment-download.js";
 import { resolveDriveProof, catalogProofFailure, catalogPrincipal, exchangeRefreshToken, readCredential, selectScope, tokenForAuthorizedOperation } from "./credential.js";
 import { automaticServiceHealth, failureCategory, type Service } from "./service-health.js";
@@ -1660,7 +1661,7 @@ const calendarWriteSchema = Type.Object({
 const mailReadSchema = Type.Object({
   sandboxCopy,
   action: Type.Union([Type.Literal("list_folders"), Type.Literal("delta_messages"), Type.Literal("list_messages"), Type.Literal("search_messages"), Type.Literal("get_message"), Type.Literal("export_message"), Type.Literal("list_attachments"), Type.Literal("download_attachment")]),
-  expectedChangeKey: Type.Optional(Type.String({ minLength: 1, maxLength: 1024, description: "For export_message: exact changeKey from get_message on this account." })),
+  expectedChangeKey: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_EXPORT_CHANGE_KEY_LENGTH, description: "For export_message: exact changeKey from get_message on this account." })),
   folder: Type.Optional(Type.Union([Type.Literal("all"), Type.Literal("inbox"), Type.Literal("drafts"), Type.Literal("sentitems"), Type.Literal("deleteditems"), Type.Literal("archive"), Type.Literal("junkemail"), Type.Literal("outbox")])),
   folderId: Type.Optional(mailFolderId), parentFolderId: Type.Optional(mailFolderId), recursive: Type.Optional(Type.Boolean({ default: true })), includeHidden: Type.Optional(Type.Boolean({ default: true })),
   messageId: Type.Optional(resourceId), attachmentId: Type.Optional(resourceId), search: Type.Optional(Type.String({ minLength: 1, maxLength: 300 })), searchKql: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
@@ -2283,13 +2284,7 @@ export function classifyApproval(toolName: string, rawParams: unknown): Approval
   if (!mutatingTools.has(toolName)) return "none";
   if (toolName === "outlook_mail_write" && action === "sync_attachments") {
     // Classify action-only or ambiguous requests conservatively, before schema validation.
-    const p = callParams(rawParams);
-    const desired = callParams(p.desired);
-    const preview = (p.apply === undefined || p.apply === false) && p.binding === undefined &&
-      typeof p.messageId === "string" && !!p.messageId.trim() &&
-      typeof p.expectedChangeKey === "string" && !!p.expectedChangeKey.trim() &&
-      Array.isArray(desired.keep) && Array.isArray(desired.remove) && Array.isArray(desired.uploads);
-    return preview ? "none" : "critical";
+    return isSyncPreview(callParams(rawParams)) ? "none" : "critical";
   }
   const destructive = (toolName === "outlook_mail_write" && (action === "remove_attachment" || action === "replace_attachment")) || toolName === "onedrive_delete" || action === "delete" || action?.startsWith("delete_") || action === "send_draft" || action === "respond";
   return destructive ? "critical" : "warning";
@@ -2619,6 +2614,7 @@ const plugin = defineToolPlugin({
           }
           let snapshotMiss = false;
           let connectionHint = false;
+          let projectionGap:import("./connection-view.js").ProjectionGap|undefined;
           let projectionReason:import("./connection-view.js").ProjectionReason|undefined;
           let phase:ConnectionPhase|"route"|"reader"|"filters"="route";
           let maintenanceBusy = false;
@@ -2756,7 +2752,7 @@ const plugin = defineToolPlugin({
                     checked.push(batch);
                   }
                   return valid();
-                },path,directOnly,ranked && search_strategy==="fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query),(value,reason)=>{phase=value;projectionReason=reason;});
+                },path,directOnly,ranked && search_strategy==="fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query),(value,reason,gap)=>{phase=value;projectionReason=reason;projectionGap=gap;});
                 if(hits.length && valid()) {
                   const digest=createHmac("sha256",searchEpochKey)
                     .update(JSON.stringify([reader.pageGeneration(),hits])).digest("hex");
@@ -2860,7 +2856,7 @@ const plugin = defineToolPlugin({
           }
           // Host-only, fixed stage labels. No paths, caller data or provider errors.
           if(search_strategy==="fast" && (ranked || search.mode==="filename_exact")){
-            logInconclusive(line=>api.logger.info(line),phase,projectionReason);
+            logInconclusive(line=>api.logger.info(line),phase,projectionReason,projectionGap);
           }
           if (search_strategy === "fast" || (ordinaryFilename && search_strategy === undefined)) return { ok: true, operation: "search", root_label: rootLabel,
             items: [], truncated: false, scan_complete: false, match_satisfied: false,
@@ -4565,8 +4561,7 @@ async function mailRead(config: RuntimeConfig, agentId: string | undefined, p: a
   if (p.action === "export_message") {
     if (!p.messageId || typeof p.messageId !== "string") throw Error("invalid_resource_id");
     safeId(p.messageId);
-    if (typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024)
-      throw Error("invalid_change_key");
+    assertExportChangeKey(p.expectedChangeKey);
     const account = accountContext.getStore();
     const wasBound = config.sessionAccounts !== undefined;
     const assertCurrent = () => {
@@ -4668,11 +4663,7 @@ function planMailWrite(p: any) {
     if (typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024)
       throw new Error("invalid_change_key");
   }
-  if (p.action === "sync_attachments") {
-    if (!p.desired || p.messageId === "." || p.messageId === ".." ||
-        typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024 ||
-        (p.apply === true ? typeof p.binding !== "string" : p.binding !== undefined)) throw Error("invalid_attachment_set");
-  }
+  if (p.action === "sync_attachments") validateSyncRequest(p);
   const operation = p.action === "sync_attachments" ? "sync_attachments" : p.action === "replace_attachment" ? "replace_attachment" : p.action === "remove_attachment" ? "remove_attachment" : p.action === "send_draft" ? "send" : p.action === "move" ? "move" : p.action === "mark_read" ? "mark" : p.action === "delete" ? "delete" : p.action === "create_draft" || p.action.endsWith("_draft") ? "draft" : "update";
   const scope = p.action === "sync_attachments" && p.apply !== true ? "mail_read" : p.action === "send_draft" ? "mail_send" : "mail_write";
   const replyForwardPlan = new Set(["reply_draft", "reply_all_draft", "forward_draft"]).has(p.action) ? mailReplyForwardPlan(p) : undefined;
@@ -4851,32 +4842,28 @@ async function replaceDraftFile(config: RuntimeConfig, token: string, signal: Ab
 
 async function inspectSync(token: string, signal: AbortSignal, p: any, workspaceDir?: string) {
   const state = await inspectDraftFiles(token, signal, p.messageId, p.expectedChangeKey);
-  const review = syncPlan(state.inventory, state.identity, accountContext.getStore() ?? null, p.messageId, p.desired as SyncSet);
-  if (p.apply === true && p.binding !== review.binding) throw Error("item_conflict");
-  const removals = [...review.plan.remove, ...review.plan.replace.map(u => u.replaceId!)];
-  for (const attachmentId of removals) {
-    const checked = await inspectRemoval(token, signal, { ...p, attachmentId });
-    if (checked.identity !== state.identity) throw Error("item_conflict");
+  const review = syncPlan(state.inventory, state.identity, accountContext.getStore() ?? null, p);
+  for (const step of syncPreflight(review.steps, OUTLOOK_ATTACHMENT_MAX_BYTES)) {
+    if (step.kind === "remove") {
+      const checked = await inspectRemoval(token, signal, { ...p, attachmentId: step.attachmentId });
+      if (checked.identity !== state.identity) throw Error("item_conflict");
+    } else {
+      validateProtectedMediaUri(step.file.attachmentMediaUri);
+      await prepareAttachmentWritePlan(step.file, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
+    }
   }
-  let total = 0;
-  for (const file of review.ordered) {
-    total += file.sourceByteSize;
-    if (total > OUTLOOK_ATTACHMENT_MAX_BYTES) throw Error("invalid_attachment_set");
-    validateProtectedMediaUri(file.attachmentMediaUri);
-    await prepareAttachmentWritePlan(file, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
-  }
-  return { ...review, state, removals };
+  return { ...review, state };
 }
 
 async function reconcileDraft(config: RuntimeConfig, token: string, signal: AbortSignal, p: any,
   workspaceDir?: string, identity?: string) {
-  const { plan, binding, ordered, state, removals } = await inspectSync(token, signal, p, workspaceDir);
+  const { plan, binding, steps, state } = await inspectSync(token, signal, p, workspaceDir);
   const base = { action: p.action, messageId: p.messageId, plan, binding };
   let current = state;
   const receipt = () => ({ inventory: [...current.inventory.keys()].sort(), changeKey: current.changeKey });
   if (p.apply !== true) return { ...base, ...receipt(), ok: true, preview: true };
   if (identity !== binding) throw Error("approval_context_invalid_or_changed");
-  const pending = [...ordered.map(file => "upload:" + file.clientKey), ...removals.map(id => "remove:" + id)];
+  const pending = steps.map(step => step.label);
   const completed: { step: string; attachmentId: string }[] = [];
   let attempting = false;
   let uploadResponseId: string | undefined;
@@ -4887,7 +4874,22 @@ async function reconcileDraft(config: RuntimeConfig, token: string, signal: Abor
     uploadResponseId = inventoryAdditionIds = undefined;
   };
   try {
-    for (const file of ordered) {
+    for (const step of steps) {
+      if (step.kind === "remove") {
+        const { attachmentId } = step;
+        const expected = withoutDraftFile(current.inventory, attachmentId);
+        attempting = true;
+        const result = await removeDraftFile(token, signal, { ...p, action: "remove_attachment", attachmentId,
+          expectedChangeKey: current.changeKey }, current.identity);
+        if (!result.ok || !("changeKey" in result) || !result.changeKey) throw Error("attachment_removal_unverified");
+        const after = await inspectDraftFiles(token, signal, p.messageId, result.changeKey);
+        verifyDraftInventory(expected, after.inventory);
+        if (after.content !== state.content) throw Error("item_conflict");
+        current = after;
+        finish(attachmentId);
+        continue;
+      }
+      const { file } = step;
       const prepared = await prepareAttachmentWritePlan(file, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
       const before = await inspectDraftFiles(token, signal, p.messageId, current.changeKey);
       if (before.identity !== current.identity) throw Error("item_conflict");
@@ -4912,18 +4914,6 @@ async function reconcileDraft(config: RuntimeConfig, token: string, signal: Abor
       if (checked.identity !== after.identity) throw Error("item_conflict");
       current = checked;
       finish(id);
-    }
-    for (const attachmentId of removals) {
-      const expected = withoutDraftFile(current.inventory, attachmentId);
-      attempting = true;
-      const result = await removeDraftFile(token, signal, { ...p, action: "remove_attachment", attachmentId,
-        expectedChangeKey: current.changeKey }, current.identity);
-      if (!result.ok || !("changeKey" in result) || !result.changeKey) throw Error("attachment_removal_unverified");
-      const after = await inspectDraftFiles(token, signal, p.messageId, result.changeKey);
-      verifyDraftInventory(expected, after.inventory);
-      if (after.content !== state.content) throw Error("item_conflict");
-      current = after;
-      finish(attachmentId);
     }
     return { ...base, ...receipt(), ok: true, verified: true, completed, pending, uncertain: [] };
   } catch {
