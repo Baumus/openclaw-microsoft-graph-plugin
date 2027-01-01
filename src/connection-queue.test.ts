@@ -838,15 +838,15 @@ it("530: projection gap follows a successful probe until delayed scan publicatio
   const onFailure=vi.fn(),revalidate=vi.fn(async()=>true);
   const search=()=>pass.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
     uniquePhysical:true,onFailure,preflight:async()=>true,revalidate},()=>true,1);
-  const blocked=async(reason:string,gap:string)=>{
+  const blocked=async(reason:string,gap:string,...progress:string[])=>{
     onFailure.mockClear();
     expect(await search()).toEqual({status:"unavailable",files:[]});
-    expect(onFailure.mock.calls).toEqual([[reason,gap]]);
+    expect(onFailure.mock.calls).toEqual([[reason,gap,...progress]]);
     expect(revalidate).not.toHaveBeenCalled();
   };
   await blocked("unknown","root_unconfirmed");
   await pass(signal);
-  await blocked("incomplete_projection","link_unconfirmed");
+  await blocked("incomplete_projection","link_unconfirmed","queued");
   await pass(signal);
   await blocked("incomplete_projection","link_probe");
   expect(children).not.toHaveBeenCalled();
@@ -912,4 +912,65 @@ it.each(["delay","throttle","auth","abort","revoked"])("530: linked probe propag
   await pass(controller.signal);
   await pass(controller.signal);
   await expect(pass(controller.signal)).rejects.toMatchObject({status,providerDelay:kind==="delay"});
+});
+
+it("530: distinguishes queued and paging without releasing a partial projection",async()=>{
+  const signal=new AbortController().signal;
+  const load=vi.fn(async(t:typeof a,cursor?:string)=>{
+    if(t.drive===a.drive)return {changes:[edge("private-link",b)],checkpoint:"root"};
+    return cursor ? {changes:[],checkpoint:"done"} : {changes:[],next:"private-cursor"};
+  });
+  const pass=connectionQueue([a],()=>true,load);
+  const onFailure=vi.fn(),revalidate=vi.fn(async()=>true);
+  const search=()=>pass.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
+    uniquePhysical:true,onFailure,preflight:async()=>true,revalidate},()=>true,1);
+  for(let turn=0;turn<2;turn++){
+    await pass(signal);
+    expect(await search()).toEqual({status:"unavailable",files:[]});
+    expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+    expect(load).toHaveBeenCalledTimes(turn+1);
+    expect(revalidate).not.toHaveBeenCalled();
+  }
+  expect(onFailure.mock.calls).toEqual([
+    ["incomplete_projection","link_unconfirmed","queued"],
+    ["incomplete_projection","link_unconfirmed","paging"],
+  ]);
+  await pass(signal);
+  expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toEqual(expect.any(Number));
+});
+
+it("530: distinguishes restored checkpoints from confirmed sources",async()=>{
+  const db=new DatabaseSync(":memory:"),key=randomBytes(32);
+  try {
+    const signal=new AbortController().signal;
+    const open=()=>connectionQueue([a],()=>true,async(t,cursor)=>({
+      changes:!cursor && t.drive===a.drive?[edge("private-link",b)]:[],checkpoint:"done",
+    }),generationStore(db,key,{account:"a",tenant:"t",principal:"p",epoch:"e"},()=>true));
+    const first=open();
+    await first(signal);
+    await first(signal);
+    const reopened=open();
+    await reopened(signal);
+    const onFailure=vi.fn();
+    expect(await reopened.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
+      onFailure,preflight:async()=>true,revalidate:async()=>true},()=>true,1)).toEqual({status:"unavailable",files:[]});
+    expect(onFailure.mock.calls).toEqual([["incomplete_projection","link_unconfirmed","restored"]]);
+    expect(reopened.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+    await reopened(signal);
+    expect(reopened.proveMiss(a,()=>true,()=>true,()=>false)).toEqual(expect.any(Number));
+  } finally { db.close(); }
+});
+
+it("530: reports partition backoff for the first unresolved sibling, not the failed feed",async()=>{
+  const signal=new AbortController().signal;
+  const pass=connectionQueue([a],()=>true,async t=>{
+    if(t.drive===a.drive)return {changes:[edge("failed",b),edge("waiting",{drive:"C",item:"p"})],checkpoint:"a"};
+    throw new FeedFailure(429,"90");
+  });
+  await pass(signal);
+  await expect(pass(signal)).rejects.toBeInstanceOf(FeedFailure);
+  const onFailure=vi.fn();
+  await pass.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
+    onFailure,preflight:async()=>true,revalidate:async()=>true},()=>true,1);
+  expect(onFailure.mock.calls).toEqual([["incomplete_projection","link_unconfirmed","backoff"]]);
 });

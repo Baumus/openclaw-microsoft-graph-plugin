@@ -1,11 +1,30 @@
 // src/connection-diagnostic.ts
-function logInconclusive(info, phase, reason, gap) {
+var phases = ["projection", "prepare", "verify", "empty", "route", "reader", "filters"];
+var reasons = ["incomplete_projection", "ambiguous_alias", "budget_exhausted", "stale_revision", "unknown"];
+var gaps = [
+  "root_unconfirmed",
+  "root_missing",
+  "root_probe",
+  "root_scan",
+  "root_failed",
+  "root_other",
+  "link_unconfirmed",
+  "link_missing",
+  "link_probe",
+  "link_scan",
+  "link_failed",
+  "link_other"
+];
+var states = ["queued", "loading", "paging", "backoff", "unscheduled", "restored"];
+function logInconclusive(info, phase, reason, gap, progress) {
   try {
+    if (!phases.includes(phase)) return;
     info(JSON.stringify({
       event: "microsoft_graph_search_inconclusive",
       phase,
-      reason: phase === "projection" ? reason : void 0,
-      gap: phase === "projection" || phase === "prepare" ? gap : void 0
+      reason: phase === "projection" && reason && reasons.includes(reason) ? reason : void 0,
+      gap: (phase === "projection" || phase === "prepare") && gap && gaps.includes(gap) ? gap : void 0,
+      progress: phase === "projection" && reason === "incomplete_projection" && gap === "link_unconfirmed" && progress && states.includes(progress) ? progress : void 0
     }));
   } catch {
   }
@@ -3416,8 +3435,8 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
   let projecting = true;
   phase?.("projection");
   const result2 = await queue.candidates({ drive: root3.drive_id, item: root3.item_id }, {
-    onFailure: (reason, gap) => {
-      if (projecting) phase?.("projection", reason, gap);
+    onFailure: (reason, gap, progress) => {
+      if (projecting) phase?.("projection", reason, gap, progress);
       else if (gap) phase?.("prepare", void 0, gap);
     },
     current,
@@ -5619,6 +5638,15 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         const state = scans.has(id4) ? "scan" : probes.has(id4) || probingId === id4 ? "probe" : missingFolders.has(id4) ? "missing" : failed.has(id4) ? "failed" : !confirmed.has(id4) ? "unconfirmed" : "other";
         return `${id4 === rootId ? "root" : "link"}_${state}`;
       };
+      const progressOf = (id4) => {
+        if (!targets2.has(id4)) return "unscheduled";
+        const now = Date.now();
+        if (throttledUntil > now || (due.get(id4) ?? 0) > now) return "backoff";
+        if (pending.has(id4)) return "paging";
+        if (!due.has(id4)) return "loading";
+        return snapshots.has(id4) ? "restored" : "queued";
+      };
+      let progress;
       let gap;
       const needsProof = (target) => {
         const id4 = key(target);
@@ -5632,6 +5660,8 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         onFailure: (reason) => {
           if (candidateRevision !== start2) return gate.onFailure?.("stale_revision");
           if (reason === "unknown" && rootIds.includes(rootId) && !confirmed.has(rootId)) gap = classify(rootId);
+          if (reason === "incomplete_projection" && gap === "link_unconfirmed" && progress)
+            return gate.onFailure?.(reason, gap, progress);
           if (gap && (reason === "unknown" || reason === "incomplete_projection")) return gate.onFailure?.(reason, gap);
           gate.onFailure?.(reason);
         },
@@ -5660,7 +5690,10 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
           if (!active()) return void 0;
           const id4 = key(t);
           const rows = confirmed.has(id4) ? snapshots.get(id4)?.rows.values() : void 0;
-          if (!rows) gap ??= classify(id4);
+          if (!rows && !gap) {
+            gap = classify(id4);
+            if (gap === "link_unconfirmed") progress = progressOf(id4);
+          }
           return rows;
         }
       }, match, limit3);
@@ -11004,7 +11037,7 @@ function documentReadiness(config, context, account) {
 function searchResults(page3, indexed, accountId) {
   const source2 = indexed ? "provider_index" : page3.freshness === "catalog_snapshot" ? "catalog" : "live";
   const verification = indexed ? "scope_only" : "live_metadata";
-  let gaps = 0;
+  let gaps2 = 0;
   const items = page3.items.map((raw) => {
     const item2 = raw;
     const path = item2.relative_path;
@@ -11016,7 +11049,7 @@ function searchResults(page3, indexed, accountId) {
       } catch {
       }
     }
-    gaps++;
+    gaps2++;
     return {
       ...base,
       relative_path: null,
@@ -11025,11 +11058,11 @@ function searchResults(page3, indexed, accountId) {
       recovery: "Use onedrive_list in the same authorized scope to verify the exact path."
     };
   });
-  if (!gaps) return { ...page3, items };
+  if (!gaps2) return { ...page3, items };
   const coverage = { ...page3.coverage };
   delete coverage.exhausted;
   if (!page3.continuationState) coverage.terminal_reason ??= "unresolved_path";
-  return { ...page3, items, scan_complete: false, coverage: { ...coverage, status: "partial", unresolved_paths: gaps } };
+  return { ...page3, items, scan_complete: false, coverage: { ...coverage, status: "partial", unresolved_paths: gaps2 } };
 }
 
 // src/onedrive-request-trace.ts
@@ -16084,6 +16117,7 @@ var plugin = defineToolPlugin({
           }
           let snapshotMiss = false;
           let connectionHint = false;
+          let feedProgress;
           let projectionGap;
           let projectionReason;
           let phase = "route";
@@ -16264,10 +16298,11 @@ var plugin = defineToolPlugin({
                     checked.push(batch);
                   }
                   return valid2();
-                }, path, directOnly, ranked && search_strategy === "fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query), (value, reason, gap) => {
+                }, path, directOnly, ranked && search_strategy === "fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query), (value, reason, gap, progress) => {
                   phase = value;
                   projectionReason = reason;
                   projectionGap = gap;
+                  feedProgress = progress;
                 });
                 if (hits.length && valid2()) {
                   const digest6 = createHmac8("sha256", searchEpochKey).update(JSON.stringify([reader.pageGeneration(), hits])).digest("hex");
@@ -16426,7 +16461,7 @@ var plugin = defineToolPlugin({
             };
           }
           if (search_strategy === "fast" && (ranked || search.mode === "filename_exact")) {
-            logInconclusive((line) => api.logger.info(line), phase, projectionReason, projectionGap);
+            logInconclusive((line) => api.logger.info(line), phase, projectionReason, projectionGap, feedProgress);
           }
           if (search_strategy === "fast" || ordinaryFilename && search_strategy === void 0) return {
             ok: true,
