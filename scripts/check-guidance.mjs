@@ -66,7 +66,8 @@ function selector(args, cases, report) {
   }
 }
 
-export function checkGuidance(documents, exists, scripts, cases) {
+export function checkGuidance(documents, exists, scripts, cases, destinations = new Map()) {
+  const required = new Set();
   const errors = [], notes = [];
   for (const [file, markdown] of documents) {
     let archiveDepth = 0, stemColumn = -1;
@@ -98,7 +99,10 @@ export function checkGuidance(documents, exists, scripts, cases) {
             const target = path ? join(dirname(file), decodeURIComponent(path)) : file;
             if (!href || /[\s<>$?]/.test(href) || path.startsWith("/")) report("unsupported link: " + href);
             else if (!exists(target)) report("missing local link: " + href);
-            else if (fragment && !headings(documents.get(target) ?? readFileSync(target, "utf8")).has(decodeURIComponent(fragment))) {
+            else if (fragment && !documents.has(target) && !destinations.has(target)) {
+              required.add(target);
+              report("missing destination content: " + href);
+            } else if (fragment && !headings(documents.get(target) ?? destinations.get(target)).has(decodeURIComponent(fragment))) {
               report("missing fragment: " + href);
             }
           } catch {
@@ -154,13 +158,13 @@ export function checkGuidance(documents, exists, scripts, cases) {
       else report("missing validated Test stem rows in this section");
     }
   }
-  return { errors, notes };
+  return { errors, notes, required };
 }
 
 if (import.meta.main) {
   // Only fixed developer tools and arguments; neither paths nor commands from Markdown.
   const tracked = new Set(execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0"));
-  function exists(path) {
+  function isRegular(path) {
     if (!tracked.has(path)) return false;
     let current = "";
     for (const part of path.split("/")) {
@@ -171,6 +175,8 @@ if (import.meta.main) {
     }
     return false;
   }
+  const files = new Set([...tracked].filter(path => path && isRegular(path)));
+  const exists = path => files.has(path);
   const docs = new Map(active.map(file => {
     if (!exists(file)) throw Error("Missing active guide: " + file);
     return [file, readFileSync(file, "utf8")];
@@ -192,7 +198,14 @@ if (import.meta.main) {
     if (!cases.has(path)) cases.set(path, []);
     cases.get(path).push(name);
   }
-  const { errors, notes } = checkGuidance(docs, exists, JSON.parse(readFileSync("package.json")).scripts, cases);
+  const scripts = JSON.parse(readFileSync("package.json")).scripts;
+  // Discover only referenced fragment targets using the same link rules as validation.
+  const initial = checkGuidance(docs, exists, scripts, cases);
+  const destinations = new Map();
+  for (const target of initial.required) destinations.set(target, readFileSync(target, "utf8"));
+  const { errors, notes } = destinations.size
+    ? checkGuidance(docs, exists, scripts, cases, destinations)
+    : initial;
   notes.forEach(note => console.info(note));
   errors.forEach(error => console.error(error));
   console.info(docs.size + " guides, " + inventory.length + " discovered cases, " + errors.length + " errors");

@@ -83,3 +83,11 @@ it("accepts validated stems in a child section only after discovery", () => {
   expect(check(prefix + "| `a` |").errors).toEqual([]);
   expect(check(prefix + "| `empty` |").notes.join(" ")).not.toContain("checked via");
 });
+
+it("checks destination fragments from supplied content without auditing destination prose", () => {
+  const docs = new Map([["guide.md", "[more](synthetic-destination.md#expected)"]]);
+  const run = text => checkGuidance(docs, path => path === "synthetic-destination.md", {}, new Map(),
+    new Map([["synthetic-destination.md", text]])).errors;
+  expect(run("# Expected\n[not audited](missing.md)")).toEqual([]);
+  expect(run("# Other")).toEqual(["guide.md:1: missing fragment: synthetic-destination.md#expected"]);
+});
