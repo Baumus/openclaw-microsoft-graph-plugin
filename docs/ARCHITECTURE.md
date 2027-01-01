@@ -52,7 +52,8 @@ fallbacks and retries. Extend that owner instead of copying its conditions.
   Reject stale or missing proof. Use atomic conditions where supported;
   document residual provider races and reconcile uncertain outcomes.
 
-See [scoped search decisions](#scoped-search-decisions) for a worked path
+Start with the [operation and rule map](#operation-and-rule-map) for entry points,
+owners, effects and counterexamples. See [scoped search decisions](#scoped-search-decisions) for a worked path
 and [pull requests](../CONTRIBUTING.md#pull-requests) for review evidence.
 
 ## Call flow
@@ -108,14 +109,14 @@ Discovered instruction content has a one-hour absolute freshness limit, independ
 ## State and data handling
 
 - OAuth access-token, continuation, warning approval trust, and OneDrive instruction caches are process-local and bounded. Warning `allow-always` trust is capped at 1,024 scopes, keyed by authenticated agent ID, exact tool name, and normalized action; it is never persisted and resets on plugin reload or process restart. The token cache is a 128-entry expiry-aware LRU keyed to durable vault identity, capped at one hour of residency with a 60-second expiry skew.
-- The plugin persists encrypted OAuth credential envelopes and an authenticated secret-free write-ahead refresh marker (`in_flight`, then `quarantined` after uncertainty). It does not persist Graph content, access tokens, or continuation URLs.
+- The plugin persists encrypted OAuth credential envelopes and an authenticated secret-free write-ahead refresh marker (`in_flight`, then `quarantined` after uncertainty). The vault does not store Graph content, access tokens or continuation URLs. For separate metadata persistence see the [automatic connection catalog](#approved-connection-catalog-boundary-446-solution-b) and the optional local API below.
 - Private-media downloads use opaque `media://inbound/...` artifacts managed by OpenClaw. OneDrive download accepts any syntactically valid MIME type under existing root/per-agent read grants, independently of the narrower content-reading MIME eligibility list. Upload/update likewise accept arbitrary syntactically valid MIME types as opaque transfers, without loosening policy, approval, source, or integrity checks. It streams untrusted bytes without parsing, rendering, or executing content; missing MIME uses `application/octet-stream`. MIME normalization, filename safety, metadata/folder checks, bounded streaming, cancellation, byte equality, and SHA-256 remain enforced.
 - Uploads accept only canonical private-media URIs and revalidate containment, file identity, size, and links.
 - Continuations are opaque random handles bound to caller, service, action, policy resource, and normalized criteria.
 
 ### OneDrive metadata catalog (issue #218; disabled by default)
 
-This is a local storage API, not a tool, grant, background worker, search mode
+The #218 default applies only to this API, not to [connection acquisition](#approved-connection-catalog-boundary-446-solution-b). This is a local storage API, not a tool, grant, background worker, search mode
 or automatic migration. Live authorized search never depends on it. Only a trusted
 sync invocation can populate it from Graph, including the separately bound
 on-demand search integration below.
@@ -172,7 +173,7 @@ Use fresh grant epochs after recovery and never restore stale snapshots.
 
 After privacy review and local enablement, a trusted caller can invoke the
 package export `await syncOneDriveCatalog(scope, { token, pages: 4, signal })`
-for on-demand refresh. No worker starts automatically. For a maintenance tick
+for on-demand refresh. This export does not start a worker. For a maintenance tick
 use both `maintenance: true` and `allowMaintenance: true`; otherwise maintenance
 is disabled. Each tick skips fresh snapshots, attempts 1–32 metadata pages
 (default 4, 4 MiB/page, 15 s/request, no automatic retries), and returns.
@@ -497,7 +498,7 @@ For corruption, stop users, purge and only re-enable after review.
 
 ## Build and packaging
 
-`src/index.ts` is bundled to `dist/index.js` for Node 24 and newer supported host runtimes. Runtime dependencies remain external and are declared in `dependencies`, including exact-pinned `@openclaw/fs-safe` 0.21.1. `openclaw plugins build --check` verifies generated manifest/package metadata without rewriting it. The npm `files` allowlist ships only runtime code, static metadata, consumer documentation, the icon, synthetic JSON5 policy objects, and the bounded JSON helper.
+`src/index.ts` is bundled to `dist/index.js` for Node 24 and newer supported host runtimes. Runtime dependencies remain external and are declared in `dependencies`, including the exact `@openclaw/fs-safe` pin in `package.json`. `openclaw plugins build --check` verifies generated manifest/package metadata without rewriting it. The npm `files` allowlist ships only runtime code, static metadata, consumer documentation, the icon, synthetic JSON5 policy objects, and the bounded JSON helper.
 
 ### Recoverable UI activation
 
@@ -623,3 +624,93 @@ map to budget_exhausted. Queue candidateRevision drift takes precedence
 (stale_revision). Other denials remain unknown; never infer a specific
 underlying provider failure. Later prepare/verify phases retain their own
 labels. No reason participates in disclosure or miss proof.
+
+## Operation and rule map
+
+Start at `src/index.ts` (`accountTool` definitions). Read the relevant shared
+gates below **and** the operation row. This is a navigation aid, not another
+grant list. The [capability matrix](capability-matrix.md) owns route expectations
+and explicit exclusions; use `npm test -- src/capability-matrix.test.ts` for
+registration, grants and dispatch. At #515: 21 tools, 83 distinct routes
+(25 mail, 14 calendar, 6 contacts, 24 To Do, 10 OneDrive, 4 host);
+109 matrix rows including 26 exclusions. Count one route per top-level
+action or actionless tool, not nested modes, batch members, RPCs or workers.
+
+Paths below are relative to `src/`; unqualified symbols live in `index.ts`.
+For each test stem run `npm test -- src/<stem>.test.ts`, e.g.
+`npm test -- src/mail-sync.integration.test.ts`. Check the relevant assertions:
+the last column names a failure to guard against, not a claim that each
+variant has a dedicated regression. Add missing cases before changing behavior.
+The shared controls are not all pure or centralized: trace inline branches
+and rechecks too. No new permission follows from a route or a passing test.
+
+### Shared gates and non-tool entry points
+
+| Entry | Decision owner | Effect boundary | Test stem | Unsafe counterexample |
+| --- | --- | --- | --- | --- |
+| Tool selection and discovery | `accounts.ts::routedAccountId`, `routeToolAccount`, `callerCapabilities` | Select policy before exposing grants or opening a vault | `capability-matrix` | Borrow another account's grants |
+| Service and root calls | `policy.ts::validatePolicy`, `authorizeOperation` and `authorizeRoot` in that module | `withService` / `withDrive` before credentials | `vault-authorization.integration`, `policy` | Denied request triggers OAuth |
+| Hook → execution | `beforeMicrosoftGraphToolCall`, `beforeAccountToolCall`, `classifyApproval` | `concrete` checks bound input and session before dispatch | `session-key-approval.integration`, `hook-composition.integration` | Alter approved arguments or reuse after session replacement |
+| Workspace and media inputs | `stage-workspace-file.ts::stageWorkspaceFile`, `openVerifiedProtectedMediaUploadSource` | Snapshot, reopen and check identity before upload | `one-call-staging.integration`, `content-identity-confirmation.integration` | Swap bytes under an approved path |
+| Paging and transport | `continuationBinding`, `continuation.ts::ContinuationStore`, `graph.ts::canonicalGraphContinuation` | Resume only bound criteria; `graph.ts::graphRequest` handles provider requests | `continuation.integration`, `reliability-transport` | Follow a foreign URL or replay an uncertain write |
+| Token acquisition | `credential.ts::tokenForAuthorizedOperation`, `credential-vault.ts::refreshVaultCredential` | Lock and durable marker before exchange; publish rotation before reuse | `credential-vault`, `credential` | Retry after ambiguous refresh |
+| Operator CLI → Gateway | `credential-cli.ts::registerCredentialGatewayMethods` | Scoped status versus administrative sign-in and recovery at the vault | `credential-cli`, `device-code` | Read-only caller starts renewal |
+| UI access edit → RPC | `control-ui.ts::save`, `config-ui-rpc.ts::registerConfigurationUiMethods` | Resolve trusted resources and patch policy with native revision checks | `control-ui-save`, `config-ui-rpc` | Overwrite concurrent edits or cross include owners |
+| UI repair and resume | `control-ui-tool-exposure.ts::planPolicyToolReconciliation`, `config-activation.ts::ActivationJournal.claim` | Claim exact additions after activation, then native config patch | `config-activation`, `control-ui-tool-exposure` | Replay a lost dispatch or override explicit deny |
+| Background acquisition → search | `catalogAuthority`, `retentionAuthority`, `connection-queue.ts::candidates` | Fence publication and separately authorize disclosure per [connection boundary](#approved-connection-catalog-boundary-446-solution-b) | `graph446-readers.integration`, `connection-queue` | Late result survives last-reader withdrawal |
+
+### Registered routes
+
+Read each action with its tool name. For standalone tools the action column
+is a dash. The handler in the owner column is the entry into that operation;
+follow the named planner or adapter for the narrower decision.
+
+| Tool | Actions | Decision owner | Effect boundary | Test stem | Unsafe counterexample |
+| --- | --- | --- | --- | --- | --- |
+| `outlook_mail_read` | `list_folders`, `list_messages`, `search_messages`, `get_message` | `mailRead`, `mailListQuery` | Folder and message GETs, bounded output | `continuation.integration` | Change mailbox criteria on resume |
+| `outlook_mail_read` | `delta_messages` | `mailRead`, `policy.ts::mailDeltaScope`, `mail-delta.ts::prepareMailDelta` | Recheck folder before next page | `mail-delta.integration` | Resume after pin withdrawal |
+| `outlook_mail_read` | `export_message` | `mailRead` | MIME to private media | `message-export` | Expose raw MIME inline |
+| `outlook_mail_read` | `list_attachments`, `download_attachment` | `mailRead` | Metadata or bounded private transfer | `outlook-attachment.integration` | Trust an oversized attachment |
+| `outlook_mail_write` | `create_draft`, `update_draft` | `planMailWrite`, `mailWrite` | Create or patch intended draft | `execution-contracts.integration` | Revise the wrong message |
+| `outlook_mail_write` | `reply_draft`, `reply_all_draft`, `forward_draft`, `prepend_reply_draft` | `mailReplyForwardPlan`, `prependNativeReply` | Native draft creation or in-place edit | `index`, `execution-contracts.integration` | Create before validating the patch |
+| `outlook_mail_write` | `update_properties`, `copy`, `move`, `mark_read`, `delete` | `planMailWrite`, `mailWrite` | Exact message PATCH, action POST or DELETE | `policy`, `capability-matrix` | Treat update as delete authority |
+| `outlook_mail_write` | `send_draft` | `planMailWrite`, `mailWrite` | Send existing draft only | `capability-matrix`, `reliability-transport` | Treat draft permission as send |
+| `outlook_mail_write` | `add_attachment` | `prepareAttachmentWritePlan`, `mailWrite` | Bounded upload to draft | `mail-workspace-attachment.integration` | Swap staged source |
+| `outlook_mail_write` | `add_message_attachment` | `planMailWrite`, `mailWrite` | Read MIME and recheck target before POST | `mail-message-attachment.integration` | Target sent during read |
+| `outlook_mail_write` | `remove_attachment` | `inspectRemoval`, `removeDraftFile` | Guarded attachment DELETE and readback | `draft-inventory`, `mail-workspace-attachment.integration` | Remove an unreviewed ID |
+| `outlook_mail_write` | `replace_attachment` | `checkReplacementGrants`, `replaceDraftFile` | Verify upload before removing original | `mail-replacement.integration` | Delete on digest mismatch |
+| `outlook_mail_write` | `sync_attachments` | `inspectSync`, `draft-sync.ts::syncPlan`, `reconcileDraft` | [Preview and apply](#draft-attachment-reconciliation); verify uploads before deletes | `mail-sync.integration`, `draft-sync` | Replay lost DELETE without readback |
+| `outlook_calendar_read` | `list_calendars`, `list_events`, `search_events`, `get_event` | `calendarRead`, `eventMatchesSearch` | Scoped calendar and view GETs | `execution-contracts.integration`, `policy` | Leak another calendar |
+| `outlook_calendar_read` | `get_schedule`, `find_slots` | `calendarRead`, `authorizeAvailability`, `outlook-availability.ts::rankSlots` | Schedule requests and coverage projection | `outlook-availability` | Treat missing coverage as free |
+| `outlook_calendar_read` | `list_attachments`, `download_attachment` | `calendarRead` | Event metadata or private media | `outlook-attachment.integration` | Bypass event scope |
+| `outlook_calendar_write` | `create`, `update`, `respond`, `delete` | `planCalendarWrite`, `calendarWrite` | Event writes and meeting responses | `index`, `capability-matrix` | Respond with update grant only |
+| `outlook_calendar_write` | `attach` | `planCalendarWrite`, `prepareAttachmentWritePlan` | Event attachment upload | `capability-matrix`, `index` | Accept invalid size |
+| `outlook_calendar_write` | `multiwrite` | `planCalendarMultiwrite`, `executeCalendarMultiwrite` | Ordered non-atomic writes | `calendar-multiwrite.integration` | Write before checking all required grants |
+| `outlook_contacts_read` | `list_contacts`, `search_contacts`, `get_contact` | `contactsRead`, `sanitizeContact` | Default personal contacts only | `execution-contracts.integration` | Return absence after truncated search |
+| `outlook_contacts_write` | `create`, `update`, `delete` | `planContactWrite`, `contactsWrite` | Default collection POST or ID PATCH/DELETE | `contact-fields.integration`, `contact-address-fax.integration` | Clear omitted fields on update |
+| `microsoft_todo_read` | `list_lists`, `search_lists` | `todoRead`, `todoSearchCollection` | Bounded list enumeration | `capability-matrix` | Read with create alone |
+| `microsoft_todo_read` | `list_tasks`, `search_tasks`, `get_task` | `todoRead`, `todoTaskSummaryPage` | Task lookup and bounded projection | `todo-output-budget.integration` | Clip a result into false absence |
+| `microsoft_todo_read` | `aggregate_open_tasks` | `todo-aggregate.ts::readTodoAggregate` | Cross-list reads and coverage | `execution-contracts.integration` | Call partial results complete |
+| `microsoft_todo_read` | `list_checklist`, `list_linked_resources`, `list_attachments`, `get_attachment` | `todoRead`, `todoTaskChildPath` | Read children of exact list and task | `capability-matrix` | Resolve child under wrong task |
+| `microsoft_todo_write` | `create_list`, `update_list`, `delete_list` | `planTodoWrite`, `todoWrite` | List collection or ID mutation | `capability-matrix` | Delete under update grant |
+| `microsoft_todo_write` | `create_task`, `update_task`, `delete_task` | `planTodoWrite`, `resolveDefaultTodoList`, `todoWrite` | Resolve default when applicable, then task write | `todo-default-list.integration` | Guess a default on ambiguity |
+| `microsoft_todo_write` | `add_checklist`, `update_checklist`, `delete_checklist`, `add_linked_resource`, `update_linked_resource`, `delete_linked_resource` | `planTodoWrite`, `todoTaskChildPath`, `todoWrite` | Task-scoped child writes | `capability-matrix` | Substitute sibling resource path |
+| `microsoft_todo_write` | `add_attachment`, `delete_attachment` | `planTodoWrite`, `todoWrite` | Bounded upload or exact attachment deletion | `capability-matrix`, `index` | Delete using create authority |
+| `onedrive_agents_instructions` | - | `oneDriveAgentsInstructions`, `onedrive-agents-instructions.ts::OneDriveAgentsSessionCache` | Discovery and session acknowledgement | `onedrive-agents-instructions` | Reuse stale receipt |
+| `onedrive_list` | - | `preflightLogicalRead`, `onedrive-shortcuts.ts::listOneDriveShortcuts`, `graph.ts::driveList` | Authorized children listing | `onedrive-pinned-shortcuts.integration` | Traverse unbound shortcut |
+| `onedrive_search` | - | `connection-route.ts::connectionRoute` | Follow [#511 decisions and selectors](#scoped-search-decisions) through live verification | `onedrive-catalog-search.integration` | Report unproven miss |
+| `onedrive_read` | - | `graph.ts::contentTypeAllowed`, `graph.ts::driveRead` | Limited content read | `graph` | Parse opaque transfer as allowed text |
+| `onedrive_download` | - | `withDrive`, `sandbox-download.ts::stageDownloadedCopy` | Private download and optional sandbox copy | `onedrive-download.integration`, `sandbox-transfer` | Write to host on missing sandbox |
+| `onedrive_upload`, `onedrive_update` | - | `oneDriveWriteApprovalCriteria`, `graph.ts::driveWriteSource` | No-overwrite create or versioned update | `media-write.integration`, `one-call-staging.integration` | Replace changed target |
+| `onedrive_metadata_update` | - | `onedrive-mutation.ts::planMutation`, `onedrive-mutation.ts::moveVerified` | Metadata patch or verified move | `mutation-routing`, `move-verification` | Accept wrong destination |
+| `onedrive_create_folder` | - | `onedrive-mutation.ts::createVerifiedFolder` | Create under verified parent and read back | `folder-readback` | Reuse mismatched folder |
+| `onedrive_delete` | - | `onedrive-shortcuts.ts::inspectDelete`, `graph.ts::driveDelete` | Reinspect target before DELETE | `mutation-validation.integration` | Delete changed target |
+| `microsoft_graph_capabilities` | - | `callerCapabilities` | Local policy projection | `capability-matrix` | Expose sibling account |
+| `microsoft_graph_stage_sandbox_upload` | - | `sandbox-transfer.ts::openSandboxSnapshot` | Session-bound staging, no Microsoft write | `sandbox-transfer` | Escape transfer directory |
+| `microsoft_graph_document_process` | `prepare`, `collect` | `documents.ts::processDocument`, `recheckDocument` | Admit pinned inputs, isolate job and collect private results | `documents`, `document-boundaries.integration` | Collect another session's job |
+
+For fixed document routines inside these actions, trace
+`routine-schema.ts::checkRoutine` → `routine-dispatch.ts::dispatch` →
+`routine-drive.ts::replaceOriginal` or `createCopy` in that module for
+applicable writes. Never resend an uncertain append; check
+`npm test -- src/routine-dispatch.test.ts src/routine.append-store.integration.test.ts`.

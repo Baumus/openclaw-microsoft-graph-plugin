@@ -1,5 +1,7 @@
 # Microsoft Graph Control UI mock port: producer checks
 
+> **Historical evidence** for the mock port against `f1c61ec`, not current acceptance. Use [current checks](../CONTRIBUTING.md#required-checks) and the [UI rule owners](ARCHITECTURE.md#operation-and-rule-map).
+
 Baseline: v3.39.3 (`f1c61ec`). The production renderer implements the final mock's navigation, page headers, account context, service scopes and OneDrive layouts. It does not import the demo host, fixtures or overlay. Existing approval rules, save/confirmation handlers, RPC contract, backend and package version are unchanged. Locale catalogs retain their existing coverage and fallbacks; DE and EN cover the port.
 
 ## Reproduce

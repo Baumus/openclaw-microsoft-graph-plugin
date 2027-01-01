@@ -627,7 +627,7 @@ The default selector requires independently allowed To Do `read` and `create` op
 
 Administrators can enable **Settings → Labs → Custom plugin UI**, then open **Microsoft 365 (M365): Outlook, OneDrive & Microsoft To Do** in the Control UI. The page offers English, German, Spanish, and Arabic; other host locales fall back to English. When a newer security-clean stable release is published on ClawHub, an administrator-only, read-only Gateway check shows an update badge beside the established-connection status. It contacts ClawHub with no Microsoft credentials or policy data, and the badge never installs or activates an update. The page edits OneDrive folder/agent rights, per-agent Calendar/Mail/Contacts/To Do access, and separate warning and critical prompt choices per account and service. On **Services**, Calendar shows the effective scope for the selected agent: a grant without `resources` means **default calendar only**. An admin-only Gateway lookup retrieves calendar IDs and names (never events); selecting a calendar changes only that agent's resource list, not its operation rights. Unavailable lists do not imply full access, and configured IDs absent from the list remain visible and retained unless explicitly unchecked. The **Review** step names added and removed calendar grants before save. New OneDrive paths are resolved to immutable drive/item IDs by an admin-only Gateway method. Review [approval rules](docs/ACCOUNT_ACCESS.md) before enabling writes.
 
-The page validates the policy and submits one revision-checked `config.patch` for the policy and any missing, operation-matched OneDrive tool opt-ins for granted agents. A supported single-file object-key `$include` is written through by OpenClaw; an unsupported include layout or concurrent change fails closed. The page immediately locks duplicate writes and re-reads the effective policy independently of the save response. A timeout or disconnect does not imply that saving failed: unknown outcomes are reconciled without resaving. Drafts and operation state remain only in authenticated host memory across page remounts (not browser storage). An administrator-only read-only status method compares the running Microsoft Graph generation’s canonical policy hash with the saved target; unrelated Gateway changes do not make Graph rules appear inactive. Pending application is checked automatically for up to 12 checks, with bounded read timeouts and a manual recheck available. After a persisted save, the page can request a targeted, drain-aware plugin reload; **Apply saved rules** retries application without rewriting policy or interrupting admitted work. A disconnect during application may require another application attempt. Concurrent policy changes fail closed and require loading the current state. Confirmed Microsoft account connection remains visible during pending activation. Do not treat “saved” as proof that the Gateway is using the new rules.
+The page validates the policy and uses revision-checked `config.patch` writes. Where a supported include separates policy from missing tool opt-ins, [activation](docs/ARCHITECTURE.md#recoverable-ui-activation) requires a policy write followed by a separately claimed tool write after the policy becomes active. A supported single-file object-key `$include` is written through by OpenClaw; an unsupported include layout or concurrent change fails closed. The page immediately locks duplicate writes and re-reads the effective policy independently of the save response. A timeout or disconnect does not imply that saving failed: unknown outcomes are reconciled without resaving. Unsaved drafts are not stored in browser storage. The Gateway retains a bounded activation intent for split writes so a fresh page can reconcile progress. An administrator-only read-only status method compares the running Microsoft Graph generation’s canonical policy hash with the saved target; unrelated Gateway changes do not make Graph rules appear inactive. Pending application is checked automatically for up to 12 checks, with bounded read timeouts and a manual recheck available. After a persisted save, the page can request a targeted, drain-aware plugin reload; **Apply saved rules** retries application without rewriting policy or interrupting admitted work. A disconnect during application may require another application attempt. Concurrent policy changes fail closed and require loading the current state. Confirmed Microsoft account connection remains visible during pending activation. Do not treat “saved” as proof that the Gateway is using the new rules.
 
 When new delegated scopes are required, the page warns before saving. After the policy is applied, it displays the missing scopes and a guided renewal action; affected tools remain denied until the new grant is verified. Initial sign-in remains create-only; renewal reuses the existing app/tenant and requires administrator authority. Tokens and the vault key stay on the Gateway. Generic plugin settings and CLI paths remain available when Custom plugin UI is disabled.
 
@@ -637,6 +637,9 @@ Start with [development setup](CONTRIBUTING.md#development-setup) and follow
 [required checks](CONTRIBUTING.md#required-checks) from the repository root.
 Use synthetic fixtures only; never use real credentials or call Microsoft Graph in tests.
 See [AGENTS.md](AGENTS.md) for focused test paths and stop conditions.
+Use the [architecture map](docs/ARCHITECTURE.md#operation-and-rule-map) to locate
+rule owners and the [contributor guide](CONTRIBUTING.md#where-to-make-a-change)
+for review and release verification.
 
 ## License
 
@@ -773,10 +776,6 @@ offset) are reported as invalid rows. `outputLimited` and
 `coverageOutputLimited` mark omissions made to fit the response byte budget.
 Use `get_task` with the same account and the exact `listId` and `taskId` to get details.
 
-### Experimental library index comparison
-
-See [the scoped benchmark guide](https://github.com/Baumus/openclaw-microsoft-graph-plugin/blob/v3.35.0/ONEDRIVE-INDEX-SPIKE.md). The probe is off unless the Gateway operator explicitly selects one named account and root.
-
 ### OneDrive folder shortcuts
 
 For a folder with descendant access, assign read and write to the intended agent in Control UI. No extra setup is needed for direct folder shortcuts on a grant without an explicit restriction list. At service startup the plugin lists direct children, verifies each alias against its path and original folder, and stores the first complete result encrypted in account-local vault storage. This never changes the policy, creates a sharing invitation or grants deletion. A write request cannot register a target.
@@ -864,6 +863,11 @@ Graph has no atomic recursive version check: avoid concurrent edits and verify
 the parent listing after deletion. Never blindly retry an uncertain result.
 
 ### Catalog worker activity
+
+The [connection catalog](docs/ARCHITECTURE.md#approved-connection-catalog-boundary-446-solution-b)
+starts automatically for eligible connections on installation and upgrade.
+Review the Gateway trust boundary before granting root reads. The old
+library-index experiment is retired; use [location search](#onedrive-location-search).
 The status panel reports a point-in-time UTC observation, not a guarantee of index coverage.
 A queued job is waiting, not necessarily stuck. A worker dispatch or completed build slice
 counts as activity. Work is overdue only after five minutes beyond the later of eligibility

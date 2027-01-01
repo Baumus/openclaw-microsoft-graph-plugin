@@ -12,7 +12,7 @@ Review and save the changes, then confirm the Gateway has applied them.
 
 ## Source and save contract
 
-The page reads `config.get`, validates the complete policy through the admin-scoped `microsoft-graph.configuration.validate` RPC, computes a minimal policy-only patch, and submits `config.patch` with the current `baseHash` and exact `replacePaths` for intentionally replaced arrays. It then re-reads effective values and distinguishes persisted from applied state. New scopes require the necessary Microsoft consent before the affected operation can succeed; the guided sign-in and operator CLI are separate credential workflows.
+The page reads `config.get`, validates the complete policy through the admin-scoped `microsoft-graph.configuration.validate` RPC, computes a minimal patch, and submits `config.patch` with the current `baseHash` and exact `replacePaths` for intentionally replaced arrays. When tool opt-ins must be written separately across an include boundary, follow the [activation protocol](ARCHITECTURE.md#recoverable-ui-activation); a policy save alone is not tool activation. The page re-reads effective values and distinguishes persisted from applied state. New scopes require the necessary Microsoft consent before the affected operation can succeed; the guided sign-in and operator CLI are separate credential workflows.
 
 OpenClaw 2026.9.6 documents write-through for changes wholly owned by one single-file object-key `$include`. Keeping warning choices inside the policy makes this page's save one ownership boundary; the current `plugins.entries["microsoft-graph"].config.policy` include is a single-file object-key include. Unsupported include layouts and concurrent edits fail closed. No separate plugin RPC writes configuration files.
 

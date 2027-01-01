@@ -1,5 +1,7 @@
 # Local publication candidate — OneDrive native approval integrity (3.25.2)
 
+> **Historical candidate only** (3.25.2, 2026-11-16, repository record `7fbb589`, #94). Paths, roles, commands and evidence below refer only to that handoff. Superseded for release work by [current checks](CONTRIBUTING.md#required-checks) and [release verification](CONTRIBUTING.md#listing-verification).
+
 ## Identity and ownership
 - Origin: https://github.com/Baumus/openclaw-microsoft-graph-plugin.git
 - Checkout: /tmp/onedrive-approval-candidate

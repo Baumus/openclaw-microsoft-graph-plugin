@@ -1,5 +1,7 @@
 # Experimental library index comparison (disabled by default)
 
+> **Retired experiment, not setup instructions.** Introduced in 3.35.0 (#143, `30eaf57`), removed in `a67b200`. The flag below no longer enables a probe. Use [search operations](docs/SEARCH_OPERATIONS.md) and [offline qualification](docs/SEARCH_QUALIFICATION.md).
+
 Disabled by default. In a separately authorized test Gateway, set
 `OPENCLAW_ONEDRIVE_LIBRARY_INDEX_PROBE=<named-account-id>:<root-label>`
 in the Gateway process environment for exactly one existing named account and root.

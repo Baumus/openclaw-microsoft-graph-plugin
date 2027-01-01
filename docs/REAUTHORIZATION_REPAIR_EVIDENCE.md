@@ -1,5 +1,7 @@
 # UI-guided reauthorization — producer evidence
 
+> **Historical evidence** for the 3.16.0 repair against `6d5b19b`, not a current recovery procedure. See [credential handling](CREDENTIAL_VAULT_DESIGN.md) and [operator guidance](../README.md#configuration-reference).
+
 ## Candidate scope
 
 Base: freshly fetched `origin/main` = `6d5b19bfb15f2319b657a294addd5441b871e789` (2026-10-21). Isolated branch: `fix/ui-guided-reauthorization`. Source-only repair candidate; version stays 3.16.0 because this is not a release. A release owner must select the version before publication. No compatibility floor or permission expansion.
