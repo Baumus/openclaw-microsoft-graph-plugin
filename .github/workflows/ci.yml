@@ -61,6 +61,9 @@ jobs:
           fi
           test "$(node -p "require('./node_modules/openclaw/package.json').version")" = "$version"
 
+      - name: Report installed versions
+        run: npm run verify:versions
+
       - name: Install PDF utilities for registered-tool integration tests
         run: |
           # Only Ubuntu packages are needed; unrelated runner feeds may be unreachable.
@@ -71,17 +74,19 @@ jobs:
           sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends qpdf poppler-utils tesseract-ocr tesseract-ocr-eng
       - name: Exercise offline routines with synthetic documents
         if: matrix.node-version == '26.13.0'
-        run: |
-          python3 -I -B -m unittest discover -s scripts -p 'test_*.py'
-          python3 -I -S -B scripts/excel-pilot-run.py --summary
+        run: npm run verify:offline
 
       - name: Run compatibility tests
         if: matrix.host == 'minimum'
-        run: npm test -- --maxWorkers=2
+        run: npm run verify:tests
 
-      - name: Verify plugin and package
-        if: matrix.host != 'minimum'
+      - name: Verify guardrails, locked artifacts and package
+        if: matrix.host == 'locked'
         run: npm run verify
+
+      - name: Verify stable host and package
+        if: matrix.host == 'stable'
+        run: npm run verify:host
 
       - name: Check packaged Outlook examples in Chrome
         if: matrix.host != 'minimum'
@@ -106,5 +111,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Report installed versions
+        run: npm run verify:versions
+
       - name: Exercise workspace staging through native approval preflight
-        run: npx --no-install vitest run --maxWorkers=2 --config ./vitest.config.ts src/stage-workspace-file.test.ts src/one-call-staging.integration.test.ts src/workspace-context-cross-module.test.ts src/media-write.integration.test.ts
+        run: npm run verify:staging

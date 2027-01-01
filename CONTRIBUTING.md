@@ -37,30 +37,78 @@ For discovery or permission copy, also use the [listing verification worksheet](
 
 ## Required checks
 
+After `npm ci`, use `npm run verify:versions` to record the actual Node and
+installed OpenClaw versions. For quick feedback run `npm run verify:fast`
+(module boundaries and active guidance, including Vitest selector discovery)
+and the [focused regression](AGENTS.md#pick-the-narrowest-regression).
+Discovery is not execution. For full locked validation run:
+
 ```bash
 npm run verify
 ```
 
-This runs Vitest with two workers, then `npm run verify:package`: plugin build
-(including typecheck, bundle and manifest generation), metadata check, plugin
-validation, package checks, include-save regression, ClawHub validation against
-the installed host version and a Git whitespace check. For staged edits also run
-`git diff --cached --check`.
+This runs the fast checks, then `npm run check:artifacts` **before** any
+working-tree build. It compares committed HEAD (not staged or unstaged edits)
+with two isolated clean builds using the lockfile and the npm cache populated
+by setup. Missing offline dependencies, drift or non-repeatable builds fail
+verification. Inspect intentional generated changes from `npm run plugin:build`,
+commit them with the source and verify again on that exact commit.
 
-CI tests the declared minimum on Node 24, the unchanged lockfile on Node 26
-and the current stable npm release on Node 26. The stable job resolves a
-numeric release once per run and logs it for reproduction. The lockfile
-job is authoritative for the manifest; stable also builds and validates the package. Browser checks below require Chromium.
-For offline document changes also reproduce the Linux CI checks:
+Only then does `npm run verify:host` run `npm run verify:tests` (Vitest with
+two workers) and `npm run verify:package`: one local plugin build (typecheck,
+bundle and manifest generation), metadata check, plugin validation, package
+and installed archive checks, include-save regression, ClawHub validation
+against the installed host and Git whitespace check. For staged edits also
+run `git diff --cached --check`.
 
-```bash
-python3 -I -B -m unittest discover -s scripts -p 'test_*.py'
-python3 -I -S -B scripts/excel-pilot-run.py --summary
-```
+### CI and local parity
+
+[CI](.github/workflows/ci.yml) runs on pull requests targeting main, pushes to
+main and manual dispatch. Reproduce each row in a fresh checkout after setup.
+The check label is not necessarily the runtime; record the version output,
+SHA, pass/skip counts and links to the actual jobs in the PR.
+
+| Check | Actual runtime and OpenClaw | Local commands in order |
+| --- | --- | --- |
+| Verify (Node.js 24.16.0) | Ubuntu, Node 24.16.0, minimum (currently 2026.10.5) | `npm run verify:tests` (compatibility only) |
+| Verify (Node.js 26.1.0) | Ubuntu, Node 26.13.0, locked (currently 2026.11.10) | `npm run verify:offline`, `npm run verify`, `npm run test:ui:outlook` |
+| Verify (Node.js 26.13.0, stable) | Ubuntu, Node 26.13.0, stable | `npm run verify:offline`, `npm run verify:host`, `npm run test:ui:outlook` |
+| macOS staging (Node.js 26.13.0) | macOS 15, Node 26.13.0, locked | `npm run verify:staging` (workspace files, one-call approval, cross-module context and media writes) |
+
+For minimum use the numeric minimum from `openclaw.install.minHostVersion`;
+for stable use the exact numeric release logged by CI (resolved once with
+`npm view openclaw dist-tags.latest`). For either, after setup set `version`
+to that number and run `npm install --no-save --package-lock=false "openclaw@$version"`.
+Confirm the installed version before testing. Only locked CI compares committed
+artifacts: other SDKs can generate different UI entries. Do not commit their
+outputs. The offline profile runs Python unittest discovery for synthetic
+document routines and the isolated Excel pilot summary; run it locally for
+document changes with the utilities listed in setup.
+
+### Conditional coverage
+
+Report skipped cases and missing prerequisites separately, never as passes.
+For individual outcomes pass `--reporter=verbose` to Vitest.
+
+- Linux non-root cases exercise legacy Python, Excel dispatch and routine
+  writes. Native document, timeout, boundary, routine and pilot probes need
+  a separately prepared Podman worker (`GRAPH_DOCUMENT_IMAGE`); ordinary CI
+  does not provision that image.
+- Plain Vitest skips installed workflow cases; the archive harness supplies
+  `GRAPH_WORKFLOW_ENTRY` during package checks. Host approval and unpacked
+  package diagnostics require trusted local `MS_GRAPH_DIAGNOSTIC_HOST_DIST`
+  and `MS_GRAPH_DIAGNOSTIC_PACKAGE_ROOT` respectively. RC comparisons need
+  separate archives (see [historical procedure](#rc10-synthetic-package-comparison)).
+  The mixed catalog benchmark is opt-in (`GRAPH_SCOPED_BENCH=1`), not a
+  timing gate on shared runners.
+- All three UI commands use an existing Chromium executable (set
+  `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` as below). Outlook runs after package
+  validation on both Linux Node 26 tracks. The source-only OneDrive and
+  tool-reconciliation checks are manual for affected changes: they exercise
+  feature-specific mock hosts and produce local screenshots for inspection,
+  not installed-package compatibility. Run both for shared control UI changes.
 
 The include-save regression uses a disposable synthetic config and the pinned host SDK. To also qualify the installed host, set `OPENCLAW_CONFIG_MUTATION_SDK` to its absolute `plugin-sdk/config-mutation.js` path. It must reproduce a rejected cross-owner write, then preserve `$include` while saving the exact calendar policy and tool opt-in separately. It never reads or writes the live config.
-
-On a clean checkout, `npm run plugin:build` compiles the plugin and generates `openclaw.plugin.json` before the plugin checks. Inspect any manifest diff before committing.
 
 For trusted OneDrive catalog changes, run the synthetic installed-route suite:
 
@@ -78,11 +126,19 @@ For OneDrive folder-instruction controls, also run the synthetic native-browser 
 PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/path/to/chrome npm run test:ui:browser
 ```
 
-This uses `playwright-core` supplied by the pinned OpenClaw development dependency. Set `UI_EVIDENCE_DIR` to override the default `/tmp/msgraph-instructions-ui-evidence` directory for desktop/mobile screenshots and the JSON report.
+This uses `playwright-core` from the locked development dependencies. Set `UI_EVIDENCE_DIR` to override the default `/tmp/msgraph-instructions-ui-evidence` directory for desktop/mobile screenshots and the JSON report.
+
+For tool-access reconciliation changes, also run the synthetic Chromium lifecycle:
+
+```bash
+PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/path/to/chrome npm run test:ui:healing
+```
+
+This checks agent/tool-specific warning text, include-preserving root CAS, repair completion, and explicit-deny handling without live Gateway or provider access. Screenshots and result JSON default to `/tmp/msgraph-tool-healing-ui-evidence`.
 
 ## Outlook workflow regression
 
-After `npm run plugin:build`, run:
+Reuse the build from verification. For a focused rerun after `npm run plugin:build`, run:
 
 ```bash
 npm test -- scripts/outlook-mail.test.mjs scripts/outlook-calendar.test.mjs
@@ -165,14 +221,6 @@ diffs (scope still required):
 - Document new delegated permissions before using them.
 
 By contributing, you agree that your contribution is licensed under Apache-2.0.
-
-For tool-access reconciliation changes, also run the synthetic Chromium lifecycle:
-
-```bash
-PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/path/to/chrome npm run test:ui:healing
-```
-
-This checks agent/tool-specific warning text, include-preserving root CAS, repair completion, and explicit-deny handling without live Gateway or provider access. Screenshots and result JSON default to `/tmp/msgraph-tool-healing-ui-evidence`.
 
 ## Agent-facing interface coverage
 
