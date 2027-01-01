@@ -770,9 +770,10 @@ it.each(["mixed","revoked","revision","over budget","second edge restored","no p
     const verified:string[]=[];
     const proof:string[]=[];
     const currentAfterReplay:boolean[]=[];
+    const onFailure=vi.fn();
     const prepareRoutes=vi.fn(async()=>true);
     const result=await pass.candidates(a,{
-      current:()=>valid,allowed:()=>true,requireComplete:true,uniquePhysical:true,
+      current:()=>valid,allowed:()=>true,requireComplete:true,uniquePhysical:true,onFailure,
       preflight:async()=>true,prepareRoutes,
       revalidate:async file=>{verified.push(file.path);return true;}
     },()=>true,2,scenario==="no proof"?undefined:async(target,path,active)=>{
@@ -787,7 +788,10 @@ it.each(["mixed","revoked","revision","over budget","second edge restored","no p
     expect(prepareRoutes).toHaveBeenCalledTimes(blocked?0:1);
     expect(proof).toEqual(links.slice(0,blocked?0:scenario==="mixed"?8:scenario==="second edge restored"?2:1)
       .map(row=>"C/"+row.name));
+    if(scenario==="over budget" || scenario==="second edge restored")
+      expect(onFailure.mock.calls).toEqual([["unknown","link_probe"]]);
     if(scenario==="mixed"){
+      expect(onFailure).not.toHaveBeenCalled();
       expect(result.status).toBe("partial");
       expect(result.files.map(file=>file.driveId).sort()).toEqual(["A","B"]);
       expect(verified.sort()).toEqual(["hit","one/hit","two/hit"]);
@@ -816,4 +820,45 @@ it.each([0,101])("529: %i hidden rows cannot consume the visible match budget",a
   expect(match.mock.calls).toEqual([["Atlas report"]]);
   expect(result).toEqual({status:"partial",files:[{driveId:"A",itemId:"visible",path:"Atlas report"}]});
   expect(onFailure).not.toHaveBeenCalled();
+});
+
+it("530: projection gap follows a successful probe until delayed scan publication",async()=>{
+  const signal=new AbortController().signal;
+  let release!:()=>void;
+  const hold=new Promise<void>(resolve=>{release=resolve;});
+  const children=vi.fn(async(url:string)=>{
+    if(!url.includes("/children")) return {id:b.item,parentReference:{driveId:b.drive},folder:{}};
+    await hold;
+    return {value:[]};
+  });
+  const pass=connectionQueue([a],()=>true,async t=>{
+    if(t.drive===b.drive) throw new FeedFailure(403,null);
+    return {changes:[edge("private-link",b),{id:"f",parent:"p",name:"private-hit",folder:false,version:"v"}],checkpoint:"a"};
+  },undefined,children);
+  const onFailure=vi.fn(),revalidate=vi.fn(async()=>true);
+  const search=()=>pass.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
+    uniquePhysical:true,onFailure,preflight:async()=>true,revalidate},()=>true,1);
+  const blocked=async(reason:string,gap:string)=>{
+    onFailure.mockClear();
+    expect(await search()).toEqual({status:"unavailable",files:[]});
+    expect(onFailure.mock.calls).toEqual([[reason,gap]]);
+    expect(revalidate).not.toHaveBeenCalled();
+  };
+  await blocked("unknown","root_unconfirmed");
+  await pass(signal);
+  await blocked("incomplete_projection","link_unconfirmed");
+  await pass(signal);
+  await blocked("incomplete_projection","link_probe");
+  expect(children).not.toHaveBeenCalled();
+  await pass(signal);
+  const scanning=pass(signal);
+  try {
+    expect(children).toHaveBeenCalledTimes(2);
+    await blocked("incomplete_projection","link_scan");
+  } finally { release(); await scanning; }
+  onFailure.mockClear();
+  expect((await search()).files.map(file=>file.path)).toEqual(["private-hit"]);
+  expect(onFailure).not.toHaveBeenCalled();
+  expect(revalidate).toHaveBeenCalledTimes(1);
+  expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
 });

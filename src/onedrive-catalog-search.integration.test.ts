@@ -4259,7 +4259,7 @@ it.each([
   ["filename_ranked", "complete"], ["filename_ranked", "malformed"],
   ["filename_exact", "complete"], ["filename_exact", "malformed"],
   ["filename_ranked", "missing"], ["filename_exact", "missing"],
-  ["filename_ranked", "instructions"],
+  ["filename_ranked", "instructions"], ["filename_exact", "scan"],
   ["filename_ranked", "absent"], ["filename_ranked", "ambiguous"],
   ["filename_ranked", "budget"], ["filename_ranked", "denied"],
 ] as const)("528: registered local candidate %s, %s", async (mode, scenario) => {
@@ -4272,7 +4272,7 @@ it.each([
   const rows: (typeof local | typeof f.edges[number])[] = [local];
   // A missing feed can hide an equivalent route. A malformed ordinary
   // sibling, in contrast, is discarded by retention before projection.
-  if (scenario === "complete" || scenario === "missing") rows.push(f.edges[0]!);
+  if (scenario === "complete" || scenario === "missing" || scenario === "scan") rows.push(f.edges[0]!);
   if (scenario === "malformed") rows.push({...local, id:"other", name:".."});
   if (scenario === "absent") rows.shift();
   if (scenario === "ambiguous") rows.push({...local, id:"duplicate"});
@@ -4294,6 +4294,11 @@ it.each([
     if (path.endsWith("/A/items/a/delta")) return Response.json({
       value:rows, "@odata.deltaLink":url.origin + url.pathname + "?token=done",
     });
+    if (scenario === "scan") {
+      if (path.endsWith("/B/items/b/delta")) return Response.json({}, {status:404});
+      if (path.endsWith("/B/items/b")) return Response.json({id:"b",folder:{},parentReference:{driveId:"B"}});
+      if (path.endsWith("/B/items/b/children")) return Response.json({value:[]});
+    }
     if (scenario === "missing" && path.includes("/drives/B/"))
       return Response.json({error:{code:"accessDenied"}}, {status:403});
     if (path.endsWith("/B/items/b/delta")) return Response.json({
@@ -4307,8 +4312,25 @@ it.each([
   });
   try {
     f.service().start();
-    await vi.advanceTimersByTimeAsync(10000);
-    expect(calls).toContain("/v1.0/drives/A/items/a/delta");
+    if (scenario === "scan") {
+      // Probe returned 200, but the worker has not published the listing yet.
+      for (let i=0;i<100 && !calls.includes("/v1.0/drives/B/items/b");i++)
+        await vi.advanceTimersByTimeAsync(100);
+      expect(calls).toEqual(["/v1.0/drives/A/items/a/delta","/v1.0/drives/A/items/a/children",
+        "/v1.0/drives/B/items/b/delta","/v1.0/drives/B/items/b"]);
+      calls.length=0;
+      const early=await f.run({mode,query:"ATLAS.txt",search_strategy:"fast",findAll:false});
+      expect(early).toMatchObject({items:[],scan_complete:false});
+      expect(early.coverage?.catalog_no_match).not.toBe(true);
+      expect(JSON.stringify(early)).not.toContain("link_scan");
+      expect(calls).toEqual(["/v1.0/drives/A/items/a:/AGENTS.md:"]);
+      expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({
+        event:"microsoft_graph_search_inconclusive",phase:"projection",reason:"incomplete_projection",gap:"link_scan",
+      }));
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(calls).toContain("/v1.0/drives/B/items/b/children");
+    } else await vi.advanceTimersByTimeAsync(10000);
+    if (scenario !== "scan") expect(calls).toContain("/v1.0/drives/A/items/a/delta");
     if (scenario === "complete" || scenario === "missing")
       expect(calls).toContain("/v1.0/drives/B/items/b/delta");
     calls.length = 0;
@@ -4320,18 +4342,19 @@ it.each([
       expect(result.error).toMatch(/^onedrive_agents_instructions_required:/);
       return;
     }
-    const expected = ["/v1.0/drives/A/items/a:/AGENTS.md:"];
-    if (scenario === "complete" || scenario === "malformed" || scenario === "denied")
+    const expected = scenario === "scan" ? [] : ["/v1.0/drives/A/items/a:/AGENTS.md:"];
+    if (scenario === "complete" || scenario === "scan" || scenario === "malformed" || scenario === "denied")
       expected.push("/v1.0/drives/A/items/a:/Atlas.txt:");
     expect(calls).toEqual(expected);
     expect(result.scan_complete).toBe(false);
     expect(result.coverage?.catalog_no_match).not.toBe(true);
-    if (scenario === "complete" || scenario === "malformed") {
+    if (scenario === "complete" || scenario === "scan" || scenario === "malformed") {
       expect(result.items).toMatchObject([{id:"local", relative_path:"Atlas.txt"}]);
     } else {
       expect(result.items).toEqual([]);
+      expect(JSON.stringify(result)).not.toMatch(/link_failed|incomplete_projection|microsoft_graph_search_inconclusive/);
       const diagnostic = {
-        missing:{phase:"projection", reason:"incomplete_projection"},
+        missing:{phase:"projection", reason:"incomplete_projection", gap:"link_failed"},
         ambiguous:{phase:"projection", reason:"ambiguous_alias"},
         budget:{phase:"projection", reason:"budget_exhausted"},
         absent:{phase:"empty"},
@@ -4426,7 +4449,7 @@ it.each((["filename_ranked", "filename_exact"] as const).flatMap(mode =>
       expect(result.continuation).toBeUndefined();
       expect(result.truncated).toBe(false);
       expect(f.logger.info.mock.calls.map(([line])=>JSON.parse(line))).toEqual([
-        {event:"microsoft_graph_search_inconclusive",phase:"prepare"},
+        {event:"microsoft_graph_search_inconclusive",phase:"prepare",gap:stage==="validated"?"link_missing":"link_probe"},
         {event:"microsoft_graph",tool:"onedrive_search",agent_id:"fixture-reader",ok:true,duration_ms:0},
       ]);
     }
@@ -5189,7 +5212,7 @@ it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["rel
         if(missing){
           retarget=true;
           const refused=await searchDirect();
-          expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({event:"microsoft_graph_search_inconclusive",phase:"prepare"}));
+          expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({event:"microsoft_graph_search_inconclusive",phase:"prepare",gap:"link_missing"}));
           expect(JSON.stringify(refused)).not.toContain("microsoft_graph_search_inconclusive");
           expect(refused.items).toEqual([]);
           expect(refused.scan_complete).not.toBe(true);

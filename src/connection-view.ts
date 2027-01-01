@@ -3,6 +3,7 @@ import {partitionRows,type FeedItem} from "./connection-feed.js";
 
 type Target={drive:string;item:string};
 type FileRef={driveId:string;itemId:string;path:string};
+export type ProjectionGap=`${"root"|"link"}_${"unconfirmed"|"missing"|"probe"|"scan"|"failed"|"other"}`;
 export type ProjectionReason="incomplete_projection"|"ambiguous_alias"|"budget_exhausted"|"stale_revision"|"unknown";
 export const ambiguousAlias=Symbol("ambiguous_alias");
 const routeLimit=Symbol("route_limit");
@@ -16,7 +17,7 @@ export function projectionFailure(walk:{complete:boolean;exhausted?:boolean},str
 }
 
 type View={
-  onFailure?:(reason:ProjectionReason)=>void;
+  onFailure?:(reason:ProjectionReason,gap?:ProjectionGap)=>void;
   current:()=>boolean;
   requireComplete?:boolean;
   uniquePhysical?:boolean;
