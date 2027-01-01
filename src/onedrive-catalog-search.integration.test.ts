@@ -4801,7 +4801,7 @@ it("446: verifies a linked hit while a real refresh holds children",async()=>{
   } finally {mock.mockImplementation(previous);hold=false;release();await vi.advanceTimersByTimeAsync(1000);await f.service().stop();vi.useRealTimers();}
 });
 
-it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["reliable",true,false],["fast",false,true],["fast",true,true]] as const)("446: nine ranked scopes verify identity despite a local namesake (%s, missing=%s, paged=%s)",async (strategy,missing,paged)=>{
+it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["reliable",true,false],["fast",false,true],["fast",true,true],["fast",false,false,true]] as const)("446: nine ranked scopes verify identity despite a local namesake (%s, missing=%s, paged=%s, rules=%s)",async (strategy,missing,paged,rules:boolean=false)=>{
   vi.useFakeTimers({shouldAdvanceTime:true});
   const f=fixture(false,true,true,undefined,true);
   f.root.path="/"; delete f.root.shortcut_bindings;
@@ -4822,7 +4822,7 @@ it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["rel
     fetchFn:async()=>Response.json({access_token:"test-only",scope:"Files.Read",expires_in:3600})}));
   const host=await vi.importActual<typeof import("./connection-host.js")>("./connection-host.js");
   isolated.mockImplementation(host.isolatedGeneration);
-  let proofs=0,probes=0,rechecks=0,secondPages=0;
+  let externalRules=0,proofs=0,probes=0,rechecks=0,secondPages=0;
   let responseStatus=404,retarget=false;
   const provider=globalThis.fetch;
   const folder={id:"sub",name:"Sub",folder:{},eTag:"v1",parentReference:{driveId:"B",id:"b"}};
@@ -4839,6 +4839,14 @@ it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["rel
       return Response.json({},{status:responseStatus});
     }
     if(path.endsWith("/me/drive")) {proofs++;return Response.json({id:"A",driveType:"business"});}
+    if(rules && path.includes("AGENTS.md") && !path.includes("/A/items/a:/AGENTS.md:")) externalRules++;
+    if(rules) {
+      for(const [suffix,driveId,id,rule] of [["/A/items/a:/AGENTS.md:","A","a","rootRule"],["/Shared/Sub/AGENTS.md:","B","sub","nestedRule"]] as const){
+        const body="Synthetic "+rule;
+        if(path.endsWith(suffix)) return Response.json({...f.files[0],name:"AGENTS.md",id:rule,size:body.length,parentReference:{driveId,id}});
+        if(path.endsWith(suffix+"/content") || path.endsWith("/"+driveId+"/items/"+rule+"/content")) return new Response(body);
+      }
+    }
     if(path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
     for(const [base,rows] of [["/items/a",[...f.edges.slice(0,1),...(missing ? [{...f.edges[0]!,id:"Other",name:"Other",remoteItem:{...f.edges[0]!.remoteItem,id:"forbidden"}}] : []),...local]],["/items/b",[folder]],["/items/sub",linked]] as const){
       // A missing sibling must not suspend an unrelated multi-page feed.
@@ -4873,8 +4881,15 @@ it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["rel
     }
     if(paged) expect(secondPages).toBeGreaterThan(0);
     const parent="Shared/Sub";
-    for(const relativeDirectory of ["","Shared",parent])
-      expect(await f.acknowledge({accountId:"work",relativeDirectory})).toMatchObject({acknowledgementRequired:false});
+    for(const relativeDirectory of ["","Shared",parent]){
+      const params={accountId:"work",relativeDirectory};
+      const check=await f.acknowledge(params);
+      if(rules && relativeDirectory===""){
+        expect(check).toMatchObject({acknowledgementRequired:true});
+        expect(await f.acknowledge({...params,acknowledgement:check.acknowledgement}))
+          .toMatchObject({acknowledgementRequired:false});
+      } else expect(check).toMatchObject({acknowledgementRequired:false});
+    }
     if(strategy==="fast"){
       const direct=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,
         mode:"filename_ranked",query:local[0]!.name,search_strategy:"fast",directOnly:true,findAll:false,limit:100});
@@ -4891,6 +4906,8 @@ it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["rel
         if(missing){
           retarget=true;
           const refused=await searchDirect();
+          expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({event:"microsoft_graph_search_inconclusive",phase:"prepare"}));
+          expect(JSON.stringify(refused)).not.toContain("microsoft_graph_search_inconclusive");
           expect(refused.items).toEqual([]);
           expect(refused.scan_complete).not.toBe(true);
           expect(refused.coverage?.catalog_no_match).not.toBe(true);
@@ -4906,6 +4923,7 @@ it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["rel
       expect.soft(result.items,JSON.stringify([i,relativePath,result.coverage?.catalog_reason])).toContainEqual(
         expect.objectContaining({id:target.id,relative_path:(i===2?"":parent+"/")+target.name}));
     }
+    expect(externalRules).toBe(0);
     if(missing) {
       expect(rechecks).toBeGreaterThanOrEqual(9);
       if(strategy==="fast"){
@@ -4926,4 +4944,63 @@ it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["rel
       }
     }
   } finally {mock.mockImplementation(previous);await f.service().stop();vi.useRealTimers();}
+});
+
+it.each(["revoked","identity","published"] as const)("446: registered idle recheck on %s",async mode=>{
+  vi.useFakeTimers();
+  const queues=await import("./connection-queue.js");
+  const factory=vi.spyOn(queues,"connectionQueue");
+  const f=fixture(false,false,true,{label:"documents",policyOnly:true,unpinned:true},true);
+  f.root.agents_instructions="trusted";
+  const db=syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const provider=globalThis.fetch;
+  let hold=false,entered=false;
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  vi.stubGlobal("fetch",async(input:string)=>{
+    if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(hold && new URL(input).pathname.endsWith("/children")) {
+      entered=true;
+      await gate;
+    }
+    return provider(input);
+  });
+  const query="Incoming446.txt";
+  const search=()=>f.run({mode:"filename_exact",query,findAll:false,search_strategy:"fast"});
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect((await search()).coverage).toMatchObject({catalog_no_match:true});
+    const pass=factory.mock.results.at(-1)!.value;
+    const wait=vi.spyOn(pass,"waitForIdle");
+    hold=true;
+    if(mode==="published") f.files.push({...f.files[0]!,id:"incoming",name:query});
+    const signal=new AbortController().signal;
+    vi.setSystemTime(Date.now()+120001);
+    expect(await pass(signal)).toBe(0);
+    const active=Promise.allSettled([pass(signal)]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(entered).toBe(true);
+    const pending=search();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wait.mock.results.at(-1)?.value).toBeDefined();
+    if(mode==="revoked") f.root.agents["fixture-reader"].permissions.read=false;
+    if(mode==="identity") vi.mocked(credentialProof.catalogPrincipal).mockReturnValue(undefined);
+    release();
+    await vi.advanceTimersByTimeAsync(1);
+    const [outcome]=await active;
+    if(mode==="revoked") expect(outcome).toMatchObject({status:"rejected",reason:expect.objectContaining({message:"obsolete_feed"})});
+    else expect(outcome.status).toBe("fulfilled");
+    const result=await pending;
+    expect(result.coverage?.catalog_no_match).not.toBe(true);
+    if(mode==="published") expect((await search()).items).toContainEqual(expect.objectContaining({relative_path:query}));
+    else expect(result.error).toBe("access_denied");
+  } finally {
+    release();
+    await f.service().stop();
+    factory.mockRestore();
+    db.close();
+    vi.useRealTimers();
+  }
 });

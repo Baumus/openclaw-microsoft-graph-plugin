@@ -1,6 +1,7 @@
+import {connectionRoute} from "./connection-route.js";
 import { graphHttpErrorStatus, safeDriveItem } from "./graph.js";
 import {retentionViews} from "./connection-retention.js";
-import {exactConnectionHits} from "./connection-hits.js";
+import {exactConnectionHits,type ConnectionPhase} from "./connection-hits.js";
 import { generationStore } from "./connection-store.js";
 import { isolatedGeneration } from "./connection-host.js";
 import { PartialRootLinks } from "./connection-children.js";
@@ -2617,6 +2618,7 @@ const plugin = defineToolPlugin({
           }
           let snapshotMiss = false;
           let connectionHint = false;
+          let phase:ConnectionPhase|"route"|"reader"|"filters"="route";
           let maintenanceBusy = false;
           let blockLiveFallback = false;
           let omission: { generation:string; oldest:number } | undefined;
@@ -2706,22 +2708,17 @@ const plugin = defineToolPlugin({
             const defaultDrive = account === undefined &&
               root.path === "/" && root.include_descendants && root.agents_instructions === "trusted" &&
               !root.shortcut_bindings && !directOnly && !blockLiveFallback && searchMode === "legacy";
-            // The named-account catalog cannot emit a connection hint for the default drive.
-            const defaultFast=account===undefined && !cached && !blockLiveFallback &&
-              !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced;
-            // A busy folder reader cannot attest to absence. It need not block
-            // independently authorized and live-revalidated connection hits.
-            const busyConnection=maintenanceBusy && !cached && requestReason==="busy" &&
-              !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced;
-            // A scoped default exact lookup can receive the same authenticated
-            // connection hint as fast. Do not discard it at the catalog-only exit.
-            const ordinaryScopedHint=connectionHint && !!path && ordinaryFilename &&
-              search_strategy===undefined && search.mode==="filename_exact";
-            const scopedExact=(ordinaryScopedHint || ((connectionHint || defaultFast || busyConnection) && search_strategy==="fast")) &&
-              !discovery && !search.exhaustive && (!searchState || !!resume) &&
-              catalogWorkers.has(api) && root.path==="/" && root.include_descendants &&
-              root.agents_instructions==="trusted" &&
-              (searchMode==="managed" || searchMode==="legacy");
+            const scopedExact=connectionRoute({
+              eligible: !discovery && !search.exhaustive && (!searchState || !!resume) &&
+                catalogWorkers.has(api) && root.path==="/" && !!root.include_descendants &&
+                root.agents_instructions==="trusted" && (searchMode==="managed" || searchMode==="legacy"),
+              strategy: search_strategy, hinted: connectionHint,
+              ordinaryScopedExact: !!path && !!ordinaryFilename && search.mode==="filename_exact",
+              fallbackAvailable: !cached && !fileExtension && !modifiedAfter && !modifiedBefore &&
+                !fileExtensions && !fileName && !enhanced,
+              defaultOpen: account===undefined && !blockLiveFallback,
+              maintenanceLock: maintenanceBusy && requestReason==="busy",
+            })!=="none";
             const hintPage=cached ?? (preferExact || pinnedFolder || defaultDrive || scopedExact ? {items:[],truncated:false,match_satisfied:false,scan_complete:false,
               coverage:{status:"partial" as const,terminal_reason:"children_snapshot" as const,catalog_status:"partial" as const}} : undefined);
             if (hintPage && (preferExact || (ordinaryFilename && !path && search.mode==="filename_exact") || (scopedExact && (ranked || search.mode==="filename_exact"))) &&
@@ -2736,6 +2733,7 @@ const plugin = defineToolPlugin({
               const fold=(name:string)=>name.normalize("NFC").toLocaleLowerCase("en-US");
               const exact=fold(search.query);
               const reader=connectionReaders.get(api)?.(account ?? "@legacy",bounded,token);
+              phase=reader?"filters":"reader";
               if(reader && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced) {
                 const checked:string[][]=[];
                 const valid=()=>ready() && connectionReaders.get(api)?.(account ?? "@legacy",bounded,token)===reader &&
@@ -2756,7 +2754,7 @@ const plugin = defineToolPlugin({
                     checked.push(batch);
                   }
                   return valid();
-                },path,directOnly,ranked && search_strategy==="fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query));
+                },path,directOnly,ranked && search_strategy==="fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query),value=>{phase=value;});
                 if(hits.length && valid()) {
                   const digest=createHmac("sha256",searchEpochKey)
                     .update(JSON.stringify([reader.pageGeneration(),hits])).digest("hex");
@@ -2801,6 +2799,15 @@ const plugin = defineToolPlugin({
                   },()=>{expiredProof=true;},{directory:path,directOnly:!!directOnly});
                 return completeScope ? oldest : undefined;
               };
+              if(reader && !ranked && !pinnedFolder && scopedExact && ready()) {
+                const wait=reader.waitForIdle(bounded);
+                if(wait) {
+                  await wait;
+                  bounded.throwIfAborted();
+                  if(!ready() || connectionReaders.get(api)?.(account ?? "@legacy",bounded,token)!==reader)
+                    throw Error("access_denied");
+                }
+              }
               let oldest=checkMiss();
               // Resolve at most one bounded batch under already checked parents.
               // Never infer acknowledgement from Delta or enumerate the folder.
@@ -2848,6 +2855,11 @@ const plugin = defineToolPlugin({
             if (searchState?.catalog) return { ok: true, operation: "search", root_label: rootLabel,
               items: [], truncated: false, scan_complete: false, match_satisfied: !!searchState.catalog.matched,
               coverage: { status: "partial", terminal_reason: "catalog_changed" } };
+          }
+          // Host-only, fixed stage labels. No paths, caller data or provider errors.
+          if(search_strategy==="fast" && (ranked || search.mode==="filename_exact")){
+            try { api.logger.info(JSON.stringify({event:"microsoft_graph_search_inconclusive",phase})); }
+            catch { /* Diagnostics cannot change the result. */ }
           }
           if (search_strategy === "fast" || (ordinaryFilename && search_strategy === undefined)) return { ok: true, operation: "search", root_label: rootLabel,
             items: [], truncated: false, scan_complete: false, match_satisfied: false,
