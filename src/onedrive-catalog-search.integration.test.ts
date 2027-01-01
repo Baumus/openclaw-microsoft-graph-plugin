@@ -4255,6 +4255,189 @@ it("528: registered 9 ranked, 3 exact and 4 dated controls survive restart and r
   }
 });
 
+it.each([
+  ["filename_ranked", "complete"], ["filename_ranked", "malformed"],
+  ["filename_exact", "complete"], ["filename_exact", "malformed"],
+  ["filename_ranked", "missing"], ["filename_exact", "missing"],
+  ["filename_ranked", "instructions"],
+  ["filename_ranked", "absent"], ["filename_ranked", "ambiguous"],
+  ["filename_ranked", "budget"], ["filename_ranked", "denied"],
+] as const)("528: registered local candidate %s, %s", async (mode, scenario) => {
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, {label:"documents", policyOnly:true, unpinned:true}, true);
+  f.root.agents_instructions = "trusted";
+  const db = syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const local = {...f.files[0]!, id:"local", name:"Atlas.txt", parentReference:{driveId:"A", id:"a"}};
+  const rows: (typeof local | typeof f.edges[number])[] = [local];
+  // A missing feed can hide an equivalent route. A malformed ordinary
+  // sibling, in contrast, is discarded by retention before projection.
+  if (scenario === "complete" || scenario === "missing") rows.push(f.edges[0]!);
+  if (scenario === "malformed") rows.push({...local, id:"other", name:".."});
+  if (scenario === "absent") rows.shift();
+  if (scenario === "ambiguous") rows.push({...local, id:"duplicate"});
+  if (scenario === "budget") {
+    for (let i=0; i<100; i++) rows.push({...local, id:"extra"+i, name:"Atlas-"+i+".txt"});
+  }
+  const provider = globalThis.fetch;
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", async (input:string) => {
+    const url = new URL(input);
+    const path = decodeURIComponent(url.pathname);
+    calls.push(path);
+    if (scenario === "instructions") {
+      if (path.endsWith(":/AGENTS.md:")) return Response.json({...local,id:"rule",name:"AGENTS.md",size:5});
+      if (path.endsWith("/content")) return new Response("Rules");
+    }
+    if (path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}}, {status:404});
+    if (path.endsWith("/A/items/a/children")) return Response.json({value:rows});
+    if (path.endsWith("/A/items/a/delta")) return Response.json({
+      value:rows, "@odata.deltaLink":url.origin + url.pathname + "?token=done",
+    });
+    if (scenario === "missing" && path.includes("/drives/B/"))
+      return Response.json({error:{code:"accessDenied"}}, {status:403});
+    if (path.endsWith("/B/items/b/delta")) return Response.json({
+      value:[], "@odata.deltaLink":url.origin + url.pathname + "?token=done",
+    });
+    if (path.endsWith("/A/items/a:/Atlas.txt:") || path.endsWith("/A/items/local")) {
+      if (scenario === "denied") return Response.json({error:{code:"accessDenied"}}, {status:403});
+      return Response.json(local);
+    }
+    return provider(input);
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(calls).toContain("/v1.0/drives/A/items/a/delta");
+    if (scenario === "complete" || scenario === "missing")
+      expect(calls).toContain("/v1.0/drives/B/items/b/delta");
+    calls.length = 0;
+    const result = await f.run({
+      mode, query:mode === "filename_ranked" ? "Atlas" : "ATLAS.txt", search_strategy:"fast", findAll:false});
+    expect(calls.filter(path => /\/(children|delta)$|\/search\(/.test(path))).toEqual([]);
+    if (scenario === "instructions") {
+      expect(calls).toEqual(["/v1.0/drives/A/items/a:/AGENTS.md:", "/v1.0/drives/A/items/rule/content"]);
+      expect(result.error).toMatch(/^onedrive_agents_instructions_required:/);
+      return;
+    }
+    const expected = ["/v1.0/drives/A/items/a:/AGENTS.md:"];
+    if (scenario === "complete" || scenario === "malformed" || scenario === "denied")
+      expected.push("/v1.0/drives/A/items/a:/Atlas.txt:");
+    expect(calls).toEqual(expected);
+    expect(result.scan_complete).toBe(false);
+    expect(result.coverage?.catalog_no_match).not.toBe(true);
+    if (scenario === "complete" || scenario === "malformed") {
+      expect(result.items).toMatchObject([{id:"local", relative_path:"Atlas.txt"}]);
+    } else {
+      expect(result.items).toEqual([]);
+      const diagnostic = {
+        missing:{phase:"projection", reason:"incomplete_projection"},
+        ambiguous:{phase:"projection", reason:"ambiguous_alias"},
+        budget:{phase:"projection", reason:"budget_exhausted"},
+        absent:{phase:"empty"},
+        denied:{phase:"verify"},
+      }[scenario];
+      expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({
+        event:"microsoft_graph_search_inconclusive", ...diagnostic,
+      }));
+    }
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each((["filename_ranked", "filename_exact"] as const).flatMap(mode =>
+  (["before probe", "validated"] as const).flatMap(stage =>
+    (["gone", "403", "timeout", "rebound", "hidden alias"] as const)
+      .map(scenario => ({mode, stage, scenario})))))(
+  "528: direct $mode, $stage, $scenario", async ({mode, stage, scenario}) => {
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, {label:"documents", policyOnly:true, unpinned:true}, true);
+  f.root.agents_instructions = "trusted";
+  const db = syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const local = {...f.files[0]!, id:"local", name:"Atlas.txt", parentReference:{driveId:"A", id:"a"}};
+  const edge = f.edges[0]!;
+  const sub = {id:"sub", name:"Team", folder:{}, eTag:"v1", parentReference:{driveId:"A", id:"a"}};
+  const hidden = scenario === "hidden alias";
+  const rows = hidden ? [sub, {...local,parentReference:{driveId:"A",id:"sub"}}, edge] : [local, edge];
+  const nested = {...edge, id:"nested", name:"Nested", parentReference:{driveId:"B",id:"b"}, remoteItem:sub};
+  const provider = globalThis.fetch;
+  const calls: string[] = [];
+  const gone = () => Response.json({error:{code:"itemNotFound"}}, {status:404});
+  vi.stubGlobal("fetch", async (input:string) => {
+    const url = new URL(input);
+    const path = decodeURIComponent(url.pathname).replace("/v1.0/drives/", "");
+    const fields = url.searchParams.get("$select");
+    calls.push(path + (path === "B/items/b" ? "?" + fields : ""));
+    // A restored B can conceal a second route to Team/Atlas.txt under its own rules.
+    if (hidden && path === "B/items/b/children") return Response.json({value:[nested]});
+    if (hidden && path === "B/items/b:/AGENTS.md:") return Response.json({
+      ...local, name:"AGENTS.md", id:"rule", parentReference:{driveId:"B",id:"b"},
+    });
+    if (hidden && path === "A/items/a:/Team:") return Response.json(sub);
+    if (hidden && path === "A/items/a:/Team/Atlas.txt:") return Response.json(rows[1]);
+    if (path.includes("AGENTS.md")) return gone();
+    if (path === "A/items/a/children") return Response.json({value:hidden ? [sub, edge] : rows});
+    if (path === "A/items/a/delta") return Response.json({
+      value:rows, "@odata.deltaLink":url.origin + url.pathname + "?token=done",
+    });
+    if (path === "B/items/b/delta") return gone();
+    if (path === "B/items/b") {
+      if (fields === "id") {
+        if (scenario === "403") return Response.json({error:{code:"accessDenied"}}, {status:403});
+        if (scenario === "timeout") throw new DOMException("timeout", "TimeoutError");
+        if (hidden) return Response.json({id:"b"});
+      }
+      return gone();
+    }
+    if (path === "A/items/a:/Shared:") return Response.json(scenario === "rebound"
+      ? {...edge, remoteItem:{...edge.remoteItem, id:"replacement"}} : edge);
+    if (path === "A/items/a:/Atlas.txt:") return Response.json(local);
+    return provider(input);
+  });
+  try {
+    f.service().start();
+    // Stop between real worker turns. A Delta 404 alone proves nothing.
+    for (let i=0; i<100 && !calls.includes("B/items/b/delta"); i++)
+      await vi.advanceTimersByTimeAsync(100);
+    expect(calls).toEqual(["A/items/a/delta", "A/items/a/children", "B/items/b/delta"]);
+    calls.length = 0;
+    if (stage === "validated") {
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(calls).toEqual(["B/items/b?id,parentReference,folder,remoteItem,file"]);
+      calls.length = 0;
+    }
+    const result = await f.run({
+      mode, query:mode === "filename_ranked" ? "Atlas" : "ATLAS.txt", search_strategy:"fast", findAll:false});
+    expect(result.scan_complete).toBe(false);
+    expect(result.coverage?.status).toBe("partial");
+    expect(result.coverage?.catalog_no_match).not.toBe(true);
+    const trace = ["A/items/a:/AGENTS.md:", "A/items/a:/Shared:"];
+    if (scenario !== "rebound") trace.push("B/items/b?id");
+    if (scenario === "gone") {
+      trace.push("A/items/a:/Atlas.txt:");
+      expect(result.items, JSON.stringify({calls, diagnostic:f.logger.info.mock.calls[0]?.[0]}))
+        .toMatchObject([{id:"local", relative_path:"Atlas.txt"}]);
+    } else {
+      expect(result.items).toEqual([]);
+      expect(result.continuation).toBeUndefined();
+      expect(result.truncated).toBe(false);
+      expect(f.logger.info.mock.calls.map(([line])=>JSON.parse(line))).toEqual([
+        {event:"microsoft_graph_search_inconclusive",phase:"prepare"},
+        {event:"microsoft_graph",tool:"onedrive_search",agent_id:"fixture-reader",ok:true,duration_ms:0},
+      ]);
+    }
+    expect(calls).toEqual(trace);
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});
+
 it("446: registered default search returns linked hits and dated misses without an account selector", async () => {
   vi.useFakeTimers();
   const f = fixture(false, true, true, {label:"documents", policyOnly:true, unpinned:true}, true);
@@ -5117,3 +5300,66 @@ it.each(["revoked","identity","published","replacement"] as const)("446: registe
     vi.useRealTimers();
   }
 });
+
+it.each(["baseline","hidden","restored","revoked"] as const)(
+  "529: ranked partial pages recheck missing edge on resume: %s",async scenario=>{
+    vi.useFakeTimers();
+    const f=fixture(false,true,true,{label:"documents",policyOnly:true,unpinned:true},true);
+    f.root.agents_instructions="trusted";
+    const db=syntheticLease();
+    isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+    const files=["Atlas.txt","Atlas Report.txt"].map((name,i)=>({...f.files[0]!,id:"local"+i,name,
+      parentReference:{driveId:"A",id:"a"}}));
+    const edge=f.edges[0]!;
+    const calls:string[]=[];
+    const gone=()=>Response.json({error:{code:"itemNotFound"}},{status:404});
+    let resume=false;
+    vi.stubGlobal("fetch",async(input:string)=>{
+      const url=new URL(input);
+      const path=decodeURIComponent(url.pathname).replace("/v1.0/drives/","");
+      calls.push(path);
+      if(path.includes("AGENTS.md")) return gone();
+      if(path==="A/items/a/delta") return Response.json({
+        value:[...files,edge],"@odata.deltaLink":url.origin+url.pathname+"?token=done",
+      });
+      if(path==="A/items/a/children") return Response.json({value:[...files,edge]});
+      if(path==="B/items/b/delta") return gone();
+      if(path==="A/items/a:/Shared:"){
+        if(resume && scenario==="revoked") f.root.agents["fixture-reader"].permissions.read=false;
+        return Response.json(edge);
+      }
+      if(path==="B/items/b") return resume && scenario==="restored"?Response.json({id:"b"}):gone();
+      if(path==="B/items/b/children") return Response.json({value:scenario==="baseline"?[]:
+        Array.from({length:101},(_,i)=>({...files[0],id:"secret"+i,name:"Atlas"+i+".txt",
+          parentReference:{driveId:"B",id:"b"}}))});
+      for(const file of files) if(path==="A/items/a:/"+file.name+":") return Response.json(file);
+      throw Error("unexpected_request");
+    });
+    try {
+      f.service().start();
+      for(let i=0;i<100 && !calls.includes("B/items/b/delta");i++) await vi.advanceTimersByTimeAsync(100);
+      expect(calls).toContain("B/items/b/delta");
+      calls.length=0;
+      const params={mode:"filename_ranked",query:"Atlas",search_strategy:"fast",findAll:false,limit:1};
+      const first=await f.run(params);
+      expect(first).toMatchObject({items:[{id:"local0"}],truncated:true,continuation:expect.any(String),
+        scan_complete:false,coverage:{status:"partial"}});
+      expect(calls).toEqual(["A/items/a:/AGENTS.md:","A/items/a:/Shared:","B/items/b",
+        "A/items/a:/Atlas.txt:","A/items/a:/Atlas Report.txt:"]);
+      resume=true;
+      calls.length=0;
+      const second=await f.run({...params,continuation:first.continuation});
+      expect(second.continuation).toBeUndefined();
+      if(scenario==="revoked" || scenario==="restored"){
+        expect(second.error).toBeTruthy();
+        expect(second.items).toBeUndefined();
+        expect(calls).toEqual(scenario==="revoked"?["A/items/a:/Shared:"]:["A/items/a:/Shared:","B/items/b"]);
+      } else {
+        expect(second).toMatchObject({items:[{id:"local1"}],truncated:false,scan_complete:false,coverage:{status:"partial"}});
+        expect(calls).toEqual(["A/items/a:/Shared:","B/items/b","A/items/a:/Atlas.txt:","A/items/a:/Atlas Report.txt:"]);
+        expect(f.logger.info.mock.calls.map(([line])=>JSON.parse(line))).toEqual(Array(2).fill({
+          event:"microsoft_graph",tool:"onedrive_search",agent_id:"fixture-reader",ok:true,duration_ms:0,
+        }));
+      }
+    } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+  });
