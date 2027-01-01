@@ -403,10 +403,11 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
             throttledUntil=e.retryAt;
             store?.defer(throttledUntil);
           }
-          // A confirmed missing linked folder is target-local. Keep the
-          // previous minute-long delay for it, not for healthy sibling pages.
-          if(probing && e instanceof FeedFailure && e.status===404 && !e.providerDelay &&
-             missingFolders.has(id) && !rootIds.includes(id) && targets.has(id) && current() && !signal.aborted) {
+          // Back off only this linked folder. A denied probe stays failed,
+          // never missing: it cannot nominate an edge for exclusion.
+          if(probing && e instanceof FeedFailure && !e.providerDelay &&
+             (e.status===403 || (e.status===404 && missingFolders.has(id))) &&
+             !rootIds.includes(id) && targets.has(id) && current() && !signal.aborted) {
             due.set(id,Math.max(e.retryAt,Date.now()+60000));
             return Date.now();
           }

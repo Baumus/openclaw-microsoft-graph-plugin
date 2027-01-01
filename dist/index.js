@@ -5539,7 +5539,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
             throttledUntil = e.retryAt;
             store2?.defer(throttledUntil);
           }
-          if (probing && e instanceof FeedFailure && e.status === 404 && !e.providerDelay && missingFolders.has(id4) && !rootIds.includes(id4) && targets2.has(id4) && current() && !signal.aborted) {
+          if (probing && e instanceof FeedFailure && !e.providerDelay && (e.status === 403 || e.status === 404 && missingFolders.has(id4)) && !rootIds.includes(id4) && targets2.has(id4) && current() && !signal.aborted) {
             due.set(id4, Math.max(e.retryAt, Date.now() + 6e4));
             return Date.now();
           }
