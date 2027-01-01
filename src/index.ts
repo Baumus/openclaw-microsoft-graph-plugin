@@ -43,6 +43,7 @@ import { openSandboxSnapshot } from "./sandbox-transfer.js";
 import { stageDownloadedCopy } from "./sandbox-download.js";
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
 import { WorkspaceStagingError, stageUploadStream, stageWorkspaceFile, validateWorkspaceRelativeFilePath, workspaceFileContentType, workspaceStagingStore, type WorkspaceStagingLease } from "./stage-workspace-file.js";
+import { assertExportChangeKey, MAX_EXPORT_CHANGE_KEY_LENGTH } from "./message-export-key.js";
 import { downloadOneDriveFile, downloadOutlookFileAttachment, exportMessageMime, publishPrivateMediaBytes } from "./attachment-download.js";
 import { resolveDriveProof, catalogProofFailure, catalogPrincipal, exchangeRefreshToken, readCredential, selectScope, tokenForAuthorizedOperation } from "./credential.js";
 import { automaticServiceHealth, failureCategory, type Service } from "./service-health.js";
@@ -1660,7 +1661,7 @@ const calendarWriteSchema = Type.Object({
 const mailReadSchema = Type.Object({
   sandboxCopy,
   action: Type.Union([Type.Literal("list_folders"), Type.Literal("delta_messages"), Type.Literal("list_messages"), Type.Literal("search_messages"), Type.Literal("get_message"), Type.Literal("export_message"), Type.Literal("list_attachments"), Type.Literal("download_attachment")]),
-  expectedChangeKey: Type.Optional(Type.String({ minLength: 1, maxLength: 1024, description: "For export_message: exact changeKey from get_message on this account." })),
+  expectedChangeKey: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_EXPORT_CHANGE_KEY_LENGTH, description: "For export_message: exact changeKey from get_message on this account." })),
   folder: Type.Optional(Type.Union([Type.Literal("all"), Type.Literal("inbox"), Type.Literal("drafts"), Type.Literal("sentitems"), Type.Literal("deleteditems"), Type.Literal("archive"), Type.Literal("junkemail"), Type.Literal("outbox")])),
   folderId: Type.Optional(mailFolderId), parentFolderId: Type.Optional(mailFolderId), recursive: Type.Optional(Type.Boolean({ default: true })), includeHidden: Type.Optional(Type.Boolean({ default: true })),
   messageId: Type.Optional(resourceId), attachmentId: Type.Optional(resourceId), search: Type.Optional(Type.String({ minLength: 1, maxLength: 300 })), searchKql: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
@@ -4559,8 +4560,7 @@ async function mailRead(config: RuntimeConfig, agentId: string | undefined, p: a
   if (p.action === "export_message") {
     if (!p.messageId || typeof p.messageId !== "string") throw Error("invalid_resource_id");
     safeId(p.messageId);
-    if (typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024)
-      throw Error("invalid_change_key");
+    assertExportChangeKey(p.expectedChangeKey);
     const account = accountContext.getStore();
     const wasBound = config.sessionAccounts !== undefined;
     const assertCurrent = () => {

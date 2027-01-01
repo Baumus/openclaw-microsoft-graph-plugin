@@ -669,6 +669,16 @@ and rechecks too. No new permission follows from a route or a passing test.
 | UI repair and resume | `control-ui-tool-exposure.ts::planPolicyToolReconciliation`, `config-activation.ts::ActivationJournal.claim` | Claim exact additions after activation, then native config patch | `config-activation`, `control-ui-tool-exposure` | Replay a lost dispatch or override explicit deny |
 | Background acquisition → search | `catalogAuthority`, `retentionAuthority`, `connection-queue.ts::candidates` | Fence publication and separately authorize disclosure per [connection boundary](#approved-connection-catalog-boundary-446-solution-b) | `graph446-readers.integration`, `connection-queue` | Late result survives last-reader withdrawal |
 
+### MIME export key
+
+For a key-limit change, edit `src/message-export-key.ts` and its adjacent
+test. Previously the schema and two runtime guards in two files had to agree;
+the schema now shares the limit and both guards call the same pure rule.
+Run `npm test -- src/message-export-key.test.ts` without provider fixtures.
+Keep the registered and stream tests for ordering, identity and private output.
+Reuse this split when independent entry points must enforce the same input
+rule, not for a single local comparison or similar-looking write policies.
+
 ### Registered routes
 
 Read each action with its tool name. For standalone tools the action column
@@ -679,7 +689,7 @@ follow the named planner or adapter for the narrower decision.
 | --- | --- | --- | --- | --- | --- |
 | `outlook_mail_read` | `list_folders`, `list_messages`, `search_messages`, `get_message` | `mailRead`, `mailListQuery` | Folder and message GETs, bounded output | `continuation.integration` | Change mailbox criteria on resume |
 | `outlook_mail_read` | `delta_messages` | `mailRead`, `policy.ts::mailDeltaScope`, `mail-delta.ts::prepareMailDelta` | Recheck folder before next page | `mail-delta.integration` | Resume after pin withdrawal |
-| `outlook_mail_read` | `export_message` | `mailRead` | MIME to private media | `message-export` | Expose raw MIME inline |
+| `outlook_mail_read` | `export_message` | `mailRead` → `message-export-key.ts::assertExportChangeKey` → `attachment-download.ts::exportMessageMime` | Verify ID and version before and after MIME streaming to private media | `message-export-key`, `outlook-attachment.integration`, `message-export` | Fetch content on stale metadata or publish after drift |
 | `outlook_mail_read` | `list_attachments`, `download_attachment` | `mailRead` | Metadata or bounded private transfer | `outlook-attachment.integration` | Trust an oversized attachment |
 | `outlook_mail_write` | `create_draft`, `update_draft` | `planMailWrite`, `mailWrite` | Create or patch intended draft | `execution-contracts.integration` | Revise the wrong message |
 | `outlook_mail_write` | `reply_draft`, `reply_all_draft`, `forward_draft`, `prepend_reply_draft` | `mailReplyForwardPlan`, `prependNativeReply` | Native draft creation or in-place edit | `index`, `execution-contracts.integration` | Create before validating the patch |
