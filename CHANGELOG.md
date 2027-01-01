@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.49
+
+- Distinguish queued and paging OneDrive feeds in the existing host-only diagnostic for unconfirmed links (#553). Search results and permissions are unchanged. Private search acceptance remains outstanding (#530).
+
 ## 3.54.0-rc.7.48
 
 - Attribute linked child snapshots to the catalog without implying complete coverage (#549).
