@@ -71,7 +71,7 @@ SHA, pass/skip counts and links to the actual jobs in the PR.
 | Check | Actual runtime and OpenClaw | Local commands in order |
 | --- | --- | --- |
 | Verify (Node.js 24.16.0) | Ubuntu, Node 24.16.0, minimum (currently 2026.10.5) | `npm run verify:tests` (compatibility only) |
-| Verify (Node.js 26.1.0) | Ubuntu, Node 26.13.0, locked (currently 2026.11.10) | `npm run verify:offline`, `npm run verify`, `npm run test:ui:outlook` |
+| Verify (Node.js 26.1.0) | Ubuntu, Node 26.13.0, locked (currently 2026.12.23) | `npm run verify:offline`, `npm run verify`, `npm run test:ui:outlook` |
 | Verify (Node.js 26.13.0, stable) | Ubuntu, Node 26.13.0, stable | `npm run verify:offline`, `npm run verify:host`, `npm run test:ui:outlook` |
 | macOS staging (Node.js 26.13.0) | macOS 15, Node 26.13.0, locked | `npm run verify:staging` (workspace files, one-call approval, cross-module context and media writes) |
 
