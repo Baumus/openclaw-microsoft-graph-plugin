@@ -554,3 +554,42 @@ on first access. No extra scopes are requested. The default OneDrive ID and type
 app, tenant and grants form a distinct partition fingerprint, not
 an access grant. Missing or invalid proof cannot unlock an existing
 connection partition. A change of proof requires a separate generation.
+
+## Scoped search decisions
+
+Read with [scoped search](scoped-search.md). Follow symbols, not line numbers.
+Tests below are under src/. Start with:
+
+```sh
+npm test -- src/connection-{route,hits,view}.test.ts src/onedrive-catalog-search.integration.test.ts -t '446: registered|446: nine ranked|453: fast linked|withholds unverified|preflight|projection|route|alias'
+```
+
+1. Registered onedrive_search (index.ts) resolves policy, scope, session,
+   instructions and credential proof. connectionRoute selects a candidate
+   source from eligibility, hint and fallback availability, strategy and lock;
+   never authorization. See connection-route.test.ts. If no connection answer
+   is usable, trace the existing catalogSearch / onedrive-catalog-search.ts
+   path and strategy limits; fast does not authorize an exhaustive crawl.
+2. The worker publishes confirmed feeds in connection-queue.ts. candidates
+   pins candidateRevision and requires a current, confirmed root. A missing
+   linked snapshot is not an empty folder. See connection-queue.test.ts.
+3. exactConnectionHits (connection-hits.ts) uses folded basename equality
+   or routeRanker within directory/directOnly constraints. Duplicate logical
+   paths invalidate the view. logicalFiles (connection-paths.ts) walks
+   permitted rows; scopedCandidates (connection-view.ts) requires complete
+   traversal for these hints, then replays allowed aliases by physical ID.
+   A hidden equivalent route cannot be waived for a local hit. See
+   connection-hits.test.ts and connection-view.test.ts.
+4. Only then prepare instructions and revalidate live metadata on every
+   equivalent route; reject the identity on mismatch. Recheck current reader
+   and grants across awaits. Never turn discarded candidates into absence.
+5. For eligible deterministic misses only, index.ts checkMiss relies on queue
+   proveMiss and connectionCoverage: one reached scope, complete current
+   checkpoints, no match and fresh evidence. Return the oldest proof time,
+   not live absence. After bounded waitForIdle, recheck authority and reader
+   identity and recompute proof. Ranked results cannot prove absence.
+
+Registered regression anchors in onedrive-catalog-search.integration.test.ts:
+"446: registered default" (hit and dated miss), "446: nine ranked" (identity),
+"453: fast linked" (unproven route), "446: registered idle" (replacement,
+revocation and publication). These synthetic checks do not qualify live coverage.
