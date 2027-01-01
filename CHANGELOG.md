@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.54.0-rc.7.46
+
+- Recheck pending direct OneDrive links before returning live-verified filename hits (#529). Recovery is bounded to eight pending links and coverage remains partial. A miss does not establish absence.
+- Add an offline installed-package search check across restart and resync (#530). Private operator acceptance is still required.
+- Centralize draft attachment reconciliation and MIME export key validation without changing permissions (#521, #522).
+
 ## 3.54.0-rc.7.45
 
 - Distinguish reasons for inconclusive OneDrive catalog projection using bounded diagnostic labels (#511). This diagnostic candidate does not establish live search coverage or fix missing hits (#528).
