@@ -741,3 +741,15 @@ it("446: caps idle waiters and recycles an aborted slot",async()=>{
     expect(vi.getTimerCount()).toBe(0);
   } finally { vi.useRealTimers(); }
 });
+
+it("projection reports a stale revision during preflight",async()=>{
+  const signal=new AbortController().signal;
+  const pass=connectionQueue([a,b],()=>true,async()=>({changes:[],checkpoint:"end"}));
+  await pass(signal);
+  const onFailure=vi.fn(),revalidate=vi.fn(async()=>true);
+  const result=await pass.candidates(a,{current:()=>true,allowed:()=>true,onFailure,revalidate,
+    preflight:async()=>{await pass(signal);return true;}},()=>true,1);
+  expect(result).toEqual({status:"unavailable",files:[]});
+  expect(onFailure.mock.calls).toEqual([["stale_revision"]]);
+  expect(revalidate).not.toHaveBeenCalled();
+});

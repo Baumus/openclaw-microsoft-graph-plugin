@@ -41,3 +41,22 @@ it.each([false,true])("selects the strongest verified alias regardless of traver
   expect(resolveOneDriveShortcutPath).toHaveBeenCalledTimes(2);
   expect(hits).toMatchObject([{relative_path:"Shared Archive/hit",alias_paths:["Shared Archive/hit","Shared/hit"]}]);
 });
+
+it.each(["incomplete","ambiguous"] as const)("projection withholds %s hints before provider effects",async cause=>{
+  const {scopedCandidates}=await import("./connection-view.js");
+  const file={id:"f",parent:"r",name:"hit",version:"v",folder:false};
+  const link={id:"l",parent:"r",name:"link",folder:true,target:{drive:"b",item:"missing"}};
+  const candidates:ReturnType<typeof connectionQueue>["candidates"]=(root,gate,match,limit)=>
+    scopedCandidates(root,{...gate,source:t=>t.item==="r"?
+      [file,cause==="ambiguous"?{...file,id:"other"}:link]:undefined},match,limit);
+  const prepare=vi.fn(async()=>true);
+  vi.mocked(resolveOneDriveShortcutPath).mockClear();
+  const phases:string[]=[];
+  const hits=await exactConnectionHits({candidates} as ReturnType<typeof connectionQueue>,
+    {drive_id:"d",item_id:"r",path:"/",label:"root",include_descendants:true,permissions:{read:true,write:false,delete:false},agents:{}},
+    "mock",new AbortController().signal,"hit",()=>true,prepare,"",false,false,(p,reason)=>phases.push(reason??p));
+  expect(hits).toEqual([]);
+  expect(prepare).not.toHaveBeenCalled();
+  expect(resolveOneDriveShortcutPath).not.toHaveBeenCalled();
+  expect(phases).toEqual(["projection",cause==="ambiguous"?"ambiguous_alias":"incomplete_projection"]);
+});

@@ -14,6 +14,8 @@ On conflict or uncertainty, pause the affected part and propose a bounded
 alternative or handoff to the responsible owner. Never redefine the contract
 to fit a patch. Apply the [same check in review](CONTRIBUTING.md#pull-requests).
 
+For scoped search, follow the [decision map](docs/ARCHITECTURE.md#scoped-search-decisions) before planning, editing or reviewing.
+
 ## Pick the narrowest regression
 
 Run `npm test -- src/policy.test.ts` with the relevant path below substituted.

@@ -161,7 +161,7 @@ function fixture(enabled = true, aliases = false, installed = false,
     const other=typeof otherFactory==="function"?otherFactory(ctx):otherFactory.create(ctx);
     return (await other.execute("search",params)).details;
   };
-  return { otherSearch, list, acknowledge, logger: api.logger, service: () => service, config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
+  return { replaceRegistration: () => entry.register(api as any), otherSearch, list, acknowledge, logger: api.logger, service: () => service, config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
 
 function upgradedFolder(aliases: boolean) {
@@ -4946,7 +4946,7 @@ it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["rel
   } finally {mock.mockImplementation(previous);await f.service().stop();vi.useRealTimers();}
 });
 
-it.each(["revoked","identity","published"] as const)("446: registered idle recheck on %s",async mode=>{
+it.each(["revoked","identity","published","replacement"] as const)("446: registered idle recheck on %s",async mode=>{
   vi.useFakeTimers();
   const queues=await import("./connection-queue.js");
   const factory=vi.spyOn(queues,"connectionQueue");
@@ -4968,12 +4968,15 @@ it.each(["revoked","identity","published"] as const)("446: registered idle reche
   });
   const query="Incoming446.txt";
   const search=()=>f.run({mode:"filename_exact",query,findAll:false,search_strategy:"fast"});
+  const originalService=f.service();
   try {
     f.service().start();
     await vi.advanceTimersByTimeAsync(10000);
     expect((await search()).coverage).toMatchObject({catalog_no_match:true});
     const pass=factory.mock.results.at(-1)!.value;
     const wait=vi.spyOn(pass,"waitForIdle");
+    // Control the continuation separately from the real bounded queue timer.
+    if(mode==="replacement") wait.mockImplementationOnce(()=>gate);
     hold=true;
     if(mode==="published") f.files.push({...f.files[0]!,id:"incoming",name:query});
     const signal=new AbortController().signal;
@@ -4985,6 +4988,14 @@ it.each(["revoked","identity","published"] as const)("446: registered idle reche
     const pending=search();
     await vi.advanceTimersByTimeAsync(0);
     expect(wait.mock.results.at(-1)?.value).toBeDefined();
+    if(mode==="replacement") {
+      f.replaceRegistration();
+      f.service().start();
+      await vi.advanceTimersByTimeAsync(1000);
+      const replacement=factory.mock.results.at(-1)!.value;
+      expect(replacement).toBeDefined();
+      expect(replacement).not.toBe(pass);
+    }
     if(mode==="revoked") f.root.agents["fixture-reader"].permissions.read=false;
     if(mode==="identity") vi.mocked(credentialProof.catalogPrincipal).mockReturnValue(undefined);
     release();
@@ -4995,9 +5006,11 @@ it.each(["revoked","identity","published"] as const)("446: registered idle reche
     const result=await pending;
     expect(result.coverage?.catalog_no_match).not.toBe(true);
     if(mode==="published") expect((await search()).items).toContainEqual(expect.objectContaining({relative_path:query}));
+    else if(mode==="replacement") expect(result).toMatchObject({items:[],scan_complete:false,coverage:{terminal_reason:"catalog_inconclusive"}});
     else expect(result.error).toBe("access_denied");
   } finally {
     release();
+    if(originalService!==f.service()) await originalService.stop();
     await f.service().stop();
     factory.mockRestore();
     db.close();

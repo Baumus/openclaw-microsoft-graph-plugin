@@ -146,3 +146,21 @@ it.each([true,false])("isolates rejected identities but not their aliases, rever
     status:"partial",files:[{driveId:"c",itemId:"same",path:"other/hit"}]
   });
 });
+
+it.each(["limit","unknown"] as const)("projection refuses %s without provider detail",async cause=>{
+  const v=fixture(), onFailure=vi.fn();
+  const result=await scopedCandidates(root,{...v,uniquePhysical:true,onFailure},()=>{
+    if(cause==="unknown") throw Error("route_limit");
+    return true;
+  },1);
+  expect(result).toEqual({status:"unavailable",files:[]});
+  expect(onFailure.mock.calls).toEqual([[cause==="limit"?"budget_exhausted":"unknown"]]);
+  expect(v.revalidate).not.toHaveBeenCalled();
+});
+it("projection distinguishes exhausted traversal from missing coverage",async()=>{
+  const {projectionFailure}=await import("./connection-view.js");
+  const walk={complete:false,exhausted:true};
+  expect(projectionFailure(walk,true)).toBe("budget_exhausted");
+  expect(projectionFailure(walk,false)).toBeUndefined();
+  expect(projectionFailure(walk,false,true)).toBe("budget_exhausted");
+});
