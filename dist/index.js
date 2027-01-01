@@ -1,3 +1,26 @@
+// src/connection-diagnostic.ts
+function logInconclusive(info, phase, reason) {
+  try {
+    info(JSON.stringify({
+      event: "microsoft_graph_search_inconclusive",
+      phase,
+      reason: phase === "projection" ? reason : void 0
+    }));
+  } catch {
+  }
+}
+
+// src/connection-route.ts
+function connectionRoute(q) {
+  if (!q.eligible) return "none";
+  if (q.strategy === void 0 && q.ordinaryScopedExact && q.hinted) return "hint";
+  if (q.strategy !== "fast") return "none";
+  if (q.hinted) return "hint";
+  if (!q.fallbackAvailable) return "none";
+  if (q.maintenanceLock) return "maintenance";
+  return q.defaultOpen ? "default" : "none";
+}
+
 // src/graph.ts
 import { createHash as createHash2 } from "node:crypto";
 
@@ -1452,6 +1475,7 @@ function stageFeed(host, base) {
         if (deferred) {
           const extra = await deferred.check(signal);
           fence();
+          if (extra === void 0) continue;
           closed = true;
           if (!host.commit(base, [...changes.values(), ...extra], deferred.checkpoint, observedAt)) throw Error("obsolete_feed");
           return "published";
@@ -1601,6 +1625,203 @@ function retentionViews(roots) {
       return true;
     }
   }));
+}
+
+// src/connection-view.ts
+var ambiguousAlias = /* @__PURE__ */ Symbol("ambiguous_alias");
+var routeLimit = /* @__PURE__ */ Symbol("route_limit");
+function projectionFailure(walk, strict2, replay = false) {
+  if (walk.exhausted && (replay || strict2 && !walk.complete)) return "budget_exhausted";
+  if (strict2 && !walk.complete) return "incomplete_projection";
+  return void 0;
+}
+async function scopedCandidates(root3, view, match, limit3) {
+  const deny = (reason = "unknown") => {
+    try {
+      view.onFailure?.(reason);
+    } catch {
+    }
+    return { status: "unavailable", files: [] };
+  };
+  try {
+    if (!Number.isSafeInteger(limit3) || limit3 < 1 || limit3 > 100 || !view.current()) return deny();
+    if (await view.preflight(root3) !== true || !view.current()) return deny();
+    const files = [];
+    const seen = /* @__PURE__ */ new Set();
+    const key4 = (file) => JSON.stringify([file.driveId, file.itemId]);
+    const routeKey2 = (file) => JSON.stringify([file.driveId, file.itemId, file.path]);
+    const identities = /* @__PURE__ */ new Set(), output = /* @__PURE__ */ new Set();
+    const routes = [];
+    const indexes = /* @__PURE__ */ new Map();
+    const decisions = new Uint8Array(Math.ceil(partitionRows / 8));
+    let checked = 0, replayed = 0;
+    const walk = (visit, replay = false) => logicalFiles(root3, (t) => {
+      if (replay) return void 0;
+      return view.source(t);
+    }, (path, row) => {
+      const i = replay ? replayed++ : checked++;
+      const mask = 1 << i % 8, slot2 = i >> 3;
+      if (replay) {
+        if (i >= checked) throw Error("route_drift");
+        return !!(decisions[slot2] & mask);
+      }
+      if (view.allowed(path, row) !== true) return false;
+      decisions[slot2] = decisions[slot2] | mask;
+      return true;
+    }, void 0, void 0, visit, indexes);
+    const projected = walk((file) => {
+      if (!match(file.path)) return;
+      if (view.uniquePhysical) {
+        identities.add(key4(file));
+        if (identities.size > limit3 || output.size >= 200) throw routeLimit;
+      } else {
+        if (routes.length >= limit3) return;
+        routes.push(file);
+      }
+      output.add(routeKey2(file));
+    });
+    if (!view.current()) return deny();
+    const failure = projectionFailure(projected, !!view.requireComplete);
+    if (failure) return deny(failure);
+    if (view.uniquePhysical && identities.size) {
+      const aliases = walk((file) => {
+        if (!identities.has(key4(file))) return;
+        if (routes.length >= 200) throw routeLimit;
+        routes.push(file);
+      }, true);
+      if (replayed !== checked || !view.current()) return deny();
+      const aliasFailure = projectionFailure(aliases, !!view.requireComplete, true);
+      if (aliasFailure) return deny(aliasFailure);
+    }
+    if (routes.length && view.prepareRoutes && (!await view.prepareRoutes(routes.map((f) => f.path)) || !view.current())) return deny();
+    const rejected = /* @__PURE__ */ new Set();
+    for (const file of routes) {
+      const identity2 = JSON.stringify([file.driveId, file.itemId]);
+      if (view.uniquePhysical) {
+        if (!seen.has(identity2) && files.length === limit3) return deny();
+      } else if (files.length === limit3) return view.current() ? { status: "partial", files } : deny();
+      if (!view.current()) return deny();
+      if (rejected.has(identity2)) continue;
+      const verified = await view.revalidate(Object.freeze(file));
+      if (!view.current()) return deny();
+      if (verified !== true) {
+        if (!view.uniquePhysical || verified !== false) return deny();
+        rejected.add(identity2);
+        continue;
+      }
+      if (!output.has(routeKey2(file)) || view.uniquePhysical && seen.has(identity2)) continue;
+      seen.add(identity2);
+      files.push(file);
+    }
+    const accepted = files.filter((file) => !rejected.has(key4(file)));
+    if (rejected.size && !accepted.length) return deny();
+    return view.current() ? { status: "partial", files: accepted } : deny();
+  } catch (error) {
+    return deny(error === ambiguousAlias ? "ambiguous_alias" : error === routeLimit ? "budget_exhausted" : "unknown");
+  }
+}
+
+// src/connection-token.ts
+function checkpointToken(validatedUrl) {
+  const params = new URL(validatedUrl).searchParams;
+  const tokens2 = params.getAll("token");
+  if (tokens2.length !== 1 || !tokens2[0] || /^[a-z][a-z0-9+.-]*:/i.test(tokens2[0]) || tokens2[0].length > 8192 || /[\s\x00-\x1f\x7f\uFFFD]/.test(tokens2[0]) || [...params.keys()].some((k) => k !== "token" && k !== "$select") || params.getAll("$select").length > 1 || params.has("$select") && params.get("$select") !== "id,parentReference,name,folder,file,remoteItem,deleted,eTag")
+    throw Error("invalid_checkpoint");
+  return tokens2[0];
+}
+function checkpointUrl(collection, token2) {
+  const url = collection.split("?")[0] + "?token=" + encodeURIComponent(token2);
+  if (checkpointToken(url) !== token2 || url.length > 16384) throw Error("invalid_checkpoint");
+  return url;
+}
+
+// src/connection-page.ts
+function identifier(value) {
+  if (typeof value !== "string" || !/^[a-zA-Z0-9!_-]{1,512}$/.test(value)) throw Error("invalid_identity");
+  return value;
+}
+function feedUrl(t, cursor2) {
+  const base = "https://graph.microsoft.com/v1.0/drives/" + identifier(t.drive) + "/items/" + identifier(t.item) + "/delta";
+  if (cursor2 === void 0) return base + "?$select=id,parentReference,name,folder,file,remoteItem,deleted,eTag";
+  if (!cursor2.startsWith(base + "?") || cursor2.length <= base.length + 1 || cursor2.length > 16384 || /[#\s\\]/.test(cursor2)) throw Error("invalid_cursor");
+  return cursor2;
+}
+function record2(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw Error("invalid_metadata");
+  return v;
+}
+function decodeChanges(t, raw) {
+  const page3 = record2(raw);
+  if (!Array.isArray(page3.value)) throw Error("invalid_page");
+  const changes = page3.value.flatMap((value) => {
+    const row = record2(value);
+    const id4 = identifier(row.id);
+    if (row.deleted !== void 0) {
+      record2(row.deleted);
+      return { id: id4, deleted: true };
+    }
+    if (id4 === t.item) {
+      record2(row.folder);
+      if (row.remoteItem !== void 0 || row.file !== void 0 || row.parentReference !== void 0 && record2(row.parentReference).driveId !== t.drive)
+        throw Error("invalid_anchor");
+      return [];
+    }
+    const parent = record2(row.parentReference);
+    if (parent.driveId !== t.drive || typeof row.name !== "string" || !row.name || /[\\/\x00]/.test(row.name)) throw Error("invalid_metadata");
+    const remote = row.remoteItem === void 0 ? void 0 : record2(row.remoteItem);
+    const data = remote ?? row;
+    const folder = data.folder !== void 0;
+    record2(folder ? data.folder : data.file);
+    return {
+      id: id4,
+      parent: identifier(parent.id),
+      name: row.name,
+      folder,
+      ...remote && folder ? { target: { drive: identifier(record2(remote.parentReference).driveId), item: identifier(remote.id) } } : {},
+      ...typeof row.eTag === "string" ? { version: row.eTag } : {}
+    };
+  });
+  return changes;
+}
+function decodePage(t, raw) {
+  const page3 = record2(raw);
+  const changes = decodeChanges(t, page3);
+  const next = page3["@odata.nextLink"], end = page3["@odata.deltaLink"];
+  if (typeof next === "string" && end === void 0) return { changes, next: feedUrl(t, next) };
+  if (typeof end === "string" && next === void 0) return { changes, checkpoint: feedUrl(t, end) };
+  throw Error("invalid_page");
+}
+async function boundedFeedBody(response, limit3 = 4194304) {
+  if (!response.body || !Number.isSafeInteger(limit3) || limit3 <= 0) throw Error("invalid_body");
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit3) {
+        await reader.cancel();
+        throw Error("oversize_page");
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  } finally {
+    reader.releaseLock();
+  }
+}
+function resumeFeedUrl(t, cursor2) {
+  if (cursor2 === void 0 || cursor2.startsWith("https://")) return feedUrl(t, cursor2);
+  return checkpointUrl(feedUrl(t), cursor2);
+}
+function checkpointPage(t, raw) {
+  const page3 = decodePage(t, raw);
+  if (page3.checkpoint === void 0) return page3;
+  const params = new URL(page3.checkpoint).searchParams;
+  if (!params.has("token") && !params.has("$skiptoken")) return { changes: page3.changes, partial: true };
+  return { changes: page3.changes, checkpoint: checkpointToken(page3.checkpoint) };
 }
 
 // src/onedrive-filename-index.ts
@@ -1928,7 +2149,7 @@ function resolveShortcutRead(root3, path, token2, signal, fetchFn, includeEtag) 
     true
   );
 }
-async function resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn = fetch, edge, folderMemo, preview, requireWriteBinding = false, includeEtag = false, prefixIdentities, pendingAncestors, recoverReadLeaf = false) {
+async function resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn = fetch, edge, folderMemo, preview, requireWriteBinding = false, includeEtag = false, prefixIdentities, pendingAncestors, recoverReadLeaf = false, catalogLeaf) {
   const parts2 = path ? path.split("/") : [];
   if (parts2.length > MAX_DEPTH || !parts2.every(segment)) throw new Error("invalid_relative_path");
   let ref = { drive: root3.drive_id, id: root3.item_id };
@@ -1974,28 +2195,34 @@ async function resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn 
     try {
       metadata = await load("alias_metadata", `${itemPath(ref)}:/${encodeURIComponent(part)}:`, index);
     } catch (error) {
-      if (!recoverReadLeaf || !followedShortcut || index !== parts2.length - 1 || graphHttpErrorStatus(error) !== 404)
+      if (!followedShortcut || index !== parts2.length - 1 || graphHttpErrorStatus(error) !== 404)
         throw error;
-      const prefix = itemPath(ref) + "/children";
-      let url = prefix + "?$top=200&$select=" + SELECT;
-      let candidate;
-      for (let page3 = 0; ; page3++) {
-        if (page3 >= 10) throw error;
-        const result2 = await shortcutRequest("target_children", token2, url, signal, fetchFn);
-        if (!Array.isArray(result2?.value) || result2.value.length > 200) throw new Error("invalid_provider_response");
-        for (const child of result2.value) {
-          if (child?.name !== part) continue;
-          if (candidate || child.parentReference?.driveId !== ref.drive || child.parentReference.id !== ref.id || child.remoteItem != null || !child.file || child.folder || child.package) throw error;
-          id(child.id);
-          candidate = child.id;
+      if (catalogLeaf && pinned && !requireWriteBinding && !preview && !edge && catalogLeaf.drive === ref.drive && catalogLeaf.parent === ref.id && catalogLeaf.version) {
+        metadata = await load("alias_metadata", itemPath(catalogLeaf), index);
+        if (metadata?.id !== catalogLeaf.id || metadata.name !== part || metadata.remoteItem != null || !metadata.file || metadata.folder || metadata.package || metadata.eTag !== catalogLeaf.version) throw error;
+      } else {
+        if (!recoverReadLeaf) throw error;
+        const prefix = itemPath(ref) + "/children";
+        let url = prefix + "?$top=200&$select=" + SELECT;
+        let candidate;
+        for (let page3 = 0; ; page3++) {
+          if (page3 >= 10) throw error;
+          const result2 = await shortcutRequest("target_children", token2, url, signal, fetchFn);
+          if (!Array.isArray(result2?.value) || result2.value.length > 200) throw new Error("invalid_provider_response");
+          for (const child of result2.value) {
+            if (child?.name !== part) continue;
+            if (candidate || child.parentReference?.driveId !== ref.drive || child.parentReference.id !== ref.id || child.remoteItem != null || !child.file || child.folder || child.package) throw error;
+            id(child.id);
+            candidate = child.id;
+          }
+          const next = result2["@odata.nextLink"];
+          if (next == null) break;
+          url = canonicalProviderContinuation(next, prefix);
         }
-        const next = result2["@odata.nextLink"];
-        if (next == null) break;
-        url = canonicalProviderContinuation(next, prefix);
+        if (!candidate) throw error;
+        metadata = await load("alias_metadata", itemPath({ drive: ref.drive, id: candidate }), index);
+        if (metadata?.id !== candidate || metadata.name !== part || metadata.remoteItem != null || !metadata.file || metadata.folder || metadata.package) throw error;
       }
-      if (!candidate) throw error;
-      metadata = await load("alias_metadata", itemPath({ drive: ref.drive, id: candidate }), index);
-      if (metadata?.id !== candidate || metadata.name !== part || metadata.remoteItem != null || !metadata.file || metadata.folder || metadata.package) throw error;
     }
     if (metadata?.parentReference?.id !== ref.id || metadata.parentReference.driveId !== ref.drive) throw new Error("invalid_provider_response");
     if (pinned && metadata.name !== part) throw new Error("item_not_found");
@@ -3169,7 +3396,7 @@ async function inspectDelete(root3, path, folder, token2, signal) {
 }
 
 // src/connection-hits.ts
-async function exactConnectionHits(queue, root3, token2, signal, exact, current, prepare2, directory = "", directOnly = false, ranked = false) {
+async function exactConnectionHits(queue, root3, token2, signal, exact, current, prepare2, directory = "", directOnly = false, ranked = false, phase) {
   const score = ranked ? routeRanker(exact) : void 0;
   const prefix = directory ? directory + "/" : "";
   const matches4 = (path) => path.startsWith(prefix) && (!directOnly || !path.slice(prefix.length).includes("/")) && (score ? Number.isFinite(score(path)) : fold2(path.slice(path.lastIndexOf("/") + 1)) === exact);
@@ -3185,13 +3412,18 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
     return fetch(url, init);
   };
   const fold2 = (s) => s.normalize("NFC").toLocaleLowerCase("en-US");
+  let projecting = true;
+  phase?.("projection");
   const result2 = await queue.candidates({ drive: root3.drive_id, item: root3.item_id }, {
+    onFailure: (reason) => {
+      if (projecting) phase?.("projection", reason);
+    },
     current,
     uniquePhysical: true,
     requireComplete: true,
     preflight: async () => current(),
     allowed: (path, row) => {
-      if (rows.has(path)) throw Error("ambiguous_view");
+      if (rows.has(path)) throw ambiguousAlias;
       rows.set(path, row);
       if (row.target) {
         const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
@@ -3207,6 +3439,8 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
       return true;
     },
     prepareRoutes: async (paths2) => {
+      projecting = false;
+      phase?.("prepare");
       for (const path of paths2) {
         const parts2 = path.split("/");
         for (let i = 1; i < parts2.length; i++) directories.add(parts2.slice(0, i).join("/"));
@@ -3215,6 +3449,7 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
       return await prepare2([...directories]) && current();
     },
     revalidate: async (file) => {
+      phase?.("verify");
       const row = rows.get(file.path);
       if (!row?.version) return false;
       const { metadata, ref } = await resolveOneDriveShortcutPath(
@@ -3227,7 +3462,11 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
         void 0,
         void 0,
         false,
-        true
+        true,
+        void 0,
+        void 0,
+        false,
+        { drive: file.driveId, id: file.itemId, parent: row.parent, version: row.version }
       );
       if (!current() || ref.drive !== file.driveId || ref.id !== file.itemId || !metadata.file || metadata.folder || metadata.eTag !== row.version || metadata.parentReference?.id !== row.parent || metadata.name !== row.name) return false;
       const key4 = identity2(file);
@@ -3237,7 +3476,21 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
       verified.set(file.path, safeDriveItem(root3, metadata));
       return true;
     }
-  }, matches4, 100);
+  }, matches4, 100, async (target, path) => {
+    if (root3.path !== "/" || root3.shortcut_bindings || !root3.include_descendants || !current()) return false;
+    const source2 = await graphRequest(
+      token2,
+      "/drives/" + safeId(root3.drive_id) + "/items/" + safeId(root3.item_id) + ":/" + encodeURIComponent(path) + ":?$select=id,name,parentReference,remoteItem",
+      { signal },
+      guarded
+    );
+    if (!current() || source2?.id !== rows.get(path)?.id || source2.name !== path || source2.parentReference?.driveId !== root3.drive_id || source2.parentReference?.id !== root3.item_id || source2.remoteItem?.id !== target.item || source2.remoteItem.parentReference?.driveId !== target.drive || !source2.remoteItem.folder || source2.remoteItem.file) return false;
+    const url = feedUrl(target).split("/delta?")[0] + "?$select=id";
+    const response = await guarded(url, { headers: { Authorization: "Bearer " + token2 }, signal, redirect: "error" });
+    await response.body?.cancel();
+    return response.status === 404 && current();
+  });
+  if (result2.status === "partial" && !result2.files.length) phase?.("empty");
   if (!result2.files.length || !current()) return [];
   const compare = (a, b) => score ? score(a) - score(b) || (a < b ? -1 : a > b ? 1 : 0) : 0;
   const files = result2.files.map((file) => score ? { ...file, path: [...routes.get(identity2(file))].sort(compare)[0] } : file);
@@ -4427,110 +4680,19 @@ function isolatedGeneration(state, account, existing, value, auth) {
   });
 }
 
-// src/connection-token.ts
-function checkpointToken(validatedUrl) {
-  const params = new URL(validatedUrl).searchParams;
-  const tokens2 = params.getAll("token");
-  if (tokens2.length !== 1 || !tokens2[0] || /^[a-z][a-z0-9+.-]*:/i.test(tokens2[0]) || tokens2[0].length > 8192 || /[\s\x00-\x1f\x7f\uFFFD]/.test(tokens2[0]) || [...params.keys()].some((k) => k !== "token" && k !== "$select") || params.getAll("$select").length > 1 || params.has("$select") && params.get("$select") !== "id,parentReference,name,folder,file,remoteItem,deleted,eTag")
-    throw Error("invalid_checkpoint");
-  return tokens2[0];
-}
-function checkpointUrl(collection, token2) {
-  const url = collection.split("?")[0] + "?token=" + encodeURIComponent(token2);
-  if (checkpointToken(url) !== token2 || url.length > 16384) throw Error("invalid_checkpoint");
-  return url;
-}
-
-// src/connection-page.ts
-function identifier(value) {
-  if (typeof value !== "string" || !/^[a-zA-Z0-9!_-]{1,512}$/.test(value)) throw Error("invalid_identity");
-  return value;
-}
-function feedUrl(t, cursor2) {
-  const base = "https://graph.microsoft.com/v1.0/drives/" + identifier(t.drive) + "/items/" + identifier(t.item) + "/delta";
-  if (cursor2 === void 0) return base + "?$select=id,parentReference,name,folder,file,remoteItem,deleted,eTag";
-  if (!cursor2.startsWith(base + "?") || cursor2.length <= base.length + 1 || cursor2.length > 16384 || /[#\s\\]/.test(cursor2)) throw Error("invalid_cursor");
-  return cursor2;
-}
-function record2(v) {
-  if (!v || typeof v !== "object" || Array.isArray(v)) throw Error("invalid_metadata");
-  return v;
-}
-function decodeChanges(t, raw) {
-  const page3 = record2(raw);
-  if (!Array.isArray(page3.value)) throw Error("invalid_page");
-  const changes = page3.value.flatMap((value) => {
-    const row = record2(value);
-    const id4 = identifier(row.id);
-    if (row.deleted !== void 0) {
-      record2(row.deleted);
-      return { id: id4, deleted: true };
-    }
-    if (id4 === t.item) {
-      record2(row.folder);
-      if (row.remoteItem !== void 0 || row.file !== void 0 || row.parentReference !== void 0 && record2(row.parentReference).driveId !== t.drive)
-        throw Error("invalid_anchor");
-      return [];
-    }
-    const parent = record2(row.parentReference);
-    if (parent.driveId !== t.drive || typeof row.name !== "string" || !row.name || /[\\/\x00]/.test(row.name)) throw Error("invalid_metadata");
-    const remote = row.remoteItem === void 0 ? void 0 : record2(row.remoteItem);
-    const data = remote ?? row;
-    const folder = data.folder !== void 0;
-    record2(folder ? data.folder : data.file);
-    return {
-      id: id4,
-      parent: identifier(parent.id),
-      name: row.name,
-      folder,
-      ...remote && folder ? { target: { drive: identifier(record2(remote.parentReference).driveId), item: identifier(remote.id) } } : {},
-      ...typeof row.eTag === "string" ? { version: row.eTag } : {}
-    };
-  });
-  return changes;
-}
-function decodePage(t, raw) {
-  const page3 = record2(raw);
-  const changes = decodeChanges(t, page3);
-  const next = page3["@odata.nextLink"], end = page3["@odata.deltaLink"];
-  if (typeof next === "string" && end === void 0) return { changes, next: feedUrl(t, next) };
-  if (typeof end === "string" && next === void 0) return { changes, checkpoint: feedUrl(t, end) };
-  throw Error("invalid_page");
-}
-async function boundedFeedBody(response, limit3 = 4194304) {
-  if (!response.body || !Number.isSafeInteger(limit3) || limit3 <= 0) throw Error("invalid_body");
-  const reader = response.body.getReader();
-  const chunks = [];
-  let size = 0;
-  try {
-    for (; ; ) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit3) {
-        await reader.cancel();
-        throw Error("oversize_page");
-      }
-      chunks.push(Buffer.from(value));
-    }
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
-  } finally {
-    reader.releaseLock();
-  }
-}
-function resumeFeedUrl(t, cursor2) {
-  if (cursor2 === void 0 || cursor2.startsWith("https://")) return feedUrl(t, cursor2);
-  return checkpointUrl(feedUrl(t), cursor2);
-}
-function checkpointPage(t, raw) {
-  const page3 = decodePage(t, raw);
-  if (page3.checkpoint === void 0) return page3;
-  const params = new URL(page3.checkpoint).searchParams;
-  if (!params.has("token") && !params.has("$skiptoken")) return { changes: page3.changes, partial: true };
-  return { changes: page3.changes, checkpoint: checkpointToken(page3.checkpoint) };
-}
-
 // src/connection-children.ts
+var RootVersionConflict = class extends Error {
+  constructor() {
+    super("unresolved_root_links");
+  }
+};
+var PartialRootLinks = class extends Error {
+  constructor(changes) {
+    super("unresolved_root_links");
+    this.changes = changes;
+  }
+  changes;
+};
 function folderSnapshot(root3, current, request, reserve) {
   const folders = [root3.item];
   const seen = /* @__PURE__ */ new Set([root3.item]);
@@ -4582,31 +4744,73 @@ async function confirmedFolder(target, request, signal, current) {
   const parent = item2?.parentReference;
   return current() && !signal.aborted && item2?.id === target.item && parent?.driveId === target.drive && !!item2.folder && typeof item2.folder === "object" && !Array.isArray(item2.folder) && !("remoteItem" in item2) && !("file" in item2) && !("deleted" in item2);
 }
-function rootLinkCheck(root3, rows, request) {
+function rootLinkCheck(root3, rows, request, deleted, reserve) {
   const candidates = /* @__PURE__ */ new Map();
   for (const row of rows.values())
     if (row.folder && row.parent === root3.item && !row.target) candidates.set(row.id, row);
   for (const row of rows.values()) candidates.delete(row.parent);
-  if (!candidates.size) return;
+  if (!deleted && !candidates.size) return;
+  const occupied = /* @__PURE__ */ new Set();
+  const canonical = (name3) => name3.normalize("NFC").toLowerCase();
+  for (const row of rows.values()) if (row.parent === root3.item && !row.listingOnly) occupied.add(canonical(row.name));
+  const first = feedUrl(root3).replace("/delta?", "/children?");
+  const prefix = first.slice(0, first.indexOf("?") + 1);
+  const pages2 = /* @__PURE__ */ new Set(), seen = /* @__PURE__ */ new Set(), names = /* @__PURE__ */ new Set();
+  const recovered = [];
+  if (deleted) {
+    for (const row of rows.values())
+      if (row.listingOnly) recovered.push({ id: row.id, deleted: true });
+  }
+  let cursor2 = first, bytes = 0;
   return async (signal) => {
-    const raw = await request(feedUrl(root3).replace("/delta?", "/children?"), signal);
-    if (!raw || typeof raw !== "object" || "@odata.nextLink" in raw || "@odata.deltaLink" in raw)
+    pages2.add(cursor2);
+    const raw = await request(cursor2, signal);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw) || "@odata.deltaLink" in raw)
       throw Error("unresolved_root_links");
+    const next = "@odata.nextLink" in raw ? raw["@odata.nextLink"] : void 0;
+    if ("@odata.nextLink" in raw && (typeof next !== "string" || !next.startsWith(prefix) || next.length <= prefix.length || next.length > 16384 || /[#\s\\\x00-\x1f\x7f]/.test(next) || pages2.has(next) || pages2.size >= 2048)) throw Error("unresolved_root_links");
     const changes = decodeChanges(root3, raw);
-    const seen = /* @__PURE__ */ new Set(), names = /* @__PURE__ */ new Set();
-    const recovered = [];
+    bytes += Buffer.byteLength(JSON.stringify(raw));
+    if (bytes > 96 * 1024 * 1024 || seen.size + changes.length > 3e5) throw Error("feed_limit");
+    reserve?.(bytes, seen.size + changes.length);
     for (const row of changes) {
-      if ("deleted" in row || row.parent !== root3.item || seen.has(row.id) || names.has(row.name)) throw Error("unresolved_root_links");
+      if ("deleted" in row || row.parent !== root3.item || seen.has(row.id) || names.has(canonical(row.name))) throw Error("unresolved_root_links");
       seen.add(row.id);
-      names.add(row.name);
+      names.add(canonical(row.name));
+      if (deleted && row.target && (!rows.has(row.id) || rows.get(row.id)?.listingOnly)) {
+        if (deleted.has(row.id) || !row.version?.trim() || occupied.has(canonical(row.name)))
+          throw Error("unresolved_root_links");
+        recovered.push({ ...row, listingOnly: true });
+        continue;
+      }
+      const known = rows.get(row.id);
+      if (deleted && row.target && known && known.parent === root3.item && known.folder && known.name === row.name && known.version?.trim() && row.version?.trim() && known.version !== row.version) throw new RootVersionConflict();
+      if (deleted && known?.target && !known.listingOnly) {
+        if (known.parent !== root3.item || known.name !== row.name || !known.version?.trim() || known.version !== row.version || known.target.drive !== row.target?.drive || known.target.item !== row.target?.item) throw Error("unresolved_root_links");
+        continue;
+      }
       const base = candidates.get(row.id);
+      if (deleted && row.target && !base) throw Error("unresolved_root_links");
       if (!base) continue;
       if (!row.folder || row.name !== base.name || !base.version?.trim() || base.version !== row.version)
         throw Error("unresolved_root_links");
       candidates.delete(row.id);
       if (row.target) recovered.push({ ...base, target: row.target });
     }
+    if (typeof next === "string") {
+      cursor2 = next;
+      return void 0;
+    }
     if (candidates.size) throw Error("unresolved_root_links");
+    let incomplete = false;
+    if (deleted) {
+      for (const row of rows.values())
+        if (row.parent === root3.item && row.target && !row.listingOnly && !seen.has(row.id)) {
+          if (!row.version?.trim() || names.has(canonical(row.name))) throw Error("unresolved_root_links");
+          incomplete = true;
+        }
+    }
+    if (incomplete) throw new PartialRootLinks([...rows.values(), ...recovered]);
     return recovered;
   };
 }
@@ -4950,102 +5154,29 @@ function connectionCoverage(sources2, discoveryComplete, now, query) {
   return { status: "synced", oldest };
 }
 
-// src/connection-view.ts
-async function scopedCandidates(root3, view, match, limit3) {
-  const denied = { status: "unavailable", files: [] };
-  try {
-    if (!Number.isSafeInteger(limit3) || limit3 < 1 || limit3 > 100 || !view.current()) return denied;
-    if (await view.preflight(root3) !== true || !view.current()) return denied;
-    const files = [];
-    const seen = /* @__PURE__ */ new Set();
-    const key4 = (file) => JSON.stringify([file.driveId, file.itemId]);
-    const routeKey2 = (file) => JSON.stringify([file.driveId, file.itemId, file.path]);
-    const identities = /* @__PURE__ */ new Set(), output = /* @__PURE__ */ new Set();
-    const routes = [];
-    const indexes = /* @__PURE__ */ new Map();
-    const decisions = new Uint8Array(Math.ceil(partitionRows / 8));
-    let checked = 0, replayed = 0;
-    const walk = (visit, replay = false) => logicalFiles(root3, (t) => {
-      if (replay) return void 0;
-      return view.source(t);
-    }, (path, row) => {
-      const i = replay ? replayed++ : checked++;
-      const mask = 1 << i % 8, slot2 = i >> 3;
-      if (replay) {
-        if (i >= checked) throw Error("route_drift");
-        return !!(decisions[slot2] & mask);
-      }
-      if (view.allowed(path, row) !== true) return false;
-      decisions[slot2] = decisions[slot2] | mask;
-      return true;
-    }, void 0, void 0, visit, indexes);
-    const projected = walk((file) => {
-      if (!match(file.path)) return;
-      if (view.uniquePhysical) {
-        identities.add(key4(file));
-        if (identities.size > limit3 || output.size >= 200) throw Error("route_limit");
-      } else {
-        if (routes.length >= limit3) return;
-        routes.push(file);
-      }
-      output.add(routeKey2(file));
-    });
-    if (!view.current() || view.requireComplete && !projected.complete) return denied;
-    if (view.uniquePhysical && identities.size) {
-      const aliases = walk((file) => {
-        if (!identities.has(key4(file))) return;
-        if (routes.length >= 200) throw Error("route_limit");
-        routes.push(file);
-      }, true);
-      if (replayed !== checked || !view.current() || aliases.exhausted || view.requireComplete && !aliases.complete) return denied;
-    }
-    if (routes.length && view.prepareRoutes && (!await view.prepareRoutes(routes.map((f) => f.path)) || !view.current())) return denied;
-    const rejected = /* @__PURE__ */ new Set();
-    for (const file of routes) {
-      const identity2 = JSON.stringify([file.driveId, file.itemId]);
-      if (view.uniquePhysical) {
-        if (!seen.has(identity2) && files.length === limit3) return denied;
-      } else if (files.length === limit3) return view.current() ? { status: "partial", files } : denied;
-      if (!view.current()) return denied;
-      if (rejected.has(identity2)) continue;
-      const verified = await view.revalidate(Object.freeze(file));
-      if (!view.current()) return denied;
-      if (verified !== true) {
-        if (!view.uniquePhysical || verified !== false) return denied;
-        rejected.add(identity2);
-        continue;
-      }
-      if (!output.has(routeKey2(file)) || view.uniquePhysical && seen.has(identity2)) continue;
-      seen.add(identity2);
-      files.push(file);
-    }
-    const accepted = files.filter((file) => !rejected.has(key4(file)));
-    if (rejected.size && !accepted.length) return denied;
-    return view.current() ? { status: "partial", files: accepted } : denied;
-  } catch {
-    return denied;
-  }
-}
-
 // src/connection-queue.ts
 var FeedFailure = class extends Error {
   constructor(status, header) {
     super("feed_unavailable");
     this.status = status;
     const value = header?.trim() ?? "";
+    this.providerDelay = !!value;
     const now = Date.now();
     const deadline = /^[0-9]+$/.test(value) ? now + Number(value) * 1e3 : Date.parse(value);
     this.retryAt = Math.max(now + 3e4, Number.isNaN(deadline) ? 0 : deadline);
   }
   status;
   retryAt;
+  providerDelay;
 };
 var key = (t) => JSON.stringify([t.drive, t.item]);
 function connectionQueue(roots, current, load, store2, children2, retention, authority) {
   const probes = /* @__PURE__ */ new Set();
+  const missingFolders = /* @__PURE__ */ new Set();
   const scans = /* @__PURE__ */ new Map();
   if (roots.length > 1024) throw Error("target_limit");
   const snapshots = /* @__PURE__ */ new Map();
+  const bootstrap = /* @__PURE__ */ new WeakMap();
   const pending = /* @__PURE__ */ new Map();
   const due = /* @__PURE__ */ new Map();
   let targets2 = /* @__PURE__ */ new Map();
@@ -5222,6 +5353,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       pending.delete(id4);
       scans.delete(id4);
       probes.delete(id4);
+      missingFolders.delete(id4);
       due.delete(id4);
     }
     for (const id4 of reachable.keys()) {
@@ -5236,6 +5368,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
   }
   reconcile();
   let busy = false;
+  const idleWaiters = /* @__PURE__ */ new Set();
   let throttledUntil = store2?.retryAt() ?? 0;
   const run = async (signal) => {
     if (busy) throw Error("busy_partition");
@@ -5247,6 +5380,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       const id4 = [...due.keys()].find((k) => due.get(k) <= Date.now());
       if (id4 !== void 0) {
         const target = targets2.get(id4);
+        if (missingFolders.delete(id4)) candidateRevision++;
         const prior = snapshots.get(id4);
         const publish = (changes, checkpoint, successMs) => {
           if (!targets2.has(id4) || snapshots.get(id4) !== prior || !current()) return false;
@@ -5283,13 +5417,40 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         };
         const scan = scans.get(id4);
         const probing = probes.has(id4);
-        const pass = pending.get(id4) ?? stageFeed({
+        let provisional = false;
+        let deltaBudget;
+        const checkLinks = (rows, deleted) => children2 && rootLinkCheck(target, rows, async (url, signal2) => {
+          try {
+            return await children2(url, signal2);
+          } catch (error) {
+            if (error instanceof FeedFailure && [401, 404, 429].includes(error.status)) throw error;
+            throw Error("unresolved_root_links");
+          }
+        }, deleted, (bytes, count2) => reserve(bytes + (deltaBudget?.bytes ?? 0), count2 + (deltaBudget?.rows ?? 0)));
+        const started = prior && bootstrap.get(prior);
+        let deferredCheck;
+        const resume = async (s) => {
+          if (!prior?.checkpoint || started === void 0) throw Error("obsolete_snapshot");
+          if (!deferredCheck) {
+            bootstrap.delete(prior);
+            deferredCheck = checkLinks(prior.rows, /* @__PURE__ */ new Set());
+            if (!deferredCheck) throw Error("unresolved_root_links");
+            return "pending";
+          }
+          const extra = await deferredCheck(s);
+          if (s.aborted || !current()) throw Error("obsolete_feed");
+          if (extra === void 0) return "pending";
+          if (!publish(extra, prior.checkpoint, started)) throw Error("obsolete_feed");
+          return "published";
+        };
+        const pass = pending.get(id4) ?? (started !== void 0 ? resume : stageFeed({
           reserve,
           current,
           load: (cursor2, s) => load(target, cursor2, s),
           supplement: (changes) => {
             if (!children2 || localOnly.has(id4) || !roots.some((r) => r.reconcileLinks && key(r) === id4)) return;
-            if (confirmed.has(id4) && prior?.checkpoint && !changes.some((row) => !("deleted" in row) && row.parent === target.item && row.folder && !row.target)) return;
+            const discover2 = roots.some((r) => r.reconcileLinks && r.discoverLinks && key(r) === id4);
+            if (!discover2 && confirmed.has(id4) && prior?.checkpoint && !changes.some((row) => !("deleted" in row) && row.parent === target.item && row.folder && !row.target)) return;
             const rows = new Map(prior?.checkpoint ? prior.rows : void 0);
             for (const row of changes) {
               if ("deleted" in row) {
@@ -5297,18 +5458,21 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
                 rows.delete(row.id);
               } else rows.set(row.id, row);
             }
-            return rootLinkCheck(target, rows, async (url, signal2) => {
-              try {
-                return await children2(url, signal2);
-              } catch (error) {
-                if (error instanceof FeedFailure && [401, 429].includes(error.status)) throw error;
-                throw Error("unresolved_root_links");
-              }
-            });
+            if (discover2 && !prior && rows.size && changes.every((row) => !("deleted" in row) && !row.folder)) {
+              provisional = true;
+              return;
+            }
+            deltaBudget = staged.get(id4);
+            return checkLinks(rows, discover2 ? new Set(changes.filter((row) => "deleted" in row).map((row) => row.id)) : void 0);
           },
           partial: (changes) => publish(changes, void 0, 0),
-          commit: (_, changes, checkpoint, successMs) => publish(changes, checkpoint, successMs)
-        }, prior ?? { revision: "0" });
+          commit: (_, changes, checkpoint, successMs) => {
+            if (!publish(changes, checkpoint, provisional ? 0 : successMs)) return false;
+            const snapshot2 = snapshots.get(id4);
+            if (provisional && snapshot2?.checkpoint) bootstrap.set(snapshot2, successMs);
+            return true;
+          }
+        }, prior ?? { revision: "0" }));
         due.delete(id4);
         try {
           if ((probes.delete(id4) || localOnly.has(id4) && !scan) && children2) {
@@ -5330,11 +5494,15 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
           } else {
             staged.delete(id4);
             pending.delete(id4);
-            due.set(id4, Date.now() + 12e4);
+            const published = snapshots.get(id4);
+            due.set(id4, Date.now() + (published && bootstrap.has(published) ? 6e3 : 12e4));
           }
         } catch (e) {
           staged.delete(id4);
           scans.delete(id4);
+          if (e instanceof PartialRootLinks && current() && !signal.aborted)
+            publish(e.changes, void 0, 0);
+          if (probing && e instanceof FeedFailure && e.status === 404 && current() && !signal.aborted) missingFolders.add(id4);
           failed.add(id4);
           if (!localOnly.has(id4) && !scan && children2 && e instanceof FeedFailure && e.status === 501 && current()) {
             pending.delete(id4);
@@ -5349,9 +5517,9 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
             return Date.now();
           }
           pending.delete(id4);
-          if (e instanceof FeedFailure && [401, 403, 404, 410].includes(e.status)) {
+          if (e instanceof RootVersionConflict && current() && !signal.aborted || e instanceof FeedFailure && [401, 403, 404, 410].includes(e.status)) {
             candidateRevision++;
-            if (e.status !== 410) dormant.clear();
+            if (e instanceof FeedFailure && e.status !== 410) dormant.clear();
             confirmed.delete(id4);
             snapshots.delete(id4);
             revision++;
@@ -5367,6 +5535,10 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
             throttledUntil = e.retryAt;
             store2?.defer(throttledUntil);
           }
+          if (probing && e instanceof FeedFailure && e.status === 404 && !e.providerDelay && missingFolders.has(id4) && !rootIds.includes(id4) && targets2.has(id4) && current() && !signal.aborted) {
+            due.set(id4, Math.max(e.retryAt, Date.now() + 6e4));
+            return Date.now();
+          }
           due.set(id4, e instanceof FeedFailure ? e.retryAt : Date.now() + 3e4);
           throw e;
         }
@@ -5376,10 +5548,26 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       return next;
     } finally {
       busy = false;
+      for (const wake of idleWaiters) wake();
     }
   };
   return Object.assign(run, {
     needsReload: () => invalid2,
+    // A wakeup is not evidence. Callers must rebind and prove the miss anew.
+    waitForIdle(signal) {
+      if (!busy || signal.aborted || idleWaiters.size >= 16) return;
+      return new Promise((resolve4) => {
+        const wake = () => {
+          idleWaiters.delete(wake);
+          clearTimeout(timer);
+          signal.removeEventListener("abort", wake);
+          resolve4();
+        };
+        const timer = setTimeout(wake, 250);
+        idleWaiters.add(wake);
+        signal.addEventListener("abort", wake, { once: true });
+      });
+    },
     // Host-only: a miss over the entire reachable tree implies a miss in
     // any narrower authorized projection. Never disclose a hit or its path.
     proveMiss(root3, authorized, allowed, match, onStale, scope) {
@@ -5419,12 +5607,29 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       return proof.status === "synced" && proof.noMatch ? proof.oldest : void 0;
     },
     pageGeneration: () => instance + ":" + revision,
-    candidates(root3, gate, match, limit3) {
+    candidates(root3, gate, match, limit3, checkMissing) {
       const start2 = candidateRevision;
       const active = () => !invalid2 && candidateRevision === start2 && current() && gate.current() && rootIds.includes(key(root3)) && confirmed.has(key(root3));
+      const excluded = /* @__PURE__ */ new Map();
       return scopedCandidates(root3, {
         ...gate,
         current: active,
+        onFailure: (reason) => gate.onFailure?.(candidateRevision !== start2 ? "stale_revision" : reason),
+        allowed: (path, row) => {
+          if (!gate.allowed(path, row)) return false;
+          if (checkMissing && row.target && missingFolders.has(key(row.target))) {
+            if (path.includes("/") || excluded.size >= 8) throw Error("unverified_link");
+            excluded.set(path, row.target);
+            return false;
+          }
+          return true;
+        },
+        prepareRoutes: async (paths2) => {
+          if (gate.prepareRoutes && !await gate.prepareRoutes(paths2)) return false;
+          for (const [path, target] of excluded)
+            if (!active() || !await checkMissing?.(target, path)) return false;
+          return active();
+        },
         source: (t) => active() && confirmed.has(key(t)) ? snapshots.get(key(t))?.rows.values() : void 0
       }, match, limit3);
     }
@@ -7883,7 +8088,8 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       return;
     }
     if (request.catalogOnly && status !== "fresh") {
-      if (direct && deterministic && !cursor2 && status !== "stale" && authorized()) request.connectionHint?.();
+      if (direct && !cursor2 && !blocked && authorized() && (deterministic && status !== "stale" || localDriveRoot && !path && request.mode === "filename_ranked" && request.rankedConnectionReady?.()))
+        request.connectionHint?.();
       if (!blocked && status === "stale" && authorized()) request.unavailable?.("stale");
       return;
     }
@@ -15816,6 +16022,8 @@ var plugin = defineToolPlugin({
           }
           let snapshotMiss = false;
           let connectionHint = false;
+          let projectionReason;
+          let phase = "route";
           let maintenanceBusy = false;
           let blockLiveFallback = false;
           let omission;
@@ -15852,7 +16060,8 @@ var plugin = defineToolPlugin({
               if (!current()) throw Error("access_denied");
             }
             if (current() && connectionReaders.has(api)) await driveProof(bounded2, token2);
-            const preferExact = ranked && search_strategy === void 0 && !discovery && !search.exhaustive && !variants?.length && (!searchState || !!resume) && !root3.shortcut_bindings && root3.agents_instructions === "trusted" && root3.include_descendants && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced && catalogWorkers.has(api) && (searchMode2 === "managed" || searchMode2 === "legacy") && !!connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2);
+            const explicitFilename = search_strategy === "reliable" && root3.path === "/" && /\.[\p{L}\p{N}]{1,12}$/u.test(search.query);
+            const preferExact = ranked && (search_strategy === void 0 || explicitFilename) && !discovery && !search.exhaustive && !variants?.length && (!searchState || !!resume) && !root3.shortcut_bindings && root3.agents_instructions === "trusted" && root3.include_descendants && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced && catalogWorkers.has(api) && (searchMode2 === "managed" || searchMode2 === "legacy") && !!connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2);
             const lookupCatalog = () => catalogSearch(api, {
               account,
               agent,
@@ -15928,9 +16137,15 @@ var plugin = defineToolPlugin({
             let cached = preferExact ? void 0 : await lookupCatalog();
             const pinnedFolder = root3.path !== "/" && root3.agents_instructions === "trusted" && root3.include_descendants && !root3.shortcut_bindings && !cached && !directOnly && !blockLiveFallback && searchMode2 === "legacy";
             const defaultDrive = account === void 0 && root3.path === "/" && root3.include_descendants && root3.agents_instructions === "trusted" && !root3.shortcut_bindings && !directOnly && !blockLiveFallback && searchMode2 === "legacy";
-            const defaultFast = account === void 0 && !cached && !blockLiveFallback && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced;
-            const busyConnection = maintenanceBusy && !cached && requestReason === "busy" && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced;
-            const scopedExact = (connectionHint || defaultFast || busyConnection) && search_strategy === "fast" && !discovery && !search.exhaustive && (!searchState || !!resume) && catalogWorkers.has(api) && root3.path === "/" && root3.include_descendants && root3.agents_instructions === "trusted" && (searchMode2 === "managed" || searchMode2 === "legacy");
+            const scopedExact = connectionRoute({
+              eligible: !discovery && !search.exhaustive && (!searchState || !!resume) && catalogWorkers.has(api) && root3.path === "/" && !!root3.include_descendants && root3.agents_instructions === "trusted" && (searchMode2 === "managed" || searchMode2 === "legacy"),
+              strategy: search_strategy,
+              hinted: connectionHint,
+              ordinaryScopedExact: !!path && !!ordinaryFilename && search.mode === "filename_exact",
+              fallbackAvailable: !cached && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced,
+              defaultOpen: account === void 0 && !blockLiveFallback,
+              maintenanceLock: maintenanceBusy && requestReason === "busy"
+            }) !== "none";
             const hintPage = cached ?? (preferExact || pinnedFolder || defaultDrive || scopedExact ? {
               items: [],
               truncated: false,
@@ -15949,6 +16164,7 @@ var plugin = defineToolPlugin({
               const fold2 = (name3) => name3.normalize("NFC").toLocaleLowerCase("en-US");
               const exact = fold2(search.query);
               const reader = connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2);
+              phase = reader ? "filters" : "reader";
               if (reader && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced) {
                 const checked = [];
                 const valid2 = () => ready() && connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2) === reader && checked.every((relativeDirectories) => oneDriveAgentsSessionCache.cachedAcknowledgement({
@@ -15985,7 +16201,10 @@ var plugin = defineToolPlugin({
                     checked.push(batch);
                   }
                   return valid2();
-                }, path, directOnly, ranked && search_strategy === "fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query));
+                }, path, directOnly, ranked && search_strategy === "fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query), (value, reason) => {
+                  phase = value;
+                  projectionReason = reason;
+                });
                 if (hits.length && valid2()) {
                   const digest6 = createHmac8("sha256", searchEpochKey).update(JSON.stringify([reader.pageGeneration(), hits])).digest("hex");
                   if (resume && resume.digest !== digest6) throw Error("invalid_continuation");
@@ -16049,6 +16268,15 @@ var plugin = defineToolPlugin({
                 );
                 return completeScope ? oldest2 : void 0;
               };
+              if (reader && !ranked && !pinnedFolder && scopedExact && ready()) {
+                const wait = reader.waitForIdle(bounded2);
+                if (wait) {
+                  await wait;
+                  bounded2.throwIfAborted();
+                  if (!ready() || connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2) !== reader)
+                    throw Error("access_denied");
+                }
+              }
               let oldest = checkMiss();
               if (oldest === void 0 && !expiredProof && missingRules.size > 0 && missingRules.size <= ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES && reader && scopedExact && !ranked && ready() && !requestReason) {
                 const directories = [...missingRules];
@@ -16132,6 +16360,9 @@ var plugin = defineToolPlugin({
               match_satisfied: !!searchState.catalog.matched,
               coverage: { status: "partial", terminal_reason: "catalog_changed" }
             };
+          }
+          if (search_strategy === "fast" && (ranked || search.mode === "filename_exact")) {
+            logInconclusive((line) => api.logger.info(line), phase, projectionReason);
           }
           if (search_strategy === "fast" || ordinaryFilename && search_strategy === void 0) return {
             ok: true,
@@ -19491,12 +19722,13 @@ plugin.register = (api) => {
     registerCredentialCli(api);
   }
   if (typeof api.registerGatewayMethod === "function" && stateResolver) {
-    let warnConnection2 = function(stage, reason) {
+    let warnConnection2 = function(stage, slot2, reason) {
       const now = Date.now();
-      if (now < (warningDue.get(stage) ?? 0)) return;
-      warningDue.set(stage, now + 3e5);
+      const key4 = stage + ":" + (slot2 ?? 0);
+      if (now < (warningDue.get(key4) ?? 0)) return;
+      warningDue.set(key4, now + 3e5);
       try {
-        api.logger.warn("Microsoft Graph connection catalog unavailable: " + stage + (reason ? ":" + reason : ""));
+        api.logger.warn("Microsoft Graph connection catalog unavailable: " + stage + (reason ? ":" + reason : "") + (slot2 === void 0 ? "" : " slot=" + slot2));
       } catch {
       }
     };
@@ -19608,7 +19840,8 @@ plugin.register = (api) => {
       for (const [key4, until] of retryUntil) if (until <= Date.now()) retryUntil.delete(key4);
       const embargo = retryUntil.get(id4);
       if (embargo !== void 0) return accounts.length > 1 ? Date.now() + 1e3 : embargo;
-      if (accounts.length > 1) selected(id4);
+      const slot2 = accounts.length > 1 ? accounts.indexOf(id4) + 1 : void 0;
+      if (slot2 !== void 0) selected(id4, slot2);
       const selector = id4 === "@legacy" ? void 0 : id4;
       const config = selectAccount(live, selector);
       const policy = readerPolicy(live, id4);
@@ -19644,7 +19877,7 @@ plugin.register = (api) => {
       const lease = candidate;
       if (!lease || lease.account !== id4) {
         retirePartition(id4);
-        if (!abort.aborted) warnConnection2(config.credentialVaultKey ? "identity" : "credential", failure);
+        if (!abort.aborted) warnConnection2(config.credentialVaultKey ? "identity" : "credential", slot2, failure);
         if (!lease && !config.credentialVaultKey) return { idleUntil: Date.now() + 1e4 };
         return Date.now() + 1e4;
       }
@@ -19660,6 +19893,7 @@ plugin.register = (api) => {
           drive: r.drive_id,
           item: r.item_id,
           localOnly: r.path !== "/",
+          discoverLinks: true,
           reconcileLinks: r.path === "/" && r.include_descendants && r.agents_instructions === "trusted" && !r.shortcut_bindings
         }));
         const request = (url, signal) => accountContext.run(selector, () => withConcurrency(config.maxConcurrent ?? 4, async () => {
@@ -19682,7 +19916,10 @@ plugin.register = (api) => {
             if (partitions.get(id4)?.lease === lease) retirePartition(id4);
             throw Error("obsolete_partition");
           }
-          const response = await fetch(url, { headers: { Authorization: "Bearer " + token2 }, redirect: "error", signal: bounded2 });
+          const response = await fetch(url, { headers: {
+            Authorization: "Bearer " + token2,
+            Prefer: "Include-Feature=AddToOneDrive"
+          }, redirect: "error", signal: bounded2 });
           if (!response.ok) {
             const failure2 = new FeedFailure(response.status, response.headers.get("retry-after"));
             void response.body?.cancel().catch(() => {
@@ -19700,7 +19937,8 @@ plugin.register = (api) => {
             store2,
             request,
             retentionViews(policy.services.onedrive.allowed_roots),
-            createHash28("sha256").update(generation2).digest("hex")
+            // Old checkpoints cannot backfill unchanged shortcuts omitted by Graph.
+            createHash28("sha256").update("AddToOneDrive:v1:").update(generation2).digest("hex")
           );
           partitions.set(id4, { transportId: /* @__PURE__ */ Symbol(), generation: generation2, lease, current, pass, close: store2.close, retire: store2.retire });
         } catch (error) {
@@ -19716,6 +19954,7 @@ plugin.register = (api) => {
           active.lease.close?.();
           partitions.delete(id4);
         }
+        if (error instanceof PartialRootLinks) return Date.now();
         if (!(error instanceof FeedFailure) || error.status !== 429) throw error;
         retryUntil.set(id4, error.retryAt);
         return error.retryAt;
@@ -19725,14 +19964,16 @@ plugin.register = (api) => {
     const connectionMaintenance = async (abort) => {
       let stage = "policy";
       let selectedAccount;
+      let selectedSlot;
       try {
         return await maintain(abort, (value) => {
           stage = value;
-        }, (id4) => {
+        }, (id4, slot2) => {
           selectedAccount = id4;
+          selectedSlot = slot2;
         });
       } catch (error) {
-        if (!abort.aborted) warnConnection2(stage);
+        if (!abort.aborted) warnConnection2(stage, selectedSlot);
         if (selectedAccount !== void 0 && !abort.aborted) {
           retryUntil.set(selectedAccount, Math.max(
             Date.now() + 6e4,

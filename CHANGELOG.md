@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.54.0-rc.7.45
+
+- Distinguish reasons for inconclusive OneDrive catalog projection using bounded diagnostic labels (#511). This diagnostic candidate does not establish live search coverage or fix missing hits (#528).
+- Include linked inventory recovery, shortcut paging, idle wait bounds and miss proof rechecks since the last published candidate (#499, #500, #506, #507).
+
 ## 3.54.0-rc.7.37
 
 - Identify the delegated default OneDrive by ID and drive type when Microsoft omits client_info. Personal and business drives no longer need a user owner field for catalog access.
