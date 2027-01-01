@@ -1,3 +1,4 @@
+import { ambiguousAlias, type ProjectionReason } from "./connection-view.js";
 import { feedUrl } from "./connection-page.js";
 import { routeRanker } from "./onedrive-filename-index.js";
 import { graphRequest, safeId, safeDriveItem } from "./graph.js";
@@ -12,7 +13,7 @@ export type ConnectionPhase="projection"|"prepare"|"verify"|"empty";
 // before disclosing even one logical path.
 export async function exactConnectionHits(queue:ReturnType<typeof connectionQueue>,root:AllowedRoot,
   token:string,signal:AbortSignal,exact:string,current:()=>boolean,
-  prepare:(directories:string[])=>Promise<boolean>, directory="", directOnly=false, ranked=false, phase?:(value:ConnectionPhase)=>void) {
+  prepare:(directories:string[])=>Promise<boolean>, directory="", directOnly=false, ranked=false, phase?:(value:ConnectionPhase,reason?:ProjectionReason)=>void) {
   const score=ranked ? routeRanker(exact) : undefined;
   const prefix=directory ? directory+"/" : "";
   const matches=(path:string)=>path.startsWith(prefix) &&
@@ -32,11 +33,13 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
   };
   const fold=(s:string)=>s.normalize("NFC").toLocaleLowerCase("en-US");
 
+  let projecting=true;
   phase?.("projection");
   const result=await queue.candidates({drive:root.drive_id,item:root.item_id},{
+    onFailure:reason=>{if(projecting) phase?.("projection",reason);},
     current,uniquePhysical:true,requireComplete:true,preflight:async()=>current(),
     allowed:(path,row)=>{
-      if(rows.has(path)) throw Error("ambiguous_view");
+      if(rows.has(path)) throw ambiguousAlias;
       rows.set(path,row);
       if(row.target) {
         const parent=path.slice(0,Math.max(0,path.lastIndexOf("/")));
@@ -48,6 +51,7 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
       return true;
     },
     prepareRoutes:async paths=>{
+      projecting=false;
       phase?.("prepare");
         for(const path of paths){
           const parts=path.split("/");

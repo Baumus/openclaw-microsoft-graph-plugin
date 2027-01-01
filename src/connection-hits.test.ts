@@ -54,9 +54,9 @@ it.each(["incomplete","ambiguous"] as const)("projection withholds %s hints befo
   const phases:string[]=[];
   const hits=await exactConnectionHits({candidates} as ReturnType<typeof connectionQueue>,
     {drive_id:"d",item_id:"r",path:"/",label:"root",include_descendants:true,permissions:{read:true,write:false,delete:false},agents:{}},
-    "mock",new AbortController().signal,"hit",()=>true,prepare,"",false,false,p=>phases.push(p));
+    "mock",new AbortController().signal,"hit",()=>true,prepare,"",false,false,(p,reason)=>phases.push(reason??p));
   expect(hits).toEqual([]);
   expect(prepare).not.toHaveBeenCalled();
   expect(resolveOneDriveShortcutPath).not.toHaveBeenCalled();
-  expect(phases[0]).toBe("projection");
+  expect(phases).toEqual(["projection",cause==="ambiguous"?"ambiguous_alias":"incomplete_projection"]);
 });

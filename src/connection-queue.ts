@@ -481,6 +481,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
       const excluded=new Map<string,Target>();
       return scopedCandidates(root,{
         ...gate,current:active,
+        onFailure:reason=>gate.onFailure?.(candidateRevision!==start?"stale_revision":reason),
         allowed:(path,row)=>{
           if(!gate.allowed(path,row)) return false;
           if(checkMissing && row.target && missingFolders.has(key(row.target))) {

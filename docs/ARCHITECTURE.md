@@ -561,7 +561,7 @@ Read with [scoped search](scoped-search.md). Follow symbols, not line numbers.
 Tests below are under src/. Start with:
 
 ```sh
-npm test -- src/connection-{route,hits,view}.test.ts src/onedrive-catalog-search.integration.test.ts -t '446: registered|446: nine ranked|453: fast linked|withholds unverified|preflight|projection|route|alias'
+npm test -- src/connection-{route,hits,view,queue,diagnostic}.test.ts src/onedrive-catalog-search.integration.test.ts -t '446: registered|446: nine ranked|453: fast linked|withholds unverified|preflight|projection|route|alias|isolates maintenance|requires a scoped hint'
 ```
 
 1. Registered onedrive_search (index.ts) resolves policy, scope, session,
@@ -593,3 +593,12 @@ Registered regression anchors in onedrive-catalog-search.integration.test.ts:
 "446: registered default" (hit and dated miss), "446: nine ranked" (identity),
 "453: fast linked" (unproven route), "446: registered idle" (replacement,
 revocation and publication). These synthetic checks do not qualify live coverage.
+
+Host-only diagnosis: follow onFailure from scopedCandidates to
+logInconclusive (connection-diagnostic.ts). At projection, an incomplete
+walk maps to incomplete_projection; a repeated logical path in
+exactConnectionHits maps to ambiguous_alias. Traversal or candidate limits
+map to budget_exhausted. Queue candidateRevision drift takes precedence
+(stale_revision). Other denials remain unknown; never infer a specific
+underlying provider failure. Later prepare/verify phases retain their own
+labels. No reason participates in disclosure or miss proof.

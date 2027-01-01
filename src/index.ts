@@ -1,3 +1,4 @@
+import { logInconclusive } from "./connection-diagnostic.js";
 import {connectionRoute} from "./connection-route.js";
 import { graphHttpErrorStatus, safeDriveItem } from "./graph.js";
 import {retentionViews} from "./connection-retention.js";
@@ -2618,6 +2619,7 @@ const plugin = defineToolPlugin({
           }
           let snapshotMiss = false;
           let connectionHint = false;
+          let projectionReason:import("./connection-view.js").ProjectionReason|undefined;
           let phase:ConnectionPhase|"route"|"reader"|"filters"="route";
           let maintenanceBusy = false;
           let blockLiveFallback = false;
@@ -2754,7 +2756,7 @@ const plugin = defineToolPlugin({
                     checked.push(batch);
                   }
                   return valid();
-                },path,directOnly,ranked && search_strategy==="fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query),value=>{phase=value;});
+                },path,directOnly,ranked && search_strategy==="fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query),(value,reason)=>{phase=value;projectionReason=reason;});
                 if(hits.length && valid()) {
                   const digest=createHmac("sha256",searchEpochKey)
                     .update(JSON.stringify([reader.pageGeneration(),hits])).digest("hex");
@@ -2858,8 +2860,7 @@ const plugin = defineToolPlugin({
           }
           // Host-only, fixed stage labels. No paths, caller data or provider errors.
           if(search_strategy==="fast" && (ranked || search.mode==="filename_exact")){
-            try { api.logger.info(JSON.stringify({event:"microsoft_graph_search_inconclusive",phase})); }
-            catch { /* Diagnostics cannot change the result. */ }
+            logInconclusive(line=>api.logger.info(line),phase,projectionReason);
           }
           if (search_strategy === "fast" || (ordinaryFilename && search_strategy === undefined)) return { ok: true, operation: "search", root_label: rootLabel,
             items: [], truncated: false, scan_complete: false, match_satisfied: false,
