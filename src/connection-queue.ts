@@ -472,19 +472,24 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
     pageGeneration:()=>instance+":"+revision,
     candidates(root:Target, gate:Omit<Parameters<typeof scopedCandidates>[1],"source">,
       match:(path:string)=>boolean, limit:number,
-      checkMissing?:(target:Target,path:string)=>Promise<boolean>) {
+      checkMissing?:(target:Target,path:string,active:()=>boolean)=>Promise<boolean>) {
       const start=candidateRevision;
-      const active=()=>!invalid && candidateRevision===start && current() && gate.current() &&
-        rootIds.includes(key(root)) && confirmed.has(key(root));
-      // Only a failed folder metadata probe qualifies, never a Delta error.
-      // Recheck each excluded edge before positive hints can be released.
+      // A scheduled or failed folder probe only nominates an absent feed.
+      // Every excluded edge still needs fresh source and destination proof.
+      const needsProof=(target:Target)=>{
+        const id=key(target);
+        return !snapshots.has(id) && (probes.has(id) || missingFolders.has(id));
+      };
       const excluded=new Map<string,Target>();
+      const active=()=>!invalid && candidateRevision===start && current() && gate.current() &&
+        rootIds.includes(key(root)) && confirmed.has(key(root)) &&
+        [...excluded.values()].every(needsProof);
       return scopedCandidates(root,{
         ...gate,current:active,
         onFailure:reason=>gate.onFailure?.(candidateRevision!==start?"stale_revision":reason),
         allowed:(path,row)=>{
           if(!gate.allowed(path,row)) return false;
-          if(checkMissing && row.target && missingFolders.has(key(row.target))) {
+          if(checkMissing && row.target && needsProof(row.target)) {
             if(path.includes("/") || excluded.size>=8) throw Error("unverified_link");
             excluded.set(path,row.target);
             return false;
@@ -494,7 +499,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
         prepareRoutes:async paths=>{
           if(gate.prepareRoutes && !await gate.prepareRoutes(paths)) return false;
           for(const [path,target] of excluded)
-            if(!active() || !await checkMissing?.(target,path)) return false;
+            if(!active() || !await checkMissing?.(target,path,active)) return false;
           return active();
         },
         source:t=>active() && confirmed.has(key(t)) ? snapshots.get(key(t))?.rows.values() : undefined

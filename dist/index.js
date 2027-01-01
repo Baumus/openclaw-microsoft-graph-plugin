@@ -3476,19 +3476,19 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
       verified.set(file.path, safeDriveItem(root3, metadata));
       return true;
     }
-  }, matches4, 100, async (target, path) => {
-    if (root3.path !== "/" || root3.shortcut_bindings || !root3.include_descendants || !current()) return false;
+  }, matches4, 100, async (target, path, active) => {
+    if (root3.path !== "/" || root3.shortcut_bindings || !root3.include_descendants || !active()) return false;
     const source2 = await graphRequest(
       token2,
       "/drives/" + safeId(root3.drive_id) + "/items/" + safeId(root3.item_id) + ":/" + encodeURIComponent(path) + ":?$select=id,name,parentReference,remoteItem",
       { signal },
       guarded
     );
-    if (!current() || source2?.id !== rows.get(path)?.id || source2.name !== path || source2.parentReference?.driveId !== root3.drive_id || source2.parentReference?.id !== root3.item_id || source2.remoteItem?.id !== target.item || source2.remoteItem.parentReference?.driveId !== target.drive || !source2.remoteItem.folder || source2.remoteItem.file) return false;
+    if (!active() || source2?.id !== rows.get(path)?.id || source2.name !== path || source2.parentReference?.driveId !== root3.drive_id || source2.parentReference?.id !== root3.item_id || source2.remoteItem?.id !== target.item || source2.remoteItem.parentReference?.driveId !== target.drive || !source2.remoteItem.folder || source2.remoteItem.file) return false;
     const url = feedUrl(target).split("/delta?")[0] + "?$select=id";
     const response = await guarded(url, { headers: { Authorization: "Bearer " + token2 }, signal, redirect: "error" });
     await response.body?.cancel();
-    return response.status === 404 && current();
+    return response.status === 404 && active();
   });
   if (result2.status === "partial" && !result2.files.length) phase?.("empty");
   if (!result2.files.length || !current()) return [];
@@ -5609,15 +5609,19 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     pageGeneration: () => instance + ":" + revision,
     candidates(root3, gate, match, limit3, checkMissing) {
       const start2 = candidateRevision;
-      const active = () => !invalid2 && candidateRevision === start2 && current() && gate.current() && rootIds.includes(key(root3)) && confirmed.has(key(root3));
+      const needsProof = (target) => {
+        const id4 = key(target);
+        return !snapshots.has(id4) && (probes.has(id4) || missingFolders.has(id4));
+      };
       const excluded = /* @__PURE__ */ new Map();
+      const active = () => !invalid2 && candidateRevision === start2 && current() && gate.current() && rootIds.includes(key(root3)) && confirmed.has(key(root3)) && [...excluded.values()].every(needsProof);
       return scopedCandidates(root3, {
         ...gate,
         current: active,
         onFailure: (reason) => gate.onFailure?.(candidateRevision !== start2 ? "stale_revision" : reason),
         allowed: (path, row) => {
           if (!gate.allowed(path, row)) return false;
-          if (checkMissing && row.target && missingFolders.has(key(row.target))) {
+          if (checkMissing && row.target && needsProof(row.target)) {
             if (path.includes("/") || excluded.size >= 8) throw Error("unverified_link");
             excluded.set(path, row.target);
             return false;
@@ -5627,7 +5631,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         prepareRoutes: async (paths2) => {
           if (gate.prepareRoutes && !await gate.prepareRoutes(paths2)) return false;
           for (const [path, target] of excluded)
-            if (!active() || !await checkMissing?.(target, path)) return false;
+            if (!active() || !await checkMissing?.(target, path, active)) return false;
           return active();
         },
         source: (t) => active() && confirmed.has(key(t)) ? snapshots.get(key(t))?.rows.values() : void 0

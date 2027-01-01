@@ -4423,14 +4423,12 @@ it.each((["filename_ranked", "filename_exact"] as const).flatMap(mode =>
         .toMatchObject([{id:"local", relative_path:"Atlas.txt"}]);
     } else {
       expect(result.items).toEqual([]);
-      // Early denial is safe; if replay is attempted it must stop at the failed check.
-      if (stage === "before probe" && calls.length === 1) {
-        expect(calls).toEqual(["A/items/a:/AGENTS.md:"]);
-        return;
-      }
-      expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({
-        event:"microsoft_graph_search_inconclusive", phase:"prepare",
-      }));
+      expect(result.continuation).toBeUndefined();
+      expect(result.truncated).toBe(false);
+      expect(f.logger.info.mock.calls.map(([line])=>JSON.parse(line))).toEqual([
+        {event:"microsoft_graph_search_inconclusive",phase:"prepare"},
+        {event:"microsoft_graph",tool:"onedrive_search",agent_id:"fixture-reader",ok:true,duration_ms:0},
+      ]);
     }
     expect(calls).toEqual(trace);
   } finally {
@@ -5302,3 +5300,66 @@ it.each(["revoked","identity","published","replacement"] as const)("446: registe
     vi.useRealTimers();
   }
 });
+
+it.each(["baseline","hidden","restored","revoked"] as const)(
+  "529: ranked partial pages recheck missing edge on resume: %s",async scenario=>{
+    vi.useFakeTimers();
+    const f=fixture(false,true,true,{label:"documents",policyOnly:true,unpinned:true},true);
+    f.root.agents_instructions="trusted";
+    const db=syntheticLease();
+    isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+    const files=["Atlas.txt","Atlas Report.txt"].map((name,i)=>({...f.files[0]!,id:"local"+i,name,
+      parentReference:{driveId:"A",id:"a"}}));
+    const edge=f.edges[0]!;
+    const calls:string[]=[];
+    const gone=()=>Response.json({error:{code:"itemNotFound"}},{status:404});
+    let resume=false;
+    vi.stubGlobal("fetch",async(input:string)=>{
+      const url=new URL(input);
+      const path=decodeURIComponent(url.pathname).replace("/v1.0/drives/","");
+      calls.push(path);
+      if(path.includes("AGENTS.md")) return gone();
+      if(path==="A/items/a/delta") return Response.json({
+        value:[...files,edge],"@odata.deltaLink":url.origin+url.pathname+"?token=done",
+      });
+      if(path==="A/items/a/children") return Response.json({value:[...files,edge]});
+      if(path==="B/items/b/delta") return gone();
+      if(path==="A/items/a:/Shared:"){
+        if(resume && scenario==="revoked") f.root.agents["fixture-reader"].permissions.read=false;
+        return Response.json(edge);
+      }
+      if(path==="B/items/b") return resume && scenario==="restored"?Response.json({id:"b"}):gone();
+      if(path==="B/items/b/children") return Response.json({value:scenario==="baseline"?[]:
+        Array.from({length:101},(_,i)=>({...files[0],id:"secret"+i,name:"Atlas"+i+".txt",
+          parentReference:{driveId:"B",id:"b"}}))});
+      for(const file of files) if(path==="A/items/a:/"+file.name+":") return Response.json(file);
+      throw Error("unexpected_request");
+    });
+    try {
+      f.service().start();
+      for(let i=0;i<100 && !calls.includes("B/items/b/delta");i++) await vi.advanceTimersByTimeAsync(100);
+      expect(calls).toContain("B/items/b/delta");
+      calls.length=0;
+      const params={mode:"filename_ranked",query:"Atlas",search_strategy:"fast",findAll:false,limit:1};
+      const first=await f.run(params);
+      expect(first).toMatchObject({items:[{id:"local0"}],truncated:true,continuation:expect.any(String),
+        scan_complete:false,coverage:{status:"partial"}});
+      expect(calls).toEqual(["A/items/a:/AGENTS.md:","A/items/a:/Shared:","B/items/b",
+        "A/items/a:/Atlas.txt:","A/items/a:/Atlas Report.txt:"]);
+      resume=true;
+      calls.length=0;
+      const second=await f.run({...params,continuation:first.continuation});
+      expect(second.continuation).toBeUndefined();
+      if(scenario==="revoked" || scenario==="restored"){
+        expect(second.error).toBeTruthy();
+        expect(second.items).toBeUndefined();
+        expect(calls).toEqual(scenario==="revoked"?["A/items/a:/Shared:"]:["A/items/a:/Shared:","B/items/b"]);
+      } else {
+        expect(second).toMatchObject({items:[{id:"local1"}],truncated:false,scan_complete:false,coverage:{status:"partial"}});
+        expect(calls).toEqual(["A/items/a:/Shared:","B/items/b","A/items/a:/Atlas.txt:","A/items/a:/Atlas Report.txt:"]);
+        expect(f.logger.info.mock.calls.map(([line])=>JSON.parse(line))).toEqual(Array(2).fill({
+          event:"microsoft_graph",tool:"onedrive_search",agent_id:"fixture-reader",ok:true,duration_ms:0,
+        }));
+      }
+    } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+  });
