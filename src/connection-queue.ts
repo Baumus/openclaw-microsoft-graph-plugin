@@ -226,6 +226,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
   }
   reconcile();
   let busy = false;
+  const idleWaiters = new Set<()=>void>();
   let throttledUntil=store?.retryAt() ?? 0;
   const run = async (signal:AbortSignal) => {
     if (busy) throw Error("busy_partition");
@@ -413,11 +414,29 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
       let next = Date.now()+120000;
       for (const time of due.values()) next = Math.min(next,time);
       return next;
-    } finally { busy = false; }
+    } finally {
+      busy = false;
+      for (const wake of idleWaiters) wake();
+    }
   };
   // Private to the host: callers cannot choose a physical feed as a new root.
   return Object.assign(run,{
     needsReload:()=>invalid,
+    // A wakeup is not evidence. Callers must rebind and prove the miss anew.
+    waitForIdle(signal:AbortSignal) {
+      if (!busy || signal.aborted || idleWaiters.size>=16) return;
+      return new Promise<void>(resolve=>{
+        const wake=()=>{
+          idleWaiters.delete(wake);
+          clearTimeout(timer);
+          signal.removeEventListener("abort",wake);
+          resolve();
+        };
+        const timer=setTimeout(wake,250);
+        idleWaiters.add(wake);
+        signal.addEventListener("abort",wake,{once:true});
+      });
+    },
     // Host-only: a miss over the entire reachable tree implies a miss in
     // any narrower authorized projection. Never disclose a hit or its path.
     proveMiss(root:Target, authorized:()=>boolean, allowed:(path:string,row:FeedItem)=>boolean, match:(path:string)=>boolean, onStale?:()=>void, scope?:{directory:string;directOnly:boolean}) {

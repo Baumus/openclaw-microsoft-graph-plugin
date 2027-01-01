@@ -4,6 +4,37 @@ import {generationStore} from "./connection-store.js";
 import {expect,it,vi} from "vitest";
 import {connectionQueue} from "./connection-queue.js";
 const a={drive:"A",item:"p"}, b={drive:"B",item:"p"};
+it.each(["published","timeout","abort","revoked"] as const)("446: bounded miss recheck on %s",async mode=>{
+  vi.useFakeTimers();
+  try {
+    let release!:()=>void;
+    let valid=true;
+    const hold=new Promise<void>(resolve=>{release=resolve;});
+    const reader=new AbortController(), worker=new AbortController();
+    const queue=connectionQueue([a,b],()=>valid,async target=>{
+      if(target.drive===b.drive) await hold;
+      return {changes:[],checkpoint:"end"};
+    });
+    const proof=()=>queue.proveMiss(a,()=>valid && !reader.signal.aborted,()=>true,()=>false);
+    await queue(worker.signal);
+    const original=proof();
+    expect(original).toBeDefined();
+    const active=queue(worker.signal);
+    expect(proof()).toBeUndefined();
+    const waiting=queue.waitForIdle(reader.signal);
+    expect(waiting).toBeDefined();
+    if(mode==="timeout") await vi.advanceTimersByTimeAsync(250);
+    if(mode==="abort") reader.abort();
+    if(mode==="revoked") valid=false;
+    const settled=Promise.allSettled([active]);
+    if(mode==="published" || mode==="revoked") release();
+    await waiting;
+    expect(proof()).toBe(mode==="published"?original:undefined);
+    expect(vi.getTimerCount()).toBe(0);
+    release();
+    await settled;
+  } finally { vi.useRealTimers(); }
+});
 const edge=(id:string,target:typeof a)=>({id,target,parent:"p",folder:true,name:id});
 it("449: deduplicates aliases and cycles, waiting for final page",async()=>{
   const seen:string[]=[];
@@ -685,4 +716,28 @@ it("446: reopens without stale root aliases on version conflict and rebuilds wit
     expect(cursors).toEqual([undefined,"root",undefined]);
     expect(await hits()).toHaveLength(2);
   }finally{db.close();vi.useRealTimers();}
+});
+
+it("446: caps idle waiters and recycles an aborted slot",async()=>{
+  vi.useFakeTimers();
+  try {
+    let release!:()=>void;
+    const hold=new Promise<void>(resolve=>{release=resolve;});
+    const queue=connectionQueue([a],()=>true,async()=>{
+      await hold;
+      return {changes:[],checkpoint:"end"};
+    });
+    const active=queue(new AbortController().signal);
+    expect(queue.waitForIdle(AbortSignal.abort())).toBeUndefined();
+    const readers=Array.from({length:17},()=>new AbortController());
+    const waits=readers.slice(0,16).map(r=>queue.waitForIdle(r.signal));
+    expect(waits.every(Boolean)).toBe(true);
+    expect(queue.waitForIdle(readers[16]!.signal)).toBeUndefined();
+    readers[0]!.abort();
+    const replacement=queue.waitForIdle(readers[16]!.signal);
+    expect(replacement).toBeDefined();
+    release();
+    await Promise.all([active,...waits,replacement]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
 });
