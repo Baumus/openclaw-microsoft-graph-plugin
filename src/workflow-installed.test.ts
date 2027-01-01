@@ -1,8 +1,11 @@
+import { checkFilingExamples, checkSyncGuide, inventory } from "./fixtures/capability-examples.js";
+import { checkInventory, matrix } from "./capability-matrix.js";
+import { Value } from "typebox/value";
 import {safeBase} from "./onedrive-search-setup.js";
 import { it, vi, expect } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createVaultCredential } from "./credential-vault.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
@@ -104,6 +107,12 @@ it.skipIf(!process.env.GRAPH_WORKFLOW_ENTRY)("checks installed M1 outcomes", asy
         const tool = (typeof factory==="function" ? factory : factory.create)(context);
         tools.set(tool.name,tool);
       },on:vi.fn(),registerGatewayMethod:vi.fn(),registerService:vi.fn(),logger:{info:vi.fn(),warn:vi.fn(),error:vi.fn()}});
+    checkInventory(matrix, inventory(tools));
+    const pkg = dirname(dirname(process.env.GRAPH_WORKFLOW_ENTRY!));
+    const examples = checkFilingExamples(readFileSync(join(pkg, "skills/graph-onedrive-search/references/filing-and-office.md"), "utf8"), Object.fromEntries(tools));
+    checkSyncGuide(readFileSync(join(pkg, "skills/graph-outlook-workflows/SKILL.md"), "utf8"));
+    const exported = examples.find(c => c.params.action === "export_message")!;
+    expect(exported.name).toBe("outlook_mail_read");
     let count = 0, retries = 0;
     const history: Exchange[] = [];
     const locations = () => policy.services.onedrive.allowed_roots.map(r => r.path.split("/").at(-1)!);
@@ -185,7 +194,7 @@ it.skipIf(!process.env.GRAPH_WORKFLOW_ENTRY)("checks installed M1 outcomes", asy
     }
     const message = "GET /v1.0/me/messages/m";
     await check("export_message",[message,message+"/$value",message],async()=>{
-      const result = await call("outlook_mail_read",{action:"export_message",messageId:"m",expectedChangeKey:"v1"});
+      const result = await call(exported.name, { ...exported.params, messageId: "m" });
       expect(result).toMatchObject({ok:true, sourceByteSize:mime.length,
         sourceSha256:createHash("sha256").update(mime).digest("hex")});
       expect(JSON.stringify(result)).not.toMatch(/Grüße|AAEC|test.bin/);
@@ -285,3 +294,80 @@ it.skipIf(!process.env.GRAPH_WORKFLOW_ENTRY)("files exported MIME once through a
     expect(effects.filter(x=>x.includes("/me/messages")&&!x.startsWith("GET"))).toEqual([]);
   } finally { vi.unstubAllGlobals();vi.unstubAllEnvs();rmSync(state,{recursive:true,force:true}); }
 },30000);
+
+it("checks sync preview, bound critical apply and removal readback through the registered entry", async () => {
+  const state = mkdtempSync(join(tmpdir(), "sync-"));
+  try {
+    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    const key = randomBytes(32).toString("base64url");
+    await createVaultCredential(state, { tenant: "common", clientId: "test", refreshToken: "fixture-only-token",
+      scopes: ["Mail.ReadWrite", "Mail.Read", "offline_access"] }, key);
+    const policy = graphPolicyFixture();
+    policy.services.mail.agents.main.operations = [...matrix.find(r => r.route === "outlook_mail_write.sync_attachments")!.grants];
+    const draft = "/v1.0/me/messages/draft";
+    const collection = draft + "/attachments";
+    const target = collection + "/old";
+    const file = { id: "old", name: "old.txt", size: 3, isInline: false,
+      contentType: "text/plain", "@odata.type": "#microsoft.graph.fileAttachment" };
+    const trace: string[] = [];
+    let removed = false;
+    vi.stubGlobal("fetch", async (input: string, init: RequestInit = {}) => {
+      const url = new URL(input);
+      if (url.origin === "https://login.microsoftonline.com") return Response.json({
+        access_token: "fixture-only-access", expires_in: 3600, scope: "Mail.Read Mail.ReadWrite",
+      });
+      const path = url.pathname, method = init.method ?? "GET";
+      trace.push(method + " " + path);
+      if (url.origin !== "https://graph.microsoft.com") throw Error("unexpected origin");
+      if (method === "GET") {
+        if (path === draft) return Response.json({ id: "draft", changeKey: removed ? "v2" : "v1", isDraft: true,
+          body: { contentType: "HTML", content: "<p>Example</p>" } });
+        if (path === collection) return Response.json({ value: removed ? [] : [file] });
+        if (path === target && !removed) return Response.json(file);
+      }
+      if (!removed && method === "DELETE" && path === target) {
+        removed = true;
+        return new Response(null, { status: 204 });
+      }
+      throw Error("unexpected request");
+    });
+    const { default: entry } = process.env.GRAPH_WORKFLOW_ENTRY
+      ? await import(process.env.GRAPH_WORKFLOW_ENTRY) : await import("./index.js");
+    const context = { agentId: "main", sessionId: "sync-session" };
+    const tools = new Map(), hooks = new Map();
+    entry.register({
+      pluginConfig: { enabled: true, policy, credentialVaultKey: key },
+      runtime: { state: { resolveStateDir: () => state } },
+      registerTool(factory: any) {
+        const tool = (factory.create ?? factory)(context);
+        tools.set(tool.name, tool);
+      },
+      on: (name: string, fn: any) => hooks.set(name, fn),
+      registerGatewayMethod: vi.fn(), registerService: vi.fn(), logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
+    const toolName = "outlook_mail_write", tool = tools.get(toolName);
+    const preview = { action: "sync_attachments", messageId: "draft", expectedChangeKey: "v1",
+      desired: { keep: [], remove: ["old"], uploads: [] } };
+    const gate = (toolCallId: string, params: object) => {
+      expect([...Value.Errors(tool.parameters, params)]).toEqual([]);
+      return hooks.get("before_tool_call")({ toolName, toolCallId, params }, context);
+    };
+    expect(await gate("preview", preview)).toBeUndefined();
+    const result = (await tool.execute("preview", preview)).details;
+    expect(result).toMatchObject({ ok: true, preview: true, mutationApplied: false, binding: expect.any(String) });
+    expect(trace).toContain("GET " + collection);
+    const apply = { ...preview, apply: true, binding: result.binding };
+    const approval = await gate("apply", apply);
+    expect(approval).toMatchObject({ requireApproval: { severity: "critical", allowedDecisions: ["allow-once", "deny"] } });
+    expect(trace.every(request => request.startsWith("GET "))).toBe(true);
+    await approval.requireApproval.onResolution("allow-once");
+    const applied = await tool.execute("apply", { ...apply, ...approval.params });
+    expect(applied.details).toMatchObject({ ok: true, mutationApplied: true });
+    expect(trace.filter(request => !request.startsWith("GET "))).toEqual(["DELETE " + target]);
+    expect(trace.slice(trace.indexOf("DELETE " + target) + 1)).toContain("GET " + collection);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    rmSync(state, { recursive: true, force: true });
+  }
+}, 30000);
