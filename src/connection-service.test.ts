@@ -212,3 +212,59 @@ it.each(["readers","metadata","start","route-oauth","route-fetch","first-route",
     }
   }finally{release();unblock();await service.stop();}
 },10000);
+
+it.each([403,404,200])("530: registered worker keeps B paging after linked A probe %i",async status=>{
+  const outer=realpathSync(mkdtempSync(join(tmpdir(),"worker-530-")));dirs.push(outer);
+  const state=join(outer,"private");mkdirSync(state,{mode:0o700});
+  vi.stubEnv("OPENCLAW_STATE_DIR",state);
+  const key=Buffer.alloc(32,17).toString("base64url");
+  const policy=graphPolicyFixture(),root=policy.services.onedrive.allowed_roots[0]!;
+  root.path="/";delete root.agents_instructions;
+  await createVaultCredential(accountStateDir(state,"work"),{clientId:"synthetic-client",tenant:"common",
+    refreshToken:"synthetic-refresh",scopes:["Files.Read","offline_access"]},key);
+  let service:any;
+  entry.register({pluginConfig:{enabled:true,credentialVaultKey:key,accounts:{work:policy}},
+    runtime:{state:{resolveStateDir:()=>state}},registerService(s:any){if(s.id==="microsoft-graph-onedrive-catalog")service=s;},
+    registerGatewayMethod(){},registerTool(){},on(){},logger:{info(){},warn(){},error(){}}} as any);
+  const links=["A","B"].map(id=>({id:"link"+id,name:id,eTag:"v1",folder:{},
+    parentReference:{driveId:root.drive_id,id:root.item_id},remoteItem:{id,folder:{},parentReference:{driveId:id}}}));
+  const attempts:number[]=[],pages:number[]=[];
+  let probe=0;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const url=new URL(input),path=url.pathname;
+    if(url.hostname==="login.microsoftonline.com") return Response.json({access_token:"synthetic-service-access",scope:"Files.Read",expires_in:3600,
+      client_info:Buffer.from(JSON.stringify({uid:"11111111-1111-4111-8111-111111111111",utid:"22222222-2222-4222-8222-222222222222"})).toString("base64url")});
+    if(path.endsWith("/me/drive"))return Response.json({id:root.drive_id});
+    if(path.endsWith("/A/delta")){
+      attempts.push(Date.now());
+      if(attempts.length===1)return Response.json({},{status:403});
+    }
+    if(path.endsWith("/items/A")){
+      probe=Date.now();
+      return Response.json({id:"A",folder:{},parentReference:{driveId:"A"}},{status});
+    }
+    if(path.endsWith("/B/delta")){
+      pages.push(Date.now());
+      if(!url.searchParams.has("page"))return Response.json({value:[],"@odata.nextLink":url.origin+path+"?page=2"});
+    }
+    const value=path.includes("/synthetic-root/")?links:[];
+    return Response.json({value,...(path.endsWith("/delta")&&{"@odata.deltaLink":url.origin+path+"?token=done"})});
+  });
+  const pause=setTimeout;
+  vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout"]});
+  try {
+    service.start();
+    // Give the synthetic vault I/O time to settle between worker ticks.
+    for(let i=0;i<180 && pages.length<2;i++){
+      await vi.advanceTimersByTimeAsync(100);
+      await new Promise(resolve=>pause(resolve,10));
+      if(probe && Date.now()-probe===5000 && pages.length<2)await vi.advanceTimersByTimeAsync(55000);
+    }
+    expect(probe).toBeGreaterThan(0);
+    expect(pages).toHaveLength(2);
+    expect(attempts[0]).toBeLessThan(pages[0]!);
+    expect(pages[0]).toBeLessThan(probe);
+    expect(attempts).toHaveLength(1);
+    expect(pages[1]!-probe).toBeLessThan(5000);
+  } finally {await service.stop();}
+});

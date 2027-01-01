@@ -862,3 +862,54 @@ it("530: projection gap follows a successful probe until delayed scan publicatio
   expect(revalidate).toHaveBeenCalledTimes(1);
   expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
 });
+
+it("530: denied probe quarantines the link until its own retry succeeds",async()=>{
+  vi.useFakeTimers();
+  try {
+    const signal=new AbortController().signal;
+    const sibling={drive:"C",item:"p"};
+    let attempts=0;
+    const pass=connectionQueue([a],()=>true,async(t,cursor)=>{
+      if(t===a)return {changes:[edge("denied",b),edge("healthy",sibling)],checkpoint:"root"};
+      if(t===b){
+        if(++attempts===1)throw new FeedFailure(403,null);
+        return {changes:[],checkpoint:"recovered"};
+      }
+      if(!cursor)return {changes:[],next:"second"};
+      return {changes:[{id:"f",parent:"p",name:"hit",folder:false,version:"v"}],checkpoint:"done"};
+    },undefined,async()=>{throw new FeedFailure(403,null);});
+    const onFailure=vi.fn(),revalidate=vi.fn(async()=>true);
+    const search=()=>pass.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
+      uniquePhysical:true,onFailure,preflight:async()=>true,revalidate},()=>true,1);
+    for(let i=0;i<5;i++)await pass(signal); // root, denial, first page, probe, second page
+    vi.advanceTimersByTime(59999);
+    await pass(signal);
+    expect(attempts).toBe(1);
+    expect(await search()).toEqual({status:"unavailable",files:[]});
+    expect(onFailure.mock.calls).toEqual([["incomplete_projection","link_failed"]]);
+    expect(revalidate).not.toHaveBeenCalled();
+    expect(pass.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+    vi.advanceTimersByTime(1);
+    await pass(signal);
+    expect(attempts).toBe(2);
+    expect((await search()).files.map(file=>file.path)).toEqual(["healthy/hit"]);
+    expect(revalidate).toHaveBeenCalledTimes(1);
+  } finally {vi.useRealTimers();}
+});
+
+it.each(["delay","throttle","auth","abort","revoked"])("530: linked probe propagates %s",async kind=>{
+  const controller=new AbortController();
+  let current=true;
+  const status=kind==="throttle"?429:kind==="auth"?401:403;
+  const pass=connectionQueue([a],()=>current,async t=>{
+    if(t===a)return {changes:[edge("link",b)],checkpoint:"root"};
+    throw new FeedFailure(403,null);
+  },undefined,async()=>{
+    if(kind==="abort")controller.abort();
+    if(kind==="revoked")current=false;
+    throw new FeedFailure(status,kind==="delay"?"90":null);
+  });
+  await pass(controller.signal);
+  await pass(controller.signal);
+  await expect(pass(controller.signal)).rejects.toMatchObject({status,providerDelay:kind==="delay"});
+});
