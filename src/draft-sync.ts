@@ -12,8 +12,41 @@ export type SyncUpload = {
 };
 export type SyncSet = { keep: string[]; remove: string[]; uploads: SyncUpload[] };
 
+// Only an unambiguous preview can skip critical approval before schema validation.
+export function isSyncPreview(p: Record<string, unknown>) {
+  const desired = p.desired as Partial<SyncSet> | undefined;
+  return (p.apply === undefined || p.apply === false) && p.binding === undefined &&
+    typeof p.messageId === "string" && !!p.messageId.trim() &&
+    typeof p.expectedChangeKey === "string" && !!p.expectedChangeKey.trim() &&
+    Array.isArray(desired?.keep) && Array.isArray(desired.remove) && Array.isArray(desired.uploads);
+}
+
+export function validateSyncRequest(p: Record<string, unknown>) {
+  if (!p.desired || p.messageId === "." || p.messageId === ".." ||
+      typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024 ||
+      (p.apply === true ? typeof p.binding !== "string" : p.binding !== undefined)) throw Error("invalid_attachment_set");
+}
+
+type SyncStep =
+  | { kind: "upload"; label: string; file: SyncUpload }
+  | { kind: "remove"; label: string; attachmentId: string };
+
+// Preserve failure precedence: inspect destructive targets first, then check
+// the cumulative limit immediately before preparing each staged file.
+export function* syncPreflight(steps: readonly SyncStep[], maxBytes: number) {
+  for (const step of steps) if (step.kind === "remove") yield step;
+  let total = 0;
+  for (const step of steps) {
+    if (step.kind !== "upload") continue;
+    total += step.file.sourceByteSize;
+    if (total > maxBytes) throw Error("invalid_attachment_set");
+    yield step;
+  }
+}
+
 export function syncPlan(inventory: ReturnType<typeof draftInventory>, snapshot: string,
-  account: string | null, messageId: string, desired: SyncSet) {
+  account: string | null, request: { messageId: string; desired: SyncSet; apply?: boolean; binding?: string }) {
+  const { messageId, desired } = request;
   const { keep, remove, uploads } = desired;
   if (!Array.isArray(keep) || !Array.isArray(remove) || !Array.isArray(uploads) ||
       keep.length > 512 || remove.length + uploads.length > 10 || inventory.size + uploads.length > 512)
@@ -52,5 +85,12 @@ export function syncPlan(inventory: ReturnType<typeof draftInventory>, snapshot:
   const plan = { keep: [...keep].sort(), remove: [...remove].sort(),
     add: publicUploads.filter(u => u.replaceId === undefined), replace: publicUploads.filter(u => u.replaceId !== undefined) };
   const binding = createHash("sha256").update(JSON.stringify(["sync-v1", account, messageId, snapshot, plan, ordered])).digest("hex");
-  return { plan, binding, ordered };
+  if (request.apply === true && request.binding !== binding) throw Error("item_conflict");
+
+  // Derive both effects and recovery labels from the bound classification.
+  const steps: SyncStep[] = [];
+  for (const file of ordered) steps.push({ kind: "upload", label: "upload:" + file.clientKey, file });
+  const removals = [...plan.remove, ...plan.replace.map(file => file.replaceId!)];
+  for (const attachmentId of removals) steps.push({ kind: "remove", label: "remove:" + attachmentId, attachmentId });
+  return { plan, binding, steps };
 }
