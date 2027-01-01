@@ -20,7 +20,10 @@ export function searchEvidence(record: Record<string, unknown>) {
   if (record.ok === false || typeof record.scan_complete !== "boolean") return {};
   const coverage = (record.coverage ?? {}) as Record<string, unknown>;
   const reason = coverage.terminal_reason;
-  const snapshot = record.freshness === "catalog_snapshot" || coverage.scope === "catalog_snapshot";
+  // Connection hints share the children snapshot source, but unlike a paged
+  // catalog result they do not establish that the catalog was exhausted.
+  const pagedSnapshot = record.freshness === "catalog_snapshot" || coverage.scope === "catalog_snapshot";
+  const snapshot = pagedSnapshot || reason === "children_snapshot";
   const indexed = record.match_basis === "provider_index" || coverage.exhausted === "provider_index";
   const inconclusive = reason === "catalog_inconclusive";
   const live = !snapshot && !indexed && !inconclusive && reason !== "catalog_unavailable" && reason !== "catalog_changed";
@@ -47,9 +50,9 @@ export function searchEvidence(record: Record<string, unknown>) {
     index_freshness: indexed ? "unknown" : null,
     enumeration_exhausted: live ? inventory || reason === "live_page_ranking" : null,
     index_exhausted: indexed ? done : null,
-    catalog_exhausted: snapshot ? !record.continuation && !record.truncated && reason !== "verification_timeout" : null,
-    catalog_freshness: snapshot ? "snapshot" : reason === "catalog_changed" ? "changed"
-      : inconclusive && coverage.catalog_status === "stale" ? "stale"
+    catalog_exhausted: pagedSnapshot ? !record.continuation && !record.truncated && reason !== "verification_timeout" : null,
+    catalog_freshness: (snapshot || inconclusive) && coverage.catalog_status === "stale" ? "stale"
+      : snapshot ? "snapshot" : reason === "catalog_changed" ? "changed"
       : inconclusive || reason === "catalog_unavailable" ? "unavailable" : null,
     inventory_complete: inventory, unresolved_count: inventory ? 0 : null, content_verified: false,
   } };
