@@ -57,3 +57,59 @@ prove provider success, complete payload semantics, storage safety or approval
 binding; retain the dedicated integration tests for those paths.
 No runtime imports, grants or provider calls are added by the inventory.
 The sync_attachments preview dispatch checks inventory reads without mutation. Apply requires all replacement grants plus sync_attachments; see mail-sync.integration.test.ts for guarded writes.
+
+## Route contract and drift checks
+
+Use the full tool name plus action (tool name alone for standalone tools)
+as the join key. For **each** implemented row, read these together:
+
+- **Schema and compatibility:** the factory's registered `parameters` in
+  `src/index.ts` (document schema in `src/documents.ts`) and the existing
+  request in `src/capability-matrix.test.ts`. Preserve the route, accepted
+  input and bounded result semantics for existing callers. The probe checks
+  one valid input, not every combination or old client. The installed
+  workflow compares the unpacked route set and checks shipped filing calls
+  against installed schemas. Missing or renamed actions must not silently
+  disappear from examples.
+- **Effect and failure owner:** look up the same key in
+  [Registered routes](ARCHITECTURE.md#registered-routes). The decision owner
+  there handles operation-specific validation, partial results and recovery;
+  the adjacent effect, test and unsafe case identify what to inspect.
+  The test checks coverage and dispatch, not the truth of that prose.
+  [Shared gates](ARCHITECTURE.md#shared-gates-and-non-tool-entry-points)
+  own admission and transport. Only the transport may retry eligible reads
+  within its budget. Do not replay an uncertain write; reconcile the actual
+  target first. Multiwrite is ordered, not atomic. See
+  [failure and retry behavior](ARCHITECTURE.md#failure-and-retry-behavior).
+- **Grant and approval:** compare the row to observed service authorization
+  at execution and root authorization through preflight and execution.
+  These are caller grants, not OAuth scopes. With default approval settings
+  reads and local probes require none; writes require warning except deletes,
+  send, meeting response, attachment removal/replacement and sync apply
+  (critical). Check `classifyApproval` and the registered hook, not just
+  the tool suffix. The OneDrive mutation probes need read for instruction
+  access as well as write or delete; delete can fail on read at execution
+  even after approval. This describes the tested paths, not a policy change.
+
+### Review semantics the schema cannot decide
+
+- A schedule POST reads availability. A download or MIME export reads Graph
+  but can create private media. Export needs message ID and expected version;
+  check identity before and after streaming and withhold stale output.
+- Sync preview and apply share five grants and one plan. Preview only reads;
+  a binding is not approval. Apply requires a fresh check and critical
+  approval. Stop on uncertainty and inspect inventory before any further
+  mutation. The installed test observes one approved removal and readback.
+- Discovery is local, staging copies private bytes, and document prepare
+  and collect have no standalone Graph grant. Review nested routine writes
+  separately at their own dispatch boundary. Do not infer safety from a
+  host route or a schema-valid request.
+
+For a new operation, add the row and its rule-map entry, a valid probe,
+a distinctive effect assertion, permission denial before effect, and a
+failure/retry counterexample. Review approval variants, old calls and result
+compatibility explicitly; update affected packaged examples and exercise
+them through the installed workflow. Run
+`npm test -- src/capability-matrix.test.ts src/agent-usability.test.ts src/workflow-installed.test.ts`
+then `npm run verify` for the unpacked path. Inspect omissions, substituted
+grants and stale calls; never regenerate expectations from registration.

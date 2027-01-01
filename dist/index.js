@@ -1,10 +1,11 @@
 // src/connection-diagnostic.ts
-function logInconclusive(info, phase, reason) {
+function logInconclusive(info, phase, reason, gap) {
   try {
     info(JSON.stringify({
       event: "microsoft_graph_search_inconclusive",
       phase,
-      reason: phase === "projection" ? reason : void 0
+      reason: phase === "projection" ? reason : void 0,
+      gap: phase === "projection" || phase === "prepare" ? gap : void 0
     }));
   } catch {
   }
@@ -3415,8 +3416,9 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
   let projecting = true;
   phase?.("projection");
   const result2 = await queue.candidates({ drive: root3.drive_id, item: root3.item_id }, {
-    onFailure: (reason) => {
-      if (projecting) phase?.("projection", reason);
+    onFailure: (reason, gap) => {
+      if (projecting) phase?.("projection", reason, gap);
+      else if (gap) phase?.("prepare", void 0, gap);
     },
     current,
     uniquePhysical: true,
@@ -5367,6 +5369,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     for (const id4 of targets2.keys()) if (!due.has(id4)) due.set(id4, 0);
   }
   reconcile();
+  let probingId;
   let busy = false;
   const idleWaiters = /* @__PURE__ */ new Set();
   let throttledUntil = store2?.retryAt() ?? 0;
@@ -5476,6 +5479,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         due.delete(id4);
         try {
           if ((probes.delete(id4) || localOnly.has(id4) && !scan) && children2) {
+            probingId = id4;
             if (await confirmedFolder(target, children2, signal, current)) {
               scans.set(id4, folderSnapshot(target, current, children2, reserve));
               due.set(id4, 0);
@@ -5547,6 +5551,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       for (const time2 of due.values()) next = Math.min(next, time2);
       return next;
     } finally {
+      probingId = void 0;
       busy = false;
       for (const wake of idleWaiters) wake();
     }
@@ -5609,6 +5614,12 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     pageGeneration: () => instance + ":" + revision,
     candidates(root3, gate, match, limit3, checkMissing) {
       const start2 = candidateRevision;
+      const rootId = key(root3);
+      const classify = (id4) => {
+        const state = scans.has(id4) ? "scan" : probes.has(id4) || probingId === id4 ? "probe" : missingFolders.has(id4) ? "missing" : failed.has(id4) ? "failed" : !confirmed.has(id4) ? "unconfirmed" : "other";
+        return `${id4 === rootId ? "root" : "link"}_${state}`;
+      };
+      let gap;
       const needsProof = (target) => {
         const id4 = key(target);
         return !snapshots.has(id4) && (probes.has(id4) || missingFolders.has(id4));
@@ -5618,11 +5629,19 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       return scopedCandidates(root3, {
         ...gate,
         current: active,
-        onFailure: (reason) => gate.onFailure?.(candidateRevision !== start2 ? "stale_revision" : reason),
+        onFailure: (reason) => {
+          if (candidateRevision !== start2) return gate.onFailure?.("stale_revision");
+          if (reason === "unknown" && rootIds.includes(rootId) && !confirmed.has(rootId)) gap = classify(rootId);
+          if (gap && (reason === "unknown" || reason === "incomplete_projection")) return gate.onFailure?.(reason, gap);
+          gate.onFailure?.(reason);
+        },
         allowed: (path, row) => {
           if (!gate.allowed(path, row)) return false;
           if (checkMissing && row.target && needsProof(row.target)) {
-            if (path.includes("/") || excluded.size >= 8) throw Error("unverified_link");
+            if (path.includes("/") || excluded.size >= 8) {
+              gap ??= classify(key(row.target));
+              throw Error("unverified_link");
+            }
             excluded.set(path, row.target);
             return false;
           }
@@ -5630,11 +5649,20 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         },
         prepareRoutes: async (paths2) => {
           if (gate.prepareRoutes && !await gate.prepareRoutes(paths2)) return false;
-          for (const [path, target] of excluded)
+          for (const [path, target] of excluded) {
+            gap = classify(key(target));
             if (!active() || !await checkMissing?.(target, path, active)) return false;
+            gap = void 0;
+          }
           return active();
         },
-        source: (t) => active() && confirmed.has(key(t)) ? snapshots.get(key(t))?.rows.values() : void 0
+        source: (t) => {
+          if (!active()) return void 0;
+          const id4 = key(t);
+          const rows = confirmed.has(id4) ? snapshots.get(id4)?.rows.values() : void 0;
+          if (!rows) gap ??= classify(id4);
+          return rows;
+        }
       }, match, limit3);
     }
   });
@@ -16055,6 +16083,7 @@ var plugin = defineToolPlugin({
           }
           let snapshotMiss = false;
           let connectionHint = false;
+          let projectionGap;
           let projectionReason;
           let phase = "route";
           let maintenanceBusy = false;
@@ -16234,9 +16263,10 @@ var plugin = defineToolPlugin({
                     checked.push(batch);
                   }
                   return valid2();
-                }, path, directOnly, ranked && search_strategy === "fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query), (value, reason) => {
+                }, path, directOnly, ranked && search_strategy === "fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query), (value, reason, gap) => {
                   phase = value;
                   projectionReason = reason;
+                  projectionGap = gap;
                 });
                 if (hits.length && valid2()) {
                   const digest6 = createHmac8("sha256", searchEpochKey).update(JSON.stringify([reader.pageGeneration(), hits])).digest("hex");
@@ -16395,7 +16425,7 @@ var plugin = defineToolPlugin({
             };
           }
           if (search_strategy === "fast" && (ranked || search.mode === "filename_exact")) {
-            logInconclusive((line) => api.logger.info(line), phase, projectionReason);
+            logInconclusive((line) => api.logger.info(line), phase, projectionReason, projectionGap);
           }
           if (search_strategy === "fast" || ordinaryFilename && search_strategy === void 0) return {
             ok: true,

@@ -633,7 +633,11 @@ exactConnectionHits maps to ambiguous_alias. Traversal or candidate limits
 map to budget_exhausted. Queue candidateRevision drift takes precedence
 (stale_revision). Other denials remain unknown; never infer a specific
 underlying provider failure. Later prepare/verify phases retain their own
-labels. No reason participates in disclosure or miss proof.
+labels. The optional host-only gap describes the first unresolved queue
+source (root or link): unconfirmed, missing (folder probe 404), probe,
+scan, failed or other. A refused direct-edge proof can carry this same
+class at prepare. This is queue state, not evidence of live absence.
+Neither reason nor gap participates in disclosure or miss proof.
 
 ## Operation and rule map
 
