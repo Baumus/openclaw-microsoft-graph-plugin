@@ -4155,6 +4155,106 @@ it("446: default connection follows first and last reader without setup", async 
   }
 });
 
+// #528: synthetic controls, not a reconstruction of any private case.
+// Keep the oracle literal: never derive the expected identity from the feed.
+it("528: registered 9 ranked, 3 exact and 4 dated controls survive restart and resync", async () => {
+  const ranked = [
+    ["R01", "Atlas", "", true, "local", "Atlas.txt"],
+    ["R02", "Atlas.txt", "", false, "local", "Atlas.txt"],
+    ["R03", "Atlas.txt", "", true, "local", "Atlas.txt"],
+    ["R04", "Birch", "Shared", true, "north", "Shared/Birch.txt"],
+    ["R05", "Birch.txt", "Shared", false, "north", "Shared/Birch.txt"],
+    ["R06", "Birch.txt", "", false, "north", "Shared/Birch.txt"],
+    ["R07", "Cedar", "Mirror", true, "south", "Mirror/Cedar.txt"],
+    ["R08", "Cedar.txt", "Mirror", false, "south", "Mirror/Cedar.txt"],
+    ["R09", "Cedar.txt", "", false, "south", "Mirror/Cedar.txt"],
+  ] as const;
+  const exact = [
+    ["E01", "ATLAS.txt", "", true, "local", "Atlas.txt"],
+    ["E02", "BIRCH.txt", "Shared", false, "north", "Shared/Birch.txt"],
+    ["E03", "CEDAR.txt", "Mirror", false, "south", "Mirror/Cedar.txt"],
+  ] as const;
+  const misses = [
+    ["N01", "", true], ["N02", "Shared", false], ["N03", "Mirror", false], ["N04", "", false],
+  ] as const;
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, undefined, true);
+  f.root.path = "/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const db = syntheticLease();
+  const mirror = f.edges[1]!.remoteItem;
+  mirror.id = "c";
+  mirror.parentReference.driveId = "C";
+  const file = (driveId: string, id: string, name: string) => ({
+    ...f.files[0]!, id, name, parentReference: { driveId, id: driveId.toLowerCase() },
+  });
+  const feeds = [
+    ["A", [...f.edges, file("A", "local", "Atlas.txt")]],
+    ["B", [file("B", "north", "Birch.txt")]],
+    ["C", [file("C", "south", "Cedar.txt")]],
+  ] as const;
+  const original = globalThis.fetch;
+  const scans: string[] = [];
+  vi.stubGlobal("fetch", async (input: string) => {
+    const url = new URL(input);
+    const path = decodeURIComponent(url.pathname);
+    if (path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}}, {status:404});
+    if (/\/(children|delta)$|\/search\(/.test(path)) scans.push(path);
+    for (const [drive, rows] of feeds) {
+      const base = "/drives/" + drive + "/items/" + drive.toLowerCase();
+      if (path.endsWith(base + "/delta")) return Response.json({
+        value: rows, "@odata.deltaLink": url.origin + url.pathname + "?token=done",
+      });
+      if (path.endsWith(base + "/children")) return Response.json({value:rows});
+      if (drive === "C" && path.endsWith(base)) return Response.json(mirror);
+      for (const row of rows) {
+        if (path.endsWith(base + ":/" + row.name + ":") ||
+            path.endsWith("/drives/" + drive + "/items/" + row.id)) return Response.json(row);
+      }
+    }
+    return original(input);
+  });
+  try {
+    for (const phase of ["initial", "restart"] as const) {
+      if (phase === "restart") {
+        await f.service().stop();
+        instructions.clear();
+        f.restart(); // Same synthetic DB, principal, epoch and key; new registration.
+      }
+      scans.length = 0;
+      f.service().start();
+      await vi.advanceTimersByTimeAsync(10000);
+      for (const drive of ["A","B","C"]) {
+        expect(scans, phase).toContain("/v1.0/drives/" + drive + "/items/" + drive.toLowerCase() + "/delta");
+      }
+      scans.length = 0;
+      const params = {location:undefined, accountId:"work", rootLabel:f.root.label,
+        search_strategy:"fast", findAll:false};
+      for (const [mode, cases] of [["filename_ranked", ranked], ["filename_exact", exact]] as const) {
+        for (const [id, query, relativePath, directOnly, item, path] of cases) {
+          const result = await f.run({...params, mode, query, relativePath, directOnly});
+          expect(result.items, phase + id).toMatchObject([{id:item, relative_path:path}]);
+          expect(result.coverage?.catalog_no_match, phase + id).not.toBe(true);
+        }
+      }
+      for (const [id, relativePath, directOnly] of misses) {
+        const result = await f.run({...params, mode:"filename_exact", query:"Absent528.pdf", relativePath, directOnly});
+        expect(result.items, phase + id).toEqual([]);
+        expect(result.coverage, phase + id).toMatchObject({
+          catalog_status:"synced", catalog_no_match:true, catalog_as_of:expect.any(String),
+        });
+        expect(result.scan_complete, phase + id).not.toBe(true);
+      }
+      expect(scans, phase).toEqual([]);
+    }
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});
+
 it("446: registered default search returns linked hits and dated misses without an account selector", async () => {
   vi.useFakeTimers();
   const f = fixture(false, true, true, {label:"documents", policyOnly:true, unpinned:true}, true);
