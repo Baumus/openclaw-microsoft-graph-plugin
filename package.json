@@ -69,6 +69,7 @@
     "plugin:validate": "node scripts/build-plugin.mjs validate",
     "package:check": "node scripts/check-package-contents.mjs && node scripts/check-outlook-package.mjs",
     "prepack": "npm run build",
+    "check:artifacts": "node scripts/check-artifacts.mjs",
     "test:ui:healing": "node scripts/check-tool-healing-ui-browser.mjs"
   },
   "keywords": [
