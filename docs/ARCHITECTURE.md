@@ -637,7 +637,16 @@ labels. The optional host-only gap describes the first unresolved queue
 source (root or link): unconfirmed, missing (folder probe 404), probe,
 scan, failed or other. A refused direct-edge proof can carry this same
 class at prepare. This is queue state, not evidence of live absence.
-Neither reason nor gap participates in disclosure or miss proof.
+Only an incomplete projection with link_unconfirmed may add host-only
+progress for that same first link. The queue samples it at traversal:
+unscheduled (outside current targets), backoff (queue throttle or future
+due time), paging (unfinished continuation), loading (first request in
+flight), restored (queued with a checkpoint awaiting confirmation) or
+queued (no such checkpoint). A reset without a checkpoint looks like new
+work. This cannot identify restarts, account-level delays or elapsed time.
+The terminal logger allowlists labels only; no per-tick events. None of
+these diagnostics participates in disclosure or miss proof. See the 530
+queue and diagnostic tests and the 528 registered paging case.
 
 ## Operation and rule map
 

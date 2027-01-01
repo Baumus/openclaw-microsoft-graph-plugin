@@ -4256,6 +4256,7 @@ it("528: registered 9 ranked, 3 exact and 4 dated controls survive restart and r
 });
 
 it.each([
+  ["filename_ranked", "paging"],
   ["filename_ranked", "complete"], ["filename_ranked", "malformed"],
   ["filename_exact", "complete"], ["filename_exact", "malformed"],
   ["filename_ranked", "missing"], ["filename_exact", "missing"],
@@ -4272,7 +4273,7 @@ it.each([
   const rows: (typeof local | typeof f.edges[number])[] = [local];
   // A missing feed can hide an equivalent route. A malformed ordinary
   // sibling, in contrast, is discarded by retention before projection.
-  if (scenario === "complete" || scenario === "missing" || scenario === "scan") rows.push(f.edges[0]!);
+  if (scenario === "complete" || scenario === "missing" || scenario === "scan" || scenario === "paging") rows.push(f.edges[0]!);
   if (scenario === "malformed") rows.push({...local, id:"other", name:".."});
   if (scenario === "absent") rows.shift();
   if (scenario === "ambiguous") rows.push({...local, id:"duplicate"});
@@ -4294,6 +4295,8 @@ it.each([
     if (path.endsWith("/A/items/a/delta")) return Response.json({
       value:rows, "@odata.deltaLink":url.origin + url.pathname + "?token=done",
     });
+    if (scenario === "paging" && path.endsWith("/B/items/b/delta"))
+      return Response.json({value:[], "@odata.nextLink":url.origin + url.pathname + "?page=private"});
     if (scenario === "scan") {
       if (path.endsWith("/B/items/b/delta")) return Response.json({}, {status:404});
       if (path.endsWith("/B/items/b")) return Response.json({id:"b",folder:{},parentReference:{driveId:"B"}});
@@ -4312,6 +4315,23 @@ it.each([
   });
   try {
     f.service().start();
+    if (scenario === "paging") {
+      for(let i=0;i<100 && !calls.includes("/v1.0/drives/B/items/b/delta");i++)
+        await vi.advanceTimersByTimeAsync(100);
+      expect(calls.filter(p=>p.endsWith("/B/items/b/delta"))).toHaveLength(1);
+      expect(f.logger.info.mock.calls.flat().join("")).not.toContain("microsoft_graph_search_inconclusive");
+      calls.length=0;
+      const early=await f.run({mode,query:"Atlas",search_strategy:"fast",findAll:false});
+      expect(early).toMatchObject({items:[],scan_complete:false});
+      expect(early.coverage?.catalog_no_match).not.toBe(true);
+      expect(JSON.stringify(early)).not.toMatch(/link_unconfirmed|progress|paging|private/);
+      expect(calls).toEqual(["/v1.0/drives/A/items/a:/AGENTS.md:"]);
+      expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({
+        event:"microsoft_graph_search_inconclusive",phase:"projection",reason:"incomplete_projection",
+        gap:"link_unconfirmed",progress:"paging",
+      }));
+      return;
+    }
     if (scenario === "scan") {
       // Probe returned 200, but the worker has not published the listing yet.
       for (let i=0;i<100 && !calls.includes("/v1.0/drives/B/items/b");i++)

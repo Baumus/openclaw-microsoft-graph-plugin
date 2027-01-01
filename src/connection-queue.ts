@@ -4,7 +4,7 @@ import {RootVersionConflict,PartialRootLinks,confirmedFolder,folderSnapshot,root
 import { randomUUID } from "node:crypto";
 import { logicalFiles } from "./connection-paths.js";
 import { connectionCoverage, type SourceEvidence } from "./connection-coverage.js";
-import { scopedCandidates, type ProjectionGap } from "./connection-view.js";
+import { scopedCandidates, type FeedProgress, type ProjectionGap } from "./connection-view.js";
 import { partitionRows, stageFeed, type FeedItem, type FeedPage } from "./connection-feed.js";
 
 export class FeedFailure extends Error {
@@ -486,6 +486,17 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
           !confirmed.has(id)?"unconfirmed":"other";
         return `${id===rootId?"root":"link"}_${state}`;
       };
+      // Sample only the first unresolved link. During load the active key
+      // is absent from due; pending survives between continuation pages.
+      const progressOf=(id:string):FeedProgress=>{
+        if(!targets.has(id)) return "unscheduled";
+        const now=Date.now();
+        if(throttledUntil>now || (due.get(id)??0)>now) return "backoff";
+        if(pending.has(id)) return "paging";
+        if(!due.has(id)) return "loading";
+        return snapshots.has(id) ? "restored" : "queued";
+      };
+      let progress:FeedProgress|undefined;
       let gap:ProjectionGap|undefined;
       // A scheduled or failed folder probe only nominates an absent feed.
       // Every excluded edge still needs fresh source and destination proof.
@@ -502,6 +513,8 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
         onFailure:reason=>{
           if(candidateRevision!==start) return gate.onFailure?.("stale_revision");
           if(reason==="unknown" && rootIds.includes(rootId) && !confirmed.has(rootId)) gap=classify(rootId);
+          if(reason==="incomplete_projection" && gap==="link_unconfirmed" && progress)
+            return gate.onFailure?.(reason,gap,progress);
           if(gap && (reason==="unknown" || reason==="incomplete_projection")) return gate.onFailure?.(reason,gap);
           gate.onFailure?.(reason);
         },
@@ -531,7 +544,10 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
           if(!active()) return undefined;
           const id=key(t);
           const rows=confirmed.has(id) ? snapshots.get(id)?.rows.values() : undefined;
-          if(!rows) gap??=classify(id);
+          if(!rows && !gap) {
+            gap=classify(id);
+            if(gap==="link_unconfirmed") progress=progressOf(id);
+          }
           return rows;
         }
       },match,limit);
