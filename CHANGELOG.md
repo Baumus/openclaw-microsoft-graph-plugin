@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.54.0-rc.7.47
+
+- Update development dependencies for security advisories. Dependencies bundled inside npm 12.2.3 remain subject to upstream fixes; plugin runtime dependencies are unchanged.
+- Distinguish unresolved root and linked feeds in existing host-only OneDrive search diagnostics (#547, #530). This diagnostic candidate does not change hit eligibility or establish search coverage. Private acceptance remains outstanding.
+
 ## 3.54.0-rc.7.46
 
 - Recheck pending direct OneDrive links before returning live-verified filename hits (#529). Recovery is bounded to eight pending links and coverage remains partial. A miss does not establish absence.
