@@ -36,6 +36,13 @@ async function run() {
       refreshToken: "fixture-only", scopes: ["Files.Read", "offline_access"] }, credentialVaultKey);
   }
 
+  if (split === "qualification") {
+    const { qualify } = await import("./qualification.mjs");
+    const result = await qualify({ phase, mode, policy, context, stateDir, credentialVaultKey,
+      entryUrl: pathToFileURL(join(archive, "dist/index.js")).href });
+    writeFileSync(join(home, phase + ".json"), JSON.stringify(result), { flag:"wx", mode:0o600 });
+    return;
+  }
   const stamp = { eTag: "v1", lastModifiedDateTime: "2026-03-01T00:00:00Z" };
   const folder = { ...stamp, id: "a", name: "Documents", folder: {}, parentReference: { driveId: "A", id: "parent" } };
   const files = ["vacation plans.pdf", "inventory.xlsx"].map((name, i) =>
