@@ -14,6 +14,10 @@ On conflict or uncertainty, pause the affected part and propose a bounded
 alternative or handoff to the responsible owner. Never redefine the contract
 to fit a patch. Apply the [same check in review](CONTRIBUTING.md#pull-requests).
 
+Before planning, editing or reviewing, check [rule ownership](docs/ARCHITECTURE.md#rule-ownership).
+Trace affected decisions to their owner and negative test. Include the
+architecture verdict alongside scope in the same review when applicable.
+
 For scoped search, follow the [decision map](docs/ARCHITECTURE.md#scoped-search-decisions) before planning, editing or reviewing.
 
 ## Pick the narrowest regression

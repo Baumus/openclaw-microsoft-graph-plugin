@@ -97,8 +97,9 @@ Do not use real mailboxes, or conflate a fixture pass with a participant result.
 ## Pull requests
 
 In the existing review, compare the current diff with the
-[product contract](docs/ARCHITECTURE.md#purpose-and-boundary). Record one
-verdict and fill in each line. Recheck affected conclusions on revision.
+[product contract](docs/ARCHITECTURE.md#purpose-and-boundary). Always choose one
+scope verdict and fill in each line. Recheck both applicability and affected
+verdicts against the changed diff on every revision.
 
 ```text
 Scope compliant: YES / NO
@@ -108,9 +109,38 @@ Security and permission impact: grants, data and trust boundaries affected
 Verification evidence: checks, results and remaining gaps
 ```
 
-A missing, uncertain, stale or negative verdict blocks autonomous merge.
+For diffs affecting critical rules, their call paths or architectural
+boundaries, also check [rule ownership](docs/ARCHITECTURE.md#rule-ownership)
+in that review. Choose one architecture verdict and cover each affected rule:
+
+```text
+Architecture compliant: YES / NO
+Rule owner: context and file::symbol
+Reuse: entry points using the owner or why a new owner is needed
+Dependencies and bypasses: changed direction, alternate paths and impact
+Negative test: case, expected denial or prevented effect, actual result and evidence gaps
+```
+
+For any architecture exception, record the concrete benefit over reuse,
+risk, responsible reviewer, expiry or removal trigger and rollback.
+A missing, uncertain, stale or negative required verdict blocks autonomous merge.
 A current YES grants no authority and replaces no tests, approvals or
 required security review. This adds no separate review stage or reviewer.
+
+Example architecture judgments for hypothetical [scoped search](docs/ARCHITECTURE.md#scoped-search-decisions)
+diffs (scope still required):
+
+- **Architecture compliant: YES** — An additional registered search path
+  delegates candidate selection to `src/connection-route.ts::connectionRoute`.
+  The caller depends on the pure rule, with no alternate selector. A synthetic
+  registered test confirms an ineligible request with a hint selects no
+  connection source, matching `src/connection-route.test.ts`. This does not
+  establish disclosure authority or live coverage.
+- **Architecture compliant: NO** — Instead, `src/index.ts` selects a hint
+  directly when present. This duplicates and bypasses `connectionRoute`:
+  the same ineligible request would select a hint instead of no source.
+  Passing owner tests alone cannot cover the bypass. Delegate to the owner
+  and run the registered negative case before reassessment.
 
 - Explain the behavior and security boundary being changed.
 - Add focused regression coverage for changed behavior and failure ordering.
