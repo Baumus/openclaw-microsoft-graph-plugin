@@ -9010,6 +9010,15 @@ import { saveMediaStream } from "openclaw/plugin-sdk/media-store";
 
 // src/attachment-download.ts
 import { createHash as createHash17 } from "node:crypto";
+
+// src/message-export-key.ts
+var MAX_EXPORT_CHANGE_KEY_LENGTH = 1024;
+function assertExportChangeKey(key4) {
+  if (typeof key4 !== "string" || !key4.trim() || key4.length > MAX_EXPORT_CHANGE_KEY_LENGTH)
+    throw new Error("invalid_change_key");
+}
+
+// src/attachment-download.ts
 var MAX_SAFE_FILENAME_BYTES = 180;
 function fail(message) {
   throw new Error(message);
@@ -9253,7 +9262,7 @@ async function exportMessageMime(options) {
   const { token: token2, messageId, expectedChangeKey, signal, maxBytes: maxBytes3, readIdleTimeoutMs, fetchFn = fetch } = options;
   if (!Number.isSafeInteger(maxBytes3) || maxBytes3 < 1 || maxBytes3 > OUTLOOK_ATTACHMENT_MAX_BYTES) throw new Error("invalid_byte_limit");
   if (!Number.isSafeInteger(readIdleTimeoutMs) || readIdleTimeoutMs < 1 || readIdleTimeoutMs > 3e4) throw new Error("invalid_request_timeout");
-  if (typeof expectedChangeKey !== "string" || !expectedChangeKey.trim() || expectedChangeKey.length > 1024) throw new Error("invalid_change_key");
+  assertExportChangeKey(expectedChangeKey);
   const base = "/me/messages/" + safeId(messageId);
   const guard = () => {
     signal?.throwIfAborted();
@@ -15086,7 +15095,7 @@ var calendarWriteSchema = Type5.Object({
 var mailReadSchema = Type5.Object({
   sandboxCopy,
   action: Type5.Union([Type5.Literal("list_folders"), Type5.Literal("delta_messages"), Type5.Literal("list_messages"), Type5.Literal("search_messages"), Type5.Literal("get_message"), Type5.Literal("export_message"), Type5.Literal("list_attachments"), Type5.Literal("download_attachment")]),
-  expectedChangeKey: Type5.Optional(Type5.String({ minLength: 1, maxLength: 1024, description: "For export_message: exact changeKey from get_message on this account." })),
+  expectedChangeKey: Type5.Optional(Type5.String({ minLength: 1, maxLength: MAX_EXPORT_CHANGE_KEY_LENGTH, description: "For export_message: exact changeKey from get_message on this account." })),
   folder: Type5.Optional(Type5.Union([Type5.Literal("all"), Type5.Literal("inbox"), Type5.Literal("drafts"), Type5.Literal("sentitems"), Type5.Literal("deleteditems"), Type5.Literal("archive"), Type5.Literal("junkemail"), Type5.Literal("outbox")])),
   folderId: Type5.Optional(mailFolderId),
   parentFolderId: Type5.Optional(mailFolderId),
@@ -18179,8 +18188,7 @@ async function mailRead(config, agentId, p, signal, toolContext, currentConfig) 
   if (p.action === "export_message") {
     if (!p.messageId || typeof p.messageId !== "string") throw Error("invalid_resource_id");
     safeId(p.messageId);
-    if (typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024)
-      throw Error("invalid_change_key");
+    assertExportChangeKey(p.expectedChangeKey);
     const account = accountContext.getStore();
     const wasBound = config.sessionAccounts !== void 0;
     const assertCurrent = () => {
