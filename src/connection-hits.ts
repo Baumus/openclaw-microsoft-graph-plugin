@@ -1,4 +1,4 @@
-import { ambiguousAlias, type ProjectionReason } from "./connection-view.js";
+import { ambiguousAlias, type ProjectionGap, type ProjectionReason } from "./connection-view.js";
 import { feedUrl } from "./connection-page.js";
 import { routeRanker } from "./onedrive-filename-index.js";
 import { graphRequest, safeId, safeDriveItem } from "./graph.js";
@@ -13,7 +13,7 @@ export type ConnectionPhase="projection"|"prepare"|"verify"|"empty";
 // before disclosing even one logical path.
 export async function exactConnectionHits(queue:ReturnType<typeof connectionQueue>,root:AllowedRoot,
   token:string,signal:AbortSignal,exact:string,current:()=>boolean,
-  prepare:(directories:string[])=>Promise<boolean>, directory="", directOnly=false, ranked=false, phase?:(value:ConnectionPhase,reason?:ProjectionReason)=>void) {
+  prepare:(directories:string[])=>Promise<boolean>, directory="", directOnly=false, ranked=false, phase?:(value:ConnectionPhase,reason?:ProjectionReason,gap?:ProjectionGap)=>void) {
   const score=ranked ? routeRanker(exact) : undefined;
   const prefix=directory ? directory+"/" : "";
   const matches=(path:string)=>path.startsWith(prefix) &&
@@ -36,7 +36,10 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
   let projecting=true;
   phase?.("projection");
   const result=await queue.candidates({drive:root.drive_id,item:root.item_id},{
-    onFailure:reason=>{if(projecting) phase?.("projection",reason);},
+    onFailure:(reason,gap)=>{
+      if(projecting) phase?.("projection",reason,gap);
+      else if(gap) phase?.("prepare",undefined,gap);
+    },
     current,uniquePhysical:true,requireComplete:true,preflight:async()=>current(),
     allowed:(path,row)=>{
       if(rows.has(path)) throw ambiguousAlias;

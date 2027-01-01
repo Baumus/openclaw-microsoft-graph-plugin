@@ -2614,6 +2614,7 @@ const plugin = defineToolPlugin({
           }
           let snapshotMiss = false;
           let connectionHint = false;
+          let projectionGap:import("./connection-view.js").ProjectionGap|undefined;
           let projectionReason:import("./connection-view.js").ProjectionReason|undefined;
           let phase:ConnectionPhase|"route"|"reader"|"filters"="route";
           let maintenanceBusy = false;
@@ -2751,7 +2752,7 @@ const plugin = defineToolPlugin({
                     checked.push(batch);
                   }
                   return valid();
-                },path,directOnly,ranked && search_strategy==="fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query),(value,reason)=>{phase=value;projectionReason=reason;});
+                },path,directOnly,ranked && search_strategy==="fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query),(value,reason,gap)=>{phase=value;projectionReason=reason;projectionGap=gap;});
                 if(hits.length && valid()) {
                   const digest=createHmac("sha256",searchEpochKey)
                     .update(JSON.stringify([reader.pageGeneration(),hits])).digest("hex");
@@ -2855,7 +2856,7 @@ const plugin = defineToolPlugin({
           }
           // Host-only, fixed stage labels. No paths, caller data or provider errors.
           if(search_strategy==="fast" && (ranked || search.mode==="filename_exact")){
-            logInconclusive(line=>api.logger.info(line),phase,projectionReason);
+            logInconclusive(line=>api.logger.info(line),phase,projectionReason,projectionGap);
           }
           if (search_strategy === "fast" || (ordinaryFilename && search_strategy === undefined)) return { ok: true, operation: "search", root_label: rootLabel,
             items: [], truncated: false, scan_complete: false, match_satisfied: false,
