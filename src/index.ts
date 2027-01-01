@@ -6106,15 +6106,17 @@ plugin.register = (api) => {
       });
     };
     type ConnectionStage = "policy" | "storage" | "credential" | "identity" | "sync";
-    const warningDue = new Map<ConnectionStage, number>();
-    function warnConnection(stage:ConnectionStage, reason?:ReturnType<typeof catalogProofFailure>) {
+    const warningDue = new Map<string, number>();
+    function warnConnection(stage:ConnectionStage, slot?:number, reason?:ReturnType<typeof catalogProofFailure>) {
       const now = Date.now();
-      if (now < (warningDue.get(stage) ?? 0)) return;
-      warningDue.set(stage, now + 300_000);
-      try { api.logger.warn("Microsoft Graph connection catalog unavailable: " + stage + (reason ? ":" + reason : "")); }
+      const key = stage + ":" + (slot ?? 0);
+      if (now < (warningDue.get(key) ?? 0)) return;
+      warningDue.set(key, now + 300_000);
+      try { api.logger.warn("Microsoft Graph connection catalog unavailable: " + stage + (reason ? ":" + reason : "") +
+        (slot === undefined ? "" : " slot=" + slot)); }
       catch { /* Diagnostics must not change scheduling. */ }
     }
-    const maintain = async (abort:AbortSignal, mark:(stage:ConnectionStage)=>void, selected:(id:string)=>void) => {
+    const maintain = async (abort:AbortSignal, mark:(stage:ConnectionStage)=>void, selected:(id:string,slot:number)=>void) => {
       const live = api.pluginConfig as RuntimeConfig;
       const dir = stateResolver(process.env);
       const accounts = readableConnections(live);
@@ -6124,7 +6126,8 @@ plugin.register = (api) => {
       for (const [key,until] of retryUntil) if (until<=Date.now()) retryUntil.delete(key);
       const embargo=retryUntil.get(id);
       if (embargo!==undefined) return accounts.length>1 ? Date.now()+1000 : embargo;
-      if (accounts.length > 1) selected(id);
+      const slot = accounts.length > 1 ? accounts.indexOf(id)+1 : undefined;
+      if (slot !== undefined) selected(id,slot);
       const selector = id === "@legacy" ? undefined : id;
       const config = selectAccount(live,selector);
       const policy = readerPolicy(live,id);
@@ -6158,7 +6161,7 @@ plugin.register = (api) => {
       const lease=candidate;
       if (!lease || lease.account!==id) {
         retirePartition(id);
-        if (!abort.aborted) warnConnection(config.credentialVaultKey ? "identity" : "credential",failure);
+        if (!abort.aborted) warnConnection(config.credentialVaultKey ? "identity" : "credential",slot,failure);
         if (!lease && !config.credentialVaultKey) return {idleUntil:Date.now()+10000};
         return Date.now()+10000;
       }
@@ -6233,9 +6236,10 @@ plugin.register = (api) => {
     const connectionMaintenance = async (abort:AbortSignal) => {
       let stage:ConnectionStage = "policy";
       let selectedAccount: string | undefined;
-      try { return await maintain(abort, value => { stage = value; }, id => { selectedAccount = id; }); }
+      let selectedSlot: number | undefined;
+      try { return await maintain(abort, value => { stage = value; }, (id,slot) => { selectedAccount = id; selectedSlot = slot; }); }
       catch (error) {
-        if (!abort.aborted) warnConnection(stage);
+        if (!abort.aborted) warnConnection(stage,selectedSlot);
         // Keep the worker's one-minute error delay local to the failed account.
         if (selectedAccount !== undefined && !abort.aborted) {
           retryUntil.set(selectedAccount, Math.max(Date.now()+60000, retryUntil.get(selectedAccount) ?? 0,
