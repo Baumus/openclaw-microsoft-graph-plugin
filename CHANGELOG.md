@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.54.0-rc.7.48
+
+- Attribute linked child snapshots to the catalog without implying complete coverage (#549).
+- Keep a linked probe denial without a provider delay local to its target so other folders can progress (#550). Private search acceptance remains outstanding (#530).
+
 ## 3.54.0-rc.7.47
 
 - Update development dependencies for security advisories. Dependencies bundled inside npm 12.2.3 remain subject to upstream fixes; plugin runtime dependencies are unchanged.
