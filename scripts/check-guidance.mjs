@@ -35,10 +35,6 @@ function headings(markdown) {
 }
 
 function selector(args, cases, report) {
-  if (args === "src/<stem>.test.ts") {
-    report("placeholder: checked via Test stem rows", true);
-    return;
-  }
   // Accept only literal alternatives. Never compile prose as a regular expression.
   const parsed = args.match(/^([\w./{}, -]+?)(?:\s+(?:-t|--testNamePattern)\s+(['"]?)([\w :|/-]+)\2)?$/);
   if (!parsed || (!parsed[2] && /[ |]/.test(parsed[3] ?? ""))) return report("unsupported selector or shell syntax");
@@ -51,14 +47,14 @@ function selector(args, cases, report) {
       files.push(path);
     }
   }
-  const terms = parsed[3]?.toLowerCase().split("|") ?? [""];
+  const terms = parsed[3]?.split("|") ?? [""];
   if (parsed[3] && terms.some(term => !term.trim())) return report("unsupported empty alternative");
   const matched = new Set();
   for (const file of files) {
     const names = cases.get(file) ?? [];
     let found = false;
     for (const term of terms) {
-      if (names.some(name => name.toLowerCase().includes(term))) {
+      if (names.some(name => name.includes(term))) {
         found = true;
         matched.add(term);
       }
@@ -74,10 +70,19 @@ export function checkGuidance(documents, exists, scripts, cases) {
   const errors = [], notes = [];
   for (const [file, markdown] of documents) {
     let archiveDepth = 0, stemColumn = -1;
+    // A template can refer to tables in its own section or descendants, not siblings.
+    const sections = [{ depth: 0, validated: false }];
+    const templates = [];
     const rows = [...lines(markdown)];
     for (const [i, { line, number, shell }] of rows.entries()) {
       const report = (message, note = false) => (note ? notes : errors).push(file + ":" + number + ": " + message);
       const heading = !shell && line.match(/^(#{1,6})\s+(.+)/);
+      if (heading) {
+        const depth = heading[1].length;
+        while (sections.at(-1).depth >= depth) sections.pop();
+        sections.push({ depth, validated: false });
+        stemColumn = -1;
+      }
       if (heading && heading[1].length <= archiveDepth) archiveDepth = 0;
       if (heading && /^(?:Archived?|Historical|RC10 synthetic package comparison)\b/i.test(heading[2])) {
         archiveDepth = heading[1].length;
@@ -104,12 +109,16 @@ export function checkGuidance(documents, exists, scripts, cases) {
       }
 
       const cells = line.split("|").map(cell => cell.trim());
-      if (!line.startsWith("|")) stemColumn = -1;
+      if (shell || !line.startsWith("|")) stemColumn = -1;
       else if (cells.includes("Test stem")) stemColumn = cells.indexOf("Test stem");
       else if (stemColumn >= 0 && !/^-+$/.test(cells[stemColumn])) {
+        const before = errors.length;
         const stems = cells[stemColumn] ?? "";
         if (!/^`[\w.-]+`(?:,\s*`[\w.-]+`)*$/.test(stems)) report("unsupported Test stem cell");
         for (const [, stem] of stems.matchAll(/`([\w.-]+)`/g)) selector("src/" + stem + ".test.ts", cases, report);
+        if (errors.length === before) {
+          for (const section of sections) section.validated = true;
+        }
       }
 
       const commands = shell ? [line] : [...line.matchAll(/`([^`]+)`/g)].map(match => match[1]);
@@ -127,7 +136,9 @@ export function checkGuidance(documents, exists, scripts, cases) {
           else if (!Object.hasOwn(scripts, args)) report("missing npm script: " + args);
         } else {
           if (run[0].startsWith("npm") && !Object.hasOwn(scripts, "test")) report("missing npm script: test");
-          if (args) selector(args.replace(/^--\s+/, ""), cases, report);
+          const filter = args.replace(/^--\s+/, "");
+          if (filter === "src/<stem>.test.ts") templates.push({ section: sections.at(-1), report });
+          else if (args) selector(filter, cases, report);
         }
       }
 
@@ -137,6 +148,10 @@ export function checkGuidance(documents, exists, scripts, cases) {
         if (!exists(target)) report("missing repository path: " + target);
         else if (/\.test\.(?:ts|mjs)$/.test(target) && !cases.get(target)?.length) report("no Vitest cases: " + target);
       }
+    }
+    for (const { section, report } of templates) {
+      if (section.validated) report("placeholder: checked via Test stem rows", true);
+      else report("missing validated Test stem rows in this section");
     }
   }
   return { errors, notes };

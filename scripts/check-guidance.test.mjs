@@ -56,3 +56,30 @@ it("checks a wrapped benchmark selector against the requested file", () => {
   expect(check(prefix + "'fresh' as one command.").errors).toEqual([]);
   expect(check(prefix + "'stale' as one command.").errors[0]).toContain("zero matching");
 });
+
+it.each(["-t", "--testNamePattern"])("matches %s case-sensitively like Vitest", flag => {
+  const command = "`npm test -- src/a.test.ts " + flag + " ";
+  expect(check(command + "rejects`").errors).toEqual([]);
+  expect(check(command + "REJECTS`").errors).toContainEqual(expect.stringContaining("zero matching"));
+});
+
+const template = "`npm test -- src/<stem>.test.ts`\n";
+const table = "| Test stem |\n| --- |\n";
+it.each([
+  ["absent", ""],
+  ["renamed", "| Tests |\n| --- |\n| `a` |"],
+  ["no rows", table],
+  ["empty cell", table + "| |"],
+  ["unrelated sibling", "## Other\n" + table + "| `a` |"],
+  ["historical", "### Historical\n" + table + "| `a` |"],
+])("requires concrete Test stem rows: %s", (_, example) => {
+  const result = check("## Map\n" + template + example);
+  expect(result.errors).toContainEqual(expect.stringContaining("docs/map.md:3: missing validated Test stem"));
+  expect(result.notes.join(" ")).not.toContain("checked via");
+});
+
+it("accepts validated stems in a child section only after discovery", () => {
+  const prefix = "## Map\n" + template + "### Gates\n" + table;
+  expect(check(prefix + "| `a` |").errors).toEqual([]);
+  expect(check(prefix + "| `empty` |").notes.join(" ")).not.toContain("checked via");
+});

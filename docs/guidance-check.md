@@ -20,10 +20,14 @@ the command reports exclusions.
 - Write source owners as src/ paths or bare TypeScript filenames relative to
   src/. Script paths start with scripts/. This checks files, not symbols,
   ownership claims or behavioral coverage. The architecture placeholder
-  `src/<stem>.test.ts` is reported and resolved via concrete Test stem cells.
+  `src/<stem>.test.ts` requires at least one concrete, validated
+  `Test stem` row in the same active section or its subsections. Each listed
+  stem must resolve to a file with discovered cases.
 - Use inline code or sh/bash/shell fences for npm run, npm test and npx
   vitest run. Give explicit test filenames. One comma brace group per file
-  and literal case-insensitive -t alternatives separated by | are supported;
+  and literal case-sensitive `-t` or `--testNamePattern` alternatives separated
+  by `|` are supported. Vitest can exit zero with all tests skipped, so
+  check the matched count, not just the exit code;
   quote patterns containing spaces or pipes. Each file and each alternative
   must match, within the selected files only. Replace other placeholders,
   expansions, complex regexes or flags with concrete examples. Unsupported
