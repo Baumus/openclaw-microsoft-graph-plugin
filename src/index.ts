@@ -11,7 +11,7 @@ import { resumeFeedUrl, checkpointPage, boundedFeedBody } from "./connection-pag
 import { calendarAttempt } from "./calendar-replay.js";
 import { organizerWarnings } from "./outlook-availability.js";
 import { draftReview } from "./draft-review.js";
-import { syncPlan, type SyncSet } from "./draft-sync.js";
+import { isSyncPreview, syncPlan, syncPreflight, validateSyncRequest } from "./draft-sync.js";
 import { draftInventory, withoutDraftFile, verifyDraftInventory } from "./draft-inventory.js";
 import {extendsLinks,eligible,recordLinks,effectiveLinks} from "./shortcut-upgrade.js";
 import {previewOneDriveShortcutTree} from "./onedrive-shortcuts.js";
@@ -2283,13 +2283,7 @@ export function classifyApproval(toolName: string, rawParams: unknown): Approval
   if (!mutatingTools.has(toolName)) return "none";
   if (toolName === "outlook_mail_write" && action === "sync_attachments") {
     // Classify action-only or ambiguous requests conservatively, before schema validation.
-    const p = callParams(rawParams);
-    const desired = callParams(p.desired);
-    const preview = (p.apply === undefined || p.apply === false) && p.binding === undefined &&
-      typeof p.messageId === "string" && !!p.messageId.trim() &&
-      typeof p.expectedChangeKey === "string" && !!p.expectedChangeKey.trim() &&
-      Array.isArray(desired.keep) && Array.isArray(desired.remove) && Array.isArray(desired.uploads);
-    return preview ? "none" : "critical";
+    return isSyncPreview(callParams(rawParams)) ? "none" : "critical";
   }
   const destructive = (toolName === "outlook_mail_write" && (action === "remove_attachment" || action === "replace_attachment")) || toolName === "onedrive_delete" || action === "delete" || action?.startsWith("delete_") || action === "send_draft" || action === "respond";
   return destructive ? "critical" : "warning";
@@ -4668,11 +4662,7 @@ function planMailWrite(p: any) {
     if (typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024)
       throw new Error("invalid_change_key");
   }
-  if (p.action === "sync_attachments") {
-    if (!p.desired || p.messageId === "." || p.messageId === ".." ||
-        typeof p.expectedChangeKey !== "string" || !p.expectedChangeKey.trim() || p.expectedChangeKey.length > 1024 ||
-        (p.apply === true ? typeof p.binding !== "string" : p.binding !== undefined)) throw Error("invalid_attachment_set");
-  }
+  if (p.action === "sync_attachments") validateSyncRequest(p);
   const operation = p.action === "sync_attachments" ? "sync_attachments" : p.action === "replace_attachment" ? "replace_attachment" : p.action === "remove_attachment" ? "remove_attachment" : p.action === "send_draft" ? "send" : p.action === "move" ? "move" : p.action === "mark_read" ? "mark" : p.action === "delete" ? "delete" : p.action === "create_draft" || p.action.endsWith("_draft") ? "draft" : "update";
   const scope = p.action === "sync_attachments" && p.apply !== true ? "mail_read" : p.action === "send_draft" ? "mail_send" : "mail_write";
   const replyForwardPlan = new Set(["reply_draft", "reply_all_draft", "forward_draft"]).has(p.action) ? mailReplyForwardPlan(p) : undefined;
@@ -4851,32 +4841,28 @@ async function replaceDraftFile(config: RuntimeConfig, token: string, signal: Ab
 
 async function inspectSync(token: string, signal: AbortSignal, p: any, workspaceDir?: string) {
   const state = await inspectDraftFiles(token, signal, p.messageId, p.expectedChangeKey);
-  const review = syncPlan(state.inventory, state.identity, accountContext.getStore() ?? null, p.messageId, p.desired as SyncSet);
-  if (p.apply === true && p.binding !== review.binding) throw Error("item_conflict");
-  const removals = [...review.plan.remove, ...review.plan.replace.map(u => u.replaceId!)];
-  for (const attachmentId of removals) {
-    const checked = await inspectRemoval(token, signal, { ...p, attachmentId });
-    if (checked.identity !== state.identity) throw Error("item_conflict");
+  const review = syncPlan(state.inventory, state.identity, accountContext.getStore() ?? null, p);
+  for (const step of syncPreflight(review.steps, OUTLOOK_ATTACHMENT_MAX_BYTES)) {
+    if (step.kind === "remove") {
+      const checked = await inspectRemoval(token, signal, { ...p, attachmentId: step.attachmentId });
+      if (checked.identity !== state.identity) throw Error("item_conflict");
+    } else {
+      validateProtectedMediaUri(step.file.attachmentMediaUri);
+      await prepareAttachmentWritePlan(step.file, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
+    }
   }
-  let total = 0;
-  for (const file of review.ordered) {
-    total += file.sourceByteSize;
-    if (total > OUTLOOK_ATTACHMENT_MAX_BYTES) throw Error("invalid_attachment_set");
-    validateProtectedMediaUri(file.attachmentMediaUri);
-    await prepareAttachmentWritePlan(file, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
-  }
-  return { ...review, state, removals };
+  return { ...review, state };
 }
 
 async function reconcileDraft(config: RuntimeConfig, token: string, signal: AbortSignal, p: any,
   workspaceDir?: string, identity?: string) {
-  const { plan, binding, ordered, state, removals } = await inspectSync(token, signal, p, workspaceDir);
+  const { plan, binding, steps, state } = await inspectSync(token, signal, p, workspaceDir);
   const base = { action: p.action, messageId: p.messageId, plan, binding };
   let current = state;
   const receipt = () => ({ inventory: [...current.inventory.keys()].sort(), changeKey: current.changeKey });
   if (p.apply !== true) return { ...base, ...receipt(), ok: true, preview: true };
   if (identity !== binding) throw Error("approval_context_invalid_or_changed");
-  const pending = [...ordered.map(file => "upload:" + file.clientKey), ...removals.map(id => "remove:" + id)];
+  const pending = steps.map(step => step.label);
   const completed: { step: string; attachmentId: string }[] = [];
   let attempting = false;
   let uploadResponseId: string | undefined;
@@ -4887,7 +4873,22 @@ async function reconcileDraft(config: RuntimeConfig, token: string, signal: Abor
     uploadResponseId = inventoryAdditionIds = undefined;
   };
   try {
-    for (const file of ordered) {
+    for (const step of steps) {
+      if (step.kind === "remove") {
+        const { attachmentId } = step;
+        const expected = withoutDraftFile(current.inventory, attachmentId);
+        attempting = true;
+        const result = await removeDraftFile(token, signal, { ...p, action: "remove_attachment", attachmentId,
+          expectedChangeKey: current.changeKey }, current.identity);
+        if (!result.ok || !("changeKey" in result) || !result.changeKey) throw Error("attachment_removal_unverified");
+        const after = await inspectDraftFiles(token, signal, p.messageId, result.changeKey);
+        verifyDraftInventory(expected, after.inventory);
+        if (after.content !== state.content) throw Error("item_conflict");
+        current = after;
+        finish(attachmentId);
+        continue;
+      }
+      const { file } = step;
       const prepared = await prepareAttachmentWritePlan(file, workspaceDir, "#microsoft.graph.fileAttachment", OUTLOOK_ATTACHMENT_MAX_BYTES);
       const before = await inspectDraftFiles(token, signal, p.messageId, current.changeKey);
       if (before.identity !== current.identity) throw Error("item_conflict");
@@ -4912,18 +4913,6 @@ async function reconcileDraft(config: RuntimeConfig, token: string, signal: Abor
       if (checked.identity !== after.identity) throw Error("item_conflict");
       current = checked;
       finish(id);
-    }
-    for (const attachmentId of removals) {
-      const expected = withoutDraftFile(current.inventory, attachmentId);
-      attempting = true;
-      const result = await removeDraftFile(token, signal, { ...p, action: "remove_attachment", attachmentId,
-        expectedChangeKey: current.changeKey }, current.identity);
-      if (!result.ok || !("changeKey" in result) || !result.changeKey) throw Error("attachment_removal_unverified");
-      const after = await inspectDraftFiles(token, signal, p.messageId, result.changeKey);
-      verifyDraftInventory(expected, after.inventory);
-      if (after.content !== state.content) throw Error("item_conflict");
-      current = after;
-      finish(attachmentId);
     }
     return { ...base, ...receipt(), ok: true, verified: true, completed, pending, uncertain: [] };
   } catch {

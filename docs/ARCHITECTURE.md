@@ -512,6 +512,16 @@ If a fresh page opens while plugin RPCs are unavailable during native drain, int
 
 ### Draft attachment reconciliation
 
+For `outlook_mail_write`, start at `src/draft-sync.ts`: `isSyncPreview` classifies
+unvalidated requests conservatively, `validateSyncRequest` checks request
+preconditions and `syncPlan` requires each current ID exactly once. It binds
+the classification and derives one upload-before-removal sequence for both
+writes and recovery labels. `syncPreflight` orders checks, not writes.
+See `src/draft-sync.test.ts` for omission, overlap and stale binding cases.
+In `src/index.ts`, `inspectSync` reloads the snapshot for preview, approval
+and execution; `reconcileDraft` checks the approved identity before writes,
+verifies each effect and stops on uncertainty.
+
 The sync_attachments operation requires explicit read, update, remove_attachment, replace_attachment and sync_attachments grants on the selected mail account. Preview uses read access and cannot mutate. A plan hash binds the account, draft ID, version, content, inventory, directives and staged fingerprints; it is not permission. Apply requires a fresh matching preview binding and native critical allow-once, even with general prompts disabled. Revalidate before execution and between writes. Verify all uploads by identity and downloaded digest before removing any originals. Graph does not provide atomicity across these requests; edits can race the last check. On drift or uncertainty stop, compare receipts against a fresh inventory and never roll back destructively.
 
 Native draft attachment prompts fit the 512-character host limit. Long or unsafe labels show a sanitized prefix and suffix with # and the first 16 hex digits of SHA-256 over the original UTF-8 value. Compare sync counts and the complete binding with the read-only preview before approving; deny if the target or plan cannot be identified. Display references never replace full execution inputs.
@@ -679,7 +689,7 @@ follow the named planner or adapter for the narrower decision.
 | `outlook_mail_write` | `add_message_attachment` | `planMailWrite`, `mailWrite` | Read MIME and recheck target before POST | `mail-message-attachment.integration` | Target sent during read |
 | `outlook_mail_write` | `remove_attachment` | `inspectRemoval`, `removeDraftFile` | Guarded attachment DELETE and readback | `draft-inventory`, `mail-workspace-attachment.integration` | Remove an unreviewed ID |
 | `outlook_mail_write` | `replace_attachment` | `checkReplacementGrants`, `replaceDraftFile` | Verify upload before removing original | `mail-replacement.integration` | Delete on digest mismatch |
-| `outlook_mail_write` | `sync_attachments` | `inspectSync`, `draft-sync.ts::syncPlan`, `reconcileDraft` | [Preview and apply](#draft-attachment-reconciliation); verify uploads before deletes | `mail-sync.integration`, `draft-sync` | Replay lost DELETE without readback |
+| `outlook_mail_write` | `sync_attachments` | `draft-sync.ts::syncPlan` and `syncPreflight`; `inspectSync` → `reconcileDraft` | [Preview and apply](#draft-attachment-reconciliation); verify uploads before deletes | `mail-sync.integration`, `draft-sync` | Replay lost DELETE without readback |
 | `outlook_calendar_read` | `list_calendars`, `list_events`, `search_events`, `get_event` | `calendarRead`, `eventMatchesSearch` | Scoped calendar and view GETs | `execution-contracts.integration`, `policy` | Leak another calendar |
 | `outlook_calendar_read` | `get_schedule`, `find_slots` | `calendarRead`, `authorizeAvailability`, `outlook-availability.ts::rankSlots` | Schedule requests and coverage projection | `outlook-availability` | Treat missing coverage as free |
 | `outlook_calendar_read` | `list_attachments`, `download_attachment` | `calendarRead` | Event metadata or private media | `outlook-attachment.integration` | Bypass event scope |
