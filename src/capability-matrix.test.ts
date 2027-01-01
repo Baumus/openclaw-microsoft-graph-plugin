@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { inventory } from "./fixtures/capability-examples.js";
 import * as graph from "./graph.js";
 import * as downloads from "./attachment-download.js";
 import * as mutations from "./onedrive-mutation.js";
@@ -9,7 +11,9 @@ import * as state from "./plugin-state.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { matrix, checkInventory, type Row } from "./capability-matrix.js";
 import { authorizeOperation, authorizeRoot, GraphPolicySchema, mailDeltaResource, validatePolicy } from "./policy.js";
-import entry from "./index.js";
+import { Value } from "typebox/value";
+import * as authorization from "./policy.js";
+import entry, { classifyApproval } from "./index.js";
 import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 
 function registry(config: object = { policy: graphPolicyFixture() }, agentId = "main") {
@@ -25,13 +29,6 @@ function registry(config: object = { policy: graphPolicyFixture() }, agentId = "
     on: (name: string, handler: any) => { hooks[name] = handler; }, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   } as any);
   return { tools, hooks, context };
-}
-
-function inventory(tools: Map<string, any>): string[] {
-  return [...tools].flatMap(([name, tool]) => {
-    const field = tool.parameters.properties.action;
-    return field ? (field.anyOf ?? [field]).map((v: any) => name + "." + v.const) : [name];
-  });
 }
 
 const services = ["calendar", "mail", "todo", "contacts", "onedrive"] as const;
@@ -67,8 +64,21 @@ describe("capability matrix", () => {
     checkInventory(matrix, inventory(registry().tools));
   });
 
+  it("links every registered route to one decision owner, effect, test and unsafe case", () => {
+    const section = readFileSync("docs/ARCHITECTURE.md", "utf8").split("### Registered routes")[1];
+    const literals = (cell: string) => [...cell.matchAll(/`(\w+)`/g)].map(match => match[1]);
+    const documented = section.split("\n").filter(line => line.startsWith("| `")).flatMap(line => {
+      const [tools, actions, owner, effect, test, failure] = line.split("|").slice(1, -1).map(s => s.trim());
+      for (const cell of [owner, effect, test, failure]) expect(cell, line).toBeTruthy();
+      return literals(tools).flatMap(name => actions === "-" ? [name] : literals(actions).map(a => name + "." + a));
+    });
+    expect(documented.sort()).toEqual(inventory(registry().tools).sort());
+  });
+
   it("rejects omitted lifecycle rows, phantom actions and unreasoned exclusions", () => {
     const routes = inventory(registry().tools);
+    expect(() => checkInventory(matrix, routes.filter(r => r !== "outlook_mail_read.export_message")))
+      .toThrow("missing or duplicate registration outlook_mail_read.export_message");
     const omitted = matrix.filter(r => r.resource !== "taskAttachment" || r.operation !== "update");
     expect(() => checkInventory(omitted, routes)).toThrow("taskAttachment.update");
     expect(() => checkInventory(matrix, [...routes, "outlook_mail_write.phantom"])).toThrow("outlook_mail_write.phantom");
@@ -375,47 +385,87 @@ it.each(["missing", "unrelated request"])("detects one %s handler with unchanged
   await expect(probe("get_message")).rejects.toThrow("outlook_mail_read.get_message: missing dispatch");
 });
 
-it.each(implemented)("$resource.$operation dispatches $route", async ({ route, service, grants }) => {
+function checkGrants(route: string, expected: string[], observed: string[]) {
+  expect([...new Set(observed)].sort(), route + ": execution grants").toEqual([...expected].sort());
+}
+
+it("detects substituted permission even when both grants remain in policy", () => {
+  const row = implemented.find(r => r.route === "outlook_mail_write.send_draft")!;
+  expect(() => checkGrants(row.route, row.grants, ["draft"])).toThrow(row.route + ": execution grants");
+});
+
+it.each(implemented)("$resource / $operation dispatches $route", async ({ route, service, grants }) => {
   const [toolName, action] = route.split(".");
   const spies = boundaries();
   const policy = fixture();
+  if (service === "onedrive") {
+    // Include instruction preflight, but no unrelated root permissions.
+    const permissions = policy.services.onedrive.allowed_roots[0].agents.main.permissions;
+    for (const grant of ["read", "write", "delete"] as const) permissions[grant] = grants.includes(grant);
+  }
   const { tools, hooks, context } = registry({ policy });
   const tool = tools.get(toolName);
   if (service === "host") {
     const params = action ? { action } : toolName === "microsoft_graph_stage_sandbox_upload"
       ? { relativePath: "graph-transfer/file.txt", target: "onedrive_upload" } : {};
+    expect([...Value.Errors(tool.parameters, params)], route).toEqual([]);
+    expect(classifyApproval(toolName, params)).toBe("none");
     const result = await tool.execute(route, params);
     checkDispatch(route, service, spies, result.details);
     return;
   }
   const params = { ...(action ? { action } : { rootLabel: label }), ...probes[service][action ?? toolName] };
-  const mutation = toolName.endsWith("_write") || (service === "onedrive" && !grants.includes("read"));
+  expect([...Value.Errors(tool.parameters, params)], route).toEqual([]);
+  const mutation = toolName.endsWith("_write") || (service === "onedrive" && grants.some(g => g !== "read"));
+  const level = !mutation || action === "sync_attachments" ? "none"
+    : grants.some(g => ["send", "respond", "delete", "remove_attachment"].includes(g)) ? "critical" : "warning";
+  expect(classifyApproval(toolName, params)).toBe(level);
   const call = { toolName, params, toolCallId: route };
+  const roots = vi.spyOn(authorization, "authorizeRoot");
+  const preflight: string[] = [];
   if (mutation) {
     // Drop each prerequisite separately. Denied probes never open media or reach Graph.
     for (const grant of grants) {
       const restricted = fixture();
-      if (service === "onedrive") restricted.services.onedrive.allowed_roots[0].agents.main.permissions[grant as "write" | "delete"] = false;
+      if (service === "onedrive") restricted.services.onedrive.allowed_roots[0].agents.main.permissions[grant as "read" | "write" | "delete"] = false;
       else {
         const agent = restricted.services[service]!.agents.main;
         agent.operations = agent.operations.filter(g => g !== grant);
       }
-      const gate = await registry({ policy: restricted }).hooks.before_tool_call(call, context);
+      const restrictedRegistry = registry({ policy: restricted });
+      const gate = await restrictedRegistry.hooks.before_tool_call(call, context);
+      if (toolName === "onedrive_delete" && grant === "read") {
+        // Delete checks instruction access at execution, after approval.
+        await gate.requireApproval.onResolution("allow-once");
+        const denied = await restrictedRegistry.tools.get(toolName).execute(route, params);
+        expect(denied.details.error).toBe("access_denied");
+        expect(spies.onedrive_delete).not.toHaveBeenCalled();
+        continue;
+      }
       expect(gate, "missing " + grant).toMatchObject({ block: true });
       expect(gate.blockReason).toContain("access_denied");
       expect(fetch).not.toHaveBeenCalled();
     }
+    roots.mockClear();
     const gate = await hooks.before_tool_call(call, context);
+    preflight.push(...roots.mock.calls.map(([, , , grant]) => "onedrive." + grant));
     if (action === "sync_attachments") {
       // The inventory probe is deliberately read-only; apply is exercised separately.
       expect(gate).toBeUndefined();
     } else {
       expect(gate.block, gate.blockReason).not.toBe(true);
+      expect(gate.requireApproval.severity).toBe(level);
       await gate.requireApproval.onResolution("allow-once");
     }
   }
   // Approval inspection must never count as execution evidence.
   vi.clearAllMocks();
+  const operations = vi.spyOn(authorization, "authorizeOperation");
   const result = await tool.execute(route, params);
+  checkGrants(route, grants.map(g => service + "." + g), [
+    ...operations.mock.calls.map(([, , owner, grant]) => owner + "." + grant),
+    ...preflight,
+    ...roots.mock.calls.map(([, , , grant]) => "onedrive." + grant),
+  ]);
   checkDispatch(route, service, spies, result.details);
 });
