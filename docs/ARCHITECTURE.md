@@ -660,6 +660,11 @@ these diagnostics participates in disclosure or miss proof. See the 530
 queue and diagnostic tests, the 450 paging diagnostic tests and the 528
 registered paging case.
 
+The independent host-only proof field records a staged root blocking
+the miss walk (root_pending) or a failed reader rebind check
+(reader_replaced or generation_changed). Projection progress alone
+does not identify the proof blocker. An omitted field is inconclusive.
+
 Separately, the queue reports an actual root snapshot removal after
 reconciliation and successful persistence to the host (`microsoft_graph_catalog_reset`):
 `root_version_reset` for conflicting alias versions or `root_checkpoint_reset`

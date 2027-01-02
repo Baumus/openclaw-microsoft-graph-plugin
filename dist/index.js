@@ -1,4 +1,5 @@
 // src/connection-diagnostic.ts
+var proofStates = ["root_pending", "reader_replaced", "generation_changed"];
 var phases = ["projection", "prepare", "verify", "empty", "route", "reader", "filters"];
 var reasons = ["incomplete_projection", "ambiguous_alias", "budget_exhausted", "stale_revision", "unknown"];
 var gaps = [
@@ -33,7 +34,7 @@ function resetDiagnostics(info) {
     if (discardedLinked === true) emit("linked_continuation_discarded");
   };
 }
-function logInconclusive(info, phase, reason, gap, progress) {
+function logInconclusive(info, phase, reason, gap, progress, proof) {
   try {
     if (!phases.includes(phase)) return;
     const state = phase === "projection" && reason === "incomplete_projection" && gap === "link_unconfirmed" ? progress : void 0;
@@ -45,6 +46,7 @@ function logInconclusive(info, phase, reason, gap, progress) {
       reason: phase === "projection" && reason && reasons.includes(reason) ? reason : void 0,
       gap: (phase === "projection" || phase === "prepare") && gap && gaps.includes(gap) ? gap : void 0,
       progress: sampled ? "paging" : state && states.includes(state) ? state : void 0,
+      proof: proof && proofStates.includes(proof) ? proof : void 0,
       pass_pages: sampled ? pages2 : void 0,
       pass_age: sampled ? age : void 0
     }));
@@ -5880,7 +5882,11 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         if (t.drive === refreshingDrive) refreshing = true;
         const id4 = key(t);
         const snapshot2 = snapshots.get(id4);
-        if (!snapshot2?.checkpoint || !confirmed.has(id4) || failed.has(id4) || pending.has(id4)) return void 0;
+        if (!snapshot2?.checkpoint || !confirmed.has(id4) || failed.has(id4)) return void 0;
+        if (pending.has(id4)) {
+          if (id4 === key(root3)) scope?.onRootPending?.();
+          return void 0;
+        }
         evidence.push({
           kind: "delta",
           terminal: !!snapshot2.checkpoint,
@@ -16649,6 +16655,7 @@ var plugin = defineToolPlugin({
           let snapshotMiss = false;
           let connectionHint = false;
           let feedProgress;
+          let proofState;
           let projectionGap;
           let projectionReason;
           let phase = "route";
@@ -16914,7 +16921,9 @@ var plugin = defineToolPlugin({
                   (proof) => {
                     limited = proof;
                   },
-                  { directory: path, directOnly: !!directOnly }
+                  { directory: path, directOnly: !!directOnly, onRootPending: () => {
+                    proofState = "root_pending";
+                  } }
                 );
                 return completeScope ? oldest2 : void 0;
               };
@@ -16924,6 +16933,7 @@ var plugin = defineToolPlugin({
                 const bound = connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2);
                 if (!ready() || !bound) throw Error("access_denied");
                 canProve = bound === reader && reader.pageGeneration() === projectionGeneration;
+                if (!canProve) proofState = bound === reader ? "generation_changed" : "reader_replaced";
               }
               let oldest = canProve ? checkMiss() : void 0;
               if (oldest === void 0 && !limited && missingRules.size > 0 && missingRules.size <= ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES && reader && scopedExact && !ranked && ready() && !requestReason) {
@@ -16967,7 +16977,7 @@ var plugin = defineToolPlugin({
               }
               if (limited && ready() && (limited.status === "stale" || cached || search_strategy === "fast" || ordinaryFilename && search_strategy === void 0)) {
                 if (!cached && limited.status === "partial" && search_strategy === "fast")
-                  logInconclusive((line) => api.logger.info(line), phase, projectionReason, projectionGap, feedProgress);
+                  logInconclusive((line) => api.logger.info(line), phase, projectionReason, projectionGap, feedProgress, proofState);
                 return {
                   ok: true,
                   operation: "search",
@@ -17017,7 +17027,7 @@ var plugin = defineToolPlugin({
             };
           }
           if (search_strategy === "fast" && (ranked || search.mode === "filename_exact")) {
-            logInconclusive((line) => api.logger.info(line), phase, projectionReason, projectionGap, feedProgress);
+            logInconclusive((line) => api.logger.info(line), phase, projectionReason, projectionGap, feedProgress, proofState);
           }
           if (search_strategy === "fast" || ordinaryFilename && search_strategy === void 0) return {
             ok: true,

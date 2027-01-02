@@ -1,6 +1,8 @@
 import type { ConnectionPhase } from "./connection-hits.js";
 import type { FeedProgress, ProjectionGap, ProjectionReason } from "./connection-view.js";
 
+const proofStates=["root_pending","reader_replaced","generation_changed"] as const;
+export type ProofState=typeof proofStates[number];
 type Phase=ConnectionPhase|"route"|"reader"|"filters";
 const phases:readonly Phase[]=["projection","prepare","verify","empty","route","reader","filters"];
 const reasons:readonly ProjectionReason[]=["incomplete_projection","ambiguous_alias","budget_exhausted","stale_revision","unknown"];
@@ -30,7 +32,7 @@ export function resetDiagnostics(info:(line:string)=>void) {
 
 // Called only at the host's terminal fast-search fallback.
 export function logInconclusive(info:(line:string)=>void,
-  phase:Phase,reason?:ProjectionReason,gap?:ProjectionGap,progress?:FeedProgress) {
+  phase:Phase,reason?:ProjectionReason,gap?:ProjectionGap,progress?:FeedProgress,proof?:ProofState) {
   try {
     if(!phases.includes(phase)) return;
     const state=phase==="projection" && reason==="incomplete_projection" && gap==="link_unconfirmed"
@@ -42,6 +44,7 @@ export function logInconclusive(info:(line:string)=>void,
       reason:phase==="projection" && reason && reasons.includes(reason)?reason:undefined,
       gap:(phase==="projection" || phase==="prepare") && gap && gaps.includes(gap)?gap:undefined,
       progress:sampled?"paging":state && states.includes(state)?state:undefined,
+      proof:proof && proofStates.includes(proof)?proof:undefined,
       pass_pages:sampled?pages:undefined,pass_age:sampled?age:undefined}));
   } catch { /* Diagnostics cannot change the result. */ }
 }

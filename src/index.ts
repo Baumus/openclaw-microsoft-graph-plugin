@@ -2666,6 +2666,7 @@ const plugin = defineToolPlugin({
           let snapshotMiss = false;
           let connectionHint = false;
           let feedProgress:import("./connection-view.js").FeedProgress|undefined;
+          let proofState:import("./connection-diagnostic.js").ProofState|undefined;
           let projectionGap:import("./connection-view.js").ProjectionGap|undefined;
           let projectionReason:import("./connection-view.js").ProjectionReason|undefined;
           let phase:ConnectionPhase|"route"|"reader"|"filters"="route";
@@ -2863,7 +2864,7 @@ const plugin = defineToolPlugin({
                     return oneDriveAgentsSessionCache.cachedAcknowledgement({
                       sessionId,agentId:agent,rootPin,relativeDirectories:[""],requirePresentRoot:true
                     })!=="ready";
-                  },proof=>{limited=proof;},{directory:path,directOnly:!!directOnly});
+                  },proof=>{limited=proof;},{directory:path,directOnly:!!directOnly,onRootPending:()=>{proofState="root_pending";}});
                 return completeScope ? oldest : undefined;
               };
               // Projection may have yielded. Rebind before proving a miss, but
@@ -2874,6 +2875,7 @@ const plugin = defineToolPlugin({
                 const bound=connectionReaders.get(api)?.(account ?? "@legacy",bounded,token);
                 if(!ready() || !bound) throw Error("access_denied");
                 canProve=bound===reader && reader.pageGeneration()===projectionGeneration;
+                if(!canProve) proofState=bound===reader?"generation_changed":"reader_replaced";
               }
               let oldest=canProve ? checkMiss() : undefined;
               // Resolve at most one bounded batch under already checked parents.
@@ -2907,7 +2909,7 @@ const plugin = defineToolPlugin({
               if(limited && ready() && (limited.status==="stale" || cached || search_strategy==="fast" ||
                   (ordinaryFilename && search_strategy===undefined))) {
                 if(!cached && limited.status==="partial" && search_strategy==="fast")
-                  logInconclusive(line=>api.logger.info(line),phase,projectionReason,projectionGap,feedProgress);
+                  logInconclusive(line=>api.logger.info(line),phase,projectionReason,projectionGap,feedProgress,proofState);
                 return {ok:true,operation:"search",root_label:rootLabel,
                   ...searchPage({...hintPage,coverage:{...hintPage.coverage,catalog_status:limited.status,
                     catalog_reason:limited.reason,
@@ -2931,7 +2933,7 @@ const plugin = defineToolPlugin({
           }
           // Host-only, fixed stage labels. No paths, caller data or provider errors.
           if(search_strategy==="fast" && (ranked || search.mode==="filename_exact")){
-            logInconclusive(line=>api.logger.info(line),phase,projectionReason,projectionGap,feedProgress);
+            logInconclusive(line=>api.logger.info(line),phase,projectionReason,projectionGap,feedProgress,proofState);
           }
           if (search_strategy === "fast" || (ordinaryFilename && search_strategy === undefined)) return { ok: true, operation: "search", root_label: rootLabel,
             items: [], truncated: false, scan_complete: false, match_satisfied: false,
