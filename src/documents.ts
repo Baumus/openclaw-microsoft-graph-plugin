@@ -283,7 +283,9 @@ function owner(config: Options, context: Context, account?: string): Owner {
     ),
   };
 }
-function register(binding: Owner, source: Source, hash: string, pin?:Pin) {
+type RetainAdmissionRollback = (cancel: () => void) => void;
+
+function register(binding: Owner, source: Source, hash: string, pin?:Pin, retainRollback?: RetainAdmissionRollback) {
   for (const [id, e] of sources) if (e.expires <= Date.now()) sources.delete(id);
   requireValid(
     sources.size < 512 &&
@@ -293,12 +295,16 @@ function register(binding: Owner, source: Source, hash: string, pin?:Pin) {
       /^[a-f0-9]{64}$/.test(hash),
   );
   const documentId = randomBytes(32).toString("hex");
-  sources.set(documentId, {
+  const entry: Entry = {
     ...binding,
     pin, source: { ...source },
     hash,
     expires: Date.now() + 600000,
+  };
+  retainRollback?.(() => {
+    if (sources.get(documentId) === entry) sources.delete(documentId);
   });
+  sources.set(documentId, entry);
   return { documentId };
 }
 export function admitDownload(
@@ -308,6 +314,7 @@ export function admitDownload(
   source: Source,
   hash: string,
   pin?:Pin,
+  retainRollback?: RetainAdmissionRollback,
 ) {
   const failure = (error: string) => pin
     ? { ok: false, error, documentReady: false, downloadSucceeded: true }
@@ -322,7 +329,7 @@ export function admitDownload(
     return failure("document_context_denied");
   }
   try {
-    return register(binding, source, hash, pin);
+    return register(binding, source, hash, pin, retainRollback);
   } catch {
     return failure("document_registration_failed");
   }

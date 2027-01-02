@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
@@ -323,6 +324,19 @@ export async function readVaultRecoveryBasis(stateDir: string, keyValue: unknown
 
 /** Publish a newly consented credential only after OAuth scope validation. The
  * original record remains intact through sign-in and every pre-publication check. */
+// A vault generation also changes on ordinary refresh. Fence reauthorization
+// separately, including for accounts with no catalog. Missing is the initial
+// epoch for existing vaults. No credential material or vault migration.
+function authorizationFence(stateDir: string) {
+  return join(vaultCredentialDirectory(stateDir), ".authorization-epoch");
+}
+export function vaultAuthorizationEpoch(stateDir: string) {
+  const stat = lstatSync(authorizationFence(stateDir), { bigint: true, throwIfNoEntry: false });
+  if (!stat) return;
+  if (!stat.isFile() || stat.nlink !== 1n) throw unavailable();
+  return [stat.dev, stat.ino, stat.ctimeNs].join(":");
+}
+
 export async function replaceVaultCredentialAfterReauthorization(stateDir: string, keyValue: unknown, expectedBinding: string, credential: VaultCredential, recoveryMarkerMac?: string): Promise<VaultRecord> {
   const lock = await acquireVaultLock(stateDir, "reauthorize");
   try {
@@ -337,6 +351,14 @@ export async function replaceVaultCredentialAfterReauthorization(stateDir: strin
     // Keep the original authenticated quarantine in place until a new record is durable.
     if (!marker) await publishInitialMarker(stateDir, current, keyValue, lock);
     try {
+      // Fence before publication under the same lock. An ambiguous failure
+      // can invalidate old readers but cannot let them cross a replacement.
+      await replaceFileAtomic({
+        filePath: authorizationFence(stateDir), content: randomBytes(32).toString("hex"),
+        mode: 0o600, dirMode: 0o700, preserveExistingMode: false, copyFallbackOnPermissionError: false,
+        destinationHardlinks: "reject", syncTempFile: true, syncParentDir: true,
+        beforeRename: async () => { if (!await lock.verifyStillHeld()) throw new Error("credential_vault_locked"); },
+      });
       const published = await replaceRecord(stateDir, current, credential, keyValue, lock);
       await clearMarker(stateDir, keyValue, lock);
       return published;

@@ -3,14 +3,14 @@ import type {Pin} from "./documents.js";
 import {parseDriveItemResponse,GRAPH,drivePath,graphRequest,graphDigestRequest,safeId} from "./graph.js";
 import {followsOneDriveShortcuts,resolveOneDriveShortcutPath} from "./onedrive-shortcuts.js";
 
-export async function version(root:AllowedRoot, relativePath:string, token:string, signal:AbortSignal, ack?:string):Promise<Pin> {
+export async function version(root:AllowedRoot, relativePath:string, token:string, signal:AbortSignal, ack?:string, fetchFn: typeof fetch = fetch):Promise<Pin> {
   // Use the same authorized route as download. Its ordered identities include
   // the configured root, each alias and target, and the final physical item.
   const target = followsOneDriveShortcuts(root)
-    ? await resolveOneDriveShortcutPath(root,relativePath,token,signal,fetch,undefined,undefined,undefined,false,true)
+    ? await resolveOneDriveShortcutPath(root,relativePath,token,signal,fetchFn,undefined,undefined,undefined,false,true)
     : undefined;
   const drive = target?.ref.drive ?? root.drive_id;
-  const item=target ? target.metadata : await graphRequest(token,drivePath(root,relativePath)+"?$select=id,name,eTag,file,parentReference,remoteItem",{signal});
+  const item=target ? target.metadata : await graphRequest(token,drivePath(root,relativePath)+"?$select=id,name,eTag,file,parentReference,remoteItem",{signal},fetchFn);
   if(!item?.file || item.folder || item.remoteItem || !item.id ||
     (target ? target.canonicalName : item.name)!==relativePath.split("/").at(-1) ||
     !item.eTag || typeof item.eTag!=="string" || item.parentReference?.driveId!==drive)
@@ -24,14 +24,14 @@ export function unchanged(a:Pin,b:Pin){
     a.relativePath!==b.relativePath || a.rootLabel!==b.rootLabel) throw new Error("document_version_conflict");
 }
 
-async function compareBytes(root:AllowedRoot, pin:Pin, token:string, signal:AbortSignal, sha256:string){
-  const read=await graphDigestRequest(token,`/drives/${safeId(pin.drive)}/items/${safeId(pin.id)}/content`,16*1024*1024,signal);
-  const after = await version(root, pin.relativePath, token, signal);
+async function compareBytes(root:AllowedRoot, pin:Pin, token:string, signal:AbortSignal, sha256:string, fetchFn: typeof fetch = fetch){
+  const read=await graphDigestRequest(token,`/drives/${safeId(pin.drive)}/items/${safeId(pin.id)}/content`,16*1024*1024,signal,fetchFn);
+  const after = await version(root, pin.relativePath, token, signal, undefined, fetchFn);
   return { after, matches: read.sha256 === sha256 };
 }
 
-export async function verifyBytes(root: AllowedRoot, pin: Pin, token: string, signal: AbortSignal, sha256: string) {
-  const { after, matches } = await compareBytes(root, pin, token, signal, sha256);
+export async function verifyBytes(root: AllowedRoot, pin: Pin, token: string, signal: AbortSignal, sha256: string, fetchFn: typeof fetch = fetch) {
+  const { after, matches } = await compareBytes(root, pin, token, signal, sha256, fetchFn);
   unchanged(pin, after);
   return matches;
 }
