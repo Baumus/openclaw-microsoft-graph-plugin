@@ -100,7 +100,25 @@ export async function publishPrivateMediaBytes(bytes: Uint8Array, nameValue: unk
 }
 
 /** Transfer one policy-authorized OneDrive file as opaque bytes, without parsing or executing its content. */
-export async function downloadOneDriveFile(options: { expectedRoute?: {route?:string; etag:string}; root: AllowedRoot; relativePath: string; token: string; signal?: AbortSignal; fetchFn?: typeof fetch }) {
+type DriveDownload = { expectedRoute?: {route?:string; etag:string}; root: AllowedRoot; relativePath: string; token: string; signal?: AbortSignal; fetchFn?: typeof fetch };
+
+type TransferSave = typeof import("openclaw/plugin-sdk/media-store").saveMediaStream;
+
+type DriveFile = Awaited<ReturnType<typeof saveOneDriveFile>>;
+
+export function downloadOneDriveFile(options: DriveDownload): Promise<DriveFile>;
+export function downloadOneDriveFile<T>(options: DriveDownload, complete: (file: DriveFile) => Promise<T>,
+  check: () => void, retainRollback: (rollback: () => Promise<void>) => void): Promise<T>;
+export function downloadOneDriveFile<T>(options: DriveDownload, complete?: (file: DriveFile) => Promise<T>,
+  check?: () => void, retainRollback?: (rollback: () => Promise<void>) => void) {
+  // Keep verification, admission and sandbox staging inside the same transfer as the save.
+  return withTransfer("download", async save => {
+    const file = await saveOneDriveFile(options, save);
+    return complete ? complete(file) : file;
+  }, check, retainRollback);
+}
+
+async function saveOneDriveFile(options: DriveDownload, saveMediaStream: TransferSave) {
   const fetchFn = options.fetchFn ?? fetch;
   const target = options.relativePath && followsOneDriveShortcuts(options.root) ? await resolveShortcutRead(options.root, options.relativePath, options.token, options.signal, fetchFn,
     !!options.expectedRoute) : undefined;
@@ -133,25 +151,24 @@ export async function downloadOneDriveFile(options: { expectedRoute?: {route?:st
       reader?.releaseLock();
     }
   }
-  return withTransfer("download", async (saveMediaStream) => {
-    const saved = await saveMediaStream(source(), contentType, "inbound", ONEDRIVE_READ_MAX_BYTES, name, name);
-    if (!Number.isSafeInteger(saved.size) || saved.size !== streamedBytes || saved.size !== metadata.size) fail("invalid_provider_response");
-    const artifact = {
-      type: "file" as const,
-      id: saved.id,
-      uri: `media://inbound/${saved.id}`,
-      mimeType: sanitizeAttachmentMime(saved.contentType ?? contentType),
-      name,
-      sizeBytes: saved.size,
-    };
-    return {
-      item: { ...safeDriveItem(options.root, metadata), ...(target ? { parent: null, relative_path: options.relativePath } : {}) },
-      bytes: saved.size,
-      sha256: hash.digest("hex"),
-      artifact,
-      media: { outbound: false, attachments: [artifact] },
-    };
-  });
+  const saved = await saveMediaStream(source(), contentType, "inbound", ONEDRIVE_READ_MAX_BYTES, name, name);
+  if (!Number.isSafeInteger(saved.size) || saved.size !== streamedBytes || saved.size !== metadata.size) fail("invalid_provider_response");
+  const artifact = {
+    type: "file" as const,
+    id: saved.id,
+    uri: `media://inbound/${saved.id}`,
+    mimeType: sanitizeAttachmentMime(saved.contentType ?? contentType),
+    name,
+    sizeBytes: saved.size,
+  };
+  return {
+    item: { ...safeDriveItem(options.root, metadata), ...(target ? { parent: null, relative_path: options.relativePath } : {}) },
+    bytes: saved.size,
+    sha256: hash.digest("hex"),
+    artifact,
+    media: { outbound: false, attachments: [artifact] },
+  };
+
 }
 
 function attachmentBasePath(owner: OutlookAttachmentOwner, attachmentId: string): string {
