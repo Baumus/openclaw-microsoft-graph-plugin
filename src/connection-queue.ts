@@ -228,6 +228,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
   // Diagnostic only: a running probe is no longer eligible for edge proof.
   let probingId:string|undefined;
   let busy = false;
+  let refreshingDrive:string|undefined;
   const idleWaiters = new Set<()=>void>();
   let throttledUntil=store?.retryAt() ?? 0;
   const run = async (signal:AbortSignal) => {
@@ -240,6 +241,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
       const id = [...due.keys()].find(k=>due.get(k)! <= Date.now());
       if (id !== undefined) {
         const target = targets.get(id)!;
+        refreshingDrive=target.drive;
         if(missingFolders.delete(id)) candidateRevision++;
         const prior = snapshots.get(id);
         const publish=(changes:readonly import("./connection-feed.js").Change[],checkpoint:string|undefined,successMs:number)=>{
@@ -420,6 +422,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
       return next;
     } finally {
       probingId=undefined;
+      refreshingDrive=undefined;
       busy = false;
       for (const wake of idleWaiters) wake();
     }
@@ -448,12 +451,16 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
       const start=revision;
       const ready=()=>!invalid && revision===start && current() && authorized() &&
         rootIds.includes(key(root)) && confirmed.has(key(root));
-      if(!ready() || (busy && !onLimited)) return undefined;
+      if(!ready() || (busy && !scope && !onLimited)) return undefined;
       const directory=scope?.directory ?? "";
       const prefix=directory ? directory+"/" : "";
       let reached=0,matched=false;
+      // A scoped walk includes linked drives. A refresh on any of them
+      // fences the proof, even when it targets another alias of that drive.
+      let refreshing=busy && (!scope || refreshingDrive===undefined);
       const evidence:SourceEvidence[]=[];
       const tree=logicalFiles(root,t=>{
+        if(t.drive===refreshingDrive) refreshing=true;
         const id=key(t);
         const snapshot=snapshots.get(id);
         if(!snapshot?.checkpoint || !confirmed.has(id) || failed.has(id) || pending.has(id)) return undefined;
@@ -470,7 +477,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
       },undefined,path=>{if(path===directory) reached++;},(file,row)=>{matched ||= match(file.path,file.driveId,row);});
       if(reached!==1) return undefined;
       if(matched || !ready()) return undefined;
-      const proof=connectionCoverage(evidence,tree.complete && !busy,Date.now(),{deterministic:true,exhausted:true,anyHit:false});
+      const proof=connectionCoverage(evidence,tree.complete && !refreshing,Date.now(),{deterministic:true,exhausted:true,anyHit:false});
       if(proof.status==="stale" || proof.status==="partial") onLimited?.(proof);
       return proof.status==="synced" && proof.noMatch ? proof.oldest : undefined;
     },
