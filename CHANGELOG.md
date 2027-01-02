@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.54.0-rc.7.51
+
+- Keep interactive OneDrive discovery independent of background sync. Recheck access and folder instructions before returning results, including after restart (#449, #451).
+- Improve recovery after interrupted sync and retire obsolete catalog entries when access changes (#450, #452). Private M2 acceptance is pending.
+
 ## 3.54.0-rc.7.50
 
 - Keep verified OneDrive search results when a separate route is denied or incomplete. Only verified paths participate in ranking and output (#555, #530). Private search acceptance remains outstanding.
