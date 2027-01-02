@@ -336,7 +336,7 @@ it.each(["active-invalid","disabled-retry","moved-db","failed-retirement","offli
   }finally{release();unblock();await service.stop();}
 },10000);
 
-async function registeredWorker(subtree:boolean,graph:(url:URL)=>Response){
+async function registeredWorker(subtree:boolean,graph:(url:URL)=>Response|Promise<Response>){
   const outer=realpathSync(mkdtempSync(join(process.platform==="linux"?"/tmp":tmpdir(),"connection-worker-")));dirs.push(outer);
   const state=join(outer,"private");mkdirSync(state,{mode:0o700});
   vi.stubEnv("OPENCLAW_STATE_DIR",state);
@@ -345,10 +345,14 @@ async function registeredWorker(subtree:boolean,graph:(url:URL)=>Response){
   if(!subtree){root.path="/";delete root.agents_instructions;}
   await createVaultCredential(accountStateDir(state,"work"),{clientId:"synthetic-client",tenant:"common",
     refreshToken:"synthetic-refresh",scopes:["Files.Read","offline_access"]},key);
-  let service:any;
+  let service:any,tool:any;
   entry.register({pluginConfig:{enabled:true,credentialVaultKey:key,accounts:{work:policy}},
     runtime:{state:{resolveStateDir:()=>state}},registerService(s:any){if(s.id==="microsoft-graph-onedrive-catalog")service=s;},
-    registerGatewayMethod(){},registerTool(){},on(){},logger:{info(){},warn(){},error(){}}} as any);
+    registerGatewayMethod(){},registerTool(factory:any){
+      const ctx={agentId:"fixture-reader",sessionKey:"synthetic",sessionId:"synthetic-session"};
+      const candidate=(typeof factory==="function"?factory:factory.create)(ctx);
+      if(candidate.name==="onedrive_search")tool=candidate;
+    },on(){},logger:{info(){},warn(){},error(){}}} as any);
   vi.stubGlobal("fetch",async(input:string)=>{
     const url=new URL(input),path=url.pathname;
     if(url.hostname==="login.microsoftonline.com") return Response.json({access_token:"synthetic-service-access",scope:"Files.Read",expires_in:3600,
@@ -356,7 +360,8 @@ async function registeredWorker(subtree:boolean,graph:(url:URL)=>Response){
     if(path.endsWith("/me/drive"))return Response.json({id:root.drive_id});
     return graph(url);
   });
-  return {service,root,state,key};
+  const search=async(params:object)=>(await tool.execute("search",params)).details;
+  return {service,root,state,key,search};
 }
 
 it.each(["success","wrong-drive","probe-403","page-403"])("449: registered trusted subtree: %s",async mode=>{
@@ -447,3 +452,73 @@ it.each([403,404,200])("530: registered worker keeps B paging after linked A pro
     expect(pages[1]!-probe).toBeLessThan(5000);
   } finally {await service.stop();}
 });
+
+it("450: registered worker backfills unchanged shortcuts after a live grant expansion",async()=>{
+  const cursors:(string|null)[]=[];
+  const link={id:"alias",name:"Shared",folder:{},eTag:"v1",
+    parentReference:{driveId:"synthetic-drive",id:"synthetic-root"},
+    remoteItem:{id:"linked",folder:{},parentReference:{driveId:"B"}}};
+  const child={id:"unchanged",name:"Archive.pdf",file:{},eTag:"v1",
+    parentReference:{driveId:"B",id:"linked"}};
+  let waiting=false,release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const {service,root,state,key,search}=await registeredWorker(false,async url=>{
+    const path=url.pathname;
+    const cursor=url.searchParams.get("token");
+    const page=(value:unknown[],token:string)=>Response.json({value,
+      "@odata.deltaLink":url.origin+path+"?token="+token});
+    if(path.endsWith("/synthetic-root"))return Response.json({id:"synthetic-root",folder:{},parentReference:{driveId:"synthetic-drive"}});
+    if(path.endsWith("/alias"))return Response.json(link);
+    if(path.endsWith("/linked"))return Response.json(link.remoteItem);
+    if(path.endsWith("/synthetic-root/delta")){
+      cursors.push(cursor);
+      // The provider never changes: incremental requests have no events.
+      return page(cursor?[]:[link],root.shortcut_bindings?"filtered":"complete");
+    }
+    if(path.endsWith("/synthetic-root/children"))return Response.json({value:[link]});
+    if(path.endsWith("/linked/delta")){
+      waiting=true;
+      await gate;
+      return page(cursor?[]:[child],"linked-end");
+    }
+    return Response.json({error:{code:"itemNotFound"}},{status:404});
+  });
+  root.agents_instructions="trusted";
+  root.shortcut_bindings=[];
+  const pause=setTimeout;
+  vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout"]});
+  const advance=async(done:()=>boolean)=>{
+    for(let i=0;i<200 && !done();i++){
+      await vi.advanceTimersByTimeAsync(1000);
+      await new Promise(resolve=>pause(resolve,10));
+    }
+    expect(done()).toBe(true);
+  };
+  const coverage=async()=>{
+    const result=await search({accountId:"work",rootLabel:root.label,mode:"filename_exact",
+      query:"Absent.pdf",findAll:false,search_strategy:"fast"});
+    expect(result.error).toBeUndefined();
+    return result.coverage;
+  };
+  try {
+    await service.start();
+    await advance(()=>cursors.length===2);
+    const dir=join(state,"microsoft-graph-connections");
+    const db=join(dir,readdirSync(dir).find(name=>name.endsWith(".sqlite"))!);
+    const feeds=()=>inspectFixture(db,key).feeds;
+    expect(feeds()).toEqual([]);
+    expect(waiting).toBe(false);
+    delete root.shortcut_bindings;
+    await advance(()=>waiting);
+    expect(cursors).toEqual([null,null,null]);
+    expect(JSON.stringify(feeds())).not.toMatch(/filtered|Archive.pdf/);
+    const partial=await coverage();
+    expect(partial.catalog_status).toBe("partial");
+    expect(partial.catalog_no_match).not.toBe(true);
+    expect(partial.catalog_as_of).toBeUndefined();
+    release();
+    await advance(()=>feeds().length===2);
+    expect(JSON.stringify(feeds())).toContain("Archive.pdf");
+    expect(await coverage()).toMatchObject({catalog_status:"synced",catalog_no_match:true});
+  } finally {release();await service.stop();}
+},10000);
