@@ -1,4 +1,4 @@
-import {expect,it} from "vitest";
+import {expect,it,vi} from "vitest";
 import {retainedRows, type RetentionView} from "./connection-retention.js";
 function retainableFeeds(views:RetentionView[],source:(target:typeof a)=>import("./connection-feed.js").FeedItem[]) {
   const feeds=new Map<string,import("./connection-feed.js").FeedItem[]>();
@@ -185,4 +185,38 @@ it("449: drops a revoked reader's rows and checkpoint before a denied refresh",a
     expect(result.files).toEqual([]);
     store.close();
   } finally {db.close();}
+});
+
+it("450: removes the last reader of a row during Retry-After without restarting Graph early",async()=>{
+  const db=new DatabaseSync(":memory:");
+  vi.useFakeTimers();
+  try {
+    const store=generationStore(db,Buffer.alloc(32,1),{account:"a",tenant:"t",principal:"p",epoch:"e"},()=>true);
+    const signal=new AbortController().signal;
+    const remaining={root:a,allowed:(path:string)=>path==="shared"};
+    const revoked={root:a,allowed:(path:string)=>path==="withdrawn"};
+    const initial=connectionQueue([a],()=>true,async(_,cursor)=>{
+      if(cursor) throw new FeedFailure(429,"600");
+      return {changes:[file("shared"),file("withdrawn")],checkpoint:"prior-token"};
+    },store,undefined,[remaining,revoked],"both");
+    await initial(signal);
+    vi.advanceTimersByTime(120000);
+    await expect(initial(signal)).rejects.toBeInstanceOf(FeedFailure);
+    expect(store.read()!.data!.toString()).toContain("withdrawn");
+    const cursors:unknown[]=[];
+    const restarted=connectionQueue([a],()=>true,async(_,cursor)=>{
+      cursors.push(cursor);
+      return {changes:[file("shared")],checkpoint:"fresh"};
+    },store,undefined,[remaining],"narrowed");
+    expect(store.read()!.data!.toString()).not.toMatch(/withdrawn|prior-token/);
+    vi.advanceTimersByTime(599999);
+    await restarted(signal);
+    expect(cursors).toEqual([]);
+    expect(restarted.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+    vi.advanceTimersByTime(1);
+    await restarted(signal);
+    expect(cursors).toEqual([undefined]);
+    expect(store.read()!.data!.toString()).toContain("shared");
+    store.close();
+  } finally {vi.useRealTimers();db.close();}
 });
