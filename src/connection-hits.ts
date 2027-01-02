@@ -11,7 +11,8 @@ export type ConnectionPhase="projection"|"prepare"|"verify"|"empty";
 // Treat the queue as hints. Verify matching paths independently before deduplication.
 export async function exactConnectionHits(queue:ReturnType<typeof connectionQueue>,root:AllowedRoot,
   token:string,signal:AbortSignal,exact:string,current:()=>boolean,
-  prepare:(directories:string[])=>Promise<boolean>, directory="", directOnly=false, ranked=false, phase?:(value:ConnectionPhase,reason?:ProjectionReason,gap?:ProjectionGap,progress?:FeedProgress)=>void) {
+  prepare:(directories:string[])=>Promise<boolean>, directory="", directOnly=false, ranked=false, phase?:(value:ConnectionPhase,reason?:ProjectionReason,gap?:ProjectionGap,progress?:FeedProgress)=>void,
+  acknowledged?:(rule:{relativePath:string;drive:string;item:string;version?:string})=>boolean) {
   const score=ranked ? routeRanker(exact) : undefined;
   const prefix=directory ? directory+"/" : "";
   const matches=(path:string)=>path.startsWith(prefix) &&
@@ -19,6 +20,7 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
     (score ? Number.isFinite(score(path)) : fold(path.slice(path.lastIndexOf("/")+1))===exact);
   const pins:NonNullable<AllowedRoot["shortcut_bindings"]>=[];
   const rows=new Map<string,FeedItem>();
+  const nestedRules=new Map<string,string[]>();
   const routes = new Map<string, Set<string>>();
   const identity = (file: {driveId: string; itemId: string}) =>
     JSON.stringify([file.driveId, file.itemId]);
@@ -42,7 +44,22 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
     if(!prepared.has(parent)){
       prepared.set(parent,false);
       try {
-        if(!current() || !await prepare(ancestors(path))) return false;
+        const chain=ancestors(path);
+        if(!current() || !await prepare(chain)) return false;
+        // A cached acknowledgement can predate the confirmed Delta rows.
+        // Bind each nested rule to its logical path and enclosing drive.
+        if(root.agents_instructions==="trusted"){
+          let drive=root.drive_id;
+          for(const directory of chain){
+            drive=rows.get(directory)?.target?.drive ?? drive;
+            const rules=nestedRules.get(directory);
+            if(!rules) continue;
+            if(rules.length!==1) return false;
+            const relativePath=rules[0]!;
+            const rule=rows.get(relativePath)!;
+            if(!acknowledged?.({relativePath,drive,item:rule.id,version:rule.version})) return false;
+          }
+        }
         prepared.set(parent,true);
       } catch {
         return false;
@@ -62,6 +79,12 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
     allowed:(path,row)=>{
       if(rows.has(path)) throw ambiguousAlias;
       rows.set(path,row);
+      if(!row.folder && path.includes("/") && fold(row.name)==="agents.md"){
+        const parent=path.slice(0,path.lastIndexOf("/"));
+        const rules=nestedRules.get(parent) ?? [];
+        rules.push(path);
+        nestedRules.set(parent,rules);
+      }
       if(row.target) {
         const parent=path.slice(0,Math.max(0,path.lastIndexOf("/")));
         const enclosing=pins.filter(p=>parent===p.path || parent.startsWith(p.path+"/"))
