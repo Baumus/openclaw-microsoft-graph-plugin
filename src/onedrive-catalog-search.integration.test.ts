@@ -3660,10 +3660,23 @@ it("451: physical pages",async()=>{
     expect([...first.items,...second.items].flatMap(row=>row.alias_paths).sort())
       .toEqual(["Mirror/Müller-007.txt","Müller-007.txt","Shared/Müller-007.txt"]);
     const next=await f.run(params);
+    expect(next.continuation).toEqual(expect.any(String));
+    const other=await f.otherSearch(params);
+    expect(other.continuation).toEqual(expect.any(String));
+    expect(other.items).toHaveLength(1);
     f.root.agents["fixture-reader"].permissions.read=false;
+    f.calls.length=0;
     const denied=await f.run({...params,continuation:next.continuation});
     expect(denied.error).toBeTruthy();
     expect(denied.items).toBeUndefined();
+    expect(denied.continuation).toBeUndefined();
+    expect(f.calls).toEqual([]);
+    const remaining=await f.otherSearch({...params,continuation:other.continuation});
+    expect(remaining.error).toBeUndefined();
+    expect(remaining.continuation).toBeUndefined();
+    expect(remaining.items).toHaveLength(1);
+    expect([...other.items,...remaining.items].flatMap(row=>row.alias_paths).sort())
+      .toEqual(["Mirror/Müller-007.txt","Müller-007.txt","Shared/Müller-007.txt"]);
   } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
 });
 
