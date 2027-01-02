@@ -1295,6 +1295,24 @@ export async function driveReadInstructionsCandidate(root: AllowedRoot, relative
   }
 }
 
+/** Metadata alone can race the download. Only a complete response carrying
+ * the same strong validator can witness the bytes for a dated miss. */
+export async function driveReadResolvedInstruction(root: AllowedRoot, relativePath: string, token: string,
+  maxBytes: number, signal: AbortSignal | undefined, fetchFn: typeof fetch,
+  target: { pathname: string; ref: { drive: string; id: string }; metadata: { eTag?: unknown } }) {
+  const version = target.metadata.eTag;
+  let witnessed = false;
+  const bytes = await driveReadInstructionsCandidate(root, relativePath, token, maxBytes, signal, async (input, init) => {
+    const response = await fetchFn(input, init);
+    witnessed = response.status === 200 && !response.headers.has("content-range") &&
+      response.headers.get("etag") === version;
+    return response;
+  }, target.pathname);
+  if (!bytes || !witnessed || typeof version !== "string" || version.length > 1024 ||
+      !/^"[^"\x00-\x20\x7f]+"$/.test(version)) return bytes;
+  return { bytes, binding: { drive: target.ref.drive, item: target.ref.id, version } };
+}
+
 export async function driveWriteBytes(root: AllowedRoot, relativePath: string, token: string, content: Uint8Array, contentType: string, maxBytes: number | undefined, update: boolean, signal?: AbortSignal, fetchFn: typeof fetch = fetch) {
   validateDriveWriteBytes(relativePath, content, contentType, maxBytes);
   const sourceByteSize = content.byteLength;

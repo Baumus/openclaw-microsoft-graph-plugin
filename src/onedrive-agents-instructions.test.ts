@@ -11,6 +11,28 @@ const encoded = (value: string) => new TextEncoder().encode(value);
 const base = { agentId: "agent-a", sessionId: "session-a", rootPin: "drive:item", rootLabel: "workspace" };
 
 describe("OneDrive AGENTS.md session cache", () => {
+  it("keeps witnessed versions private and bound to the acknowledged session, route, item and content lifetime", async () => {
+    vi.useFakeTimers();
+    try {
+      const cache = new OneDriveAgentsSessionCache();
+      const binding = { drive: "drive-one", item: "item-one", version: '"private-version"' };
+      const request = { ...base, relativeDirectory: "Local", load: async (path: string) =>
+        path === "AGENTS.md" ? encoded("root") : { bytes: encoded("local"), binding } };
+      const evidence = { ...base, relativePath: "Local/AGENTS.md", ...binding };
+      const challenge = await cache.discover(request);
+      expect(JSON.stringify(challenge)).not.toMatch(/private-version|drive-one|item-one/);
+      expect(cache.acknowledgedVersion(evidence)).toBe(false);
+      await cache.discover({ ...request, acknowledgement: challenge.acknowledgement });
+      expect(cache.acknowledgedVersion(evidence)).toBe(true);
+      for (const change of [{ drive: "other" }, { item: "other" }, { version: undefined }, { version: '"other"' },
+        { sessionId: "other" }, { agentId: "other" }, { rootPin: "other" }, { relativePath: "Mirror/AGENTS.md" }]) {
+        expect(cache.acknowledgedVersion({ ...evidence, ...change })).toBe(false);
+      }
+      vi.setSystemTime(Date.now() + ONEDRIVE_AGENTS_CONTENT_MAX_AGE_MS);
+      expect(cache.acknowledgedVersion(evidence)).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("does not renew absolute content freshness through frequent discovery", async () => {
     const cache = new OneDriveAgentsSessionCache();
     let content = "version-one";

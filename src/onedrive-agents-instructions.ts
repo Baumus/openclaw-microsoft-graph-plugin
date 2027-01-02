@@ -26,7 +26,10 @@ export const ONEDRIVE_AGENTS_CACHE_LIMITS: OneDriveAgentsCacheLimits = {
   ttlMs: 12 * 60 * 60 * 1_000,
 };
 
+type InstructionBinding = { drive: string; item: string; version: string };
+type Candidate = Uint8Array | null | { bytes: Uint8Array; binding: InstructionBinding };
 type PresentEntry = {
+  binding?: InstructionBinding;
   present: true;
   relativePath: string;
   content: string;
@@ -81,7 +84,7 @@ export type OneDriveAgentsInstructionsResult = {
   instructions?: OneDriveAgentsInstruction[];
 };
 
-type LoadCandidate = (relativePath: string, signal?: AbortSignal) => Promise<Uint8Array | null>;
+type LoadCandidate = (relativePath: string, signal?: AbortSignal) => Promise<Candidate>;
 
 function assertPositiveInteger(value: number): void {
   if (!Number.isSafeInteger(value) || value < 1) throw new Error("invalid_cache_limits");
@@ -120,7 +123,8 @@ function candidatePathsForDirectories(relativeDirectories: string[]): string[] {
   return [...paths];
 }
 
-function decodeInstruction(relativePath: string, bytes: Uint8Array | null): CacheEntry {
+function decodeInstruction(relativePath: string, candidate: Candidate): CacheEntry {
+  const { bytes, binding } = candidate && !(candidate instanceof Uint8Array) ? candidate : { bytes: candidate, binding: undefined };
   if (bytes === null) return { present: false, relativePath };
   if (bytes.byteLength > ONEDRIVE_AGENTS_MAX_FILE_BYTES) throw new Error("instruction_file_too_large");
   let content: string;
@@ -128,6 +132,7 @@ function decodeInstruction(relativePath: string, bytes: Uint8Array | null): Cach
   catch { throw new Error("invalid_instruction_encoding"); }
   return {
     present: true,
+    binding,
     relativePath,
     content,
     bytes: bytes.byteLength,
@@ -215,6 +220,17 @@ export class OneDriveAgentsSessionCache {
       return receiptMatches(receiptForChain(root, chainHash), params.acknowledgement) ? "ready" : "invalid";
     }
     return chain.every((entry) => root.acknowledgedEntries.has(`${entry.relativePath}\u0000${entry.sha256}`)) ? "ready" : "discover";
+  }
+
+  /** Match only a witnessed read of this exact logical rule, never an absent cache entry. */
+  acknowledgedVersion(params: { sessionId: string; agentId: string; rootPin: string; relativePath: string;
+    drive: string; item: string; version?: string }): boolean {
+    const { sessionId, agentId, rootPin, relativePath, drive, item, version } = params;
+    const directory = relativePath.slice(0, relativePath.lastIndexOf("/"));
+    if (!version || relativePath !== directory + "/AGENTS.md" ||
+        this.cachedAcknowledgement({ sessionId, agentId, rootPin, relativeDirectories: [directory], requirePresentRoot: true }) !== "ready") return false;
+    const entry = this.roots.get(rootCacheKey(sessionId, agentId, rootPin))?.entries.get(relativePath);
+    return !!entry?.present && entry.binding?.drive === drive && entry.binding.item === item && entry.binding.version === version;
   }
 
   private prune(now: number): void {
