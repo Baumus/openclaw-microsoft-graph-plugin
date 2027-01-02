@@ -1666,6 +1666,7 @@ async function scopedCandidates(root3, view, match, limit3) {
   try {
     if (!Number.isSafeInteger(limit3) || limit3 < 1 || limit3 > 100 || !view.current()) return deny();
     if (await view.preflight(root3) !== true || !view.current()) return deny();
+    const independent = view.independentRoutes && view.uniquePhysical && !view.requireComplete;
     const files = [];
     const seen = /* @__PURE__ */ new Set();
     const key4 = (file) => JSON.stringify([file.driveId, file.itemId]);
@@ -1694,6 +1695,7 @@ async function scopedCandidates(root3, view, match, limit3) {
       if (view.uniquePhysical) {
         identities.add(key4(file));
         if (identities.size > limit3 || output.size >= 200) throw routeLimit;
+        if (independent) routes.push(file);
       } else {
         if (routes.length >= limit3) return;
         routes.push(file);
@@ -1701,9 +1703,11 @@ async function scopedCandidates(root3, view, match, limit3) {
       output.add(routeKey2(file));
     });
     if (!view.current()) return deny();
+    if (independent && projected.exhausted) return deny("budget_exhausted");
+    if (independent && !projected.complete && !routes.length) return deny("incomplete_projection");
     const failure = projectionFailure(projected, !!view.requireComplete);
     if (failure) return deny(failure);
-    if (view.uniquePhysical && identities.size) {
+    if (view.uniquePhysical && !independent && identities.size) {
       const aliases = walk((file) => {
         if (!identities.has(key4(file))) return;
         if (routes.length >= 200) throw routeLimit;
@@ -1726,7 +1730,7 @@ async function scopedCandidates(root3, view, match, limit3) {
       if (!view.current()) return deny();
       if (verified !== true) {
         if (!view.uniquePhysical || verified !== false) return deny();
-        rejected.add(identity2);
+        if (!independent) rejected.add(identity2);
         continue;
       }
       if (!output.has(routeKey2(file)) || view.uniquePhysical && seen.has(identity2)) continue;
@@ -1734,114 +1738,11 @@ async function scopedCandidates(root3, view, match, limit3) {
       files.push(file);
     }
     const accepted = files.filter((file) => !rejected.has(key4(file)));
-    if (rejected.size && !accepted.length) return deny();
+    if ((rejected.size || independent && routes.length) && !accepted.length) return deny();
     return view.current() ? { status: "partial", files: accepted } : deny();
   } catch (error) {
     return deny(error === ambiguousAlias ? "ambiguous_alias" : error === routeLimit ? "budget_exhausted" : "unknown");
   }
-}
-
-// src/connection-token.ts
-function checkpointToken(validatedUrl) {
-  const params = new URL(validatedUrl).searchParams;
-  const tokens2 = params.getAll("token");
-  if (tokens2.length !== 1 || !tokens2[0] || /^[a-z][a-z0-9+.-]*:/i.test(tokens2[0]) || tokens2[0].length > 8192 || /[\s\x00-\x1f\x7f\uFFFD]/.test(tokens2[0]) || [...params.keys()].some((k) => k !== "token" && k !== "$select") || params.getAll("$select").length > 1 || params.has("$select") && params.get("$select") !== "id,parentReference,name,folder,file,remoteItem,deleted,eTag")
-    throw Error("invalid_checkpoint");
-  return tokens2[0];
-}
-function checkpointUrl(collection, token2) {
-  const url = collection.split("?")[0] + "?token=" + encodeURIComponent(token2);
-  if (checkpointToken(url) !== token2 || url.length > 16384) throw Error("invalid_checkpoint");
-  return url;
-}
-
-// src/connection-page.ts
-function identifier(value) {
-  if (typeof value !== "string" || !/^[a-zA-Z0-9!_-]{1,512}$/.test(value)) throw Error("invalid_identity");
-  return value;
-}
-function feedUrl(t, cursor2) {
-  const base = "https://graph.microsoft.com/v1.0/drives/" + identifier(t.drive) + "/items/" + identifier(t.item) + "/delta";
-  if (cursor2 === void 0) return base + "?$select=id,parentReference,name,folder,file,remoteItem,deleted,eTag";
-  if (!cursor2.startsWith(base + "?") || cursor2.length <= base.length + 1 || cursor2.length > 16384 || /[#\s\\]/.test(cursor2)) throw Error("invalid_cursor");
-  return cursor2;
-}
-function record2(v) {
-  if (!v || typeof v !== "object" || Array.isArray(v)) throw Error("invalid_metadata");
-  return v;
-}
-function decodeChanges(t, raw) {
-  const page3 = record2(raw);
-  if (!Array.isArray(page3.value)) throw Error("invalid_page");
-  const changes = page3.value.flatMap((value) => {
-    const row = record2(value);
-    const id4 = identifier(row.id);
-    if (row.deleted !== void 0) {
-      record2(row.deleted);
-      return { id: id4, deleted: true };
-    }
-    if (id4 === t.item) {
-      record2(row.folder);
-      if (row.remoteItem !== void 0 || row.file !== void 0 || row.parentReference !== void 0 && record2(row.parentReference).driveId !== t.drive)
-        throw Error("invalid_anchor");
-      return [];
-    }
-    const parent = record2(row.parentReference);
-    if (parent.driveId !== t.drive || typeof row.name !== "string" || !row.name || /[\\/\x00]/.test(row.name)) throw Error("invalid_metadata");
-    const remote = row.remoteItem === void 0 ? void 0 : record2(row.remoteItem);
-    const data = remote ?? row;
-    const folder = data.folder !== void 0;
-    record2(folder ? data.folder : data.file);
-    return {
-      id: id4,
-      parent: identifier(parent.id),
-      name: row.name,
-      folder,
-      ...remote && folder ? { target: { drive: identifier(record2(remote.parentReference).driveId), item: identifier(remote.id) } } : {},
-      ...typeof row.eTag === "string" ? { version: row.eTag } : {}
-    };
-  });
-  return changes;
-}
-function decodePage(t, raw) {
-  const page3 = record2(raw);
-  const changes = decodeChanges(t, page3);
-  const next = page3["@odata.nextLink"], end = page3["@odata.deltaLink"];
-  if (typeof next === "string" && end === void 0) return { changes, next: feedUrl(t, next) };
-  if (typeof end === "string" && next === void 0) return { changes, checkpoint: feedUrl(t, end) };
-  throw Error("invalid_page");
-}
-async function boundedFeedBody(response, limit3 = 4194304) {
-  if (!response.body || !Number.isSafeInteger(limit3) || limit3 <= 0) throw Error("invalid_body");
-  const reader = response.body.getReader();
-  const chunks = [];
-  let size = 0;
-  try {
-    for (; ; ) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit3) {
-        await reader.cancel();
-        throw Error("oversize_page");
-      }
-      chunks.push(Buffer.from(value));
-    }
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
-  } finally {
-    reader.releaseLock();
-  }
-}
-function resumeFeedUrl(t, cursor2) {
-  if (cursor2 === void 0 || cursor2.startsWith("https://")) return feedUrl(t, cursor2);
-  return checkpointUrl(feedUrl(t), cursor2);
-}
-function checkpointPage(t, raw) {
-  const page3 = decodePage(t, raw);
-  if (page3.checkpoint === void 0) return page3;
-  const params = new URL(page3.checkpoint).searchParams;
-  if (!params.has("token") && !params.has("$skiptoken")) return { changes: page3.changes, partial: true };
-  return { changes: page3.changes, checkpoint: checkpointToken(page3.checkpoint) };
 }
 
 // src/onedrive-filename-index.ts
@@ -3425,7 +3326,13 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
   const routes = /* @__PURE__ */ new Map();
   const identity2 = (file) => JSON.stringify([file.driveId, file.itemId]);
   const verified = /* @__PURE__ */ new Map();
+  const ancestors = (path) => {
+    const parts2 = path.split("/");
+    if (parts2.length > 101) throw Error("directory_limit");
+    return parts2.map((_, i) => parts2.slice(0, i).join("/"));
+  };
   const directories = /* @__PURE__ */ new Set([""]);
+  const prepared = /* @__PURE__ */ new Map();
   const strict2 = { ...root3, shortcut_bindings: pins2 };
   const guarded = (url, init) => {
     if (!current()) throw Error("access_denied");
@@ -3441,7 +3348,7 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
     },
     current,
     uniquePhysical: true,
-    requireComplete: true,
+    independentRoutes: true,
     preflight: async () => current(),
     allowed: (path, row) => {
       if (rows.has(path)) throw ambiguousAlias;
@@ -3461,56 +3368,54 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
     },
     prepareRoutes: async (paths2) => {
       projecting = false;
-      phase?.("prepare");
       for (const path of paths2) {
-        const parts2 = path.split("/");
-        for (let i = 1; i < parts2.length; i++) directories.add(parts2.slice(0, i).join("/"));
+        for (const dir of ancestors(path)) directories.add(dir);
         if (directories.size > 101) return false;
       }
-      return await prepare2([...directories]) && current();
+      return current();
     },
     revalidate: async (file) => {
-      phase?.("verify");
-      const row = rows.get(file.path);
-      if (!row?.version) return false;
-      const { metadata, ref } = await resolveOneDriveShortcutPath(
-        strict2,
-        file.path,
-        token2,
-        signal,
-        guarded,
-        void 0,
-        void 0,
-        void 0,
-        false,
-        true,
-        void 0,
-        void 0,
-        false,
-        { drive: file.driveId, id: file.itemId, parent: row.parent, version: row.version }
-      );
-      if (!current() || ref.drive !== file.driveId || ref.id !== file.itemId || !metadata.file || metadata.folder || metadata.eTag !== row.version || metadata.parentReference?.id !== row.parent || metadata.name !== row.name) return false;
-      const key4 = identity2(file);
-      const paths2 = routes.get(key4) ?? /* @__PURE__ */ new Set();
-      if (matches4(file.path)) paths2.add(file.path);
-      routes.set(key4, paths2);
-      verified.set(file.path, safeDriveItem(root3, metadata));
-      return true;
+      phase?.("prepare");
+      try {
+        const parent = file.path.slice(0, Math.max(0, file.path.lastIndexOf("/")));
+        if (!prepared.has(parent)) {
+          prepared.set(parent, false);
+          if (!current() || !await prepare2(ancestors(file.path))) return false;
+          prepared.set(parent, true);
+        }
+        if (!prepared.get(parent) || !current()) return false;
+        phase?.("verify");
+        const row = rows.get(file.path);
+        if (!row?.version) return false;
+        const { metadata, ref } = await resolveOneDriveShortcutPath(
+          strict2,
+          file.path,
+          token2,
+          signal,
+          guarded,
+          void 0,
+          void 0,
+          void 0,
+          false,
+          true,
+          void 0,
+          void 0,
+          false,
+          { drive: file.driveId, id: file.itemId, parent: row.parent, version: row.version }
+        );
+        if (!current() || ref.drive !== file.driveId || ref.id !== file.itemId || !metadata.file || metadata.folder || metadata.eTag !== row.version || metadata.parentReference?.id !== row.parent || metadata.name !== row.name) return false;
+        const item2 = safeDriveItem(root3, metadata);
+        const key4 = identity2(file);
+        const paths2 = routes.get(key4) ?? /* @__PURE__ */ new Set();
+        if (matches4(file.path)) paths2.add(file.path);
+        routes.set(key4, paths2);
+        verified.set(file.path, item2);
+        return true;
+      } catch {
+        return false;
+      }
     }
-  }, matches4, 100, async (target, path, active) => {
-    if (root3.path !== "/" || root3.shortcut_bindings || !root3.include_descendants || !active()) return false;
-    const source2 = await graphRequest(
-      token2,
-      "/drives/" + safeId(root3.drive_id) + "/items/" + safeId(root3.item_id) + ":/" + encodeURIComponent(path) + ":?$select=id,name,parentReference,remoteItem",
-      { signal },
-      guarded
-    );
-    if (!active() || source2?.id !== rows.get(path)?.id || source2.name !== path || source2.parentReference?.driveId !== root3.drive_id || source2.parentReference?.id !== root3.item_id || source2.remoteItem?.id !== target.item || source2.remoteItem.parentReference?.driveId !== target.drive || !source2.remoteItem.folder || source2.remoteItem.file) return false;
-    const url = feedUrl(target).split("/delta?")[0] + "?$select=id";
-    const response = await guarded(url, { headers: { Authorization: "Bearer " + token2 }, signal, redirect: "error" });
-    await response.body?.cancel();
-    return response.status === 404 && active();
-  });
+  }, matches4, 100);
   if (result2.status === "partial" && !result2.files.length) phase?.("empty");
   if (!result2.files.length || !current()) return [];
   const compare = (a, b) => score ? score(a) - score(b) || (a < b ? -1 : a > b ? 1 : 0) : 0;
@@ -4699,6 +4604,109 @@ function isolatedGeneration(state, account, existing, value, auth) {
     valid: storage.current,
     close: storage.close
   });
+}
+
+// src/connection-token.ts
+function checkpointToken(validatedUrl) {
+  const params = new URL(validatedUrl).searchParams;
+  const tokens2 = params.getAll("token");
+  if (tokens2.length !== 1 || !tokens2[0] || /^[a-z][a-z0-9+.-]*:/i.test(tokens2[0]) || tokens2[0].length > 8192 || /[\s\x00-\x1f\x7f\uFFFD]/.test(tokens2[0]) || [...params.keys()].some((k) => k !== "token" && k !== "$select") || params.getAll("$select").length > 1 || params.has("$select") && params.get("$select") !== "id,parentReference,name,folder,file,remoteItem,deleted,eTag")
+    throw Error("invalid_checkpoint");
+  return tokens2[0];
+}
+function checkpointUrl(collection, token2) {
+  const url = collection.split("?")[0] + "?token=" + encodeURIComponent(token2);
+  if (checkpointToken(url) !== token2 || url.length > 16384) throw Error("invalid_checkpoint");
+  return url;
+}
+
+// src/connection-page.ts
+function identifier(value) {
+  if (typeof value !== "string" || !/^[a-zA-Z0-9!_-]{1,512}$/.test(value)) throw Error("invalid_identity");
+  return value;
+}
+function feedUrl(t, cursor2) {
+  const base = "https://graph.microsoft.com/v1.0/drives/" + identifier(t.drive) + "/items/" + identifier(t.item) + "/delta";
+  if (cursor2 === void 0) return base + "?$select=id,parentReference,name,folder,file,remoteItem,deleted,eTag";
+  if (!cursor2.startsWith(base + "?") || cursor2.length <= base.length + 1 || cursor2.length > 16384 || /[#\s\\]/.test(cursor2)) throw Error("invalid_cursor");
+  return cursor2;
+}
+function record2(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw Error("invalid_metadata");
+  return v;
+}
+function decodeChanges(t, raw) {
+  const page3 = record2(raw);
+  if (!Array.isArray(page3.value)) throw Error("invalid_page");
+  const changes = page3.value.flatMap((value) => {
+    const row = record2(value);
+    const id4 = identifier(row.id);
+    if (row.deleted !== void 0) {
+      record2(row.deleted);
+      return { id: id4, deleted: true };
+    }
+    if (id4 === t.item) {
+      record2(row.folder);
+      if (row.remoteItem !== void 0 || row.file !== void 0 || row.parentReference !== void 0 && record2(row.parentReference).driveId !== t.drive)
+        throw Error("invalid_anchor");
+      return [];
+    }
+    const parent = record2(row.parentReference);
+    if (parent.driveId !== t.drive || typeof row.name !== "string" || !row.name || /[\\/\x00]/.test(row.name)) throw Error("invalid_metadata");
+    const remote = row.remoteItem === void 0 ? void 0 : record2(row.remoteItem);
+    const data = remote ?? row;
+    const folder = data.folder !== void 0;
+    record2(folder ? data.folder : data.file);
+    return {
+      id: id4,
+      parent: identifier(parent.id),
+      name: row.name,
+      folder,
+      ...remote && folder ? { target: { drive: identifier(record2(remote.parentReference).driveId), item: identifier(remote.id) } } : {},
+      ...typeof row.eTag === "string" ? { version: row.eTag } : {}
+    };
+  });
+  return changes;
+}
+function decodePage(t, raw) {
+  const page3 = record2(raw);
+  const changes = decodeChanges(t, page3);
+  const next = page3["@odata.nextLink"], end = page3["@odata.deltaLink"];
+  if (typeof next === "string" && end === void 0) return { changes, next: feedUrl(t, next) };
+  if (typeof end === "string" && next === void 0) return { changes, checkpoint: feedUrl(t, end) };
+  throw Error("invalid_page");
+}
+async function boundedFeedBody(response, limit3 = 4194304) {
+  if (!response.body || !Number.isSafeInteger(limit3) || limit3 <= 0) throw Error("invalid_body");
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit3) {
+        await reader.cancel();
+        throw Error("oversize_page");
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+  } finally {
+    reader.releaseLock();
+  }
+}
+function resumeFeedUrl(t, cursor2) {
+  if (cursor2 === void 0 || cursor2.startsWith("https://")) return feedUrl(t, cursor2);
+  return checkpointUrl(feedUrl(t), cursor2);
+}
+function checkpointPage(t, raw) {
+  const page3 = decodePage(t, raw);
+  if (page3.checkpoint === void 0) return page3;
+  const params = new URL(page3.checkpoint).searchParams;
+  if (!params.has("token") && !params.has("$skiptoken")) return { changes: page3.changes, partial: true };
+  return { changes: page3.changes, checkpoint: checkpointToken(page3.checkpoint) };
 }
 
 // src/connection-children.ts
@@ -16295,6 +16303,12 @@ var plugin = defineToolPlugin({
                         );
                       }
                     });
+                    if (!valid2() || oneDriveAgentsSessionCache.cachedAcknowledgement({
+                      sessionId,
+                      agentId: agent,
+                      rootPin,
+                      relativeDirectories: batch
+                    }) !== "ready") return false;
                     checked.push(batch);
                   }
                   return valid2();
