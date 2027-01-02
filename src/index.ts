@@ -2598,7 +2598,8 @@ const plugin = defineToolPlugin({
         const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, searchMode, requestedMode: mode, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, location, search_strategy, findAll, relativePath, query, variants, mode, exhaustive, limit, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: ranked ? mode : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation) continuationStore.verify(continuation, binding);
-        await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel, location, mode, relativePath: path, agentsInstructionAck }, signal);
+        await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel, location, mode, relativePath: path, agentsInstructionAck }, signal,
+          directReadGuard(config, api, toolContext, "onedrive_search", rootLabel));
         // Ranked cursors are local and criteria-bound, not provider URLs.
         const cursorPath = (root: AllowedRoot) => discovery || ranked ? "catalog-search" : driveSearchPath(root, search.query);
         let searchState: (SearchProgress & { catalog?: CatalogCursor; connectionPage?: {offset:number; digest:string}; epoch?: string }) | undefined;
@@ -2688,19 +2689,22 @@ const plugin = defineToolPlugin({
             ["filename_exact", "filename_stem", "filename_contains"].includes(search.mode);
           if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog || resume)) {
             const rootPin = root.agents_instructions === "trusted" ? instructionRootPin(root) : undefined;
-            if ((ranked || discovery) && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey &&
+            const recoveryChild = rootPin && agent && toolContext.sessionId
+              ? oneDriveAgentsSessionCache.acknowledgedChild({sessionId:toolContext.sessionId, agentId:agent, rootPin}, path)
+              : undefined;
+            if (recoveryChild && (ranked || discovery) && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey &&
                 toolContext.sessionId && (searchMode === "managed" || searchMode === "legacy") &&
                 localCatalogRoot(root, account) && rootPin && !bounded.aborted &&
                 oneDriveAgentsSessionCache.cachedAcknowledgement({
                   sessionId: toolContext.sessionId, agentId: agent, rootPin, relativeDirectories: ["", path],
                 }) === "ready") {
-              await catalogWorkers.get(api)?.startQueued({
+              catalogWorkers.get(api)?.prepareStorage({
                 stateDir: getResolvePluginStateDir()!(), account: account ?? "@legacy", agent, root: rootLabel,
               });
-              bounded.throwIfAborted();
-              if (!current()) throw Error("access_denied");
             }
-            if (current() && connectionReaders.has(api)) await driveProof(bounded,token);
+            bounded.throwIfAborted();
+            if (!current()) throw Error("access_denied");
+            if (connectionReaders.has(api)) await driveProof(bounded,token);
             // Reliable full-name searches can try the verified connection first.
             // A miss still runs lookupCatalog. Fast retains its warm-index guards.
             const explicitFilename = search_strategy==="reliable" &&
@@ -2721,7 +2725,7 @@ const plugin = defineToolPlugin({
                 maintenanceBusy ||= !blockLiveFallback && !requestReason;
               } : undefined,
               catalogOnly: search_strategy === "fast" || (ordinaryFilename && search_strategy === undefined),
-              preferSnapshot: catalogWorkers.has(api),
+              preferSnapshot: catalogWorkers.has(api), recoveryChild,
               omission: (generation, oldest) => { omission = {generation, oldest}; },
               snapshotMiss: () => { snapshotMiss = true; },
               connectionHint: () => { connectionHint = true; },

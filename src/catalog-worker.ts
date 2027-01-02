@@ -180,6 +180,21 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
       timer = undefined;
       schedule();
     },
+    prepareStorage(scope: SearchScope) {
+      if (!running || active || failed.has(catalogId(scope))) return;
+      try {
+        const inventory = authority?.();
+        if (authority && (!inventory || inventory.stateDir !== scope.stateDir)) return;
+        if (!safeBase(scope.stateDir) ||
+            !(inventory?.scopes ?? list()).some(candidate => slot(candidate) === slot(scope))) return;
+        const job = jobs.get(slot(scope));
+        const rev = revision(scope);
+        if (job && (job.health.state !== "queued" || job.lastAttempt !== undefined ||
+            job.controller.signal.aborted || job.revision !== rev)) return;
+        if (["legacy", "managed"].includes(searchMode(scope)))
+          manageOneDriveSearchStorage(scope, "enable");
+      } catch { /* unavailable; never start acquisition here */ }
+    },
     // Let an initial lookup use the existing single worker before its first timer tick.
     async startQueued(scope: SearchScope) {
       if (!running || active || jobs.get(slot(scope))?.lastAttempt !== undefined) return;

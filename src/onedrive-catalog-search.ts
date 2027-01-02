@@ -7,7 +7,7 @@ import { searchMode, type CatalogHealth, type SearchScope } from "./onedrive-sea
 import { catalogVerificationSignal, safeDriveItem } from "./graph.js";
 import { catalogMounts, resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { catalogReadScope, rememberCatalogRead, loadCatalogProgress, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
-import { repairCatalogFile, checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, inspectDiscoveryWindow } from "./onedrive-sync.js";
+import { catalogChildrenQuery, repairCatalogFile, checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, inspectDiscoveryWindow } from "./onedrive-sync.js";
 import { filenameIndex, discoveryEvidence } from "./onedrive-filename-index.js";
 import type { AllowedRoot } from "./policy.js";
 
@@ -28,7 +28,7 @@ type Host = {
   stateDir?: () => string;
   bindings: Binding[];
   busy: Set<string>;
-  maintenanceWaiters?: Map<string, Set<() => void>>;
+  maintenanceLocks?: Set<string>;
   sessions?: Map<string, { sessionKey: string; sessionId: string }>;
   cached?: { linkedPins?: AllowedRoot["shortcut_bindings"]; linkedHint?: string; generation: string; context: string; items: CatalogSnapshot["items"]; targets: CatalogSnapshot["targets"]; find: ReturnType<typeof filenameIndex>; timer: NodeJS.Timeout };
 };
@@ -127,6 +127,9 @@ type CatalogRequest = {
   probe?: (health: CatalogHealth) => void;
   catalogOnly?: boolean;
   maintenanceBusy?: () => void;
+  recovery?: {remaining:number; targeted?:boolean};
+  snapshotOnly?: boolean;
+  recoveryChild?: string;
   preferSnapshot?: boolean;
   snapshotMiss?: () => void;
   connectionHint?: () => void;
@@ -145,6 +148,10 @@ type LocalSnapshot = { window?: boolean; items: CatalogSnapshot["items"]; genera
 export async function catalogSearch(api: object, request: CatalogRequest) {
   if (!request.automatic || request.probe || request.maintenance || !localCatalogRoot(request.root, request.account))
     return searchPartition(api, request, false);
+  if (request.preferSnapshot && request.root.agents_instructions === "trusted" &&
+      (request.discovery || request.mode === "filename_ranked")) {
+    request = {...request, recovery: {remaining:8}};
+  }
   if (request.path) return searchPartition(api, request, true);
   if (request.filters.directOnly) return searchPartition(api, request, false);
   // Capture the authenticated local projection, not a pre-paginated prefix.
@@ -157,7 +164,7 @@ export async function catalogSearch(api: object, request: CatalogRequest) {
   // Read the direct partition only after releasing the recursive reader lock.
   // Bind both generations even when only the local ordering is returned.
   let anchor: LocalSnapshot | undefined;
-  if ((local?.window || expiredWindow) && request.root.agents_instructions === "trusted") {
+  if ((local?.window || expiredWindow || (!local && (request.discovery || request.mode === "filename_ranked"))) && request.root.agents_instructions === "trusted") {
     await searchPartition(api, { ...request, filters: { ...request.filters, directOnly: true } },
       false, snapshot => { anchor = snapshot; }, undefined, true);
     // A rebuilding local walk may have no fresh preview. Only use the
@@ -173,6 +180,10 @@ export async function catalogSearch(api: object, request: CatalogRequest) {
         return searchPartition(api, request, false, undefined, direct);
     }
   }
+  // No usable local projection: don't enumerate mounts to bootstrap a lookup.
+  // Catalog-only reads still need their connection hint; resumes keep their ordering.
+  if (!local && !request.cursor && !request.catalogOnly &&
+      (request.discovery || request.mode === "filename_ranked")) return;
   const combined = await searchPartition(api, request, true, undefined, local);
   if (combined || request.cursor || !local || !request.current()) return combined;
   return searchPartition(api, request, false, undefined, anchor);
@@ -220,33 +231,16 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       === digest(binding.subtreeFeeds);
   };
   const lock = JSON.stringify([account, root.label]);
-  // Only yield to a maintenance owner, never queue behind other interactive reads.
-  const readers = host.maintenanceWaiters?.get(lock);
-  if (readers && !request.maintenanceBusy && !collect && !request.probe && !signal.aborted && readers.size < 16) {
-    await new Promise<void>(resolve => {
-      const wake = () => {
-        readers.delete(wake);
-        clearTimeout(timer);
-        signal.removeEventListener("abort", wake);
-        resolve();
-      };
-      const timer = setTimeout(wake, 16_000);
-      readers.add(wake);
-      signal.addEventListener("abort", wake, {once:true});
-    });
-    signal.throwIfAborted();
-    if (!request.current() || !currentBinding()) throw Error("access_denied");
-  }
   if (host.busy.has(lock)) {
     timing("stage=lock outcome=busy");
-    if (readers) request.maintenanceBusy?.();
+    if (host.maintenanceLocks?.has(lock)) request.maintenanceBusy?.();
     request.unavailable?.("busy");
     request.probe?.({ state: "refreshing" });
     if (managed || request.discovery || request.mode === "filename_ranked") request.blockLiveFallback?.();
     return;
   }
   host.busy.add(lock);
-  if (collect) (host.maintenanceWaiters ??= new Map()).set(lock, new Set());
+  if (collect) (host.maintenanceLocks ??= new Set()).add(lock);
   try {
     const rootRef = { drive: root.drive_id, item: root.item_id };
     const pins = root.shortcut_bindings ?? [];
@@ -257,7 +251,16 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     // Once enabled, an incomplete managed round must not bypass alias preflight.
     if (managed) request.blockLiveFallback?.();
     if (!binding.sessionGrant?.trim() || !binding.principal?.trim()) return;
-    const directories = new Set(["", path, ...pins.map(pin => pin.path)]);
+    // A verified scoped route can disclose a fresh snapshot without acquiring
+    // shared children. Keep the full policy for structural/identity checks.
+    const scopedRead = managed && !cursor && request.mode === "filename_ranked" && !collect && !request.probe && !request.maintenance &&
+      !!path && pins.some(pin => pin.path === path || path.startsWith(pin.path + "/")) &&
+      pins.some(pin => !request.instructionReady?.(pin.path));
+
+    if (scopedRead) request = { ...request, snapshotOnly: true, catalogOnly: true };
+    const routePins = scopedRead ? pins.filter(pin => pin.path === path || path.startsWith(pin.path + "/")) : pins;
+    const onRoute = (dir: string) => !dir || dir === path || path.startsWith(dir + "/") || dir.startsWith(path + "/");
+    const directories = new Set(["", path, ...routePins.map(pin => pin.path)]);
     let blocked = false;
     const ready = (directory: string) => {
       directories.add(directory);
@@ -279,6 +282,46 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       sessions.set(slot, { sessionId, sessionKey: request.sessionKey });
     }
     if (!authorized()) return;
+    const recovery = request.recovery;
+    // A scoped connection fallback verifies the requested mount during discovery.
+    // Keep its subsequent inventory read independent of the discovery response.
+    const verifyAtMount = !!(linked && path && recovery && !cursor && !request.catalogOnly &&
+      request.recoveryChild && request.instructionReady?.(request.recoveryChild) && request.rankedConnectionReady?.());
+    // One partition, one token, same inventory headers and initial query.
+    // Reuse only the first mount page, never a continuation or a remote page.
+    let firstMount: {url:string; response:Response} | undefined;
+    let discovering = false;
+    const acquire: typeof fetch = async (url, init) => {
+      if (!authorized()) throw Error("access_denied");
+      if (!discovering && firstMount && String(url) === firstMount.url) {
+        const {response} = firstMount;
+        firstMount = undefined;
+        return response;
+      }
+      if (recovery && /\/(children|delta)$/.test(new URL(typeof url === "string" || url instanceof URL ? url : url.url).pathname)) {
+        if (recovery.remaining <= 0) throw Error("shortcut_preview_limit");
+        recovery.remaining--;
+      }
+      const response = await (maintenanceFetch ?? fetch)(url, init);
+      if (discovering && recovery && !firstMount && response.ok && String(url).endsWith("/children" + catalogChildrenQuery))
+        firstMount = {url:String(url), response:response.clone()};
+      return response;
+    };
+    if (!verifyAtMount && recovery && !cursor && !request.catalogOnly && (linked || request.filters.directOnly)) {
+      if (recovery.targeted === undefined) {
+        recovery.targeted = false;
+        const child = request.recoveryChild;
+        if (child && request.instructionReady?.(child)) {
+          try {
+            let observed = false;
+            await resolveOneDriveShortcutPath({...root, shortcut_bindings:[]}, child, token,
+              signal, acquire, undefined, undefined, () => { observed = true; });
+            recovery.targeted = observed && authorized() && request.instructionReady(child);
+          } catch { signal.throwIfAborted(); }
+        }
+      }
+      if (!recovery.targeted) request = {...request, catalogOnly:true, snapshotOnly:true};
+    }
     // A request-local observation, never a policy write. Only existing dynamic
     // read scopes qualify. Re-resolve every observed edge under strict rules.
     // A previous linked index can only suppress discovery for an explicitly
@@ -316,10 +359,15 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
             scope: "catalog_snapshot", catalog_status: "partial", shortcut_coverage: "verified_partial",
             terminal_reason: "children_snapshot" },
         };
-      const observed = warmPins ?? await catalogMounts(root, token, signal, (url, init) => {
-        if (!authorized()) throw Error("access_denied");
-        return (maintenanceFetch ?? fetch)(url, init);
-      }, path, name => request.instructionReady?.(name) === true);
+      if (request.snapshotOnly && !warmPins) {
+        request.unavailable?.("snapshot_missing");
+        return;
+      }
+      discovering = !verifyAtMount;
+      const observed = warmPins ?? await catalogMounts(root, token, signal, acquire, path, name => request.instructionReady?.(name) === true, recovery ? catalogChildrenQuery : undefined);
+      discovering = false;
+      if (verifyAtMount && (!observed.some(pin => pin.path === request.recoveryChild) ||
+          !ready(request.recoveryChild!))) return;
       if (!authorized() || (!path && !observed.every(pin => ready(pin.path)))) return;
       if (!observed.length && !path) return;
       reuseRecursive = !!warmPins;
@@ -336,27 +384,39 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
         return (maintenanceFetch ?? fetch)(url, init);
       }, undefined, undefined, undefined, false, true, undefined, pending);
     let folderRef: { drive: string; id: string } | undefined;
-    let preflightPassed = false;
-    try {
-      for (const relative of new Set(["", ...pins.map(p => p.path), path])) {
-        if (!authorized()) return;
-        const resolved = await resolve(relative);
-        if (!resolved.metadata?.folder) return;
-        if (relative === path) folderRef = resolved.ref;
+    const preflight = async () => {
+      let found: { drive: string; id: string } | undefined;
+      let preflightPassed = false;
+      try {
+        for (const relative of new Set(["", ...routePins.map(p => p.path), path])) {
+          if (!authorized()) return;
+          const resolved = await resolve(relative);
+          if (!resolved.metadata?.folder) return;
+          if (relative === path) found = resolved.ref;
+        }
+        preflightPassed = authorized();
+        if (!preflightPassed) return;
+      } finally {
+        if (!preflightPassed) {
+          if (!blocked) request.unavailable?.("preflight_failed");
+          request.blockLiveFallback?.();
+        }
       }
-      preflightPassed = authorized();
-      if (!preflightPassed) return;
-    } finally {
-      if (!preflightPassed) {
-        if (!blocked) request.unavailable?.("preflight_failed");
-        request.blockLiveFallback?.();
-      }
-    }
-    if (!folderRef) return;
+      return found;
+    };
     const direct = !reuseRecursive && managed && request.filters.directOnly && (!!path || localDriveRoot);
-    const anchor = direct ? { drive: folderRef.drive, item: folderRef.id } : rootRef;
+    // A configured mount can locate a partition, never authorize disclosure.
+    const mount = routePins.find(pin => pin.path === path);
+    const defer = scopedRead && (!direct || !!mount);
+    if (!defer) {
+      // Nested direct slots bind the live folder ID; resolve only the acknowledged route.
+      folderRef = await preflight();
+      if (!folderRef) return;
+    }
+    const anchor = !direct ? rootRef : folderRef ? { drive: folderRef.drive, item: folderRef.id }
+      : { drive: mount!.drive_id, item: mount!.item_id };
     const directAliases = new Set([path]);
-    if (direct) {
+    if (direct && !scopedRead) {
       // Project the same suffix through every equivalent policy mount.
       // Checking just the selected alias could bypass nested AGENTS.md.
       const mounts = [{ path: "", drive_id: rootRef.drive, item_id: rootRef.item }, ...pins];
@@ -402,7 +462,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
         if (managed && !collect && (!request.automatic || direct) && !checkCatalogDirectories(state.units, ({ drive, item }) => direct ? [...directAliases] : [
           ...(anchor.drive === drive && anchor.item === item ? [""] : []),
           ...pins.filter(pin => pin.drive_id === drive && pin.item_id === item).map(pin => pin.path),
-        ], ready)) return false;
+        ], directory => (scopedRead && !onRoute(directory)) || ready(directory))) return false;
         if (state.running) return !snapshot.items.length;
         // A feed can omit a pinned shortcut entirely. Such a round cannot
         // establish coverage, even when Graph returned a terminal deltaLink.
@@ -419,7 +479,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
         const validTree = snapshot.items.every(item => item.aliases.length && item.aliases.every(alias => {
           const index = alias.lastIndexOf("/");
           const directory = index < 0 ? "" : alias.slice(0, index);
-          if (managed && (!request.automatic || direct) && !directories.has(directory)) return false;
+          if (managed && (!request.automatic || direct) && (!scopedRead || onRoute(directory)) && !directories.has(directory)) return false;
           const parent = folders.get(directory);
           return parent && alias.slice(index + 1) === item.name && item.identity.drive === parent.drive &&
             item.parent?.drive === parent.drive && item.parent.item === parent.item;
@@ -523,6 +583,11 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       }
     }
     const { status } = inspection;
+    if (defer) {
+      if (status !== "fresh") { request.unavailable?.("policy-blocked"); return; }
+      folderRef = await preflight();
+      if (!folderRef || (direct && (folderRef.drive !== anchor.drive || folderRef.id !== anchor.item))) return;
+    }
     // A non-fresh warm index must not hide an independently verified exact hit.
     if (linked && request.catalogOnly && !cursor && !blocked &&
         request.mode === "filename_ranked" && (status === "stale" || status === "rebuilding") &&
@@ -538,6 +603,10 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     if (request.automatic && !direct && !dynamic && status !== "fresh") {
       if (preview && !blocked && (status === "stale" || status === "rebuilding") && authorized()) onPendingWindow?.();
       if (!blocked) request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
+      return;
+    }
+    if (request.snapshotOnly && status !== "fresh") {
+      request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
       return;
     }
     if (request.catalogOnly && status !== "fresh") {
@@ -575,7 +644,13 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     }
     let pending = prior?.checkpoint;
     if (status !== "fresh" && !paging) {
-      const refreshed = await syncOneDriveCatalog(scope, { token, signal, ...(dynamic ? { preview, pages: 8 } : {}), recoverCheckpoint: mode === "managed" });
+      if (recovery && recovery.remaining <= 0) {
+        request.unavailable?.("rebuilding");
+        return;
+      }
+      const refreshed = await syncOneDriveCatalog(scope, { token, signal,
+        ...(dynamic && { preview }), ...(recovery && { fetchFn: acquire, pagesExhausted: () => recovery.remaining <= 0 }),
+        pages: dynamic ? 8 : 4, recoverCheckpoint: mode === "managed" });
       if (refreshed.status === "throttled" || ("denied" in refreshed && refreshed.denied)) request.blockLiveFallback?.();
       if (refreshed.status !== "fresh") {
         if (!dynamic || !preview || (refreshed.status !== "rebuilding" && refreshed.status !== "stale" && refreshed.status !== "throttled")) return;
@@ -712,7 +787,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     // A continuation itself discloses another match. Verify the lookahead too.
     const page = hits.slice(offset, offset + request.limit + 1);
     if (managed && request.automatic && !direct) {
-      const parents = [...new Set(page.flatMap(hit => hit.item.aliases.map(alias =>
+      const parents = [...new Set(page.flatMap(hit => (scopedRead ? [hit.path] : hit.item.aliases).map(alias =>
         alias.slice(0, Math.max(0, alias.lastIndexOf("/"))))))];
       for (let i=0; i<parents.length; i+=batchSize) {
         if (!authorized()) return;
@@ -798,11 +873,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     return;
   } finally {
     host.busy.delete(lock);
-    if (collect) {
-      const waiting = host.maintenanceWaiters?.get(lock);
-      host.maintenanceWaiters?.delete(lock);
-      waiting?.forEach(wake => wake());
-    }
+    if (collect) host.maintenanceLocks?.delete(lock);
     if (!request.current()) throw Error("access_denied");
   }
 }

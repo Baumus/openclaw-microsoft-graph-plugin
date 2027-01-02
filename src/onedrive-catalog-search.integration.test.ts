@@ -2674,7 +2674,44 @@ it("453: fast reports a busy folder without waiting for maintenance",async()=>{
  }finally{release();await vi.advanceTimersByTimeAsync(100);await f.service().stop();vi.useRealTimers();}
 });
 
-it("waits for active maintenance before ranking a live verified file", async () => {
+const foregroundCases = [
+  {mode:"filename_ranked"}, {mode:"filename_ranked", search_strategy:"reliable"},
+  {mode:"auto"}, {mode:"auto", search_strategy:"reliable"},
+];
+
+const coldScopes: {relativePath?:string; directOnly?:boolean}[] = [
+  {}, {relativePath:"Shared"}, {directOnly:true}, {relativePath:"Shared",directOnly:true},
+];
+it.each(foregroundCases.flatMap(base => coldScopes.flatMap(scope =>
+  (Object.keys(scope).length ? [true] : [true,false]).map(enabled => ({enabled, params:{...base,...scope}})))))(
+  "451: prompt cold lookup without acquisition %j", async ({enabled, params}) => {
+  vi.useFakeTimers();
+  const f = fixture(enabled, false, true, undefined, true);
+  delete f.root.shortcut_bindings;
+  f.root.path = "/";
+  f.root.agents_instructions = "trusted";
+  const pin = {...f.context, rootLabel:f.root.label, relativeDirectory:"",
+    rootPin:JSON.stringify(["A", "a", "work"]), load:async () => Buffer.from("synthetic")};
+  const receipt = await instructions.discover(pin);
+  if (receipt.acknowledgement) await instructions.discover({...pin, acknowledgement:receipt.acknowledgement});
+  if (params.relativePath) {
+    const dir = {...pin, relativeDirectory:params.relativePath};
+    const ack = await instructions.discover(dir);
+    if (ack.acknowledgement) await instructions.discover({...dir, acknowledgement:ack.acknowledgement});
+  }
+  try {
+    f.service().start();
+    const result = await f.run({accountId:"work", rootLabel:f.root.label, location:undefined, ...params, findAll:false, limit:1});
+    expect(f.calls.filter(p => p.endsWith("/children") || p.endsWith("/delta"))).toEqual([]);
+    expect(result).toMatchObject({items:[], scan_complete:false, coverage:{
+      status:"partial", catalog_reason:enabled ? "snapshot_missing" : "queued", terminal_reason:"catalog_unavailable",
+    }});
+    expect(result.coverage.catalog_no_match).toBeUndefined();
+    expect(result.next_action).toBe(enabled ? "narrow" : "literal_fallback");
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});
+
+it.each(foregroundCases)("451: prompt busy lookup then live verified warm hit %j", async params => {
   vi.useFakeTimers();
   const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
   delete f.root.shortcut_bindings;
@@ -2695,12 +2732,20 @@ it("waits for active maintenance before ranking a live verified file", async () 
     f.service().start();
     await vi.advanceTimersByTimeAsync(1500);
     expect(pages).toBe(1);
-    const search = f.run({mode:"filename_ranked",findAll:false,limit:1});
+    const lookup = () => f.run({...params, findAll:false, limit:1});
+    let result: Awaited<ReturnType<typeof lookup>> | undefined;
+    const search = lookup().then(value => { result = value; });
     await vi.advanceTimersByTimeAsync(50);
     expect(pages).toBe(1);
+    expect(result).toMatchObject({items:[], scan_complete:false, coverage:{
+      status:"partial", catalog_reason:"busy", terminal_reason:"catalog_unavailable",
+    }});
+    await search;
+    expect(result!.coverage.catalog_no_match).toBeUndefined();
+    expect(result!.next_action).toBe("narrow");
     release();
     await vi.advanceTimersByTimeAsync(100);
-    expect(await search).toMatchObject({freshness:"catalog_snapshot",items:[{id:"f0"}]});
+    expect(await lookup()).toMatchObject({freshness:"catalog_snapshot",items:[{id:"f0"}]});
   } finally { release(); globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
 });
 
@@ -6170,4 +6215,51 @@ it.each([true,false])("451: registered physical budget with 100 nested matches, 
     db.close();
     vi.useRealTimers();
   }
+});
+
+it.each([true, false].flatMap(reverse => [true, false].flatMap(directOnly => [false, true].map(restart => ({reverse, directOnly, restart})))))(
+  "451: scoped disclosure with pending sibling $reverse $directOnly restart=$restart", async ({reverse, directOnly, restart}) => {
+    const f = managedFixture();
+    if (reverse) f.root.shortcut_bindings!.reverse();
+    provision(f, ["A", "B"]);
+    await f.discover("Shared");
+    await f.discover("Mirror");
+    const params = { ...ranked, relativePath: "Shared", directOnly };
+    const expected = { items: [{ relative_path: "Shared/Müller-007.txt" }] };
+    expect(await f.run(params), "prime").toMatchObject(expected);
+    if (restart) f.restart();
+    instructions.clearSession(f.context.sessionId);
+    await f.discover("Shared");
+    f.calls.length = 0;
+    expect(await f.run(params), "disclose").toMatchObject(expected);
+    expect(f.calls.some(p => p.includes("Mirror") || p.endsWith("/children"))).toBe(false);
+  });
+
+it("451: nested direct snapshot survives restart with pending sibling", async () => {
+  const f = managedFixture();
+  provision(f, ["A", "B"]);
+  const folder = { ...f.edges[0], remoteItem: undefined, id: "docs", name: "Docs",
+    parentReference: { driveId: "B", id: "b" } };
+  const hit = { ...f.files[0], parentReference: { driveId: "B", id: "docs" } };
+  const original = fetch;
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", async (input: string) => {
+    const path = decodeURIComponent(new URL(input).pathname.slice("/v1.0".length));
+    calls.push(path);
+    if (path === "/drives/B/items/b:/Docs:" || path === "/drives/B/items/docs") return Response.json(folder);
+    if (path === "/drives/B/items/docs/children") return Response.json({value:[hit]});
+    if (path === "/drives/B/items/docs:/" + hit.name + ":") return Response.json(hit);
+    return original(input);
+  });
+  await f.discover("Shared/Docs");
+  await f.discover("Mirror/Docs");
+  const params = { ...ranked, relativePath: "Shared/Docs", directOnly: true };
+  const expected = { items: [{ relative_path: "Shared/Docs/" + hit.name, verification: "live_metadata" }] };
+  expect(await f.run(params), "prime nested").toMatchObject(expected);
+  f.restart();
+  instructions.clearSession(f.context.sessionId);
+  await f.discover("Shared/Docs");
+  calls.length = 0;
+  expect(await f.run(params), "nested restart").toMatchObject(expected);
+  expect(calls.some(p => p.includes("Mirror") || p.endsWith("/children"))).toBe(false);
 });

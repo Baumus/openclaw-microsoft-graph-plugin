@@ -190,13 +190,13 @@ export async function resolveOneDriveShortcutPath(root: AllowedRoot, path: strin
   return { metadata, pathname: itemPath(ref), ref, canonicalName, followedShortcut, route: routeKey(seen), seen };
 }
 
-async function children(root: AllowedRoot, cursor: Cursor, token: string, limit: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, folderMemo?: Map<string, any>, prefixIdentities?: ReadonlySet<string>, inventory = false) {
+async function children(root: AllowedRoot, cursor: Cursor, token: string, limit: number, signal?: AbortSignal, fetchFn: typeof fetch = fetch, folderMemo?: Map<string, any>, prefixIdentities?: ReadonlySet<string>, inventory = false, firstQuery?: string) {
   const target = await resolveOneDriveShortcutPath(root, cursor.path, token, signal, fetchFn, cursor.edge, folderMemo, undefined, false, false, prefixIdentities);
   if (target.metadata && !target.metadata.folder) throw new Error("not_folder");
   const prefix = target.pathname + "/children";
   if (cursor.parent !== undefined && cursor.parent !== prefix) throw new Error("invalid_continuation");
   const payload = await shortcutRequest(cursor.path ? "target_children" : "root_children", token,
-    cursor.next ? canonicalProviderContinuation(cursor.next, prefix) : `${prefix}?$top=${limit}&$select=${SELECT}`, signal, fetchFn, inventory);
+    cursor.next ? canonicalProviderContinuation(cursor.next, prefix) : prefix + (firstQuery ?? `?$top=${limit}&$select=${SELECT}`), signal, fetchFn, inventory);
   if (!Array.isArray(payload?.value) || payload.value.length > limit) throw new Error("invalid_provider_response");
   const next = payload["@odata.nextLink"];
   const parsed = payload.value as any[];
@@ -211,13 +211,13 @@ async function children(root: AllowedRoot, cursor: Cursor, token: string, limit:
 // Read-only catalog observation. Inventory includes AddToOneDrive aliases.
 // Narrow before touching remote targets, preserving every equivalent mount.
 export async function catalogMounts(root: AllowedRoot, token: string, signal: AbortSignal, fetchFn: typeof fetch, path: string,
-  ready?: (name: string) => boolean) {
+  ready?: (name: string) => boolean, firstQuery?: string) {
   const edges = new Map<string, { id: string; remote: string }>();
   const candidate = { ...root, shortcut_bindings: [] };
   let cursor: Cursor = { path: "" };
   for (let pageNumber = 0; ; pageNumber++) {
     if (pageNumber >= 128) throw Error("shortcut_preview_limit");
-    const page = await children(candidate, cursor, token, 100, signal, fetchFn, undefined, undefined, true);
+    const page = await children(candidate, cursor, token, firstQuery ? 200 : 100, signal, fetchFn, undefined, undefined, true, firstQuery);
     for (const row of page.values) {
       if (!row) throw Error("invalid_provider_response");
       if (!row.remoteItem?.folder) continue;

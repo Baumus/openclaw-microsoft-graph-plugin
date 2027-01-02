@@ -222,6 +222,17 @@ export class OneDriveAgentsSessionCache {
     return chain.every((entry) => root.acknowledgedEntries.has(`${entry.relativePath}\u0000${entry.sha256}`)) ? "ready" : "discover";
   }
 
+  // A routing hint only. The caller must still verify the alias and every returned row.
+  acknowledgedChild(params: {sessionId: string; agentId: string; rootPin: string}, path: string) {
+    const root = this.roots.get(rootCacheKey(params.sessionId, params.agentId, params.rootPin));
+    if (!root) return;
+    for (const key of root.entries.keys()) {
+      const [name, leaf, extra] = key.split("/");
+      if (!name || leaf !== "AGENTS.md" || extra !== undefined || (path && path.split("/")[0] !== name)) continue;
+      if (this.cachedAcknowledgement({...params, relativeDirectories:[name], requirePresentRoot:true}) === "ready") return name;
+    }
+  }
+
   /** Match only a witnessed read of this exact logical rule, never an absent cache entry. */
   acknowledgedVersion(params: { sessionId: string; agentId: string; rootPin: string; relativePath: string;
     drive: string; item: string; version?: string }): boolean {
