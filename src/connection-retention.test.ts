@@ -220,3 +220,35 @@ it("450: removes the last reader of a row during Retry-After without restarting 
     store.close();
   } finally {vi.useRealTimers();db.close();}
 });
+
+it("450: fences an outstanding page after the last reader of a row is removed",async()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const store=generationStore(db,Buffer.alloc(32,1),{account:"a",tenant:"t",principal:"p",epoch:"e"},()=>true);
+    const signal=new AbortController().signal;
+    const remaining={root:a,allowed:(path:string)=>path==="shared"};
+    const revoked={root:a,allowed:(path:string)=>path==="withdrawn"};
+    let current=true;
+    let release!:()=>void;
+    let entered=false;
+    const pending=new Promise<void>(resolve=>{release=resolve;});
+    const old=connectionQueue([a],()=>current,async()=>{
+      entered=true;
+      await pending;
+      return {changes:[file("withdrawn")],checkpoint:"late-token"};
+    },store,undefined,[remaining,revoked],"both");
+    const page=old(signal);
+    expect(entered).toBe(true);
+    current=false;
+    const fresh=connectionQueue([a],()=>true,async()=>({
+      changes:[file("shared")],checkpoint:"fresh-token"
+    }),store,undefined,[remaining],"narrowed");
+    await fresh(signal);
+    const before=store.read()!.data!.toString();
+    expect(before).toContain("fresh-token");
+    release();
+    await expect(page).rejects.toThrow("obsolete_feed");
+    expect(store.read()!.data!.toString()).toEqual(before);
+    store.close();
+  } finally {db.close();}
+});
