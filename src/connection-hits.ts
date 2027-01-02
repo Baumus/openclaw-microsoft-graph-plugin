@@ -94,7 +94,7 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
       }
       return true;
     },
-    preflightRoute,
+    preflightRoute,directoryScopedPreflight:true,
     prepareRoutes:async paths=>{
       projecting=false;
       for(const path of paths){
