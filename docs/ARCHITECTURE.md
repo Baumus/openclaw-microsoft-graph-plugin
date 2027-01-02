@@ -648,10 +648,17 @@ unscheduled (outside current targets), backoff (queue throttle or future
 due time), paging (unfinished continuation), loading (first request in
 flight), restored (queued with a checkpoint awaiting confirmation) or
 queued (no such checkpoint). A reset without a checkpoint looks like new
-work. This cannot identify restarts, account-level delays or elapsed time.
+work. For paging, the feed may report accepted pages in this pass
+(pass_pages: few 1–9, several 10–99, many 100+) and time since its first
+observation (pass_age: recent under one minute, extended one to under
+five minutes, long five minutes or more). Failed retries do not count.
+Both labels are omitted before the first accepted page or when the pass
+is both few and recent. These bands do not identify restarts, account-level
+delays or exact elapsed time.
 The terminal logger allowlists labels only; no per-tick events. None of
 these diagnostics participates in disclosure or miss proof. See the 530
-queue and diagnostic tests and the 528 registered paging case.
+queue and diagnostic tests, the 450 paging diagnostic tests and the 528
+registered paging case.
 
 Separately, the queue reports an actual root snapshot removal after
 reconciliation and successful persistence to the host (`microsoft_graph_catalog_reset`):
