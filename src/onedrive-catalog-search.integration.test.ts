@@ -1,3 +1,7 @@
+import {checkpointToken} from "./connection-token.js";
+import {generationStore} from "./connection-store.js";
+import { getEventListeners } from "node:events";
+import { openConnectionStorage } from "./connection-storage.js";
 import * as credentialProof from "./credential.js";
 import { accountStateDir } from "./accounts.js";
 import { vaultCredentialDirectory } from "./credential-vault.js";
@@ -161,7 +165,9 @@ function fixture(enabled = true, aliases = false, installed = false,
     const other=typeof otherFactory==="function"?otherFactory(ctx):otherFactory.create(ctx);
     return (await other.execute("search",params)).details;
   };
-  return { replaceRegistration: () => entry.register(api as any), otherSearch, list, acknowledge, logger: api.logger, service: () => service, config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
+  const endSession = () => api.on.mock.calls.find(([name]) => name === "session_end")![1](
+    {sessionId:context.sessionId, messageCount:1}, context);
+  return { endSession, replaceRegistration: () => entry.register(api as any), otherSearch, list, acknowledge, logger: api.logger, service: () => service, config: api.pluginConfig, run, download, rpc, stateDir, calls, deltaQueries, edges, restart: () => entry.register({ ...api } as any), root, binding, files, context, slow: () => { delay = 5; }, revokeOnHit: () => { revoke = true; }, move: () => { moved = true; }, expire: () => { failDelta = true; } };
 }
 
 function upgradedFolder(aliases: boolean) {
@@ -5679,4 +5685,242 @@ it.each(["unchanged","changed","replaced","new","unacknowledged","missing versio
     } else expect(result.coverage?.catalog_no_match).not.toBe(true);
     expect(calls.filter(path=>path.endsWith("/children"))).toEqual([]);
   } finally { await f.service().stop(); db.close(); vi.useRealTimers(); }
+});
+
+function worker450() {
+  const f = fixture(false, true, true, undefined, true);
+  f.root.path = "/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const provider = globalThis.fetch;
+  const search = (query: string, rootLabel = f.root.label) => f.run({
+    location: undefined, accountId: "work", rootLabel, mode: "filename_exact", query, findAll: false,
+  });
+  const fallback = (input: string) => input.includes("AGENTS.md")
+    ? Response.json({error:{code:"itemNotFound"}}, {status:404}) : provider(input);
+  return { f, search, fallback };
+}
+
+async function until450(check: () => boolean) {
+  for (let tick = 0; tick < 160 && !check(); tick++) await vi.advanceTimersByTimeAsync(1000);
+  expect(check()).toBe(true);
+}
+
+it.each(["restart", "session_end"])("450: %s between linked Delta pages preserves exact changes", async scenario => {
+  vi.useFakeTimers();
+  const { f, search, fallback } = worker450();
+  const principal = "a".repeat(64);
+  const vault = randomBytes(32).toString("base64url");
+  vi.spyOn(credentialProof, "catalogPrincipal").mockReturnValue(principal);
+  const binding = {account:"work", tenant:"demo", principal, epoch:"one"};
+  const open = () => {
+    const storage = openConnectionStorage(f.stateDir, "work", vault, principal);
+    isolated.mockReturnValue(Object.freeze({...binding, db:storage.db, key:storage.key, close:storage.close}));
+    return storage;
+  };
+  let storage = open();
+  // This small fixture uses the compact generation format. Read through the
+  // authenticated store, independently of live item verification by search.
+  const snapshot = () => {
+    const reader = generationStore(storage.db, storage.key, binding, () => storage.db.isOpen);
+    try {
+      const {feeds} = JSON.parse(reader.read().data!.toString()) as {
+        feeds: [string, string, [string, {name:string}][]][];
+      };
+      const linked = feeds.find(([id]) => id === JSON.stringify(["B","b"]));
+      expect(linked).toBeDefined();
+      expect(linked![1]).toBe(checkpointToken("https://graph.microsoft.com/v1.0/drives/B/items/b/delta?token=done"));
+      return Object.fromEntries(linked![2].map(([id, row]) => [id, row.name]));
+    } finally { reader.close(); }
+  };
+  const [old, removed, unchanged] = f.files;
+  const renamed = {...old, name:"Renamed450.txt", eTag:"v2"};
+  const added = {...old, id:"final450", name:"Final450.txt"};
+  const rule = {...old, id:"rule", name:"AGENTS.md", size:20, parentReference:{driveId:"A",id:"a"}};
+  const pages: string[] = [];
+  vi.stubGlobal("fetch", async (input: string) => {
+    const url = new URL(input);
+    const path = decodeURIComponent(url.pathname);
+    if (scenario === "session_end") {
+      if (path.endsWith("/a:/AGENTS.md:")) return Response.json(rule);
+      if (path.endsWith("/a:/AGENTS.md:/content") || path.endsWith("/rule/content")) return new Response("Fixture instructions");
+      if (path.endsWith("/a/delta")) {
+        const body = await (await fallback(input)).json();
+        return Response.json({...body, value:[...body.value, rule]});
+      }
+    }
+    if (!path.endsWith("/b/delta")) return fallback(input);
+    const base = url.origin + url.pathname;
+    pages.push(url.search);
+    if (url.search === "?token=done") return Response.json({
+      value:[renamed, {id:removed.id, deleted:{}}], "@odata.nextLink":base+"?page=last",
+    });
+    if (url.search === "?page=last") {
+      f.files.splice(0, 2, renamed, added);
+      return Response.json({value:[added], "@odata.deltaLink":base+"?token=next"});
+    }
+    return fallback(input);
+  });
+  const acknowledge = async () => {
+    const params = {accountId:"work", relativeDirectory:""};
+    const challenge = await f.acknowledge(params);
+    expect(challenge.acknowledgementRequired).toBe(true);
+    expect(await f.acknowledge({...params, acknowledgement:challenge.acknowledgement}))
+      .toMatchObject({acknowledgementRequired:false});
+    for (const relativeDirectory of ["Shared","Mirror"])
+      expect(await f.acknowledge({...params, relativeDirectory})).toMatchObject({acknowledgementRequired:false});
+  };
+  const hit = async (file: typeof old) => {
+    expect((await search(file.name)).items).toEqual([expect.objectContaining({id:file.id,
+      relative_path:expect.stringMatching(/^(Mirror|Shared)\//)})]);
+  };
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    if (scenario === "session_end") await acknowledge();
+    await hit(old);
+    await hit(removed);
+    expect(pages).toHaveLength(1);
+    const committed = snapshot();
+    expect(committed).toMatchObject({[old.id]:old.name, [removed.id]:removed.name, [unchanged.id]:unchanged.name});
+    expect(committed).not.toHaveProperty(added.id);
+    pages.length = 0;
+    await until450(() => pages.length > 0);
+    expect(pages).toEqual(["?token=done"]);
+    expect(snapshot()).toEqual(committed);
+    await hit(old);
+    await hit(removed);
+    for (const file of [renamed, added]) {
+      const miss = await search(file.name);
+      expect(miss.items).toEqual([]);
+      expect(miss.coverage.catalog_no_match).not.toBe(true);
+    }
+    expect(pages).toEqual(["?token=done"]);
+    if (scenario === "restart") {
+      await f.service().stop();
+      expect(storage.db.isOpen).toBe(false);
+      expect(storage.key.equals(Buffer.alloc(32))).toBe(true);
+      storage = open();
+      expect(snapshot()).toEqual(committed);
+      f.restart();
+      f.service().start();
+    } else {
+      await f.endSession();
+    }
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(pages).toEqual(scenario === "restart"
+      ? ["?token=done","?token=done","?page=last"] : ["?token=done","?page=last"]);
+    if (scenario === "session_end") {
+      const withheld = await search(added.name);
+      expect(withheld.ok).toBe(false);
+      expect(withheld.error).toMatch(/^onedrive_agents_instructions_required/);
+      expect(withheld.items).toBeUndefined();
+      await acknowledge();
+    }
+    f.calls.length = 0;
+    for (const file of [renamed, unchanged, added]) await hit(file);
+    for (const file of [old, removed])
+      expect((await search(file.name)).coverage).toMatchObject({catalog_status:"synced",catalog_no_match:true});
+    expect(f.calls.filter(path => path.endsWith("/children"))).toEqual([]);
+  } finally { await f.service().stop(); storage.close(); vi.useRealTimers(); }
+});
+
+it("450: 410 rebuilds only the expired linked feed and preserves sibling hits and checkpoint", async () => {
+  vi.useFakeTimers();
+  const { f, search, fallback } = worker450();
+  const db = syntheticLease();
+  const sibling = {...f.files[0], id:"healthy", name:"Healthy450.txt", parentReference:{driveId:"C",id:"c"}};
+  const folder = {...f.edges[1].remoteItem, id:"c", parentReference:{driveId:"C",id:"parent"}};
+  f.edges[1].remoteItem = folder;
+  const healthy: string[] = [], affected: string[] = [];
+  let expired = false;
+  vi.stubGlobal("fetch", async (input: string) => {
+    const url = new URL(input);
+    const path = decodeURIComponent(url.pathname);
+    if (path.endsWith("/b/delta")) {
+      affected.push(url.search);
+      if (!expired && url.search === "?token=done") {
+        expired = true;
+        return Response.json({error:{code:"resyncRequired"}}, {status:410});
+      }
+    }
+    if (!path.includes("/drives/C/") || path.includes("AGENTS.md")) return fallback(input);
+    if (path.endsWith("/c/delta")) {
+      healthy.push(url.search);
+      return Response.json({value:healthy.length === 1 ? [sibling] : [],
+        "@odata.deltaLink":url.origin+url.pathname+"?token=healthy"});
+    }
+    if (path.endsWith("/items/c")) return Response.json(folder);
+    if (path.endsWith(":/"+sibling.name+":")) return Response.json(sibling);
+    throw Error("unexpected sibling request");
+  });
+  const healthyHit = async () => expect((await search(sibling.name)).items)
+    .toEqual([expect.objectContaining({id:sibling.id, relative_path:"Mirror/"+sibling.name})]);
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    await healthyHit();
+    expect((await search(f.files[0].name)).items).toHaveLength(1);
+    await until450(() => expired);
+    await healthyHit();
+    expect((await search("Absent450.txt")).coverage?.catalog_no_match).not.toBe(true);
+    f.files[0].name = "Rebuilt450.txt";
+    await until450(() => affected.length === 3 && healthy.length === 2);
+    expect(affected).toEqual([expect.stringContaining("$select="), "?token=done", expect.stringContaining("$select=")]);
+    expect(healthy).toEqual([expect.stringContaining("$select="), "?token=healthy"]);
+    await healthyHit();
+    expect((await search("Rebuilt450.txt")).items).toEqual([expect.objectContaining({id:"f0", relative_path:"Shared/Rebuilt450.txt"})]);
+    expect((await search("Absent450.txt")).coverage).toMatchObject({catalog_status:"synced",catalog_no_match:true});
+  } finally { await f.service().stop(); db.close(); vi.useRealTimers(); }
+});
+
+it.each(["success", "error", "abort", "shutdown"])("450: %s releases worker resources without late work", async scenario => {
+  vi.useFakeTimers();
+  const { f, fallback } = worker450();
+  const principal = "a".repeat(64);
+  vi.spyOn(credentialProof, "catalogPrincipal").mockReturnValue(principal);
+  const storage = openConnectionStorage(f.stateDir, "work", randomBytes(32).toString("base64url"), principal);
+  const close = vi.fn(storage.close);
+  isolated.mockReturnValue(Object.freeze({account:"work", tenant:"demo", principal, epoch:"one",
+    db:storage.db, key:storage.key, close}));
+  const signals: AbortSignal[] = [];
+  const cancel = vi.fn();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const fetch = vi.fn(async (input: string, init?: RequestInit) => {
+    if (!init?.signal) throw Error("missing worker signal");
+    signals.push(init.signal);
+    if (scenario === "error") return new Response(new ReadableStream({cancel}), {status:500});
+    if (scenario === "abort") throw new DOMException("cancelled", "AbortError");
+    if (scenario === "shutdown") await gate;
+    return fallback(input);
+  });
+  vi.stubGlobal("fetch", fetch);
+  publishedFeed.mockClear();
+  // Registration also schedules workspace staging reconciliation, outside the worker.
+  const registeredTimers = vi.getTimerCount();
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(scenario === "success" ? 10000 : 1000);
+    expect(vi.getTimerCount()).toBe(registeredTimers + 1);
+    expect(signals.length).toBeGreaterThan(0);
+    if (scenario === "success") expect(publishedFeed).toHaveBeenCalled();
+    if (scenario === "error") expect(cancel).toHaveBeenCalledOnce();
+    const calls = fetch.mock.calls.length;
+    const commits = publishedFeed.mock.calls.length;
+    if (scenario !== "success") expect(commits).toBe(0);
+    const stopping = f.service().stop();
+    release();
+    await stopping;
+    if (scenario === "shutdown") expect(signals[0].aborted).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+    expect(storage.db.isOpen).toBe(false);
+    expect(storage.key.equals(Buffer.alloc(32))).toBe(true);
+    for (const signal of signals) expect(getEventListeners(signal,"abort")).toEqual([]);
+    expect(vi.getTimerCount()).toBe(registeredTimers);
+    await vi.advanceTimersByTimeAsync(600000);
+    expect(fetch).toHaveBeenCalledTimes(calls);
+    expect(publishedFeed).toHaveBeenCalledTimes(commits);
+    expect(vi.getTimerCount()).toBe(registeredTimers);
+  } finally { release(); await f.service().stop(); storage.close(); vi.useRealTimers(); }
 });

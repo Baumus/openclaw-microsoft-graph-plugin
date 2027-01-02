@@ -1,3 +1,4 @@
+import {getEventListeners} from "node:events";
 import {DatabaseSync} from "node:sqlite";
 import {randomBytes} from "node:crypto";
 import {generationStore} from "./connection-store.js";
@@ -23,12 +24,14 @@ it.each(["published","timeout","abort","revoked"] as const)("446: bounded miss r
     expect(proof()).toBeUndefined();
     const waiting=queue.waitForIdle(reader.signal);
     expect(waiting).toBeDefined();
+    expect(getEventListeners(reader.signal,"abort")).toHaveLength(1);
     if(mode==="timeout") await vi.advanceTimersByTimeAsync(250);
     if(mode==="abort") reader.abort();
     if(mode==="revoked") valid=false;
     const settled=Promise.allSettled([active]);
     if(mode==="published" || mode==="revoked") release();
     await waiting;
+    expect(getEventListeners(reader.signal,"abort")).toHaveLength(0);
     expect(proof()).toBe(mode==="published"?original:undefined);
     expect(vi.getTimerCount()).toBe(0);
     release();
