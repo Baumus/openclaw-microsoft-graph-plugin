@@ -16,6 +16,23 @@ var gaps = [
   "link_other"
 ];
 var states = ["queued", "loading", "paging", "backoff", "unscheduled", "restored"];
+function resetDiagnostics(info) {
+  const due = /* @__PURE__ */ new Map();
+  function emit(reason) {
+    try {
+      const now = Date.now();
+      if (now < (due.get(reason) ?? 0)) return;
+      due.set(reason, now + 3e5);
+      info(JSON.stringify({ event: "microsoft_graph_catalog_reset", reason }));
+    } catch {
+    }
+  }
+  return (reason, discardedLinked) => {
+    if (reason !== "root_version_reset" && reason !== "root_checkpoint_reset") return;
+    emit(reason);
+    if (discardedLinked === true) emit("linked_continuation_discarded");
+  };
+}
 function logInconclusive(info, phase, reason, gap, progress) {
   try {
     if (!phases.includes(phase)) return;
@@ -5372,7 +5389,7 @@ var FeedFailure = class extends Error {
   providerDelay;
 };
 var key = (t) => JSON.stringify([t.drive, t.item]);
-function connectionQueue(roots, current, load, store2, children2, retention, authority, narrowing) {
+function connectionQueue(roots, current, load, store2, children2, retention, authority, narrowing, onReset) {
   const probes = /* @__PURE__ */ new Set();
   const missingFolders = /* @__PURE__ */ new Set();
   const scans = /* @__PURE__ */ new Map();
@@ -5539,6 +5556,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     invalid2 = false;
   }
   function reconcile() {
+    let discardedLinked = false;
     const reachable = new Map(roots.map((t) => [key(t), t]));
     for (const [id4, anchor] of reachable) {
       const snapshot2 = snapshots.get(id4);
@@ -5564,7 +5582,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       confirmed.delete(id4);
       snapshots.delete(id4);
       staged.delete(id4);
-      pending.delete(id4);
+      if (pending.delete(id4)) discardedLinked = true;
       scans.delete(id4);
       probes.delete(id4);
       missingFolders.delete(id4);
@@ -5579,6 +5597,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     }
     targets2 = reachable;
     for (const id4 of targets2.keys()) if (!due.has(id4)) due.set(id4, 0);
+    return discardedLinked;
   }
   reconcile();
   let probingId;
@@ -5739,10 +5758,18 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
             candidateRevision++;
             if (e instanceof FeedFailure && e.status !== 410) dormant.clear();
             confirmed.delete(id4);
-            snapshots.delete(id4);
+            const removed = snapshots.delete(id4);
             revision++;
-            reconcile();
+            const discardedLinked = reconcile();
             persist();
+            if (removed && rootIds.includes(id4) && onReset) {
+              try {
+                if (e instanceof RootVersionConflict) onReset("root_version_reset", discardedLinked);
+                else if (e instanceof FeedFailure && e.status === 410 && prior?.checkpoint)
+                  onReset("root_checkpoint_reset", discardedLinked);
+              } catch {
+              }
+            }
           }
           if (!probing && !scan && children2 && e instanceof FeedFailure && (e.status === 403 || e.status === 404) && !rootIds.includes(id4) && targets2.has(id4) && current()) {
             probes.add(id4);
@@ -20502,6 +20529,7 @@ plugin.register = (api) => {
         }
       });
     };
+    const reportReset = resetDiagnostics((line) => api.logger.info(line));
     const warningDue = /* @__PURE__ */ new Map();
     const maintain = async (abort, mark, selected) => {
       const live = api.pluginConfig;
@@ -20645,7 +20673,8 @@ plugin.register = (api) => {
           retentionViews(policy.services.onedrive.allowed_roots),
           // Old checkpoints cannot backfill unchanged shortcuts omitted by Graph.
           createHash28("sha256").update("AddToOneDrive:v1:").update(generation2).digest("hex"),
-          narrow ? previous2.pass.narrowingBase() : void 0
+          narrow ? previous2.pass.narrowingBase() : void 0,
+          reportReset
         );
         const dispose = store2.close;
         partitions.set(id4, {
