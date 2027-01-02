@@ -4370,9 +4370,11 @@ it("450: an unchanged root delta fences a direct miss until reconciliation", asy
     if (/\/(children|delta)$|\/search\(/.test(path)) scans.push(path);
     for (const [drive, rows] of feeds) {
       const base = "/drives/" + drive + "/items/" + drive.toLowerCase();
-      if (path.endsWith(base + "/delta")) return Response.json({
-        value: url.searchParams.has("fixturePage") ? [] : rows, "@odata.deltaLink": url.origin + url.pathname + "?fixturePage=done",
-      });
+      if (path.endsWith(base + "/delta")) {
+        const value = url.searchParams.has("token") ? [] : rows;
+        url.searchParams.set("token", "synthetic-page");
+        return Response.json({value, "@odata.deltaLink": url.href});
+      }
       if (path.endsWith(base + "/children")) return Response.json({value:rows});
       if (drive === "C" && path.endsWith(base)) return Response.json(mirror);
       for (const row of rows) {
