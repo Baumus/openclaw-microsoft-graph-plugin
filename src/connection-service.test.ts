@@ -1,5 +1,6 @@
 import {it,expect,vi,afterEach} from "vitest";
-import {mkdirSync,mkdtempSync,realpathSync,rmSync,existsSync,readdirSync} from "node:fs";
+import {readFileSync,mkdirSync,mkdtempSync,realpathSync,rmSync,existsSync,readdirSync} from "node:fs";
+import {inspect} from "node:util";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createVaultCredential} from "./credential-vault.js";
@@ -45,9 +46,22 @@ it.each(["readers","metadata","start","route-oauth","route-fetch","first-route",
   let service:any;
   const route={agentId:"fixture-reader",sessionKey:"synthetic",accountId:"work"};
   const config={sessionAccounts:mode==="first-route"?[]:mode.startsWith("route-")?[route]:undefined,enabled:true,credentialVaultKey:key,accounts:{work:policy}};
+  const logs:string[]=[];
+  const log=(...args:unknown[])=>{logs.push(inspect(args,{depth:null,maxStringLength:null,maxArrayLength:null}));};
+  function checkMarkers(){
+    const marker=/DISCARD_|keep\.xlsx/;
+    expect(marker.test(logs.join("\n"))).toBe(false);
+    const entries=readdirSync(outer,{recursive:true,withFileTypes:true});
+    expect(entries.some(item=>item.isFile())).toBe(true);
+    for(const item of entries){
+      expect(item.isSymbolicLink()).toBe(false);
+      expect(item.name).not.toMatch(marker);
+      if(item.isFile())expect(marker.test(readFileSync(join(item.parentPath,item.name)).toString("latin1"))).toBe(false);
+    }
+  }
   const api={pluginConfig:config,runtime:{state:{resolveStateDir:()=>state}},
     registerService(s:any){if(s.id==="microsoft-graph-onedrive-catalog"){expect(service).toBeUndefined();service=s;}},registerGatewayMethod(){},registerTool(){},on(){},
-    logger:{info(){},warn(){},error(){}}};
+    logger:{info:log,warn:log,error:log,debug:log,trace:log}};
   let entered=false,release!:()=>void;
   const gate=new Promise<void>(resolve=>{release=resolve;});
   let proofs=0;
@@ -137,6 +151,7 @@ it.each(["readers","metadata","start","route-oauth","route-fetch","first-route",
       const file=join(directory,files[0]!);
       const original=inspectFixture(file,key);
       expect(JSON.stringify(original.feeds)).toContain("keep.xlsx");
+      checkMarkers();
       const grant=root.agents["fixture-reader"]!;
       const changes: (typeof root.agents)[]=[{"fixture-reader":grant,"secondary-agent":grant},{"secondary-agent":grant}];
       for(const agents of changes){
@@ -178,6 +193,7 @@ it.each(["readers","metadata","start","route-oauth","route-fetch","first-route",
       expect(requests).toBe(atRevocation);
       expect(graphCalls).toBe(before);
       expect(!existsSync(file)||count()===0).toBe(true);
+      checkMarkers();
       if(process.env.GRAPH_ROLLBACK_ENTRY){
         root.agents={"fixture-reader":grant};
         service=undefined;
@@ -188,6 +204,7 @@ it.each(["readers","metadata","start","route-oauth","route-fetch","first-route",
         await until(()=>graphCalls>before && count()===1);
         await service.stop();
         expect(inspectFixture(file,key).feeds).toEqual(original.feeds);
+        checkMarkers();
       }
       return;
     }
