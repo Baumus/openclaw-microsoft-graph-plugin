@@ -36,7 +36,7 @@ async function run() {
       refreshToken: "fixture-only", scopes: ["Files.Read", "offline_access"] }, credentialVaultKey);
   }
 
-  if (split === "qualification") {
+  if (split === "qualification" || split === "m1") {
     const { qualify } = await import("./qualification.mjs");
     const result = await qualify({ phase, mode, policy, context, stateDir, credentialVaultKey,
       entryUrl: pathToFileURL(join(archive, "dist/index.js")).href });

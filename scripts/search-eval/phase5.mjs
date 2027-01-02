@@ -12,9 +12,9 @@ import { checkArchiveEntries, stageArchive } from "./phase5-pins.mjs";
 const [, , action, split, output, archive] = process.argv;
 const dir = import.meta.dirname;
 const repo = resolve(dir, "../..");
-const qualification = split === "qualification";
+const qualification = split === "qualification" || split === "m1";
 const rules = digest(readFileSync(join(dir, qualification ? "qualification.mjs" : "phase5-score.mjs")));
-const selected = qualification ? ["complete", "pending"] :
+const selected = split === "m1" ? ["denied", "paging"] : qualification ? ["complete", "pending"] :
   split === "lifecycle" ? ["children", "confirmed", "linked"] : split === "dev" ? modes : ["variants"];
 
 function measure(staged, pkg, mode) {
@@ -59,7 +59,7 @@ function run() {
 
 try {
   assert(["run", "score"].includes(action) && (qualification ? action === "run" : ["dev", "heldout", "lifecycle"].includes(split)) && output,
-    "run|score dev|heldout|lifecycle OUTPUT [TARBALL] or run qualification OUTPUT TARBALL");
+    "run|score dev|heldout|lifecycle OUTPUT [TARBALL] or run qualification|m1 OUTPUT TARBALL");
   const data = !qualification && split !== "lifecycle" && fixture(split);
   const raw = action === "run" ? run() : JSON.parse(readFileSync(output));
   if (action === "run") writeFileSync(output, JSON.stringify(raw), { flag: "wx", mode: 0o600 });
