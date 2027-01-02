@@ -11,7 +11,7 @@ type Row = CatalogUnit["rows"][number];
 type State = NonNullable<CatalogSnapshot["sync"]>;
 export type { SyncAccess } from "./onedrive-catalog.js";
 type Options = { token: string; fetchFn?: typeof fetch; signal?: AbortSignal;
-  observationCeiling?: number; yieldAt?: number; preview?: SyncAccess; pages?: number; recoverCheckpoint?: boolean; maintenance?: boolean; allowMaintenance?: boolean };
+  observationCeiling?: number; yieldAt?: number; preview?: SyncAccess; pages?: number; pagesExhausted?: () => boolean; recoverCheckpoint?: boolean; maintenance?: boolean; allowMaintenance?: boolean };
 
 function check(condition: unknown): asserts condition {
   if (!condition) throw Error("sync_unavailable");
@@ -52,9 +52,11 @@ function cursor(link: unknown, path: string, delta: boolean) {
   throw Error("invalid_cursor");
 }
 
+export const catalogChildrenQuery = "?$select=" + fields + "&$top=200";
+
 function suffix(unit: CatalogUnit) {
   const token = unit.next ?? unit.delta;
-  if (!token) return "?$select=" + fields + (unit.mode === "children" ? "&$top=200" : ",deleted");
+  if (!token) return unit.mode === "children" ? catalogChildrenQuery : "?$select=" + fields + ",deleted";
   switch (unit.next ? unit.nextStyle : unit.deltaStyle) {
     case "skip": return "?$skiptoken=" + token;
     case "query": return "?token=" + token;
@@ -373,6 +375,9 @@ export async function syncOneDriveCatalog(scope: SyncAccess, options: Options) {
     };
     let recoverCheckpoint = options.recoverCheckpoint === true;
     for (let page = 0; page < budget; page++) {
+      // A resumed walk may skip the reusable mount page. Yield normally
+      // before another provider request so the preview survives the slice.
+      if (options.pagesExhausted?.()) break;
       if (page > 0 && options.maintenance && options.yieldAt !== undefined && performance.now() >= options.yieldAt) break;
       const { work } = plan(scope, state);
       check(work);

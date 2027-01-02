@@ -2242,7 +2242,7 @@ async function resolveOneDriveShortcutPath(root3, path, token2, signal, fetchFn 
   }
   return { metadata, pathname: itemPath(ref), ref, canonicalName, followedShortcut, route: routeKey(seen), seen };
 }
-async function children(root3, cursor2, token2, limit3, signal, fetchFn = fetch, folderMemo, prefixIdentities, inventory = false) {
+async function children(root3, cursor2, token2, limit3, signal, fetchFn = fetch, folderMemo, prefixIdentities, inventory = false, firstQuery) {
   const target = await resolveOneDriveShortcutPath(root3, cursor2.path, token2, signal, fetchFn, cursor2.edge, folderMemo, void 0, false, false, prefixIdentities);
   if (target.metadata && !target.metadata.folder) throw new Error("not_folder");
   const prefix = target.pathname + "/children";
@@ -2250,7 +2250,7 @@ async function children(root3, cursor2, token2, limit3, signal, fetchFn = fetch,
   const payload = await shortcutRequest(
     cursor2.path ? "target_children" : "root_children",
     token2,
-    cursor2.next ? canonicalProviderContinuation(cursor2.next, prefix) : `${prefix}?$top=${limit3}&$select=${SELECT}`,
+    cursor2.next ? canonicalProviderContinuation(cursor2.next, prefix) : prefix + (firstQuery ?? `?$top=${limit3}&$select=${SELECT}`),
     signal,
     fetchFn,
     inventory
@@ -2262,13 +2262,13 @@ async function children(root3, cursor2, token2, limit3, signal, fetchFn = fetch,
   const receivedRemoteItemFacets = !cursor2.path && debug.enabled ? parsed.filter((item2) => item2?.remoteItem != null).length : 0;
   return { values, parsed, target, receivedRemoteItemFacets, prefix, next: next === void 0 ? void 0 : canonicalProviderContinuation(next, prefix, "invalid_provider_response") };
 }
-async function catalogMounts(root3, token2, signal, fetchFn, path, ready) {
+async function catalogMounts(root3, token2, signal, fetchFn, path, ready, firstQuery) {
   const edges = /* @__PURE__ */ new Map();
   const candidate = { ...root3, shortcut_bindings: [] };
   let cursor2 = { path: "" };
   for (let pageNumber = 0; ; pageNumber++) {
     if (pageNumber >= 128) throw Error("shortcut_preview_limit");
-    const page3 = await children(candidate, cursor2, token2, 100, signal, fetchFn, void 0, void 0, true);
+    const page3 = await children(candidate, cursor2, token2, firstQuery ? 200 : 100, signal, fetchFn, void 0, void 0, true, firstQuery);
     for (const row of page3.values) {
       if (!row) throw Error("invalid_provider_response");
       if (!row.remoteItem?.folder) continue;
@@ -7012,6 +7012,20 @@ function catalogWorker(list, revision, build2, authority, repair, connectionPass
       timer = void 0;
       schedule();
     },
+    prepareStorage(scope) {
+      if (!running || active || failed.has(catalogId(scope))) return;
+      try {
+        const inventory = authority?.();
+        if (authority && (!inventory || inventory.stateDir !== scope.stateDir)) return;
+        if (!safeBase(scope.stateDir) || !(inventory?.scopes ?? list()).some((candidate) => slot(candidate) === slot(scope))) return;
+        const job = jobs2.get(slot(scope));
+        const rev = revision(scope);
+        if (job && (job.health.state !== "queued" || job.lastAttempt !== void 0 || job.controller.signal.aborted || job.revision !== rev)) return;
+        if (["legacy", "managed"].includes(searchMode(scope)))
+          manageOneDriveSearchStorage(scope, "enable");
+      } catch {
+      }
+    },
     // Let an initial lookup use the existing single worker before its first timer tick.
     async startQueued(scope) {
       if (!running || active || jobs2.get(slot(scope))?.lastAttempt !== void 0) return;
@@ -7200,6 +7214,16 @@ var OneDriveAgentsSessionCache = class {
       return receiptMatches(receiptForChain(root3, chainHash), params.acknowledgement) ? "ready" : "invalid";
     }
     return chain.every((entry) => root3.acknowledgedEntries.has(`${entry.relativePath}\0${entry.sha256}`)) ? "ready" : "discover";
+  }
+  // A routing hint only. The caller must still verify the alias and every returned row.
+  acknowledgedChild(params, path) {
+    const root3 = this.roots.get(rootCacheKey(params.sessionId, params.agentId, params.rootPin));
+    if (!root3) return;
+    for (const key4 of root3.entries.keys()) {
+      const [name3, leaf, extra] = key4.split("/");
+      if (!name3 || leaf !== "AGENTS.md" || extra !== void 0 || path && path.split("/")[0] !== name3) continue;
+      if (this.cachedAcknowledgement({ ...params, relativeDirectories: [name3], requirePresentRoot: true }) === "ready") return name3;
+    }
   }
   /** Match only a witnessed read of this exact logical rule, never an absent cache entry. */
   acknowledgedVersion(params) {
@@ -7448,9 +7472,10 @@ function cursor(link3, path, delta) {
   }
   throw Error("invalid_cursor");
 }
+var catalogChildrenQuery = "?$select=" + fields + "&$top=200";
 function suffix(unit2) {
   const token2 = unit2.next ?? unit2.delta;
-  if (!token2) return "?$select=" + fields + (unit2.mode === "children" ? "&$top=200" : ",deleted");
+  if (!token2) return unit2.mode === "children" ? catalogChildrenQuery : "?$select=" + fields + ",deleted";
   switch (unit2.next ? unit2.nextStyle : unit2.deltaStyle) {
     case "skip":
       return "?$skiptoken=" + token2;
@@ -7762,6 +7787,7 @@ async function syncOneDriveCatalog(scope, options) {
     };
     let recoverCheckpoint = options.recoverCheckpoint === true;
     for (let page3 = 0; page3 < budget; page3++) {
+      if (options.pagesExhausted?.()) break;
       if (page3 > 0 && options.maintenance && options.yieldAt !== void 0 && performance.now() >= options.yieldAt) break;
       const { work } = plan(scope, state);
       check3(work);
@@ -7980,6 +8006,9 @@ var timing = debuglog2("openclaw-onedrive-catalog");
 async function catalogSearch(api, request) {
   if (!request.automatic || request.probe || request.maintenance || !localCatalogRoot(request.root, request.account))
     return searchPartition(api, request, false);
+  if (request.preferSnapshot && request.root.agents_instructions === "trusted" && (request.discovery || request.mode === "filename_ranked")) {
+    request = { ...request, recovery: { remaining: 8 } };
+  }
   if (request.path) return searchPartition(api, request, true);
   if (request.filters.directOnly) return searchPartition(api, request, false);
   let local;
@@ -7999,7 +8028,7 @@ async function catalogSearch(api, request) {
   );
   if (page3 || !request.current()) return page3;
   let anchor;
-  if ((local?.window || expiredWindow) && request.root.agents_instructions === "trusted") {
+  if ((local?.window || expiredWindow || !local && (request.discovery || request.mode === "filename_ranked")) && request.root.agents_instructions === "trusted") {
     await searchPartition(
       api,
       { ...request, filters: { ...request.filters, directOnly: true } },
@@ -8099,6 +8128,52 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       sessions.set(slot2, { sessionId, sessionKey: request.sessionKey });
     }
     if (!authorized()) return;
+    const recovery = request.recovery;
+    let firstMount;
+    let discovering = false;
+    const acquire = async (url, init) => {
+      if (!authorized()) throw Error("access_denied");
+      if (!discovering && firstMount && String(url) === firstMount.url) {
+        const { response: response2 } = firstMount;
+        firstMount = void 0;
+        return response2;
+      }
+      if (recovery && /\/(children|delta)$/.test(new URL(typeof url === "string" || url instanceof URL ? url : url.url).pathname)) {
+        if (recovery.remaining <= 0) throw Error("shortcut_preview_limit");
+        recovery.remaining--;
+      }
+      const response = await (maintenanceFetch ?? fetch)(url, init);
+      if (discovering && recovery && !firstMount && response.ok && String(url).endsWith("/children" + catalogChildrenQuery))
+        firstMount = { url: String(url), response: response.clone() };
+      return response;
+    };
+    if (recovery && !cursor2 && !request.catalogOnly && (linked || request.filters.directOnly)) {
+      if (recovery.targeted === void 0) {
+        recovery.targeted = false;
+        const child = request.recoveryChild;
+        if (child && request.instructionReady?.(child)) {
+          try {
+            let observed = false;
+            await resolveOneDriveShortcutPath(
+              { ...root3, shortcut_bindings: [] },
+              child,
+              token2,
+              signal,
+              acquire,
+              void 0,
+              void 0,
+              () => {
+                observed = true;
+              }
+            );
+            recovery.targeted = observed && authorized() && request.instructionReady(child);
+          } catch {
+            signal.throwIfAborted();
+          }
+        }
+      }
+      if (!recovery.targeted) request = { ...request, catalogOnly: true, snapshotOnly: true };
+    }
     const linkedHint = () => createHmac6("sha256", binding.key).update(JSON.stringify([
       account,
       agent,
@@ -8140,10 +8215,13 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
             terminal_reason: "children_snapshot"
           }
         };
-      const observed = warmPins ?? await catalogMounts(root3, token2, signal, (url, init) => {
-        if (!authorized()) throw Error("access_denied");
-        return (maintenanceFetch ?? fetch)(url, init);
-      }, path, (name3) => request.instructionReady?.(name3) === true);
+      if (request.snapshotOnly && !warmPins) {
+        request.unavailable?.("snapshot_missing");
+        return;
+      }
+      discovering = true;
+      const observed = warmPins ?? await catalogMounts(root3, token2, signal, acquire, path, (name3) => request.instructionReady?.(name3) === true, recovery ? catalogChildrenQuery : void 0);
+      discovering = false;
       if (!authorized() || !path && !observed.every((pin) => ready(pin.path))) return;
       if (!observed.length && !path) return;
       reuseRecursive = !!warmPins;
@@ -8384,6 +8462,10 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       if (!blocked) request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
       return;
     }
+    if (request.snapshotOnly && status !== "fresh") {
+      request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
+      return;
+    }
     if (request.catalogOnly && status !== "fresh") {
       if (direct && !cursor2 && !blocked && authorized() && (deterministic && status !== "stale" || localDriveRoot && !path && request.mode === "filename_ranked" && request.rankedConnectionReady?.()))
         request.connectionHint?.();
@@ -8409,7 +8491,18 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     }
     let pending = prior?.checkpoint;
     if (status !== "fresh" && !paging) {
-      const refreshed = await syncOneDriveCatalog(scope, { token: token2, signal, ...dynamic ? { preview, pages: 8 } : {}, recoverCheckpoint: mode2 === "managed" });
+      if (recovery && recovery.remaining <= 0) {
+        request.unavailable?.("rebuilding");
+        return;
+      }
+      const refreshed = await syncOneDriveCatalog(scope, {
+        token: token2,
+        signal,
+        ...dynamic && { preview },
+        ...recovery && { fetchFn: acquire, pagesExhausted: () => recovery.remaining <= 0 },
+        pages: dynamic ? 8 : 4,
+        recoverCheckpoint: mode2 === "managed"
+      });
       if (refreshed.status === "throttled" || "denied" in refreshed && refreshed.denied) request.blockLiveFallback?.();
       if (refreshed.status !== "fresh") {
         if (!dynamic || !preview || refreshed.status !== "rebuilding" && refreshed.status !== "stale" && refreshed.status !== "throttled") return;
@@ -16475,6 +16568,20 @@ var plugin = defineToolPlugin({
           const ordinaryFilename = enumerate && !ranked && !discovery && !search.exhaustive && (!searchState || !!resume) && !directOnly && catalogWorkers.has(api) && ["filename_exact", "filename_stem", "filename_contains"].includes(search.mode);
           if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog || resume)) {
             const rootPin = root3.agents_instructions === "trusted" ? instructionRootPin(root3) : void 0;
+            const recoveryChild = rootPin && agent && toolContext.sessionId ? oneDriveAgentsSessionCache.acknowledgedChild({ sessionId: toolContext.sessionId, agentId: agent, rootPin }, path) : void 0;
+            if (recoveryChild && (ranked || discovery) && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey && toolContext.sessionId && (searchMode2 === "managed" || searchMode2 === "legacy") && localCatalogRoot(root3, account) && rootPin && !bounded2.aborted && oneDriveAgentsSessionCache.cachedAcknowledgement({
+              sessionId: toolContext.sessionId,
+              agentId: agent,
+              rootPin,
+              relativeDirectories: ["", path]
+            }) === "ready") {
+              catalogWorkers.get(api)?.prepareStorage({
+                stateDir: getResolvePluginStateDir()(),
+                account: account ?? "@legacy",
+                agent,
+                root: rootLabel2
+              });
+            }
             bounded2.throwIfAborted();
             if (!current()) throw Error("access_denied");
             if (connectionReaders.has(api)) await driveProof(bounded2, token2);
@@ -16505,6 +16612,7 @@ var plugin = defineToolPlugin({
               } : void 0,
               catalogOnly: search_strategy === "fast" || ordinaryFilename && search_strategy === void 0,
               preferSnapshot: catalogWorkers.has(api),
+              recoveryChild,
               omission: (generation2, oldest) => {
                 omission = { generation: generation2, oldest };
               },

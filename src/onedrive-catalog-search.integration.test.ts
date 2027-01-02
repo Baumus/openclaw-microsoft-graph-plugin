@@ -2679,7 +2679,11 @@ const foregroundCases = [
   {mode:"auto"}, {mode:"auto", search_strategy:"reliable"},
 ];
 
-it.each(foregroundCases.flatMap(params => [true, false].map(enabled => ({enabled, params}))))(
+const coldScopes: {relativePath?:string; directOnly?:boolean}[] = [
+  {}, {relativePath:"Shared"}, {directOnly:true}, {relativePath:"Shared",directOnly:true},
+];
+it.each(foregroundCases.flatMap(base => coldScopes.flatMap(scope =>
+  (Object.keys(scope).length ? [true] : [true,false]).map(enabled => ({enabled, params:{...base,...scope}})))))(
   "451: prompt cold lookup without acquisition %j", async ({enabled, params}) => {
   vi.useFakeTimers();
   const f = fixture(enabled, false, true, undefined, true);
@@ -2690,6 +2694,11 @@ it.each(foregroundCases.flatMap(params => [true, false].map(enabled => ({enabled
     rootPin:JSON.stringify(["A", "a", "work"]), load:async () => Buffer.from("synthetic")};
   const receipt = await instructions.discover(pin);
   if (receipt.acknowledgement) await instructions.discover({...pin, acknowledgement:receipt.acknowledgement});
+  if (params.relativePath) {
+    const dir = {...pin, relativeDirectory:params.relativePath};
+    const ack = await instructions.discover(dir);
+    if (ack.acknowledgement) await instructions.discover({...dir, acknowledgement:ack.acknowledgement});
+  }
   try {
     f.service().start();
     const result = await f.run({accountId:"work", rootLabel:f.root.label, location:undefined, ...params, findAll:false, limit:1});

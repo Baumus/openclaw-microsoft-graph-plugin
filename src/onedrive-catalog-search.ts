@@ -7,7 +7,7 @@ import { searchMode, type CatalogHealth, type SearchScope } from "./onedrive-sea
 import { catalogVerificationSignal, safeDriveItem } from "./graph.js";
 import { catalogMounts, resolveOneDriveShortcutPath } from "./onedrive-shortcuts.js";
 import { catalogReadScope, rememberCatalogRead, loadCatalogProgress, forgetCatalogProgress, manageOneDriveCatalog, readOneDriveCatalog, catalogFreshMs, routesAllowed, type SyncAccess, type CatalogSnapshot } from "./onedrive-catalog.js";
-import { repairCatalogFile, checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, inspectDiscoveryWindow } from "./onedrive-sync.js";
+import { catalogChildrenQuery, repairCatalogFile, checkCatalogDirectories, syncOneDriveCatalog, inspectOneDriveCatalog, inspectDiscoveryWindow } from "./onedrive-sync.js";
 import { filenameIndex, discoveryEvidence } from "./onedrive-filename-index.js";
 import type { AllowedRoot } from "./policy.js";
 
@@ -127,6 +127,9 @@ type CatalogRequest = {
   probe?: (health: CatalogHealth) => void;
   catalogOnly?: boolean;
   maintenanceBusy?: () => void;
+  recovery?: {remaining:number; targeted?:boolean};
+  snapshotOnly?: boolean;
+  recoveryChild?: string;
   preferSnapshot?: boolean;
   snapshotMiss?: () => void;
   connectionHint?: () => void;
@@ -145,6 +148,10 @@ type LocalSnapshot = { window?: boolean; items: CatalogSnapshot["items"]; genera
 export async function catalogSearch(api: object, request: CatalogRequest) {
   if (!request.automatic || request.probe || request.maintenance || !localCatalogRoot(request.root, request.account))
     return searchPartition(api, request, false);
+  if (request.preferSnapshot && request.root.agents_instructions === "trusted" &&
+      (request.discovery || request.mode === "filename_ranked")) {
+    request = {...request, recovery: {remaining:8}};
+  }
   if (request.path) return searchPartition(api, request, true);
   if (request.filters.directOnly) return searchPartition(api, request, false);
   // Capture the authenticated local projection, not a pre-paginated prefix.
@@ -157,7 +164,7 @@ export async function catalogSearch(api: object, request: CatalogRequest) {
   // Read the direct partition only after releasing the recursive reader lock.
   // Bind both generations even when only the local ordering is returned.
   let anchor: LocalSnapshot | undefined;
-  if ((local?.window || expiredWindow) && request.root.agents_instructions === "trusted") {
+  if ((local?.window || expiredWindow || (!local && (request.discovery || request.mode === "filename_ranked"))) && request.root.agents_instructions === "trusted") {
     await searchPartition(api, { ...request, filters: { ...request.filters, directOnly: true } },
       false, snapshot => { anchor = snapshot; }, undefined, true);
     // A rebuilding local walk may have no fresh preview. Only use the
@@ -266,6 +273,42 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       sessions.set(slot, { sessionId, sessionKey: request.sessionKey });
     }
     if (!authorized()) return;
+    const recovery = request.recovery;
+    // One partition, one token, same inventory headers and initial query.
+    // Reuse only the first mount page, never a continuation or a remote page.
+    let firstMount: {url:string; response:Response} | undefined;
+    let discovering = false;
+    const acquire: typeof fetch = async (url, init) => {
+      if (!authorized()) throw Error("access_denied");
+      if (!discovering && firstMount && String(url) === firstMount.url) {
+        const {response} = firstMount;
+        firstMount = undefined;
+        return response;
+      }
+      if (recovery && /\/(children|delta)$/.test(new URL(typeof url === "string" || url instanceof URL ? url : url.url).pathname)) {
+        if (recovery.remaining <= 0) throw Error("shortcut_preview_limit");
+        recovery.remaining--;
+      }
+      const response = await (maintenanceFetch ?? fetch)(url, init);
+      if (discovering && recovery && !firstMount && response.ok && String(url).endsWith("/children" + catalogChildrenQuery))
+        firstMount = {url:String(url), response:response.clone()};
+      return response;
+    };
+    if (recovery && !cursor && !request.catalogOnly && (linked || request.filters.directOnly)) {
+      if (recovery.targeted === undefined) {
+        recovery.targeted = false;
+        const child = request.recoveryChild;
+        if (child && request.instructionReady?.(child)) {
+          try {
+            let observed = false;
+            await resolveOneDriveShortcutPath({...root, shortcut_bindings:[]}, child, token,
+              signal, acquire, undefined, undefined, () => { observed = true; });
+            recovery.targeted = observed && authorized() && request.instructionReady(child);
+          } catch { signal.throwIfAborted(); }
+        }
+      }
+      if (!recovery.targeted) request = {...request, catalogOnly:true, snapshotOnly:true};
+    }
     // A request-local observation, never a policy write. Only existing dynamic
     // read scopes qualify. Re-resolve every observed edge under strict rules.
     // A previous linked index can only suppress discovery for an explicitly
@@ -303,10 +346,13 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
             scope: "catalog_snapshot", catalog_status: "partial", shortcut_coverage: "verified_partial",
             terminal_reason: "children_snapshot" },
         };
-      const observed = warmPins ?? await catalogMounts(root, token, signal, (url, init) => {
-        if (!authorized()) throw Error("access_denied");
-        return (maintenanceFetch ?? fetch)(url, init);
-      }, path, name => request.instructionReady?.(name) === true);
+      if (request.snapshotOnly && !warmPins) {
+        request.unavailable?.("snapshot_missing");
+        return;
+      }
+      discovering = true;
+      const observed = warmPins ?? await catalogMounts(root, token, signal, acquire, path, name => request.instructionReady?.(name) === true, recovery ? catalogChildrenQuery : undefined);
+      discovering = false;
       if (!authorized() || (!path && !observed.every(pin => ready(pin.path)))) return;
       if (!observed.length && !path) return;
       reuseRecursive = !!warmPins;
@@ -527,6 +573,10 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       if (!blocked) request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
       return;
     }
+    if (request.snapshotOnly && status !== "fresh") {
+      request.unavailable?.(status === "stale" || status === "rebuilding" ? status : "snapshot_missing");
+      return;
+    }
     if (request.catalogOnly && status !== "fresh") {
       // A direct root lookup skips the linked partition. Only a separate
       // live-verified reader may supply ranked hits, never the stale index.
@@ -562,7 +612,13 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     }
     let pending = prior?.checkpoint;
     if (status !== "fresh" && !paging) {
-      const refreshed = await syncOneDriveCatalog(scope, { token, signal, ...(dynamic ? { preview, pages: 8 } : {}), recoverCheckpoint: mode === "managed" });
+      if (recovery && recovery.remaining <= 0) {
+        request.unavailable?.("rebuilding");
+        return;
+      }
+      const refreshed = await syncOneDriveCatalog(scope, { token, signal,
+        ...(dynamic && { preview }), ...(recovery && { fetchFn: acquire, pagesExhausted: () => recovery.remaining <= 0 }),
+        pages: dynamic ? 8 : 4, recoverCheckpoint: mode === "managed" });
       if (refreshed.status === "throttled" || ("denied" in refreshed && refreshed.denied)) request.blockLiveFallback?.();
       if (refreshed.status !== "fresh") {
         if (!dynamic || !preview || (refreshed.status !== "rebuilding" && refreshed.status !== "stale" && refreshed.status !== "throttled")) return;
