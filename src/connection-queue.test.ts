@@ -1024,3 +1024,30 @@ it("449: another root on the same drive still fences scoped evidence",async()=>{
   finally { release(); await active; }
   expect(proof()).toEqual(original);
 });
+
+it("449: refreshing a linked drive fences the parent scope until publication",async()=>{
+  vi.useFakeTimers();
+  let release!:()=>void;
+  const hold=new Promise<void>(resolve=>{release=resolve;});
+  let linkedReads=0;
+  try {
+    const queue=connectionQueue([a],()=>true,async target=>{
+      if(target.drive===a.drive) return {changes:[edge("Shared",b)],checkpoint:"a"};
+      if(++linkedReads===2) await hold;
+      return {changes:[],checkpoint:"b"};
+    });
+    const signal=new AbortController().signal;
+    const proof=()=>queue.proveMiss(a,()=>true,()=>true,()=>false,()=>{}, {directory:"",directOnly:false});
+    await queue(signal);
+    await queue(signal);
+    expect(proof()).toBeDefined();
+    await vi.advanceTimersByTimeAsync(120001);
+    await queue(signal);
+    const active=queue(signal);
+    try {
+      expect(linkedReads).toBe(2);
+      expect(proof()).toBeUndefined();
+    } finally { release(); await active; }
+    expect(proof()).toBeDefined();
+  } finally { vi.useRealTimers(); }
+});
