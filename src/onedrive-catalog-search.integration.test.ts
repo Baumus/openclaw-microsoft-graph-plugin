@@ -4105,6 +4105,54 @@ it.each([undefined,"another-user"])("452: no acquisition with invalid identity %
   } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
 });
 
+it.each([false,true])("449: nested local hit stays partial with an unbound sibling shortcut=%s",async sibling=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  Object.assign(f.root,{path:"/Library",agents_instructions:"trusted"});
+  delete f.root.shortcut_bindings;
+  const provider=globalThis.fetch;
+  const folder={id:"sub",name:"Sub",folder:{},eTag:"v1",parentReference:{driveId:"A",id:"a"}};
+  const file={...f.files[0]!,parentReference:{driveId:"A",id:"sub"}};
+  const rows=sibling?[folder,f.edges[0]!]:[folder];
+  const paths:string[]=[];
+  let denied=false;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const path=decodeURIComponent(new URL(input).pathname.slice("/v1.0".length));
+    paths.push(path);
+    if(path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(path.startsWith("/drives/B/")) return Response.json({},{status:403});
+    if(path==="/drives/A/items/a/children") return Response.json({value:rows});
+    if(path==="/drives/A/items/sub/children") return Response.json({value:[file]});
+    if(path==="/drives/A/items/a:/Sub:" || path==="/drives/A/items/sub") return Response.json(folder);
+    if(path==="/drives/A/items/sub:/"+file.name+":" || path==="/drives/A/items/f0")
+      return denied?Response.json({},{status:403}):Response.json(file);
+    return provider(input);
+  });
+  const db=syntheticLease();
+  const params={location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:file.name,findAll:false,search_strategy:"fast"};
+  try {
+    expect(await f.acknowledge({accountId:"work",relativeDirectory:"Sub"})).toMatchObject({acknowledgementRequired:false});
+    expect(paths.some(path=>path.endsWith("/children"))).toBe(false);
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(paths).toContain("/drives/A/items/a/children");
+    expect(paths.some(path=>path.startsWith("/drives/B/"))).toBe(false);
+    const start=paths.length;
+    const result=await f.run(params);
+    expect(result).toMatchObject({items:[{id:file.id,relative_path:"Sub/"+file.name}],
+      scan_complete:false,coverage:{catalog_status:"partial"}});
+    expect(result.coverage.catalog_no_match).not.toBe(true);
+    expect(paths.slice(start).some(path=>path.includes(file.name)||path.endsWith("/f0"))).toBe(true);
+    denied=true;
+    const blocked=await f.run(params);
+    expect(blocked).toMatchObject({items:[],scan_complete:false});
+    expect(blocked.coverage?.catalog_no_match).not.toBe(true);
+    expect(paths.filter(path=>path.endsWith("/items/sub:/"+file.name+":"))).toHaveLength(2);
+    expect(paths.some(path=>path.startsWith("/drives/B/"))).toBe(false);
+    expect(paths.slice(start).some(path=>path.endsWith("/children"))).toBe(false);
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+
 it.each([false,true])("449: pinned local folder snapshot excludes unbound links (shortcut=%s)",async shortcut=>{
   vi.useFakeTimers();
   const f=fixture(false,shortcut,true,undefined,true);
