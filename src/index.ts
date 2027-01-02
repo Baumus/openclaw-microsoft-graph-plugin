@@ -6174,7 +6174,7 @@ plugin.register = (api) => {
       }
       return {stateDir, scopes};
     };
-    const partitions = new Map<string,{transportId:symbol; generation:string; close:()=>void; retire:()=>void; lease:NonNullable<ReturnType<typeof isolatedGeneration>>; current:()=>boolean; pass:ReturnType<typeof connectionQueue>}>();
+    const partitions = new Map<string,{transportId:symbol; generation:string; readers:boolean[]; close:()=>void; retire:()=>void; lease:NonNullable<ReturnType<typeof isolatedGeneration>>; current:()=>boolean; pass:ReturnType<typeof connectionQueue>}>();
     let turn = 0;
     // Provider embargoes outlive volatile views, including service stop/start.
     const retryUntil = new Map<string,number>();
@@ -6283,16 +6283,57 @@ plugin.register = (api) => {
         if (!lease && !config.credentialVaultKey) return {idleUntil:Date.now()+10000};
         return Date.now()+10000;
       }
+      if(!bindPartition(id,dir,lease,config,policy,false)) return Date.now()+1000;
+      const active = partitions.get(id)!;
+      mark("sync");
+      const next = await active.pass(abort).catch(error=>{
+        // A failed CAS (including expiry) poisons the writer. Never rebase
+        // staged rows or retire a newer publication; reopen from storage.
+        if (active.pass.needsReload() && partitions.get(id)===active) {
+          active.close();
+          active.lease.close?.();
+          partitions.delete(id);
+        }
+        if(error instanceof PartialRootLinks) return Date.now();
+        if (!(error instanceof FeedFailure) || error.status!==429) throw error;
+        retryUntil.set(id,error.retryAt);
+        return error.retryAt;
+      });
+      return accounts.length>1 ? Math.min(next,Date.now()+1000) : next;
+    };
+    const bindPartition=(id:string,dir:string,lease:NonNullable<ReturnType<typeof isolatedGeneration>>,
+      config:RuntimeConfig,policy:GraphPolicy,localOnly:boolean)=>{
+      const previous=partitions.get(id);
+      const selector=id==="@legacy" ? undefined : id;
       const generation = JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,retentionAuthority(policy)]);
+      const readers=policy.services.onedrive.allowed_roots.map(r=>retentionViews([r]).length>0);
+      let open=true;
       const current = () => {
         const c = api.pluginConfig as RuntimeConfig;
-        return c.enabled===true && readableConnections(c).includes(id) && stateResolver(process.env)===dir && !c.retiredAccountIds?.[id] &&
+        return open && c.enabled===true && readableConnections(c).includes(id) && stateResolver(process.env)===dir && !c.retiredAccountIds?.[id] &&
           isolatedGeneration(dir,id,lease,selectAccount(c,selector).credentialVaultKey)===lease && lease.account===id &&
           JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,retentionAuthority(readerPolicy(c,id))])===generation;
       };
-      if (partitions.get(id)?.generation !== generation || partitions.get(id)?.lease !== lease) {
+      if(previous?.generation===generation && previous.lease===lease) {
+        if(!localOnly && current()) return true;
         retirePartition(id);
-        if(previous && previous.lease===lease && lease.close) return Date.now()+1000;
+        return false;
+      }
+      // Only reader loss may cross a generation boundary. Reconstruct the
+      // previous fence with its original reader bits and all other fields live.
+      const narrow=previous && previous.lease===lease && readers.every((v,i)=>!v || previous.readers[i]) &&
+        JSON.stringify([dir,lease.tenant,lease.principal,lease.epoch,[catalogAuthority(policy),previous.readers]])===previous.generation &&
+        previous.lease.sameFile?.()!==false && current();
+      if(narrow) {
+        previous.close();
+        partitions.delete(id);
+      } else {
+        retirePartition(id);
+        if(previous && previous.lease===lease && lease.close) return false;
+        if(localOnly) return false;
+      }
+      let store:ReturnType<typeof generationStore>|undefined;
+      try {
         const roots = policy.services.onedrive.allowed_roots.filter(r=>retentionViews([r]).length && r.drive_id && r.item_id &&
           (r.path==="/" || (r.include_descendants && r.agents_instructions==="trusted" && !r.shortcut_bindings)))
           .map(r=>({drive:r.drive_id!,item:r.item_id!,localOnly:r.path!=="/",
@@ -6324,32 +6365,22 @@ plugin.register = (api) => {
             }
             return boundedFeedBody(response,Math.min(4194304,config.maxReadBytes ?? 4194304));
           }));
-        try {
-        const store=generationStore(lease.db,lease.key,lease,current);
+        store=generationStore(lease.db,lease.key,lease,current);
         const pass=connectionQueue(roots,current,async(target,cursor,signal)=>
           checkpointPage(target,await request(resumeFeedUrl(target,cursor),signal)),
           store,request,retentionViews(policy.services.onedrive.allowed_roots),
           // Old checkpoints cannot backfill unchanged shortcuts omitted by Graph.
-          createHash("sha256").update("AddToOneDrive:v1:").update(generation).digest("hex"));
-        partitions.set(id,{transportId:Symbol(),generation,lease,current,pass,close:store.close, retire:store.retire});
-        } catch(error) { lease.close?.(); throw error; }
+          createHash("sha256").update("AddToOneDrive:v1:").update(generation).digest("hex"),
+          narrow ? previous.pass.narrowingBase() : undefined);
+        const dispose=store.close;
+        partitions.set(id,{transportId:Symbol(),generation,readers,lease,current,pass,
+          close:()=>{open=false;dispose();}, retire:()=>{open=false;store!.retire();}});
+        return true;
+      } catch(error) {
+        store?.close();
+        lease.close?.();
+        throw error;
       }
-      const active = partitions.get(id)!;
-      mark("sync");
-      const next = await active.pass(abort).catch(error=>{
-        // A failed CAS (including expiry) poisons the writer. Never rebase
-        // staged rows or retire a newer publication; reopen from storage.
-        if (active.pass.needsReload() && partitions.get(id)===active) {
-          active.close();
-          active.lease.close?.();
-          partitions.delete(id);
-        }
-        if(error instanceof PartialRootLinks) return Date.now();
-        if (!(error instanceof FeedFailure) || error.status!==429) throw error;
-        retryUntil.set(id,error.retryAt);
-        return error.retryAt;
-      });
-      return accounts.length>1 ? Math.min(next,Date.now()+1000) : next;
     };
     const connectionMaintenance = async (abort:AbortSignal) => {
       let stage:ConnectionStage = "policy";
@@ -6455,7 +6486,10 @@ plugin.register = (api) => {
         try {
           valid = enabled.includes(id) && partition.current();
         } catch { /* Missing host evidence revokes the existing view. */ }
-        if (!valid) retirePartition(id);
+        if (!valid && enabled.includes(id) && knownPolicy(live,id)) {
+          bindPartition(id,stateResolver(process.env),partition.lease,
+            selectAccount(live,id==="@legacy" ? undefined : id),readerPolicy(live,id),true);
+        } else if (!valid) retirePartition(id);
       }
       return enabled.length > 0;
     }, () => { cleaned.clear(); for(const partition of partitions.values()) { partition.close(); partition.lease.close?.(); } partitions.clear(); }) : undefined;

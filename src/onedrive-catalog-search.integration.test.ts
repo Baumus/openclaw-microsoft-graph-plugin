@@ -4062,6 +4062,62 @@ it("452: late Delta response cannot publish through a stopped worker",async()=>{
   } finally {release();await f.service().stop(); db.close(); vi.useRealTimers();}
 });
 
+it.each(["withdrawn","uncertain"])("450: sibling retention during Retry-After with %s reader authority",async change=>{
+  vi.useFakeTimers();
+  const f=fixture(false,false,true,undefined,true);
+  f.root.path="/";
+  delete f.root.shortcut_bindings;
+  const second={...structuredClone(f.root),label:"second",drive_id:"B",item_id:"b"};
+  f.config.accounts!.work!.services.onedrive.allowed_roots.push(second);
+  const db=syntheticLease();
+  let throttle=false, failures=0, requests=0, deadline=0;
+  const original=globalThis.fetch;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    requests++;
+    const url=new URL(input);
+    if(!url.pathname.endsWith("/delta")) return original(input);
+    if(throttle){
+      failures++;
+      deadline=Date.now()+600000;
+      return Response.json({}, {status:429,headers:{"Retry-After":"600"}});
+    }
+    const driveId=url.pathname.includes("/drives/A/")?"A":"B";
+    const file={...f.files[0],name:"marker-"+driveId+".txt",parentReference:{driveId,id:driveId.toLowerCase()}};
+    return Response.json({value:[file],"@odata.deltaLink":url.origin+url.pathname+"?token=done"});
+  });
+  const stored=()=>{
+    const binding=isolated.mock.results[0]!.value!;
+    const reader=generationStore(db,binding.key,binding,()=>db.isOpen);
+    try { return reader.read().data?.toString() ?? ""; }
+    finally { reader.close(); }
+  };
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(20000);
+    throttle=true;
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(failures).toBe(1);
+    expect(stored()).toContain("marker-A.txt");
+    expect(stored()).toContain("marker-B.txt");
+    const before=requests;
+    if(change==="withdrawn") delete f.root.agents["fixture-reader"];
+    else Object.assign(f.root,{agents:null});
+    await vi.advanceTimersByTimeAsync(31000);
+    expect(requests).toBe(before);
+    const after=stored();
+    expect(after.includes("marker-A.txt")).toBe(change==="uncertain");
+    expect(after).toContain("marker-B.txt");
+    await vi.advanceTimersByTimeAsync(deadline-Date.now()-1);
+    expect(requests).toBe(before);
+    if(change==="withdrawn") {
+      throttle=false;
+      await vi.advanceTimersByTimeAsync(15001);
+      expect(requests).toBeGreaterThan(before);
+      expect(stored()).not.toContain("marker-A.txt");
+    }
+  } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
+});
+
 it("452: retire revoked lease during provider embargo",async()=>{
   vi.useFakeTimers();
   const f=fixture(false,true,true,undefined,true);

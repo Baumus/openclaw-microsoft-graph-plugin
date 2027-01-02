@@ -28,7 +28,8 @@ const key = (t:Target) => JSON.stringify([t.drive,t.item]);
 export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLinks?:boolean;reconcileLinks?:boolean})[], current:()=>boolean,
   load:(target:Target,cursor:string|undefined,signal:AbortSignal)=>Promise<FeedPage>,
   store?:ReturnType<typeof import("./connection-store.js").generationStore>,
-  children?:(url:string,signal:AbortSignal)=>Promise<unknown>, retention?:readonly RetentionView[], authority?:string) {
+  children?:(url:string,signal:AbortSignal)=>Promise<unknown>, retention?:readonly RetentionView[], authority?:string,
+  narrowing?:{authority:string;roots:string[];version:number}) {
   const probes=new Set<string>();
   const missingFolders=new Set<string>();
   const scans=new Map<string,ReturnType<typeof folderSnapshot>>();
@@ -71,6 +72,8 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
   let invalid = false;
   const localOnly = new Set(roots.filter(r=>r.localOnly).map(key));
   const rootIds = [...new Set(roots.map(key))].sort();
+  if(narrowing && (!retention || !authority || narrowing.version!==version ||
+      !rootIds.every(id=>narrowing.roots.includes(id)))) throw Error("stale_generation");
   if (saved?.data) {
     const state = JSON.parse(saved.data.toString("utf8"));
     // A pre-block reader sees no checkpoints and must start from scratch.
@@ -82,10 +85,11 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
       state.feeds=state.blockFeeds;
     }
     // Discard incompatible bases before restoring even dormant targets.
-    if (retention && (!authority || state.authority!==authority)) {
+    if(narrowing && state.authority!==narrowing.authority) throw Error("stale_generation");
+    if (!narrowing && retention && (!authority || state.authority!==authority)) {
       persist();
     } else {
-      if (![1,2].includes(state.format) || JSON.stringify(state.roots)!==JSON.stringify(rootIds) ||
+      if (![1,2].includes(state.format) || JSON.stringify(state.roots)!==JSON.stringify(narrowing?.roots ?? rootIds) ||
           !Array.isArray(state.feeds) || state.feeds.length>1024) throw Error("invalid_generation");
       if(state.format===2){
         const pages=state.blocks ? store!.blocks(version,state.blocks) : undefined;
@@ -118,8 +122,22 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
       }
       checkBudget();
       revision=version;
+      if(narrowing) {
+        // Reproject only authenticated terminal bases, never live or staged rows.
+        // A filtered base cannot safely resume Delta. persist prunes links
+        // orphaned by dropping an entire mixed feed; nothing is confirmed.
+        const accepted=retainedRows(retention!,t=>(snapshots.get(key(t)) ?? dormant.get(key(t)))?.rows.values());
+        for(const feeds of [snapshots,dormant]) for(const [id,s] of feeds) {
+          for(const row of s.rows.values()) if(!accepted.has(row)) {
+            feeds.delete(id);
+            break;
+          }
+        }
+      }
     }
   }
+  // Fence even a first publication racing an empty partition.
+  if(narrowing) persist();
   function persist() {
     if (!store) return;
     invalid=true;
@@ -429,6 +447,10 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
   };
   // Private to the host: callers cannot choose a physical feed as a new root.
   return Object.assign(run,{
+    narrowingBase() {
+      if(invalid || !authority || !retention) throw Error("stale_generation");
+      return {authority,roots:[...rootIds],version};
+    },
     needsReload:()=>invalid,
     // A wakeup is not evidence. Callers must rebind and prove the miss anew.
     waitForIdle(signal:AbortSignal) {
