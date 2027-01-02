@@ -117,13 +117,13 @@
   "dependencies": {
     "@openclaw/fs-safe": "0.32.0",
     "json5": "2.2.3",
-    "typebox": "^1.4.7"
+    "typebox": "^1.4.13"
   },
   "devDependencies": {
     "clawhub": "0.28.3",
     "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
-    "openclaw": "2026.12.23",
+    "openclaw": "2026.12.24",
     "playwright-core": "1.66.1",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
