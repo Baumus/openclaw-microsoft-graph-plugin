@@ -1,5 +1,25 @@
 import {it,expect,vi} from "vitest";
-import {logInconclusive} from "./connection-diagnostic.js";
+import {logInconclusive,resetDiagnostics} from "./connection-diagnostic.js";
+
+it("450: reset labels are closed, independently throttled and isolated from logger failure",()=>{
+  vi.useFakeTimers();
+  try {
+    const info=vi.fn().mockImplementationOnce(()=>{throw Error("broken sink");});
+    const report=resetDiagnostics(info);
+    report("opaque-path?token=unsafe",true);
+    report("root_version_reset",true);
+    vi.advanceTimersByTime(299999);
+    report("root_version_reset",true);
+    report("root_checkpoint_reset",true);
+    vi.advanceTimersByTime(1);
+    report("root_checkpoint_reset",true);
+    report("root_version_reset",false);
+    expect(info.mock.calls).toEqual([
+      "root_version_reset","linked_continuation_discarded","root_checkpoint_reset",
+      "linked_continuation_discarded","root_version_reset",
+    ].map(reason=>[JSON.stringify({event:"microsoft_graph_catalog_reset",reason})]));
+  } finally {vi.useRealTimers();}
+});
 
 it.each(["ambiguous_alias","incomplete_projection","budget_exhausted","stale_revision","unknown"] as const)(
   "projection host diagnostic: %s",reason=>{

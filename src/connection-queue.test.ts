@@ -635,9 +635,35 @@ it.each(["local","seconds","date"])("446: missing linked folder respects %s retr
   }finally{vi.useRealTimers();}
 });
 
+it.each(["pending","shared","cold","linked","denied"] as const)("450: root checkpoint removal: %s",async mode=>{
+  vi.useFakeTimers();
+  try {
+    const reset=vi.fn(()=>{throw Error("broken observer");});
+    const roots=mode==="shared"?[a,{...a,drive:"C"}]:[a];
+    const failure=new FeedFailure(mode==="denied"?403:410,null);
+    const pass=connectionQueue(roots,()=>true,async(t,cursor)=>{
+      if(mode==="cold" || (cursor && t.drive===(mode==="linked"?"B":"A"))) throw failure;
+      if(t.drive==="B") return mode==="linked" || cursor
+        ?{changes:[],checkpoint:"child"}:{changes:[],next:"continuation"};
+      return {changes:[edge("alias",b)],checkpoint:"root"};
+    },undefined,undefined,undefined,undefined,undefined,reset);
+    const signal=new AbortController().signal;
+    if(mode!=="cold"){
+      for(let i=0;i<=roots.length;i++) await pass(signal);
+      expect(reset).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(120001);
+      if(mode==="linked") await pass(signal);
+    }
+    await expect(pass(signal)).rejects.toBe(failure);
+    expect(reset.mock.calls).toEqual(mode==="pending" || mode==="shared"
+      ?[["root_checkpoint_reset",mode==="pending"]]:[]);
+  } finally {vi.useRealTimers();}
+});
+
 it("446: invalidates stale root aliases on version conflict and rebuilds without the cursor",async()=>{
   vi.useFakeTimers();
   try{
+    const reset=vi.fn();
     let phase=0;
     const cursors:unknown[]=[];
     const link=(id:string)=>({id,name:id,parent:"p",folder:true,version:phase && id==="second"?"v2":"v1"});
@@ -648,7 +674,7 @@ it("446: invalidates stale root aliases on version conflict and rebuilds without
     },undefined,async()=>({value:(["first","second"]).map(id=>({
       id,name:id,eTag:link(id).version,parentReference:{driveId:"A",id:"p"},
       remoteItem:{id:"p",parentReference:{driveId:"B"},folder:{}}
-    }))}));
+    }))}),undefined,undefined,undefined,reset);
     const signal=new AbortController().signal;
     const hits=async()=> (await pass.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
       preflight:async()=>true,revalidate:async()=>true},()=>true,10)).files;
@@ -667,6 +693,7 @@ it("446: invalidates stale root aliases on version conflict and rebuilds without
     const pending=await pass.candidates(a,{current:()=>true,allowed:()=>true,requireComplete:true,
       preflight:async()=>true,revalidate:verify},()=>true,10);
     expect(verify).toHaveBeenCalledTimes(1);
+    expect(reset.mock.calls).toEqual([["root_version_reset",false]]);
     expect(conflict).toBeInstanceOf(Error);
     expect((conflict as Error).message).toContain("unresolved_root_links");
     expect(pending).toEqual({status:"unavailable",files:[]});

@@ -1,4 +1,4 @@
-import { logInconclusive } from "./connection-diagnostic.js";
+import { logInconclusive, resetDiagnostics } from "./connection-diagnostic.js";
 import {connectionRoute} from "./connection-route.js";
 import { graphHttpErrorStatus, safeDriveItem } from "./graph.js";
 import {retentionViews} from "./connection-retention.js";
@@ -6251,6 +6251,7 @@ plugin.register = (api) => {
       });
     };
     type ConnectionStage = "policy" | "storage" | "credential" | "identity" | "sync";
+    const reportReset=resetDiagnostics(line=>api.logger.info(line));
     const warningDue = new Map<string, number>();
     function warnConnection(stage:ConnectionStage, slot?:number, reason?:ReturnType<typeof catalogProofFailure>) {
       const now = Date.now();
@@ -6398,7 +6399,7 @@ plugin.register = (api) => {
           store,request,retentionViews(policy.services.onedrive.allowed_roots),
           // Old checkpoints cannot backfill unchanged shortcuts omitted by Graph.
           createHash("sha256").update("AddToOneDrive:v1:").update(generation).digest("hex"),
-          narrow ? previous.pass.narrowingBase() : undefined);
+          narrow ? previous.pass.narrowingBase() : undefined, reportReset);
         const dispose=store.close;
         partitions.set(id,{transportId:Symbol(),generation,readers,lease,current,pass,
           close:()=>{open=false;dispose();}, retire:()=>{open=false;store!.retire();}});

@@ -10,6 +10,24 @@ const gaps:readonly ProjectionGap[]=[
 ];
 const states:readonly FeedProgress[]=["queued","loading","paging","backoff","unscheduled","restored"];
 
+// One limiter per registration, not per account, partition or search.
+export function resetDiagnostics(info:(line:string)=>void) {
+  const due=new Map<string,number>();
+  function emit(reason:"root_version_reset"|"root_checkpoint_reset"|"linked_continuation_discarded") {
+    try {
+      const now=Date.now();
+      if(now<(due.get(reason)??0)) return;
+      due.set(reason,now+300_000);
+      info(JSON.stringify({event:"microsoft_graph_catalog_reset",reason}));
+    } catch { /* Never affect maintenance or suppress a different category. */ }
+  }
+  return (reason:unknown,discardedLinked:boolean)=>{
+    if(reason!=="root_version_reset" && reason!=="root_checkpoint_reset") return;
+    emit(reason);
+    if(discardedLinked===true) emit("linked_continuation_discarded");
+  };
+}
+
 // Called only at the host's terminal fast-search fallback.
 export function logInconclusive(info:(line:string)=>void,
   phase:Phase,reason?:ProjectionReason,gap?:ProjectionGap,progress?:FeedProgress) {

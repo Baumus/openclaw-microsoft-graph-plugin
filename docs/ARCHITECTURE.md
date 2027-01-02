@@ -653,6 +653,17 @@ The terminal logger allowlists labels only; no per-tick events. None of
 these diagnostics participates in disclosure or miss proof. See the 530
 queue and diagnostic tests and the 528 registered paging case.
 
+Separately, the queue reports an actual root snapshot removal after
+reconciliation and successful persistence to the host (`microsoft_graph_catalog_reset`):
+`root_version_reset` for conflicting alias versions or `root_checkpoint_reset`
+for HTTP 410 with a prior checkpoint. `linked_continuation_discarded` means
+that same transition removed at least one pending linked Delta pass. Roots
+are always reachable; a link retained through another root is not dropped.
+Each label is independently limited to once per five minutes per registration.
+No identifiers, counts, exception data or tool fields. These signals cannot
+attribute a reset to a search or establish a loop; silence does not exclude
+a reset. See the 450 queue and diagnostic tests.
+
 ## Operation and rule map
 
 Start at `src/index.ts` (`accountTool` definitions). Read the relevant shared
