@@ -444,7 +444,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
     },
     // Host-only: a miss over the entire reachable tree implies a miss in
     // any narrower authorized projection. Never disclose a hit or its path.
-    proveMiss(root:Target, authorized:()=>boolean, allowed:(path:string,row:FeedItem)=>boolean, match:(path:string)=>boolean, onStale?:()=>void, scope?:{directory:string;directOnly:boolean}) {
+    proveMiss(root:Target, authorized:()=>boolean, allowed:(path:string,row:FeedItem)=>boolean, match:(path:string,drive:string,row:Readonly<FeedItem>)=>boolean, onStale?:()=>void, scope?:{directory:string;directOnly:boolean}) {
       const start=revision;
       const ready=()=>!invalid && !busy && revision===start && current() && authorized() &&
         rootIds.includes(key(root)) && confirmed.has(key(root));
@@ -467,7 +467,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
           (parent==="" || prefix.startsWith(parent+"/")) && path.slice(path.lastIndexOf("/")+1).toLowerCase()==="agents.md";
         const within=path.startsWith(prefix) && (!scope?.directOnly || (!row.folder && parent===directory));
         return (ancestor || within) && allowed(path,row)===true;
-      },undefined,path=>{if(path===directory) reached++;},file=>{matched ||= match(file.path);});
+      },undefined,path=>{if(path===directory) reached++;},(file,row)=>{matched ||= match(file.path,file.driveId,row);});
       if(reached!==1) return undefined;
       if(!tree.complete || matched || !ready()) return undefined;
       const proof=connectionCoverage(evidence,true,Date.now(),{deterministic:true,exhausted:true,anyHit:false});

@@ -3500,13 +3500,18 @@ it("449: registered exact miss changes from partial to synced without fixed moun
   let release!:()=>void;
   const paused=new Promise<void>(resolve=>{release=resolve;});
   let waiting=false;
+  let rootTerminal: number | undefined;
   vi.stubGlobal("fetch",async(input:string)=>{
     if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
     if(input.includes("/drives/B/items/b/delta")){
       waiting=true;
       await paused;
     }
-    return original(input);
+    const response=await original(input);
+    if(input.includes("/drives/A/items/a/delta") && (await response.clone().json())["@odata.deltaLink"]) {
+      rootTerminal=Date.now();
+    }
+    return response;
   });
   const search=async()=>{
     f.calls.length=0;
@@ -3522,11 +3527,13 @@ it("449: registered exact miss changes from partial to synced without fixed moun
     const before=await search();
     expect.soft(before?.catalog_status).toBe("partial");
     expect.soft(before?.catalog_no_match).not.toBe(true);
+    expect(rootTerminal).toBeDefined();
+    expect(rootTerminal!).toBeLessThan(Date.now());
     release();
     await vi.advanceTimersByTimeAsync(5000);
     expect(db.prepare("SELECT rev FROM connection_v1").get()?.rev).toBeGreaterThanOrEqual(2);
     const synced=await search();
-    expect(synced).toMatchObject({catalog_status:"synced",catalog_no_match:true,catalog_as_of:expect.any(String)});
+    expect(synced).toMatchObject({catalog_status:"synced",catalog_no_match:true,catalog_as_of:new Date(rootTerminal!).toISOString()});
     const hit=await f.run({location:undefined,accountId:"work",rootLabel:f.root.label,
       mode:"filename_exact",query:"MÜLLER-007.txt",findAll:false});
     expect(hit.error).toBeUndefined();
@@ -5524,6 +5531,9 @@ it.each(["single","denied","reverse","paging","both"] as const)("M1-route: %s al
     f.service().start();
     await vi.advanceTimersByTimeAsync(10000);
     if(scenario==="paging")expect(pages).toBeGreaterThan(1);
+    const revision=()=>db.prepare("SELECT rev FROM connection_v1").get()?.rev;
+    const beforeHits=scenario==="paging"?revision():undefined;
+    const beforePages=pages;
     f.calls.length=0;
     const params={accountId:"work",location:undefined,rootLabel:f.root.label,
       mode:"filename_exact",query:"Müller-007.txt",search_strategy:"fast",findAll:false};
@@ -5540,6 +5550,13 @@ it.each(["single","denied","reverse","paging","both"] as const)("M1-route: %s al
     expect(await f.otherSearch(params)).toMatchObject({ok:false,error:"access_denied"});
     if(scenario==="paging"){
       const absent=await f.run({...params,query:"Absent.txt"});
+      expect(beforeHits).toBeDefined();
+      expect(revision()).toBe(beforeHits);
+      expect(pages).toBe(beforePages);
+      expect(absent.error).toBeUndefined();
+      expect(absent.coverage?.catalog_status).toBe("partial");
+      expect(absent.coverage?.catalog_as_of).toBeUndefined();
+      expect(f.calls.filter(p=>p.endsWith("/children")||p.endsWith("/delta")||p.includes("/search("))).toEqual([]);
       expect(absent.items).toEqual([]);
       expect(absent.coverage?.catalog_no_match).not.toBe(true);
     }

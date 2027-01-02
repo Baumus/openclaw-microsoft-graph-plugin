@@ -113,7 +113,7 @@ it("451: proves only fresh exhaustive misses across confirmed targets",async()=>
   let live=true;
   const pass=connectionQueue([a],()=>live,async t=>t.drive==="A"
     ? {changes:[edge("Shared",b)],checkpoint:"a"}
-    : {changes:[{id:"file",parent:"p",name:"found",folder:false}],checkpoint:"b"});
+    : {changes:[{id:"file",parent:"p",name:"found",folder:false,version:"v1"}],checkpoint:"b"});
   const signal=new AbortController().signal;
   const miss=()=>pass.proveMiss(a,()=>true,()=>true,()=>false);
   await pass(signal);
@@ -124,6 +124,10 @@ it("451: proves only fresh exhaustive misses across confirmed targets",async()=>
   expect(pass.proveMiss(b,()=>true,()=>true,()=>false)).toBeUndefined();
   expect(pass.proveMiss(a,()=>false,()=>true,()=>false)).toBeUndefined();
   expect(pass.proveMiss(a,()=>true,()=>true,path=>path==="Shared/found")).toBeUndefined();
+  const observed=vi.fn(()=>false);
+  expect(pass.proveMiss(a,()=>true,()=>true,observed)).toBeTruthy();
+  expect(observed).toHaveBeenCalledWith("Shared/found",b.drive,
+    expect.objectContaining({id:"file",parent:"p",version:"v1"}));
   live=false;
   expect(miss()).toBeUndefined();
 });

@@ -1588,7 +1588,7 @@ function logicalFiles(root3, source2, allowed, budget = void 0, entered, visit, 
       if (row.folder) stack.push({ target: row.target ?? target, folder: row.target?.item ?? row.id, prefix: path + "/", ancestors: chain });
       else {
         const file = { driveId: target.drive, itemId: row.id, path };
-        if (visit) visit(file);
+        if (visit) visit(file, row);
         else files.push(file);
       }
     }
@@ -5629,8 +5629,8 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         return (ancestor || within) && allowed(path, row) === true;
       }, void 0, (path) => {
         if (path === directory) reached++;
-      }, (file) => {
-        matched ||= match(file.path);
+      }, (file, row) => {
+        matched ||= match(file.path, file.driveId, row);
       });
       if (reached !== 1) return void 0;
       if (!tree.complete || matched || !ready()) return void 0;
