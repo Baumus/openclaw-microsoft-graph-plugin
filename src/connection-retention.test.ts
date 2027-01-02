@@ -93,3 +93,65 @@ it("retains a large feed across overlapping views",()=>{
   const views=[{root:a,allowed:()=>true},{root:a,allowed:()=>true}];
   expect(retainedRows(views,()=>rows).size).toBe(rows.length);
 });
+
+it.each(["move","grant"])("449: rebuilds filtered base after restart and %s",async change=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const store=generationStore(db,Buffer.alloc(32,1),{account:"a",tenant:"t",principal:"p",epoch:"e"},()=>true);
+    const signal=new AbortController().signal;
+    const folder={...file("restricted"),folder:true};
+    const child=file("unchanged",folder.id);
+    const permitted={...file("left"),folder:true};
+    const rows=[permitted,file("right"),file("shared"),folder,child];
+    const left={root:a,allowed:(p:string)=>p==="shared"||p==="left"||p.startsWith("left/")};
+    const right={root:a,allowed:(p:string)=>p==="shared"||p==="right"};
+    const run=connectionQueue([a],()=>true,async()=>({changes:rows,checkpoint:"filtered-token"}),
+      store,undefined,[left,right],"original");
+    const paths=async(queue:typeof run)=>(await queue.candidates(a,{current:()=>true,preflight:async()=>true,
+      allowed:()=>true,revalidate:async()=>true},()=>true,10)).files.map(f=>f.path).sort();
+    await run(signal);
+    expect(await paths(run)).toEqual(["right","shared"]);
+    const stored=()=>store.read()!.data!.toString();
+    expect(stored()).not.toMatch(/restricted|unchanged|filtered-token/);
+    expect(run.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+
+    const moved=change==="move";
+    const updated=moved?{...folder,parent:permitted.id}:folder;
+    const views=moved?[left,right]:[left,right,{root:a,allowed:(p:string)=>p==="restricted"||p.startsWith("restricted/")}];
+    const cursors:unknown[]=[];
+    const restarted=connectionQueue([a],()=>true,async(_,cursor)=>{
+      cursors.push(cursor);
+      return {changes:cursor?[updated]:rows.map(row=>row===folder?updated:row),checkpoint:"complete-token"};
+    },store,undefined,views,moved?"original":"expanded");
+    await restarted(signal);
+    expect(cursors).toEqual([undefined]);
+    expect(await paths(restarted)).toEqual([moved?"left/restricted/unchanged":"restricted/unchanged","right","shared"]);
+    expect(stored()).toContain("unchanged");
+    expect(stored()).toContain("complete-token");
+    store.close();
+  } finally {db.close();}
+});
+
+it("449: retains nested aliases only along a single reader's complete route",async()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const store=generationStore(db,Buffer.alloc(32,1),{account:"a",tenant:"t",principal:"p",epoch:"e"},()=>true);
+    const c={drive:"c",item:"nested"};
+    const inner={...file("inner",b.item),folder:true,target:c};
+    const reader=(leaf:string)=>({root:a,allowed:(p:string)=>["alias","alias/inner",
+      "alias/inner/shared","alias/inner/"+leaf].includes(p)});
+    const run=connectionQueue([a],()=>true,async target=>({
+      changes:target.drive==="a"?[link]:target.drive==="b"?[inner]:
+        ["one","two","shared","private"].map(id=>file(id,c.item)),checkpoint:"token-"+target.drive
+    }),store,undefined,[reader("one"),reader("two"),{root:a,allowed:p=>p==="alias/inner/private"}]);
+    const signal=new AbortController().signal;
+    for(let i=0;i<3;i++)await run(signal);
+    const result=await run.candidates(a,{current:()=>true,preflight:async()=>true,
+      allowed:()=>true,revalidate:async()=>true},()=>true,10);
+    expect(result.files.map(f=>f.path).sort()).toEqual(["alias/inner/one","alias/inner/shared","alias/inner/two"]);
+    const stored=store.read()!.data!.toString();
+    expect(stored).not.toMatch(/private|token-c/);
+    expect(stored).toContain("token-b");
+    store.close();
+  } finally {db.close();}
+});
