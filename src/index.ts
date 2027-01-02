@@ -4,7 +4,8 @@ import { graphHttpErrorStatus, safeDriveItem } from "./graph.js";
 import {retentionViews} from "./connection-retention.js";
 import {exactConnectionHits,type ConnectionPhase} from "./connection-hits.js";
 import { generationStore } from "./connection-store.js";
-import { retireConnectionStorage } from "./connection-storage.js";
+import { vaultAuthorizationEpoch } from "./credential-vault.js";
+import { connectionSnapshot, retireConnectionStorage } from "./connection-storage.js";
 import { isolatedGeneration } from "./connection-host.js";
 import { PartialRootLinks } from "./connection-children.js";
 import { connectionQueue, FeedFailure } from "./connection-queue.js";
@@ -956,6 +957,47 @@ export async function enforceOneDriveInstructionPreflight(
 
 // Repeat the host preflight at execution for logical routes. Run before
 // withDrive: instruction discovery takes its own concurrency slots.
+function directReadGuard(config: RuntimeConfig, api: { pluginConfig?: unknown },
+  context: { agentId?: string; sessionKey?: string; assertInvocationCurrent?: () => void },
+  tool: "onedrive_read" | "onedrive_download", label: string) {
+  const account = accountContext.getStore();
+  const agent = context.agentId;
+  const bound = config.sessionAccounts !== undefined;
+  const key = config.credentialVaultKey;
+  const digest = searchPolicyDigest(config, agent);
+  const identity = () => {
+    const state = getResolvePluginStateDir()?.();
+    return state && JSON.stringify([state, connectionSnapshot(state, account ?? "@legacy"),
+      vaultAuthorizationEpoch(accountStateDir(state, account))]);
+  };
+  let initial: string | undefined;
+  try { initial = identity(); } catch { throw Error("access_denied"); }
+  const check = () => {
+    try {
+      context.assertInvocationCurrent?.();
+      const live = api.pluginConfig as RuntimeConfig;
+      if (live.enabled !== true || context.agentId !== agent || live.credentialVaultKey !== key || identity() !== initial ||
+          (live.sessionAccounts !== undefined) !== bound || routedAccountId(live, context, account) !== account)
+        throw Error("access_denied");
+      const selected = selectAccount(live, account);
+      authorizeRoot(validatePolicy(selected.policy), agent, label, "read");
+      if (searchPolicyDigest(folderAccess(selected, agent, tool, label), agent) !== digest)
+        throw Error("access_denied");
+    } catch { throw Error("access_denied"); }
+  };
+  const guardedFetch: typeof fetch = async (url, init) => {
+    check();
+    const response = await fetch(url, init);
+    try { check(); }
+    catch (error) {
+      void response.body?.cancel().catch(() => undefined);
+      throw error;
+    }
+    return response;
+  };
+  return { check, guardedFetch };
+}
+
 async function preflightLogicalRead(config: RuntimeConfig, context: OneDriveAgentsRuntimeContext,
   tool: "onedrive_search" | "onedrive_list" | "onedrive_read" | "onedrive_download",
   params: Record<string, unknown> & { rootLabel: string }, signal?: AbortSignal) {
@@ -3029,35 +3071,61 @@ const plugin = defineToolPlugin({
       }) }),
       accountTool({ name: "onedrive_read", label: "OneDrive Read", optional: true, description: TOOL_GUIDANCE.onedrive_read, parameters: readSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_read", readSchema, toolContext.agentId, toolContext.sessionId, api.logger, async (params, signal) => {
         const { rootLabel, relativePath, mode } = params;
+        const { check, guardedFetch } = directReadGuard(config, api, toolContext, "onedrive_read", rootLabel);
         await preflightLogicalRead(config, toolContext, "onedrive_read", params, signal);
-        return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
-          const path = normalizeRelativePath(relativePath);
-          const target = path && followsOneDriveShortcuts(root) ? await resolveShortcutRead(root, path, token, bounded,
-            fetch, mode === "metadata" ? "metadata" : false) : undefined;
-          return driveRead(root, path, token, mode, mode === "digest" ? config.maxReadBytes ?? ONEDRIVE_READ_MAX_BYTES : config.maxReadOutputBytes ?? DEFAULT_READ_OUTPUT_BYTES, bounded, fetch, target);
-        });
+        try {
+          return await withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
+            const path = normalizeRelativePath(relativePath);
+            const target = path && followsOneDriveShortcuts(root) ? await resolveShortcutRead(root, path, token, bounded,
+              guardedFetch, mode === "metadata" ? "metadata" : false) : undefined;
+            return driveRead(root, path, token, mode, mode === "digest" ? config.maxReadBytes ?? ONEDRIVE_READ_MAX_BYTES : config.maxReadOutputBytes ?? DEFAULT_READ_OUTPUT_BYTES, bounded, guardedFetch, target);
+          }, check);
+        } finally { check(); }
       }) }),
       accountTool({ name: "onedrive_download", label: "OneDrive Download", optional: true, description: "Stream any file type from a read-authorized OneDrive root into OpenClaw's private media store without exposing bytes or host paths. Opaque transfer only: no content parsing, rendering, or execution; content-reading restrictions remain separate.", parameters: downloadSchema, factory: ({ config: accountConfig, toolContext, api }) => concrete("onedrive_download", downloadSchema, toolContext.agentId, toolContext.sessionId, api.logger, async (params, signal) => {
         let config: typeof accountConfig;
         try { config = folderAccess(accountConfig, toolContext.agentId, "onedrive_download", params.rootLabel); }
         catch { throw new Error("access_denied"); }
-        await preflightLogicalRead(config, toolContext, "onedrive_download", params, signal);
         const { rootLabel, relativePath, sandboxCopy, bindVersion, agentsInstructionAck } = params;
-        return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
-        const path=normalizeRelativePath(relativePath);
-        const pin=bindVersion?await version(root,path,token,bounded,agentsInstructionAck):undefined;
-        const downloaded = await downloadOneDriveFile({ root, relativePath:path, token, signal: bounded, expectedRoute:pin });
-        if(pin && (downloaded.item.id!==pin.id || !(await verifyBytes(root,pin,token,bounded,downloaded.sha256))))
-          throw new Error("document_version_conflict");
-        // Offline prepare uses the selected account policy, not derived shortcut pins.
-        const admission = admitDownload(accountConfig, toolContext, accountContext.getStore(), downloaded.artifact, downloaded.sha256, pin);
-        if (bindVersion && (!pin || !("documentId" in admission) || !admission.documentId)) {
-          return { ok: false, operation: "download", downloadSucceeded: true, documentReady: false,
-            error: "error" in admission ? admission.error : "document_registration_failed" };
+        const { check, guardedFetch } = directReadGuard(config, api, toolContext, "onedrive_download", rootLabel);
+        await preflightLogicalRead(config, toolContext, "onedrive_download", params, signal);
+        let rollbackSandbox: (() => Promise<void>) | undefined;
+        let cancelAdmission: (() => void) | undefined;
+        let rollbackTransfer: (() => Promise<void>) | undefined;
+        const download = () =>
+          withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
+            check();
+            const path = normalizeRelativePath(relativePath);
+            const pin = bindVersion ? await version(root, path, token, bounded, agentsInstructionAck, guardedFetch) : undefined;
+            return downloadOneDriveFile({ root, relativePath: path, token, signal: bounded,
+              expectedRoute: pin, fetchFn: guardedFetch }, async downloaded => {
+              check();
+              if (pin && (downloaded.item.id !== pin.id || !(await verifyBytes(root, pin, token, bounded, downloaded.sha256, guardedFetch))))
+                throw new Error("document_version_conflict");
+              check();
+              // Offline prepare uses the selected account policy, not derived shortcut pins.
+              const admission = admitDownload(accountConfig, toolContext, accountContext.getStore(), downloaded.artifact, downloaded.sha256, pin,
+                cancel => { cancelAdmission = cancel; });
+              if (bindVersion && (!pin || !("documentId" in admission) || !admission.documentId)) {
+                return { ok: false, operation: "download", downloadSucceeded: true, documentReady: false,
+                  error: "error" in admission ? admission.error : "document_registration_failed" };
+              }
+              const copy = await stageDownloadedCopy({ sandbox: toolContext.sandbox,
+                assertInvocationCurrent: toolContext.assertInvocationCurrent && check },
+                sandboxCopy, downloaded.artifact, downloaded.sha256, bounded, rollback => { rollbackSandbox = rollback; });
+              check();
+              return { ok: true, operation: "download", ...downloaded, ...admission, ...copy };
+            }, check, rollback => { rollbackTransfer = rollback; });
+          }, check, config.oneDriveTransferTimeoutMs ?? DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS);
+        try {
+          try { return await download(); }
+          finally { check(); }
+        } catch (error) {
+          cancelAdmission?.();
+          await rollbackSandbox?.();
+          await rollbackTransfer?.();
+          throw error;
         }
-        return { ok: true, operation: "download", ...downloaded, ...admission,
-          ...await stageDownloadedCopy(toolContext, sandboxCopy, downloaded.artifact, downloaded.sha256, bounded) };
-      }, undefined, config.oneDriveTransferTimeoutMs ?? DEFAULT_ONEDRIVE_TRANSFER_TIMEOUT_MS);
       }) }),
       accountTool({ name: "onedrive_upload", label: "OneDrive Upload", optional: true, description: "Create one file without overwrite from a workspace-relative sourceWorkspacePath or existing media://inbound/... sourceMediaUri; supply exactly one. The plugin computes SHA-256 and size before native approval and rechecks them before transfer. Optional fingerprint fields are assertions, not prerequisites. A blocked preflight means no approval was requested; chat confirmation tokens cannot authorize the action. Uses a Graph upload session above 250 MB.", parameters: createSchema, factory: ({ config, toolContext, api }) => bindOneDriveStagingWorkspace(toolContext, concrete("onedrive_upload", createSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath, routineId, sourceMediaUri, sourceSha256, sourceByteSize, contentType = "application/octet-stream", chatConfirmed, chatConfirmationToken, agentsInstructionAck }, signal, approvedShortcut) => {
         void chatConfirmed; void chatConfirmationToken;

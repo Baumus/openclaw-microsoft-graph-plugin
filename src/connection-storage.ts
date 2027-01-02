@@ -30,10 +30,7 @@ export function retireConnectionStorage(state:string,account:string,withdrawn:()
   connectionFile(state,account,{withdrawn,fileId});
 }
 
-function connectionFile(state:string,account:string,mode:{principal:string;value:unknown}|{withdrawn:()=>boolean;fileId?:string|undefined}) {
-  if(!account.trim() || !isAbsolute(state) || realpathSync(state)!==state || !check(state,true))
-    throw Error("unsafe_connection_store");
-  let derived:Buffer|undefined;
+function connectionPaths(state:string,account:string) {
   const dir=join(state,"microsoft-graph-connections");
   const path=join(dir,createHash("sha256").update(account).digest("hex")+".sqlite");
   const identity=()=>{
@@ -42,6 +39,32 @@ function connectionFile(state:string,account:string,mode:{principal:string;value
     check(path+"-journal");
     return check(path);
   };
+  return {dir,path,identity};
+}
+
+// Observe existing catalog authority only. Direct reads never create, retire or
+// claim a catalog partition (including when catalog maintenance is disabled).
+export function connectionSnapshot(state:string,account:string) {
+  const {dir,path,identity}=connectionPaths(state,account);
+  if(!check(dir,true)) return;
+  const file=identity();
+  if(!file) return;
+  const {DatabaseSync}=process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
+  const db=new DatabaseSync(path,{readOnly:true,timeout:500,defensive:true});
+  try {
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY");
+    const row=db.prepare("SELECT principal,epoch FROM connection_identity WHERE singleton=1").get();
+    if(identity()!==file || typeof row?.principal!=="string" || !/^[0-9a-f]{64}$/.test(row.principal) ||
+       !Number.isSafeInteger(row.epoch)) throw Error("unknown_authority");
+    return JSON.stringify([file,row.principal,row.epoch]);
+  } finally {db.close();}
+}
+
+function connectionFile(state:string,account:string,mode:{principal:string;value:unknown}|{withdrawn:()=>boolean;fileId?:string|undefined}) {
+  if(!account.trim() || !isAbsolute(state) || realpathSync(state)!==state || !check(state,true))
+    throw Error("unsafe_connection_store");
+  let derived:Buffer|undefined;
+  const {dir,path,identity}=connectionPaths(state,account);
   let db:import("node:sqlite").DatabaseSync|undefined;
   try {
     if("principal" in mode) derived=derive(mode.value,account);

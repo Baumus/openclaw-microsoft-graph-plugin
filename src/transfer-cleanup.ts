@@ -244,7 +244,9 @@ export async function reconcileTransfers(dir: string, now = Date.now()) {
 }
 
 type Save = typeof saveMediaStream;
-export async function withTransfer<T>(kind: "download" | "document", work: (save: Save) => Promise<T>): Promise<T> {
+export async function withTransfer<T>(kind: "download" | "document", work: (save: Save) => Promise<T>, checkDownload?: () => void,
+  retainRollback?: (rollback: () => Promise<void>) => void,
+): Promise<T> {
   const dir = getResolvePluginStateDir()?.();
   if (!dir) return work(saveMediaStream);
   const state = await root(dir, secure);
@@ -265,6 +267,11 @@ export async function withTransfer<T>(kind: "download" | "document", work: (save
     await persist();
     return saved;
   };
+  const rollback = async () => {
+    record.status = "failed";
+    await persist().catch(() => undefined);
+    await reclaim(state, record).catch(() => undefined);
+  };
   try {
     const result = await work(save);
     if (kind === "document") await state.remove(path, mutation);
@@ -272,12 +279,14 @@ export async function withTransfer<T>(kind: "download" | "document", work: (save
       record.created = Date.now();
       record.status = "download";
       await persist();
+      // A late denial must still enter the receipt-bound reclaim path.
+      checkDownload?.();
+      // The caller can still deny disclosure after this promise resolves.
+      retainRollback?.(rollback);
     }
     return result;
   } catch (error) {
-    record.status = "failed";
-    await persist().catch(() => undefined);
-    await reclaim(state, record).catch(() => undefined);
+    await rollback();
     throw error;
   }
 }
