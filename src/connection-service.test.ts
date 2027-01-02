@@ -213,28 +213,76 @@ it.each(["readers","metadata","start","route-oauth","route-fetch","first-route",
   }finally{release();unblock();await service.stop();}
 },10000);
 
-it.each([403,404,200])("530: registered worker keeps B paging after linked A probe %i",async status=>{
-  const outer=realpathSync(mkdtempSync(join(tmpdir(),"worker-530-")));dirs.push(outer);
+async function registeredWorker(subtree:boolean,graph:(url:URL)=>Response){
+  const outer=realpathSync(mkdtempSync(join(process.platform==="linux"?"/tmp":tmpdir(),"connection-worker-")));dirs.push(outer);
   const state=join(outer,"private");mkdirSync(state,{mode:0o700});
   vi.stubEnv("OPENCLAW_STATE_DIR",state);
   const key=Buffer.alloc(32,17).toString("base64url");
   const policy=graphPolicyFixture(),root=policy.services.onedrive.allowed_roots[0]!;
-  root.path="/";delete root.agents_instructions;
+  if(!subtree){root.path="/";delete root.agents_instructions;}
   await createVaultCredential(accountStateDir(state,"work"),{clientId:"synthetic-client",tenant:"common",
     refreshToken:"synthetic-refresh",scopes:["Files.Read","offline_access"]},key);
   let service:any;
   entry.register({pluginConfig:{enabled:true,credentialVaultKey:key,accounts:{work:policy}},
     runtime:{state:{resolveStateDir:()=>state}},registerService(s:any){if(s.id==="microsoft-graph-onedrive-catalog")service=s;},
     registerGatewayMethod(){},registerTool(){},on(){},logger:{info(){},warn(){},error(){}}} as any);
-  const links=["A","B"].map(id=>({id:"link"+id,name:id,eTag:"v1",folder:{},
-    parentReference:{driveId:root.drive_id,id:root.item_id},remoteItem:{id,folder:{},parentReference:{driveId:id}}}));
-  const attempts:number[]=[],pages:number[]=[];
-  let probe=0;
   vi.stubGlobal("fetch",async(input:string)=>{
     const url=new URL(input),path=url.pathname;
     if(url.hostname==="login.microsoftonline.com") return Response.json({access_token:"synthetic-service-access",scope:"Files.Read",expires_in:3600,
       client_info:Buffer.from(JSON.stringify({uid:"11111111-1111-4111-8111-111111111111",utid:"22222222-2222-4222-8222-222222222222"})).toString("base64url")});
     if(path.endsWith("/me/drive"))return Response.json({id:root.drive_id});
+    return graph(url);
+  });
+  return {service,root,state,key};
+}
+
+it.each(["success","wrong-drive","probe-403","page-403"])("449: registered trusted subtree: %s",async mode=>{
+  const base="https://graph.microsoft.com/v1.0/drives/synthetic-drive/items/";
+  const anchor=base+"synthetic-root",children=anchor+"/children",next=children+"?page=2";
+  const probe=anchor+"?$select=id,parentReference,folder,remoteItem,file";
+  const nested=base+"nested/children";
+  const calls:string[]=[];
+  const {service,state,key}=await registeredWorker(true,url=>{
+    const route=url.searchParams.has("$select") && url.pathname.endsWith("/children")
+      ? url.origin+url.pathname : url.href;
+    calls.push(route);
+    if(route===probe){
+      if(mode==="probe-403")return Response.json({},{status:403});
+      return Response.json({id:"synthetic-root",folder:{},parentReference:{driveId:mode==="wrong-drive"?"other":"synthetic-drive"}});
+    }
+    if(route===children)return Response.json({value:[{id:"nested",name:"Nested",folder:{},eTag:"v1",
+      parentReference:{driveId:"synthetic-drive",id:"synthetic-root"}}],"@odata.nextLink":next});
+    if(route===next && mode==="page-403")return Response.json({},{status:403});
+    return Response.json({value:[]});
+  });
+  const expected=mode==="success"?[probe,children,next,nested]:mode==="page-403"?[probe,children,next]:[probe];
+  const pause=setTimeout;
+  vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout"]});
+  try {
+    await service.start();
+    // Observe the next cycle too: a denied page must discard the queued nested folder.
+    for(let i=0;i<180 && calls.length<=expected.length;i++){
+      await vi.advanceTimersByTimeAsync(calls.length>=expected.length?1000:100);
+      await new Promise(resolve=>pause(resolve,10));
+    }
+    expect(calls).toEqual([...expected,probe]);
+    const dir=join(state,"microsoft-graph-connections");
+    const files=readdirSync(dir).filter(name=>name.endsWith(".sqlite"));
+    expect(files).toHaveLength(1);
+    const file=join(dir,files[0]!);
+    if(mode==="wrong-drive"){
+      const db=new DatabaseSync(file,{readOnly:true});
+      try {expect(db.prepare("SELECT 1 FROM connection_v1 WHERE payload IS NOT NULL").get()).toBeUndefined();}
+      finally {db.close();}
+    } else expect(inspectFixture(file,key).feeds).toEqual([]);
+  } finally {await service.stop();}
+});
+
+it.each([403,404,200])("530: registered worker keeps B paging after linked A probe %i",async status=>{
+  const attempts:number[]=[],pages:number[]=[];
+  let probe=0;
+  const {service,root}=await registeredWorker(false,url=>{
+    const path=url.pathname;
     if(path.endsWith("/A/delta")){
       attempts.push(Date.now());
       if(attempts.length===1)return Response.json({},{status:403});
@@ -250,6 +298,8 @@ it.each([403,404,200])("530: registered worker keeps B paging after linked A pro
     const value=path.includes("/synthetic-root/")?links:[];
     return Response.json({value,...(path.endsWith("/delta")&&{"@odata.deltaLink":url.origin+path+"?token=done"})});
   });
+  const links=["A","B"].map(id=>({id:"link"+id,name:id,eTag:"v1",folder:{},
+    parentReference:{driveId:root.drive_id,id:root.item_id},remoteItem:{id,folder:{},parentReference:{driveId:id}}}));
   const pause=setTimeout;
   vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout"]});
   try {
