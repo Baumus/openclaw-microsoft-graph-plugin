@@ -330,6 +330,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
         }
         const pass = pending.get(id)?.pass ?? (started!==undefined ? resume : stageFeed({
           reserve,
+          priorRow:item=>prior?.rows.get(item),
           current, load:(cursor,s)=>load(target,cursor,s),
           supplement:changes=>{
             if(!children || localOnly.has(id) || !roots.some(r=>r.reconcileLinks && key(r)===id)) return;

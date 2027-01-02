@@ -8,6 +8,7 @@ export type FeedPage = { changes: readonly Change[] } & (
   { next: string; checkpoint?: never } | { checkpoint: string; next?: never } | {partial:true;next?:never;checkpoint?:never});
 export type FeedBase = { revision: string; checkpoint?: string };
 export type FeedHost = {
+  priorRow?(id:string):FeedItem|undefined;
   reserve?(bytes:number,rows:number):void;
   supplement?(changes:readonly Change[]):((signal:AbortSignal)=>Promise<Change[]|undefined>)|undefined;
   partial?(changes:readonly Change[]):boolean;
@@ -28,7 +29,16 @@ export class FeedFailure extends Error {
   }
 }
 
-export type PagingSample={pages:"few"|"several"|"many";age:"recent"|"extended"|"long"};
+export type PageActivity="file"|"folder"|"replay"|"changed"|"deleted"|"mixed_new"|"mixed_known";
+function sameItem(a:FeedItem,b:FeedItem){
+  return a.name===b.name && a.parent===b.parent && a.folder===b.folder &&
+    a.version===b.version && a.listingOnly===b.listingOnly &&
+    a.target?.drive===b.target?.drive && a.target?.item===b.target?.item;
+}
+function ageBand(ms:number){
+  return ms<60_000?"recent" as const:ms<300_000?"extended" as const:"long" as const;
+}
+export type PagingSample={activity?:PageActivity;last?: "recent"|"extended"|"long";pages:"few"|"several"|"many";age:"recent"|"extended"|"long"};
 type FeedPass={
   (signal:AbortSignal,budget:number):Promise<"pending"|"published"|{throttled:FeedFailure}>;
   paging?(now:number):PagingSample|undefined;
@@ -44,6 +54,7 @@ export function stageFeed(host: FeedHost, base: FeedBase):FeedPass {
   let active = false;
   let deferred:{checkpoint:string;check:(signal:AbortSignal)=>Promise<Change[]|undefined>}|undefined;
   let accepted=0;
+  let latest:{at:number;activity:PageActivity}|undefined;
   const advance:FeedPass=async (signal,budget)=>{
     if (closed || active || !Number.isSafeInteger(budget) || budget < 1) throw Error("invalid_feed_pass");
     active = true;
@@ -78,14 +89,23 @@ export function stageFeed(host: FeedHost, base: FeedBase):FeedPass {
         fence();
         bytes+=Buffer.byteLength(JSON.stringify(page));
         if(bytes>96*1024*1024 || seen.size>2048) throw Error("feed_limit");
+        let activity:PageActivity|undefined;
+        let hasNew=false;
         for (const change of page.changes) {
           if (!change.id) throw Error("invalid_feed_item");
+          const prior=changes.get(change.id) ?? host.priorRow?.(change.id);
+          const kind:PageActivity="deleted" in change ? "deleted" :
+            !prior ? (change.folder ? "folder" : "file") :
+            !("deleted" in prior) && sameItem(prior,change) ? "replay" : "changed";
+          hasNew ||= kind==="file" || kind==="folder";
+          activity=activity && activity!==kind ? (hasNew?"mixed_new":"mixed_known") : kind;
           changes.set(change.id, change);
           if(changes.size>partitionRows) throw Error("feed_limit");
         }
         host.reserve?.(bytes,changes.size);
         if (page.next !== undefined) {
           if (!page.next || page.checkpoint !== undefined || seen.has(page.next)) throw Error("invalid_feed_page");
+          latest=activity ? {at:Date.now(),activity} : undefined;
           cursor = page.next;
           accepted++;
           continue;
@@ -98,6 +118,7 @@ export function stageFeed(host: FeedHost, base: FeedBase):FeedPass {
         }
         if (!page.checkpoint) throw Error("missing_checkpoint");
         fence();
+        latest=activity ? {at:Date.now(),activity} : undefined;
         const check=host.supplement?.([...changes.values()]);
         accepted++;
         if(check){deferred={checkpoint:page.checkpoint,check};continue;}
@@ -119,8 +140,11 @@ export function stageFeed(host: FeedHost, base: FeedBase):FeedPass {
     // Diagnostic bands only; never used for freshness or scheduling.
     const elapsed=now-observedAt;
     if(accepted<10 && elapsed<60_000) return; // ordinary early paging
-    return {pages:accepted<10?"few":accepted<100?"several":"many",
-      age:elapsed<60_000?"recent":elapsed<300_000?"extended":"long"};
+    const since=latest ? now-latest.at : -1;
+    return {...(latest && since>=0 ? {activity:latest.activity,
+      last:ageBand(since)} : {}),
+      pages:accepted<10?"few":accepted<100?"several":"many",
+      age:ageBand(elapsed)};
   };
   return advance;
 }
