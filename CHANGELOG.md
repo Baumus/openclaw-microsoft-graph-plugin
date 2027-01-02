@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.50
+
+- Keep verified OneDrive search results when a separate route is denied or incomplete. Only verified paths participate in ranking and output (#555, #530). Private search acceptance remains outstanding.
+
 ## 3.54.0-rc.7.49
 
 - Distinguish queued and paging OneDrive feeds in the existing host-only diagnostic for unconfirmed links (#553). Search results and permissions are unchanged. Private search acceptance remains outstanding (#530).
