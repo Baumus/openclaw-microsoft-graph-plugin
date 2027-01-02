@@ -655,6 +655,14 @@ five minutes, long five minutes or more). Failed retries do not count.
 Both labels are omitted before the first accepted page or when the pass
 is both few and recent. These bands do not identify restarts, account-level
 delays or exact elapsed time.
+For the latest accepted nonempty page (omitted if the latest page is empty),
+page_age uses the same bands since acceptance; page_activity describes
+first-seen file or folder IDs, replay of identical metadata, changed metadata
+(including reappearance after deletion), or deleted markers. Mixed pages
+distinguish mixed_new (includes a first-seen live ID) from mixed_known
+(other mixtures, possibly unknown tombstones). Compare in arrival order
+against this pass and the retained snapshot only. This is not net growth,
+a durable inventory, or proof of a completed pass.
 The terminal logger allowlists labels only; no per-tick events. None of
 these diagnostics participates in disclosure or miss proof. See the 530
 queue and diagnostic tests, the 450 paging diagnostic tests and the 528

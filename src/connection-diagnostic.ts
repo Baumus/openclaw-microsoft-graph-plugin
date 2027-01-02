@@ -40,11 +40,16 @@ export function logInconclusive(info:(line:string)=>void,
     const {pages,age}=state && typeof state==="object" ? state : {pages:undefined,age:undefined};
     const sampled=(pages==="few" || pages==="several" || pages==="many") &&
       (age==="recent" || age==="extended" || age==="long");
+    const detail=sampled && typeof state==="object" ? state : undefined;
+    const activity=detail?.activity,last=detail?.last;
+    const valid=activity!==undefined && ["file","folder","replay","changed","deleted","mixed_new","mixed_known"].includes(activity)
+      && (last==="recent" || last==="extended" || last==="long");
     info(JSON.stringify({event:"microsoft_graph_search_inconclusive",phase,
       reason:phase==="projection" && reason && reasons.includes(reason)?reason:undefined,
       gap:(phase==="projection" || phase==="prepare") && gap && gaps.includes(gap)?gap:undefined,
       progress:sampled?"paging":state && states.includes(state)?state:undefined,
       proof:proof && proofStates.includes(proof)?proof:undefined,
+      page_activity:valid?activity:undefined,page_age:valid?last:undefined,
       pass_pages:sampled?pages:undefined,pass_age:sampled?age:undefined}));
   } catch { /* Diagnostics cannot change the result. */ }
 }

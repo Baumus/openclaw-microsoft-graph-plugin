@@ -40,6 +40,9 @@ function logInconclusive(info, phase, reason, gap, progress, proof) {
     const state = phase === "projection" && reason === "incomplete_projection" && gap === "link_unconfirmed" ? progress : void 0;
     const { pages: pages2, age } = state && typeof state === "object" ? state : { pages: void 0, age: void 0 };
     const sampled = (pages2 === "few" || pages2 === "several" || pages2 === "many") && (age === "recent" || age === "extended" || age === "long");
+    const detail = sampled && typeof state === "object" ? state : void 0;
+    const activity = detail?.activity, last = detail?.last;
+    const valid2 = activity !== void 0 && ["file", "folder", "replay", "changed", "deleted", "mixed_new", "mixed_known"].includes(activity) && (last === "recent" || last === "extended" || last === "long");
     info(JSON.stringify({
       event: "microsoft_graph_search_inconclusive",
       phase,
@@ -47,6 +50,8 @@ function logInconclusive(info, phase, reason, gap, progress, proof) {
       gap: (phase === "projection" || phase === "prepare") && gap && gaps.includes(gap) ? gap : void 0,
       progress: sampled ? "paging" : state && states.includes(state) ? state : void 0,
       proof: proof && proofStates.includes(proof) ? proof : void 0,
+      page_activity: valid2 ? activity : void 0,
+      page_age: valid2 ? last : void 0,
       pass_pages: sampled ? pages2 : void 0,
       pass_age: sampled ? age : void 0
     }));
@@ -1523,6 +1528,12 @@ var FeedFailure = class extends Error {
   retryAt;
   providerDelay;
 };
+function sameItem(a, b) {
+  return a.name === b.name && a.parent === b.parent && a.folder === b.folder && a.version === b.version && a.listingOnly === b.listingOnly && a.target?.drive === b.target?.drive && a.target?.item === b.target?.item;
+}
+function ageBand(ms) {
+  return ms < 6e4 ? "recent" : ms < 3e5 ? "extended" : "long";
+}
 function stageFeed(host, base) {
   const changes = /* @__PURE__ */ new Map();
   const seen = /* @__PURE__ */ new Set();
@@ -1533,6 +1544,7 @@ function stageFeed(host, base) {
   let active = false;
   let deferred;
   let accepted = 0;
+  let latest;
   const advance = async (signal, budget) => {
     if (closed || active || !Number.isSafeInteger(budget) || budget < 1) throw Error("invalid_feed_pass");
     active = true;
@@ -1564,14 +1576,21 @@ function stageFeed(host, base) {
         fence();
         bytes += Buffer.byteLength(JSON.stringify(page3));
         if (bytes > 96 * 1024 * 1024 || seen.size > 2048) throw Error("feed_limit");
+        let activity;
+        let hasNew = false;
         for (const change of page3.changes) {
           if (!change.id) throw Error("invalid_feed_item");
+          const prior = changes.get(change.id) ?? host.priorRow?.(change.id);
+          const kind = "deleted" in change ? "deleted" : !prior ? change.folder ? "folder" : "file" : !("deleted" in prior) && sameItem(prior, change) ? "replay" : "changed";
+          hasNew ||= kind === "file" || kind === "folder";
+          activity = activity && activity !== kind ? hasNew ? "mixed_new" : "mixed_known" : kind;
           changes.set(change.id, change);
           if (changes.size > partitionRows) throw Error("feed_limit");
         }
         host.reserve?.(bytes, changes.size);
         if (page3.next !== void 0) {
           if (!page3.next || page3.checkpoint !== void 0 || seen.has(page3.next)) throw Error("invalid_feed_page");
+          latest = activity ? { at: Date.now(), activity } : void 0;
           cursor2 = page3.next;
           accepted++;
           continue;
@@ -1584,6 +1603,7 @@ function stageFeed(host, base) {
         }
         if (!page3.checkpoint) throw Error("missing_checkpoint");
         fence();
+        latest = activity ? { at: Date.now(), activity } : void 0;
         const check4 = host.supplement?.([...changes.values()]);
         accepted++;
         if (check4) {
@@ -1610,9 +1630,14 @@ function stageFeed(host, base) {
     if (closed || !accepted || observedAt === void 0 || now < observedAt) return;
     const elapsed = now - observedAt;
     if (accepted < 10 && elapsed < 6e4) return;
+    const since = latest ? now - latest.at : -1;
     return {
+      ...latest && since >= 0 ? {
+        activity: latest.activity,
+        last: ageBand(since)
+      } : {},
       pages: accepted < 10 ? "few" : accepted < 100 ? "several" : "many",
-      age: elapsed < 6e4 ? "recent" : elapsed < 3e5 ? "extended" : "long"
+      age: ageBand(elapsed)
     };
   };
   return advance;
@@ -5720,6 +5745,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         }
         const pass = pending.get(id4)?.pass ?? (started !== void 0 ? resume : stageFeed({
           reserve,
+          priorRow: (item2) => prior?.rows.get(item2),
           current,
           load: (cursor2, s) => load(target, cursor2, s),
           supplement: (changes) => {
