@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.54
+
+- Distinguish discoveries from replay and show the age of the last nonempty linked page when it is the latest accepted page, using host-only diagnostic bands (#450). This does not establish net growth or completion. Private M2 acceptance remains pending.
+
 ## 3.54.0-rc.7.53
 
 - Resume staged OneDrive delta pages after throttling and distinguish linked paging from pending root reconciliation or reader changes in host-only diagnostics (#450). Private M2 acceptance remains pending.
