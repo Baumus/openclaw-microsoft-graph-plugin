@@ -3489,13 +3489,15 @@ it.each(["wrong-account","replaced"])("449: fences a %s host lease before public
     vi.useRealTimers();
   }
 });
-it("449: registered exact miss changes from partial to synced without fixed mounts",async()=>{
+it.each([false,true])("449: registered exact miss changes from partial to synced without fixed mounts (policyOnly=%s)",async(policyOnly)=>{
   vi.useFakeTimers();
-  const f=fixture(false,true,true,undefined,true);
+  const f=fixture(false,true,true,policyOnly?{label:"documents",policyOnly:true,unpinned:true}:undefined,true);
   f.root.path="/";
   delete f.root.shortcut_bindings;
   f.root.agents_instructions="trusted";
   const db=syntheticLease();
+  if(policyOnly) isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const selector=policyOnly?{}:{location:undefined,accountId:"work",rootLabel:f.root.label};
   const original=globalThis.fetch;
   let release!:()=>void;
   const paused=new Promise<void>(resolve=>{release=resolve;});
@@ -3513,9 +3515,9 @@ it("449: registered exact miss changes from partial to synced without fixed moun
     }
     return response;
   });
-  const search=async()=>{
+  const search=async(fast=false)=>{
     f.calls.length=0;
-    const result=await f.run({location:undefined,accountId:"work",rootLabel:f.root.label,mode:"filename_exact",query:"Absent446.pdf",findAll:false});
+    const result=await f.run({...selector,mode:"filename_exact",query:"Absent446.pdf",findAll:false,...(fast?{search_strategy:"fast"}:{})});
     expect.soft(f.calls.filter(p=>p.endsWith("/children")||p.endsWith("/delta")||p.includes("/search("))).toEqual([]);
     expect(result.error).toBeUndefined();
     return result.coverage;
@@ -3524,6 +3526,14 @@ it("449: registered exact miss changes from partial to synced without fixed moun
     f.service().start();
     await vi.advanceTimersByTimeAsync(5000);
     expect(waiting).toBe(true);
+    const fastRequest=search(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    const fastPartial=await fastRequest;
+    expect.soft(fastPartial?.catalog_status).toBe("partial");
+    expect.soft(fastPartial?.catalog_no_match).not.toBe(true);
+    expect.soft(fastPartial?.catalog_as_of).toBeUndefined();
+    expect.soft(fastPartial).toMatchObject({catalog_reason:"incomplete_coverage",
+      catalog_oldest_contribution:new Date(rootTerminal!).toISOString()});
     const before=await search();
     expect.soft(before?.catalog_status).toBe("partial");
     expect.soft(before?.catalog_no_match).not.toBe(true);
@@ -3534,7 +3544,8 @@ it("449: registered exact miss changes from partial to synced without fixed moun
     expect(db.prepare("SELECT rev FROM connection_v1").get()?.rev).toBeGreaterThanOrEqual(2);
     const synced=await search();
     expect(synced).toMatchObject({catalog_status:"synced",catalog_no_match:true,catalog_as_of:new Date(rootTerminal!).toISOString()});
-    const hit=await f.run({location:undefined,accountId:"work",rootLabel:f.root.label,
+    expect(await search(true)).toMatchObject({catalog_status:"synced",catalog_no_match:true,catalog_as_of:synced.catalog_as_of});
+    const hit=await f.run({...selector,
       mode:"filename_exact",query:"MÜLLER-007.txt",findAll:false});
     expect(hit.error).toBeUndefined();
     expect(hit.coverage?.catalog_no_match).not.toBe(true);
@@ -3543,6 +3554,7 @@ it("449: registered exact miss changes from partial to synced without fixed moun
     expect(expired?.catalog_status).toBe("stale");
     expect(expired?.catalog_no_match).not.toBe(true);
     expect(expired?.catalog_as_of).toBeUndefined();
+    expect(expired).toMatchObject({catalog_reason:"overdue",catalog_oldest_contribution:synced.catalog_as_of});
   } finally {
     release();
     await f.service().stop();

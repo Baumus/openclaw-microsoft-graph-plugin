@@ -444,11 +444,11 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
     },
     // Host-only: a miss over the entire reachable tree implies a miss in
     // any narrower authorized projection. Never disclose a hit or its path.
-    proveMiss(root:Target, authorized:()=>boolean, allowed:(path:string,row:FeedItem)=>boolean, match:(path:string,drive:string,row:Readonly<FeedItem>)=>boolean, onStale?:()=>void, scope?:{directory:string;directOnly:boolean}) {
+    proveMiss(root:Target, authorized:()=>boolean, allowed:(path:string,row:FeedItem)=>boolean, match:(path:string,drive:string,row:Readonly<FeedItem>)=>boolean, onLimited?:(proof:Exclude<ReturnType<typeof connectionCoverage>,{status:"synced"|"unavailable"}>)=>void, scope?:{directory:string;directOnly:boolean}) {
       const start=revision;
-      const ready=()=>!invalid && !busy && revision===start && current() && authorized() &&
+      const ready=()=>!invalid && revision===start && current() && authorized() &&
         rootIds.includes(key(root)) && confirmed.has(key(root));
-      if(!ready()) return undefined;
+      if(!ready() || (busy && !onLimited)) return undefined;
       const directory=scope?.directory ?? "";
       const prefix=directory ? directory+"/" : "";
       let reached=0,matched=false;
@@ -469,9 +469,9 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
         return (ancestor || within) && allowed(path,row)===true;
       },undefined,path=>{if(path===directory) reached++;},(file,row)=>{matched ||= match(file.path,file.driveId,row);});
       if(reached!==1) return undefined;
-      if(!tree.complete || matched || !ready()) return undefined;
-      const proof=connectionCoverage(evidence,true,Date.now(),{deterministic:true,exhausted:true,anyHit:false});
-      if(proof.status==="stale") onStale?.();
+      if(matched || !ready()) return undefined;
+      const proof=connectionCoverage(evidence,tree.complete && !busy,Date.now(),{deterministic:true,exhausted:true,anyHit:false});
+      if(proof.status==="stale" || proof.status==="partial") onLimited?.(proof);
       return proof.status==="synced" && proof.noMatch ? proof.oldest : undefined;
     },
     pageGeneration:()=>instance+":"+revision,
