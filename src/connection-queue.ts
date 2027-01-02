@@ -494,7 +494,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
     },
     // Host-only: a miss over the entire reachable tree implies a miss in
     // any narrower authorized projection. Never disclose a hit or its path.
-    proveMiss(root:Target, authorized:()=>boolean, allowed:(path:string,row:FeedItem)=>boolean, match:(path:string,drive:string,row:Readonly<FeedItem>)=>boolean, onLimited?:(proof:Exclude<ReturnType<typeof connectionCoverage>,{status:"synced"|"unavailable"}>)=>void, scope?:{directory:string;directOnly:boolean}) {
+    proveMiss(root:Target, authorized:()=>boolean, allowed:(path:string,row:FeedItem)=>boolean, match:(path:string,drive:string,row:Readonly<FeedItem>)=>boolean, onLimited?:(proof:Exclude<ReturnType<typeof connectionCoverage>,{status:"synced"|"unavailable"}>)=>void, scope?:{directory:string;directOnly:boolean;onRootPending?:()=>void}) {
       const start=revision;
       const ready=()=>!invalid && revision===start && current() && authorized() &&
         rootIds.includes(key(root)) && confirmed.has(key(root));
@@ -510,7 +510,11 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
         if(t.drive===refreshingDrive) refreshing=true;
         const id=key(t);
         const snapshot=snapshots.get(id);
-        if(!snapshot?.checkpoint || !confirmed.has(id) || failed.has(id) || pending.has(id)) return undefined;
+        if(!snapshot?.checkpoint || !confirmed.has(id) || failed.has(id)) return undefined;
+        if(pending.has(id)) {
+          if(id===key(root)) scope?.onRootPending?.();
+          return undefined;
+        }
         evidence.push({kind:"delta",terminal:!!snapshot.checkpoint,successMs:snapshot.successMs,
           generation:snapshot.revision,checkpointGeneration:snapshot.revision});
         return snapshot.rows.values();

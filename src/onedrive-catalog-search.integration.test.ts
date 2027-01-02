@@ -4342,6 +4342,81 @@ it("446: default connection follows first and last reader without setup", async 
   }
 });
 
+it("450: an unchanged root delta fences a direct miss until reconciliation", async () => {
+  const factory=vi.spyOn(await import("./connection-queue.js"),"connectionQueue");
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, undefined, true);
+  f.root.path = "/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const db = syntheticLease();
+  const mirror = f.edges[1]!.remoteItem;
+  mirror.id = "c";
+  mirror.parentReference.driveId = "C";
+  const file = (driveId: string, id: string, name: string) => ({
+    ...f.files[0]!, id, name, parentReference: { driveId, id: driveId.toLowerCase() },
+  });
+  const feeds = [
+    ["A", [...f.edges, file("A", "local", "Atlas.txt")]],
+    ["B", [file("B", "north", "Birch.txt")]],
+    ["C", [file("C", "south", "Cedar.txt")]],
+  ] as const;
+  const original = globalThis.fetch;
+  const scans: string[] = [];
+  vi.stubGlobal("fetch", async (input: string) => {
+    const url = new URL(input);
+    const path = decodeURIComponent(url.pathname);
+    if (path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}}, {status:404});
+    if (/\/(children|delta)$|\/search\(/.test(path)) scans.push(path);
+    for (const [drive, rows] of feeds) {
+      const base = "/drives/" + drive + "/items/" + drive.toLowerCase();
+      if (path.endsWith(base + "/delta")) return Response.json({
+        value: url.searchParams.has("fixturePage") ? [] : rows, "@odata.deltaLink": url.origin + url.pathname + "?fixturePage=done",
+      });
+      if (path.endsWith(base + "/children")) return Response.json({value:rows});
+      if (drive === "C" && path.endsWith(base)) return Response.json(mirror);
+      for (const row of rows) {
+        if (path.endsWith(base + ":/" + row.name + ":") ||
+            path.endsWith("/drives/" + drive + "/items/" + row.id)) return Response.json(row);
+      }
+    }
+    return original(input);
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    const pass=factory.mock.results.at(-1)!.value;
+    const signal=new AbortController().signal;
+    const sample=async()=>{
+      scans.length=0;
+      const result=await f.run({location:undefined,accountId:"work",rootLabel:f.root.label,
+        mode:"filename_exact",query:"Absent.txt",directOnly:true,search_strategy:"fast",findAll:false});
+      expect(scans).toEqual([]);
+      expect(result.items).toEqual([]);
+      expect(JSON.stringify(result)).not.toContain("root_pending");
+      return result.coverage;
+    };
+    expect((await sample()).catalog_no_match).toBe(true);
+    vi.setSystemTime(Date.now()+120001);
+    await pass(signal);
+    expect(scans).toEqual(["/v1.0/drives/A/items/a/delta"]);
+    f.logger.info.mockClear();
+    const pending=await sample();
+    expect(pending.catalog_reason).toBe("request_unavailable");
+    expect(pending.catalog_as_of).toBeUndefined();
+    expect(pending.catalog_no_match).not.toBe(true);
+    expect(f.logger.info.mock.calls.flat().join("")).toContain('"proof":"root_pending"');
+    for(let i=0;i<8 && !scans.includes("/v1.0/drives/A/items/a/children");i++) await pass(signal);
+    expect(scans).toContain("/v1.0/drives/A/items/a/children");
+    expect((await sample()).catalog_no_match).toBe(true);
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+    factory.mockRestore();
+  }
+});
+
 // #528: synthetic controls, not a reconstruction of any private case.
 // Keep the oracle literal: never derive the expected identity from the feed.
 it("528: registered 9 ranked, 3 exact and 4 dated controls survive restart and resync", async () => {
