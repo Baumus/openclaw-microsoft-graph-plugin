@@ -2750,6 +2750,8 @@ const plugin = defineToolPlugin({
                         return driveReadInstructionsCandidate(root,relative,token,ONEDRIVE_AGENTS_MAX_FILE_BYTES,
                           signal?AbortSignal.any([bounded,signal]):bounded,fetch);
                       }});
+                    if(!valid() || oneDriveAgentsSessionCache.cachedAcknowledgement({
+                      sessionId,agentId:agent,rootPin,relativeDirectories:batch})!=="ready") return false;
                     checked.push(batch);
                   }
                   return valid();

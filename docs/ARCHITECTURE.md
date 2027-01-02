@@ -608,13 +608,16 @@ npm test -- src/connection-{route,hits,view,queue,diagnostic}.test.ts src/onedri
 3. exactConnectionHits (connection-hits.ts) uses folded basename equality
    or routeRanker within directory/directOnly constraints. Duplicate logical
    paths invalidate the view. logicalFiles (connection-paths.ts) walks
-   permitted rows; scopedCandidates (connection-view.ts) requires complete
-   traversal for these hints, then replays allowed aliases by physical ID.
-   A hidden equivalent route cannot be waived for a local hit. See
-   connection-hits.test.ts and connection-view.test.ts.
-4. Only then prepare instructions and revalidate live metadata on every
-   equivalent route; reject the identity on mismatch. Recheck current reader
-   and grants across awaits. Never turn discarded candidates into absence.
+   permitted rows; scopedCandidates (connection-view.ts) bounds
+   matching paths and identities. For positive connection hints only, a
+   missing alternative feed does not veto an independently proven route.
+   Exhaustion, ambiguous paths and revision drift still fail closed.
+4. Verify each matching in-scope route independently: prepare its instruction
+   chain and check live ancestry, shortcut bindings, provider access and
+   file identity. Recheck reader, grants and acknowledgements across awaits.
+   Deduplicate only verified routes by physical identity. Never disclose a
+   failed route, substitute another scope or infer absence from a discarded
+   candidate. See connection-hits.test.ts and connection-view.test.ts.
 5. For eligible deterministic misses only, index.ts checkMiss relies on queue
    proveMiss and connectionCoverage: one reached scope, complete current
    checkpoints, no match and fresh evidence. Return the oldest proof time,
@@ -635,8 +638,8 @@ map to budget_exhausted. Queue candidateRevision drift takes precedence
 underlying provider failure. Later prepare/verify phases retain their own
 labels. The optional host-only gap describes the first unresolved queue
 source (root or link): unconfirmed, missing (folder probe 404), probe,
-scan, failed or other. A refused direct-edge proof can carry this same
-class at prepare. This is queue state, not evidence of live absence.
+scan, failed or other. Positive hits do not probe unrelated edges.
+This is queue state, not evidence of live absence.
 Only an incomplete projection with link_unconfirmed may add host-only
 progress for that same first link. The queue samples it at traversal:
 unscheduled (outside current targets), backoff (queue throttle or future

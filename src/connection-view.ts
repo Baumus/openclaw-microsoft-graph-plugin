@@ -22,6 +22,8 @@ type View={
   current:()=>boolean;
   requireComplete?:boolean;
   uniquePhysical?:boolean;
+  // Only for hits with independent end-to-end live proof of each matching path.
+  independentRoutes?:boolean;
   prepareRoutes?:(paths:string[])=>Promise<boolean>;
   preflight:(root:Target)=>Promise<boolean>;
   source:(target:Target)=>Iterable<FeedItem>|undefined;
@@ -30,7 +32,7 @@ type View={
 };
 
 // Internal only. current binds caller, policy, session and snapshot revision.
-// Revalidation must verify the live route including all aliases and instructions.
+// Revalidation must verify the complete live route including instructions.
 export async function scopedCandidates(root:Target,view:View,match:(path:string)=>boolean,limit:number) {
   const deny=(reason:ProjectionReason="unknown")=>{
     try { view.onFailure?.(reason); } catch { /* diagnostic only */ }
@@ -39,6 +41,7 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
   try {
     if(!Number.isSafeInteger(limit)||limit<1||limit>100||!view.current()) return deny();
     if(await view.preflight(root)!==true || !view.current()) return deny();
+    const independent=view.independentRoutes && view.uniquePhysical && !view.requireComplete;
     const files:FileRef[]=[];
     const seen=new Set<string>();
     const key=(file:FileRef)=>JSON.stringify([file.driveId,file.itemId]);
@@ -71,6 +74,7 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
       if(view.uniquePhysical){
         identities.add(key(file));
         if(identities.size>limit || output.size>=200) throw routeLimit;
+        if(independent) routes.push(file);
       } else {
         if(routes.length>=limit) return;
         routes.push(file);
@@ -78,9 +82,11 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
       output.add(routeKey(file));
     });
     if(!view.current()) return deny();
+    if(independent && projected.exhausted) return deny("budget_exhausted");
+    if(independent && !projected.complete && !routes.length) return deny("incomplete_projection");
     const failure=projectionFailure(projected,!!view.requireComplete);
     if(failure) return deny(failure);
-    if(view.uniquePhysical && identities.size){
+    if(view.uniquePhysical && !independent && identities.size){
       const aliases=walk(file=>{
         if(!identities.has(key(file))) return;
         if(routes.length>=200) throw routeLimit;
@@ -91,8 +97,8 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
       if(aliasFailure) return deny(aliasFailure);
     }
     if(routes.length && view.prepareRoutes && (!await view.prepareRoutes(routes.map(f=>f.path)) || !view.current())) return deny();
-    // A metadata mismatch invalidates every alias of this identity, including
-    // earlier matches. A lost session/revision or exception still fails the request.
+    // Strict readers veto the identity. Independent hits discard only the
+    // failed path; session and revision drift still invalidate the whole view.
     const rejected=new Set<string>();
     for(const file of routes){
       const identity=JSON.stringify([file.driveId,file.itemId]);
@@ -106,7 +112,7 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
       if(!view.current()) return deny();
       if(verified!==true){
         if(!view.uniquePhysical || verified!==false) return deny();
-        rejected.add(identity);
+        if(!independent) rejected.add(identity);
         continue;
       }
       if(!output.has(routeKey(file)) || (view.uniquePhysical && seen.has(identity))) continue;
@@ -115,7 +121,7 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
     }
     // Traversal alone cannot establish synchronized coverage or a definitive miss.
     const accepted=files.filter(file=>!rejected.has(key(file)));
-    if(rejected.size && !accepted.length) return deny();
+    if((rejected.size || (independent && routes.length)) && !accepted.length) return deny();
     return view.current()?{status:"partial" as const,files:accepted}:deny();
   } catch(error) {
     return deny(error===ambiguousAlias?"ambiguous_alias":error===routeLimit?"budget_exhausted":"unknown");

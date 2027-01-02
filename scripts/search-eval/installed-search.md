@@ -67,6 +67,11 @@ Compare results by mode, phase and label (outcome, calls, Graph/OAuth counts);
 keep failures including stderr. Run-only; no benchmark split or scoring.
 Each mode uses its own offline install and disposable synthetic vault. The
 second process reopens the same state and must see fresh Delta requests.
+In each child, hold the catalog scheduler callback armed by service start.
+Release due turns individually and wait for the worker to cancel its active
+watchdog and rearm after completion. Leave the service running but ticks
+held throughout foreground calls; explicitly release the pending folder
+probe between stages. No Graph calls are filtered out of the trace.
 Only the registered installed search tool and catalog service are used;
 Graph and OAuth are mocked. No Gateway, live permission, model, performance
 or release conclusion follows.
@@ -75,10 +80,19 @@ The #528 matrix uses the #447 identity/path oracle convention: encode drive
 by unique fixture ID independently of path, require exactly one expected
 identity and path, and reject continuations. Verify route and file GETs per
 call, not just the response label. Empty exact controls require dated synced
-evidence, never live absence. For #529, compare foreground target 403 with
-404 both before and after the background folder probe; even 404 must replay
-the source and target before a partial hit. No foreground listing, Delta,
+evidence, never live absence. Under #530, pending-R1/E1 and validated-R1/E1
+must return just Atlas.txt with live metadata and partial coverage before
+and after the worker's B folder 404. Read only A's root and file (plus the
+first instruction check), never Shared or B. Neither 404 proves absence.
+
+Exercise foreground 403 and 404 separately in complete mode: R4 and E2
+first verify Birch via its only route, Shared. Each linked-R4/E2-403/404
+control must then read Shared and the target folder exactly once, record
+one actual targetErrors status, stop before file access and return partial
+without a hit, continuation or dated miss. No foreground listing, Delta,
 provider search or extra token exchange. Bounds are fixture-specific.
+
+### Historical #529 contract (not current expectations)
 
 Local synthetic baseline: package 3.54.0-rc.7.45 from
 `3decaed8f1f3a8558f45e382c7bd52c70ca07152`, archive SHA-256
@@ -100,3 +114,29 @@ folder probe each. One OAuth request per mode and phase. During harness
 development uniform source-label assumptions failed (live vs catalog),
 as did a source-fixture trace omitting the installed root GET. The runner
 records source separately and checks actual live requests and verification.
+
+### Installed M1 routes (#530)
+
+With the same isolated setup and archive as above, run separately **in
+addition to** qualification (no benchmark or heldout split):
+
+```sh
+node scripts/search-eval/phase5.mjs run m1 "$TMPDIR/m1.json" "$TMPDIR/$pkg"
+```
+
+Each mode repeats after process restart and fresh Delta requests. Route A
+(Shared) reaches B/b; denied route B (Mirror) points to the same folder
+directly or through C/c → AlsoShared while C is still paging. Drive letters
+are not route labels. Both filename modes must return only north at
+Shared/Birch.txt with live metadata and a successful five-byte installed
+download. Check the entire tool response for rejected aliases; the private
+synthetic HTTP trace intentionally records rejected probes. Match each
+entire ordered Graph trace, including root reads and target selections,
+with zero foreground OAuth exchanges. Hold C after two nonterminal pages.
+
+Check direct Mirror search and download, an undated paging miss, read grant
+revocation during the file GET, and a Shared 403 on ranked resume after
+a one-hit page (Birch Report.txt supplies the second candidate). Neither
+revocation has an independently permitted alternative. No partial result
+may certify absence. This exercises the installed tools, not Gateway routing
+or live provider semantics.

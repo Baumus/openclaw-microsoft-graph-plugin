@@ -122,7 +122,12 @@ it.each(suite)("446: $mode $relativePath direct=$directOnly file=$j equivalent=$
         const cached=instructions.cachedAcknowledgement.bind(instructions);
         const guard=vi.spyOn(instructions,"cachedAcknowledgement").mockImplementation(args=>
           args.relativeDirectories.includes("Mirror") ? "missing" as ReturnType<typeof cached> : cached(args));
-        const blocked=(await search.execute("blocked",{...scope,mode,query:targets[j],findAll:false,search_strategy:"fast",directOnly,relativePath})).details;
+        const request={...scope,mode,query:targets[j],findAll:false,search_strategy:"fast",directOnly,relativePath};
+        const allowed=(await search.execute("allowed",request)).details;
+        expect(allowed.items).toMatchObject([{id:"f1",relative_path:"Shared/First.pdf"}]);
+        expect(JSON.stringify(allowed)).not.toContain("Mirror");
+        expect(allowed.coverage?.catalog_no_match).not.toBe(true);
+        const blocked=(await search.execute("blocked",{...request,relativePath:"Mirror"})).details;
         guard.mockRestore();
         expect(blocked.items??[]).toEqual([]);
         expect(blocked.coverage?.catalog_no_match).not.toBe(true);
