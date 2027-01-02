@@ -2598,7 +2598,8 @@ const plugin = defineToolPlugin({
         const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel, criteriaFor({ policyDigest, searchMode, requestedMode: mode, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel, location, search_strategy, findAll, relativePath, query, variants, mode, exhaustive, limit, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...(path ? { relativePath: path, ...filters } : {}), query: search.query, mode: ranked ? mode : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation) continuationStore.verify(continuation, binding);
-        await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel, location, mode, relativePath: path, agentsInstructionAck }, signal);
+        await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel, location, mode, relativePath: path, agentsInstructionAck }, signal,
+          directReadGuard(config, api, toolContext, "onedrive_search", rootLabel));
         // Ranked cursors are local and criteria-bound, not provider URLs.
         const cursorPath = (root: AllowedRoot) => discovery || ranked ? "catalog-search" : driveSearchPath(root, search.query);
         let searchState: (SearchProgress & { catalog?: CatalogCursor; connectionPage?: {offset:number; digest:string}; epoch?: string }) | undefined;

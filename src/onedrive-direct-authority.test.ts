@@ -366,7 +366,7 @@ it.each(["finish denial", "journal denial", "journal failure", "replacement", "p
   }
 });
 
-for (const operation of ["instructions", "hook", "preflight", "list", "resume"]) {
+for (const operation of ["instructions", "hook", "preflight", "search", "list", "resume"]) {
   it.each(["legacy revoke", "named switch", "named unchanged"])("451: disclosure " + operation + " during %s", async change => {
     const dir = await mkdtemp(join(tmpdir(), "disclosure-"));
     try {
@@ -387,9 +387,9 @@ for (const operation of ["instructions", "hook", "preflight", "list", "resume"])
         on: (name: string, handler: Function) => { hooks[name] = handler; },
         registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : factory.create),
       } as any);
-      const toolName = operation === "instructions" ? "onedrive_agents_instructions" : "onedrive_list";
+      const toolName = operation === "instructions" ? "onedrive_agents_instructions" : operation === "search" ? "onedrive_search" : "onedrive_list";
       const tool = factories.map(factory => factory(ctx)).find(tool => tool?.name === toolName);
-      const params: { rootLabel: string; continuation?: string } = { rootLabel: root.label };
+      const params: { rootLabel: string; continuation?: string; query?: string } = { rootLabel: root.label, ...(operation === "search" && { query: "fixture" }) };
       const call = () => operation === "hook" ? hooks.before_tool_call({ toolName, params }, ctx)
         : tool.execute("fixture", params);
       const paused = latch(), resume = latch();

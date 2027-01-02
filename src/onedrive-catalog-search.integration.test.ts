@@ -6216,3 +6216,20 @@ it.each([true,false])("451: registered physical budget with 100 nested matches, 
     vi.useRealTimers();
   }
 });
+
+it.each([true, false].flatMap(reverse => [true, false].map(directOnly => ({reverse, directOnly}))))(
+  "451: scoped disclosure with pending sibling $reverse $directOnly", async ({reverse, directOnly}) => {
+    const f = managedFixture();
+    if (reverse) f.root.shortcut_bindings!.reverse();
+    provision(f, ["A", "B"]);
+    await f.discover("Shared");
+    await f.discover("Mirror");
+    const params = { ...ranked, relativePath: "Shared", directOnly };
+    const expected = { items: [{ relative_path: "Shared/Müller-007.txt" }] };
+    expect(await f.run(params), "prime").toMatchObject(expected);
+    instructions.clearSession(f.context.sessionId);
+    await f.discover("Shared");
+    f.calls.length = 0;
+    expect(await f.run(params), "disclose").toMatchObject(expected);
+    expect(f.calls.some(p => p.includes("Mirror") || p.endsWith("/children"))).toBe(false);
+  });

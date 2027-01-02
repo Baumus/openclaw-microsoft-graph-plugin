@@ -8106,7 +8106,15 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     if (!installed && (!capable(rootRef.drive, rootRef.item) || pins2.some((p) => !capable(p.drive_id, p.item_id))) || manageOneDriveCatalog(binding, "status") !== "enabled") return;
     if (managed) request.blockLiveFallback?.();
     if (!binding.sessionGrant?.trim() || !binding.principal?.trim()) return;
-    const directories = /* @__PURE__ */ new Set(["", path, ...pins2.map((pin) => pin.path)]);
+    const scopedRead = managed && !cursor2 && request.mode === "filename_ranked" && !collect && !request.probe && !request.maintenance && !!path && pins2.some((pin) => pin.path === path || path.startsWith(pin.path + "/")) && pins2.some((pin) => !request.instructionReady?.(pin.path));
+    if (scopedRead && !host.cached) {
+      request.unavailable?.("policy-blocked");
+      return;
+    }
+    if (scopedRead) request = { ...request, snapshotOnly: true, catalogOnly: true };
+    const routePins = scopedRead ? pins2.filter((pin) => pin.path === path || path.startsWith(pin.path + "/")) : pins2;
+    const onRoute = (dir) => !dir || dir === path || path.startsWith(dir + "/") || dir.startsWith(path + "/");
+    const directories = /* @__PURE__ */ new Set(["", path, ...routePins.map((pin) => pin.path)]);
     let blocked = false;
     const ready = (directory) => {
       directories.add(directory);
@@ -8129,6 +8137,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     }
     if (!authorized()) return;
     const recovery = request.recovery;
+    const verifyAtMount = !!(linked && path && recovery && !cursor2 && !request.catalogOnly && request.recoveryChild && request.instructionReady?.(request.recoveryChild) && request.rankedConnectionReady?.());
     let firstMount;
     let discovering = false;
     const acquire = async (url, init) => {
@@ -8147,7 +8156,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
         firstMount = { url: String(url), response: response.clone() };
       return response;
     };
-    if (recovery && !cursor2 && !request.catalogOnly && (linked || request.filters.directOnly)) {
+    if (!verifyAtMount && recovery && !cursor2 && !request.catalogOnly && (linked || request.filters.directOnly)) {
       if (recovery.targeted === void 0) {
         recovery.targeted = false;
         const child = request.recoveryChild;
@@ -8219,9 +8228,10 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
         request.unavailable?.("snapshot_missing");
         return;
       }
-      discovering = true;
+      discovering = !verifyAtMount;
       const observed = warmPins ?? await catalogMounts(root3, token2, signal, acquire, path, (name3) => request.instructionReady?.(name3) === true, recovery ? catalogChildrenQuery : void 0);
       discovering = false;
+      if (verifyAtMount && (!observed.some((pin) => pin.path === request.recoveryChild) || !ready(request.recoveryChild))) return;
       if (!authorized() || !path && !observed.every((pin) => ready(pin.path))) return;
       if (!observed.length && !path) return;
       reuseRecursive = !!warmPins;
@@ -8236,7 +8246,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     let folderRef;
     let preflightPassed = false;
     try {
-      for (const relative2 of /* @__PURE__ */ new Set(["", ...pins2.map((p) => p.path), path])) {
+      for (const relative2 of /* @__PURE__ */ new Set(["", ...routePins.map((p) => p.path), path])) {
         if (!authorized()) return;
         const resolved = await resolve4(relative2);
         if (!resolved.metadata?.folder) return;
@@ -8254,7 +8264,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     const direct = !reuseRecursive && managed && request.filters.directOnly && (!!path || localDriveRoot);
     const anchor = direct ? { drive: folderRef.drive, item: folderRef.id } : rootRef;
     const directAliases = /* @__PURE__ */ new Set([path]);
-    if (direct) {
+    if (direct && !scopedRead) {
       const mounts = [{ path: "", drive_id: rootRef.drive, item_id: rootRef.item }, ...pins2];
       const base = mounts.filter((m) => !m.path || path === m.path || path.startsWith(m.path + "/")).sort((a, b) => b.path.length - a.path.length)[0];
       const suffix2 = path.slice(base.path.length).replace(/^\//, "");
@@ -8309,7 +8319,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
         if (managed && !collect && (!request.automatic || direct) && !checkCatalogDirectories(state.units, ({ drive, item: item2 }) => direct ? [...directAliases] : [
           ...anchor.drive === drive && anchor.item === item2 ? [""] : [],
           ...pins2.filter((pin) => pin.drive_id === drive && pin.item_id === item2).map((pin) => pin.path)
-        ], ready)) return false;
+        ], (directory) => scopedRead && !onRoute(directory) || ready(directory))) return false;
         if (state.running) return !snapshot2.items.length;
         if (!direct && !pins2.every((pin) => state.units.some((u) => u.routes.some((r) => r.path === pin.path)))) return false;
         if (checkedTrees.has(snapshot2)) return true;
@@ -8323,7 +8333,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
         const validTree = snapshot2.items.every((item2) => item2.aliases.length && item2.aliases.every((alias) => {
           const index = alias.lastIndexOf("/");
           const directory = index < 0 ? "" : alias.slice(0, index);
-          if (managed && (!request.automatic || direct) && !directories.has(directory)) return false;
+          if (managed && (!request.automatic || direct) && (!scopedRead || onRoute(directory)) && !directories.has(directory)) return false;
           const parent = folders.get(directory);
           return parent && alias.slice(index + 1) === item2.name && item2.identity.drive === parent.drive && item2.parent?.drive === parent.drive && item2.parent.item === parent.item;
         }));
@@ -8633,7 +8643,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     const items = [];
     const page3 = hits.slice(offset, offset + request.limit + 1);
     if (managed && request.automatic && !direct) {
-      const parents = [...new Set(page3.flatMap((hit) => hit.item.aliases.map((alias) => alias.slice(0, Math.max(0, alias.lastIndexOf("/"))))))];
+      const parents = [...new Set(page3.flatMap((hit) => (scopedRead ? [hit.path] : hit.item.aliases).map((alias) => alias.slice(0, Math.max(0, alias.lastIndexOf("/"))))))];
       for (let i = 0; i < parents.length; i += ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES) {
         if (!authorized()) return;
         const batch2 = parents.slice(i, i + ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES);
@@ -16466,7 +16476,14 @@ var plugin = defineToolPlugin({
         const binding = continuationBinding(toolContext.agentId, "onedrive", "search", rootLabel2, criteriaFor({ policyDigest, searchMode: searchMode2, requestedMode: mode2, sessionId: toolContext.sessionId, sessionKey: toolContext.sessionKey, rootLabel: rootLabel2, location: location2, search_strategy, findAll, relativePath, query, variants, mode: mode2, exhaustive, limit: limit3, directOnly, fileName, fileExtension, fileExtensions, strategy, sortBy, includeRecentUnmatched, modifiedAfter, modifiedBefore }, { ...path ? { relativePath: path, ...filters } : {}, query: search.query, mode: ranked ? mode2 : search.mode, exhaustive: search.exhaustive, limit: max }));
         if (discovery || ranked) binding.criteria = createHmac8("sha256", searchEpochKey).update(binding.criteria).digest("hex");
         if (continuation2) continuationStore.verify(continuation2, binding);
-        await preflightLogicalRead(config, toolContext, "onedrive_search", { rootLabel: rootLabel2, location: location2, mode: mode2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 }, signal);
+        await preflightLogicalRead(
+          config,
+          toolContext,
+          "onedrive_search",
+          { rootLabel: rootLabel2, location: location2, mode: mode2, relativePath: path, agentsInstructionAck: agentsInstructionAck2 },
+          signal,
+          directReadGuard(config, api, toolContext, "onedrive_search", rootLabel2)
+        );
         const cursorPath = (root3) => discovery || ranked ? "catalog-search" : driveSearchPath(root3, search.query);
         let searchState;
         return withDrive(config, toolContext.agentId, rootLabel2, "read", signal, async (root3, token2, bounded2) => {
