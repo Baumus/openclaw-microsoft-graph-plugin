@@ -3,7 +3,7 @@ type Target={drive:string;item:string};
 // Internal candidates only, never a disclosure decision.
 export function logicalFiles(root:Target, source:(t:Target)=>Iterable<FeedItem>|undefined,
   allowed:(path:string,row:FeedItem)=>boolean, budget:number|undefined=undefined, entered?:(directory:string)=>void,
-  visit?:(file:{driveId:string;itemId:string;path:string})=>void,
+  visit?:(file:{driveId:string;itemId:string;path:string},row:Readonly<FeedItem>)=>void,
   indexes=new Map<string,Map<string,FeedItem[]>>()) {
   // A full feed needs both indexing and traversal. Keep explicit callers
   // (retention) on their shared hard cap; bound alias expansion separately.
@@ -39,7 +39,7 @@ export function logicalFiles(root:Target, source:(t:Target)=>Iterable<FeedItem>|
       if(row.folder) stack.push({target:row.target??target,folder:row.target?.item??row.id,prefix:path+"/",ancestors:chain});
       else {
         const file={driveId:target.drive,itemId:row.id,path};
-        if(visit) visit(file);
+        if(visit) visit(file,row);
         else files.push(file);
       }
     }
