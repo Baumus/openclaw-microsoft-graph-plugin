@@ -985,3 +985,42 @@ it("530: reports partition backoff for the first unresolved sibling, not the fai
     onFailure,preflight:async()=>true,revalidate:async()=>true},()=>true,1);
   expect(onFailure.mock.calls).toEqual([["incomplete_projection","link_unconfirmed","backoff"]]);
 });
+
+it("449: scoped evidence survives an unrelated drive refresh but not loss of authority", async()=>{
+  let release!:()=>void;
+  const hold=new Promise<void>(resolve=>{release=resolve;});
+  let allowed=true;
+  const queue=connectionQueue([a,b],()=>true,async target=>{
+    if(target.drive===b.drive) await hold;
+    return {changes:[],checkpoint:"end"};
+  });
+  const signal=new AbortController().signal;
+  const proof=()=>queue.proveMiss(a,()=>allowed,()=>true,()=>false,()=>{}, {directory:"",directOnly:false});
+  await queue(signal);
+  const original=proof();
+  expect(original).toBeDefined();
+  const active=queue(signal);
+  try {
+    expect(proof()).toEqual(original);
+    allowed=false;
+    expect(proof()).toBeUndefined();
+  } finally { release(); await active; }
+});
+
+it("449: another root on the same drive still fences scoped evidence",async()=>{
+  let release!:()=>void;
+  const hold=new Promise<void>(resolve=>{release=resolve;});
+  const queue=connectionQueue([a,{drive:a.drive,item:"other"}],()=>true,async target=>{
+    if(target.item==="other") await hold;
+    return {changes:[],checkpoint:"end"};
+  });
+  const signal=new AbortController().signal;
+  const proof=()=>queue.proveMiss(a,()=>true,()=>true,()=>false,()=>{}, {directory:"",directOnly:false});
+  await queue(signal);
+  const original=proof();
+  expect(original).toBeDefined();
+  const active=queue(signal);
+  try { expect(proof()).toBeUndefined(); }
+  finally { release(); await active; }
+  expect(proof()).toEqual(original);
+});

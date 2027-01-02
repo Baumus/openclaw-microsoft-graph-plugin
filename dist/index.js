@@ -5539,6 +5539,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
   reconcile();
   let probingId;
   let busy = false;
+  let refreshingDrive;
   const idleWaiters = /* @__PURE__ */ new Set();
   let throttledUntil = store2?.retryAt() ?? 0;
   const run = async (signal) => {
@@ -5551,6 +5552,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       const id4 = [...due.keys()].find((k) => due.get(k) <= Date.now());
       if (id4 !== void 0) {
         const target = targets2.get(id4);
+        refreshingDrive = target.drive;
         if (missingFolders.delete(id4)) candidateRevision++;
         const prior = snapshots.get(id4);
         const publish = (changes, checkpoint, successMs) => {
@@ -5720,6 +5722,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       return next;
     } finally {
       probingId = void 0;
+      refreshingDrive = void 0;
       busy = false;
       for (const wake of idleWaiters) wake();
     }
@@ -5746,12 +5749,14 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     proveMiss(root3, authorized, allowed, match, onLimited, scope) {
       const start2 = revision;
       const ready = () => !invalid2 && revision === start2 && current() && authorized() && rootIds.includes(key(root3)) && confirmed.has(key(root3));
-      if (!ready() || busy && !onLimited) return void 0;
+      if (!ready() || busy && !scope && !onLimited) return void 0;
       const directory = scope?.directory ?? "";
       const prefix = directory ? directory + "/" : "";
       let reached = 0, matched = false;
+      let refreshing = busy && (!scope || refreshingDrive === void 0);
       const evidence = [];
       const tree = logicalFiles(root3, (t) => {
+        if (t.drive === refreshingDrive) refreshing = true;
         const id4 = key(t);
         const snapshot2 = snapshots.get(id4);
         if (!snapshot2?.checkpoint || !confirmed.has(id4) || failed.has(id4) || pending.has(id4)) return void 0;
@@ -5775,7 +5780,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       });
       if (reached !== 1) return void 0;
       if (matched || !ready()) return void 0;
-      const proof = connectionCoverage(evidence, tree.complete && !busy, Date.now(), { deterministic: true, exhausted: true, anyHit: false });
+      const proof = connectionCoverage(evidence, tree.complete && !refreshing, Date.now(), { deterministic: true, exhausted: true, anyHit: false });
       if (proof.status === "stale" || proof.status === "partial") onLimited?.(proof);
       return proof.status === "synced" && proof.noMatch ? proof.oldest : void 0;
     },
