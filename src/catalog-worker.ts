@@ -72,10 +72,17 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
     for (const entry of j.repairs.values()) if (entry.hint) due = Math.min(due, entry.due);
     return Math.max(due, j.health.retryAt ?? 0);
   }
+  function safeConnectionEnabled() {
+    try { return connectionEnabled(); }
+    catch {
+      connectionDue = Math.max(connectionDue, Date.now() + 15000);
+      return false;
+    }
+  }
   async function tick(initial?: SearchScope) {
     if (!safeReconcile()) return;
     const job = initial ? jobs.get(slot(initial)) : [...jobs.values()].filter(j => eligible(j) <= Date.now()).sort((a,b)=>eligible(a)-eligible(b))[0];
-    if (!initial && connectionPass && connectionEnabled() && Date.now() >= connectionDue && (!preferScope || !job)) {
+    if (!initial && connectionPass && safeConnectionEnabled() && Date.now() >= connectionDue && (!preferScope || !job)) {
       const controller = new AbortController();
       connectionController = controller;
       preferScope = true;
@@ -155,7 +162,7 @@ export function catalogWorker(list: () => SearchScope[], revision: (scope: Searc
         clearTimeout(timer);
         timer = undefined;
         let next = uncertain ? 1000 : 15000;
-        if (connectionPass && connectionEnabled()) next = Math.min(next, connectionDue - Date.now());
+        if (connectionPass && safeConnectionEnabled()) next = Math.min(next, connectionDue - Date.now());
         for (const job of jobs.values()) next = Math.min(next, eligible(job) - Date.now());
         schedule(Math.max(1000,next));
       });

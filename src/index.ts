@@ -4,6 +4,7 @@ import { graphHttpErrorStatus, safeDriveItem } from "./graph.js";
 import {retentionViews} from "./connection-retention.js";
 import {exactConnectionHits,type ConnectionPhase} from "./connection-hits.js";
 import { generationStore } from "./connection-store.js";
+import { retireConnectionStorage } from "./connection-storage.js";
 import { isolatedGeneration } from "./connection-host.js";
 import { PartialRootLinks } from "./connection-children.js";
 import { connectionQueue, FeedFailure } from "./connection-queue.js";
@@ -36,6 +37,7 @@ import { searchEvidence, searchSlice, type SearchProgress } from "./search-progr
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { compileToolParameterCheck } from "./tool-parameter-validation.js";
 import { root as secureRoot, type OpenResult } from "@openclaw/fs-safe";
 import { readLocalFileFromRoots } from "@openclaw/fs-safe/advanced";
@@ -6064,14 +6066,27 @@ plugin.register = (api) => {
     };
     const serviceApi = api as unknown as { registerService?: (service: ReturnType<typeof catalogWorker>["service"]) => void };
     // Never infer revocation from network errors or a partial configuration.
+    // A denied or ambiguous lookup is not evidence that a reader was withdrawn.
+    const validRouting = (config:RuntimeConfig) => {
+      const routes = config.sessionAccounts;
+      if (routes === undefined) return true;
+      try {
+        if (!Value.Check(SessionAccountsSchema,routes)) return false;
+        for (const route of routes) {
+          if (!route.agentId.trim() || !route.sessionKey.trim() ||
+              !Object.hasOwn(config.accounts ?? {},route.accountId) ||
+              routedAccountId(config,route,route.accountId) !== route.accountId) return false;
+        }
+        return true;
+      } catch { return false; }
+    };
     const authority = () => {
       const live = api.pluginConfig as RuntimeConfig;
       if (live.enabled !== true || (!live.policy && !live.accounts)) return;
       const stateDir = stateResolver(process.env);
       const scopes: SearchScope[] = [];
       if (live.accounts !== undefined && (!live.accounts || Array.isArray(live.accounts) || typeof live.accounts !== "object")) return;
-      if (live.sessionAccounts !== undefined && (!Array.isArray(live.sessionAccounts) ||
-          live.sessionAccounts.some(r => !r?.agentId || !r.sessionKey || !r.accountId))) return;
+      if (!validRouting(live)) return;
       for (const account of [...(live.policy === undefined ? [] : ["@legacy"]),...Object.keys(live.accounts ?? {})]) {
         if (live.retiredAccountIds?.[account] === true) continue;
         const selected = selectAccount(live,account === "@legacy" ? undefined : account);
@@ -6089,37 +6104,48 @@ plugin.register = (api) => {
     let turn = 0;
     // Provider embargoes outlive volatile views, including service stop/start.
     const retryUntil = new Map<string,number>();
+    const pendingDisabled = new Map<string,string>();
+    const knownPolicy = (config:RuntimeConfig,id:string) => {
+      if (!validRouting(config)) return false;
+      if (config.retiredAccountIds?.[id] === true) return true;
+      try { readerPolicy(config,id); return true; } catch { return false; }
+    };
     const retirePartition=(id:string)=>{
       const previous=partitions.get(id);
       if(!previous) return;
-      try { previous.retire(); } finally { partitions.delete(id); previous.lease.close?.(); }
+      try {
+        if (previous.lease.sameFile?.() === false) {
+          previous.close();
+          warnConnection("storage");
+        } else if (knownPolicy(api.pluginConfig as RuntimeConfig,id)) previous.retire();
+        else previous.close();
+      } catch (error) {
+        if ((api.pluginConfig as RuntimeConfig).enabled === false && previous.lease.fileId)
+          pendingDisabled.set(id,previous.lease.fileId);
+        warnConnection("storage");
+        throw error;
+      } finally { partitions.delete(id); previous.lease.close?.(); }
     };
     // @legacy is a partition key only, never a credential selector.
     const readerPolicy = (config: RuntimeConfig, id: string): GraphPolicy => {
       const policy = validatePolicy(selectAccount(config,id === "@legacy" ? undefined : id).policy);
       const routes = config.sessionAccounts;
       if (routes === undefined) return policy;
-      const readers = new Set<string>();
-      if (id !== "@legacy" && Array.isArray(routes)) {
-        for (const route of routes) {
-          if (route?.accountId !== id) continue;
-          try {
-            if (routedAccountId(config,route,id) === id) readers.add(route.agentId);
-          } catch { /* Missing or ambiguous binding grants no access. */ }
-        }
-      }
+      if (!validRouting(config)) throw Error("unknown_authority");
+      const readers = new Set(routes.filter(route=>route.accountId===id).map(route=>route.agentId));
       const allowed_roots = policy.services.onedrive.allowed_roots.map(root => ({
         ...root, agents:Object.fromEntries(Object.entries(root.agents).filter(([agent])=>readers.has(agent)))
       }));
       return {...policy,services:{...policy.services,onedrive:{...policy.services.onedrive,allowed_roots}}};
     };
+    const hasReader = (config:RuntimeConfig,id:string) =>
+      retentionViews(readerPolicy(config,id).services.onedrive.allowed_roots).length > 0;
     const readableConnections = (config: RuntimeConfig) => {
       if (config.enabled !== true) return [];
       const ids = Object.keys(config.accounts ?? {}).filter(id=>id !== "@legacy");
       if (config.policy) ids.unshift("@legacy");
       return ids.filter(id=>{
-        try { return !config.retiredAccountIds?.[id] &&
-          retentionViews(readerPolicy(config,id).services.onedrive.allowed_roots).length > 0; }
+        try { return !config.retiredAccountIds?.[id] && hasReader(config,id); }
         catch { return false; }
       });
     };
@@ -6267,6 +6293,29 @@ plugin.register = (api) => {
         throw error;
       }
     };
+    // A restart loses the open partitions. Only a complete inventory and
+    // explicit local policy can retire a dormant connection, never absence.
+    const cleaned = new Map<string,string>();
+    const reconcileConnections = () => {
+      const inventory = authority();
+      if (!inventory) return;
+      const live = api.pluginConfig as RuntimeConfig;
+      const dir = inventory.stateDir;
+      const withdrawn = (config:RuntimeConfig,id:string) =>
+        config.retiredAccountIds?.[id] === true || !hasReader(config,id);
+      const ids = new Set([...Object.keys(live.accounts ?? {}),...Object.keys(live.retiredAccountIds ?? {})]);
+      if (live.policy) ids.add("@legacy");
+      for (const id of cleaned.keys()) if (!ids.has(id)) cleaned.delete(id);
+      for (const id of ids) {
+        try {
+          if (partitions.has(id) || !withdrawn(live,id)) { cleaned.delete(id); continue; }
+          if (cleaned.get(id) === dir) continue;
+          retireConnectionStorage(dir,id,()=>authority()?.stateDir === dir && withdrawn(api.pluginConfig as RuntimeConfig,id));
+          cleaned.set(id,dir);
+        } catch { warnConnection("storage"); }
+      }
+      return inventory;
+    };
     const worker = serviceApi.registerService ? catalogWorker(() => authority()?.scopes ?? [], scope => {
       if ((api.pluginConfig as RuntimeConfig).enabled !== true || stateResolver(process.env) !== scope.stateDir) throw Error("access_denied");
       return setupGrant(scope).policyDigest;
@@ -6293,7 +6342,7 @@ plugin.register = (api) => {
         } catch (error) { success = false; throw error; }
         finally { sequence?.finish(success); }
       },()=>{if (!current()) throw Error("access_denied");}));
-    }, authority, async (scope, abort, current, hint) => {
+    }, reconcileConnections, async (scope, abort, current, hint) => {
       const {accountId,config,policyDigest} = setupGrant(scope);
       const repair = {hint,repaired:false};
       await accountContext.run(accountId, () => withDrive(config,scope.agent,scope.root,"read",abort,async (root,token,signal) => {
@@ -6305,7 +6354,26 @@ plugin.register = (api) => {
       return repair;
     }, connectionMaintenance, () => {
       const live = api.pluginConfig as RuntimeConfig;
-      if (live.enabled !== true) { for(const id of partitions.keys()) retirePartition(id); return false; }
+      if (live.enabled === false) {
+        for (const [id,fileId] of pendingDisabled) {
+          try {
+            const dir = stateResolver(process.env);
+            retireConnectionStorage(dir,id,()=>{
+              const active = api.pluginConfig as RuntimeConfig;
+              return active.enabled === false && knownPolicy(active,id) && stateResolver(process.env) === dir;
+            },fileId);
+            pendingDisabled.delete(id);
+          } catch { warnConnection("storage"); }
+        }
+        for(const id of partitions.keys()) retirePartition(id);
+        return false;
+      }
+      if (live.enabled !== true) {
+        for (const partition of partitions.values()) { partition.close(); partition.lease.close?.(); }
+        partitions.clear();
+        return false;
+      }
+      pendingDisabled.clear();
       const enabled = readableConnections(live);
       // Provider backoff must not delay local lease revocation.
       for (const [id,partition] of partitions) {
@@ -6316,7 +6384,7 @@ plugin.register = (api) => {
         if (!valid) retirePartition(id);
       }
       return enabled.length > 0;
-    }, () => { for(const partition of partitions.values()) { partition.close(); partition.lease.close?.(); } partitions.clear(); }) : undefined;
+    }, () => { cleaned.clear(); for(const partition of partitions.values()) { partition.close(); partition.lease.close?.(); } partitions.clear(); }) : undefined;
     if (worker) {
       serviceApi.registerService!(worker.service);
       catalogWorkers.set(registrationApi,worker);

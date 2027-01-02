@@ -6,6 +6,14 @@ import type { DatabaseSync } from "node:sqlite";
 type Binding = {account:string; tenant:string; principal:string; epoch:string};
 export const generationBytes = 32 * 1024 * 1024;
 const limit = generationBytes;
+
+// The host holds the account file's write lock and advances its identity
+// epoch in the same transaction. Keep revision fences and drop linked blocks.
+export function retireAccountGenerations(db:DatabaseSync) {
+  if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='connection_v1'").get())
+    db.exec("UPDATE connection_v1 SET payload=NULL,rev=rev+1 WHERE payload IS NOT NULL");
+}
+
 export function generationStore(db:DatabaseSync, key:Buffer, binding:Binding, current:()=>boolean) {
   const tuple = [binding.account,binding.tenant,binding.principal,binding.epoch];
   if(key.length!==32 || tuple.some(x=>typeof x!=="string" || !x.trim() || x.length>512))

@@ -3444,6 +3444,10 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 var generationBytes = 32 * 1024 * 1024;
 var limit = generationBytes;
+function retireAccountGenerations(db) {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='connection_v1'").get())
+    db.exec("UPDATE connection_v1 SET payload=NULL,rev=rev+1 WHERE payload IS NOT NULL");
+}
 function generationStore(db, key4, binding, current) {
   const tuple = [binding.account, binding.tenant, binding.principal, binding.epoch];
   if (key4.length !== 32 || tuple.some((x) => typeof x !== "string" || !x.trim() || x.length > 512))
@@ -4147,9 +4151,15 @@ function derive(value, account) {
 }
 function openConnectionStorage(state, account, value, principal2) {
   if (!/^[0-9a-f]{64}$/.test(principal2)) throw Error("invalid_connection_identity");
+  return connectionFile(state, account, { principal: principal2, value });
+}
+function retireConnectionStorage(state, account, withdrawn, fileId) {
+  connectionFile(state, account, { withdrawn, fileId });
+}
+function connectionFile(state, account, mode2) {
   if (!account.trim() || !isAbsolute(state) || realpathSync(state) !== state || !check(state, true))
     throw Error("unsafe_connection_store");
-  const key4 = derive(value, account);
+  let derived;
   const dir = join2(state, "microsoft-graph-connections");
   const path = join2(dir, createHash5("sha256").update(account).digest("hex") + ".sqlite");
   const identity2 = () => {
@@ -4159,8 +4169,15 @@ function openConnectionStorage(state, account, value, principal2) {
   };
   let db;
   try {
-    if (!check(dir, true)) mkdirSync(dir, { mode: 448 });
-    if (!identity2()) closeSync(openSync(path, "wx", 384));
+    if ("principal" in mode2) derived = derive(mode2.value, account);
+    if (!check(dir, true)) {
+      if ("withdrawn" in mode2) return;
+      mkdirSync(dir, { mode: 448 });
+    }
+    if (!identity2()) {
+      if ("withdrawn" in mode2) return;
+      closeSync(openSync(path, "wx", 384));
+    }
     const id4 = identity2();
     if (!id4) throw Error("unsafe_connection_store");
     const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
@@ -4168,6 +4185,17 @@ function openConnectionStorage(state, account, value, principal2) {
     handle.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON");
     if (handle.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete" || identity2() !== id4)
       throw Error("unsafe_connection_store");
+    if ("withdrawn" in mode2) {
+      handle.exec("BEGIN IMMEDIATE");
+      if (mode2.fileId !== void 0 && mode2.fileId !== id4 || identity2() !== id4 || !mode2.withdrawn()) throw Error("unknown_authority");
+      retireAccountGenerations(handle);
+      handle.exec("UPDATE connection_identity SET epoch=epoch+1 WHERE singleton=1");
+      handle.exec("COMMIT");
+      handle.close();
+      return;
+    }
+    const { principal: principal2 } = mode2;
+    const key4 = derived;
     handle.exec("BEGIN IMMEDIATE");
     let epoch;
     try {
@@ -4178,8 +4206,7 @@ function openConnectionStorage(state, account, value, principal2) {
         epoch++;
         if (!Number.isSafeInteger(epoch)) throw Error("invalid_connection_epoch");
         const tables = handle.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => row.name);
-        if (tables.includes("connection_v1"))
-          handle.exec("UPDATE connection_v1 SET payload=NULL,rev=rev+1 WHERE payload IS NOT NULL");
+        retireAccountGenerations(handle);
         if (tables.includes("connection_retry")) handle.exec("DELETE FROM connection_retry");
         handle.prepare("INSERT INTO connection_identity VALUES (1,?,?) ON CONFLICT(singleton) DO UPDATE SET principal=excluded.principal,epoch=excluded.epoch").run(principal2, epoch);
       }
@@ -4189,9 +4216,16 @@ function openConnectionStorage(state, account, value, principal2) {
       throw error;
     }
     let closed = false;
-    return { db: handle, key: key4, current: (candidate) => {
+    const sameFile = () => {
       try {
-        if (closed || identity2() !== id4) return false;
+        return !closed && identity2() === id4;
+      } catch {
+        return false;
+      }
+    };
+    return { db: handle, key: key4, fileId: id4, sameFile, current: (candidate) => {
+      try {
+        if (!sameFile()) return false;
         const active = handle.prepare("SELECT principal,epoch FROM connection_identity WHERE singleton=1").get();
         if (active?.principal !== principal2 || Number(active?.epoch) !== epoch) return false;
         const test = derive(candidate, account);
@@ -4210,7 +4244,7 @@ function openConnectionStorage(state, account, value, principal2) {
       handle.close();
     } };
   } catch {
-    key4.fill(0);
+    derived?.fill(0);
     db?.close();
     throw Error("connection_store_unavailable");
   }
@@ -4612,6 +4646,8 @@ function isolatedGeneration(state, account, existing, value, auth) {
     epoch: "oauth-client-info-v1",
     db: storage.db,
     key: storage.key,
+    fileId: storage.fileId,
+    sameFile: storage.sameFile,
     valid: storage.current,
     close: storage.close
   });
@@ -6709,10 +6745,18 @@ function catalogWorker(list, revision, build2, authority, repair, connectionPass
     for (const entry of j.repairs.values()) if (entry.hint) due = Math.min(due, entry.due);
     return Math.max(due, j.health.retryAt ?? 0);
   }
+  function safeConnectionEnabled() {
+    try {
+      return connectionEnabled();
+    } catch {
+      connectionDue = Math.max(connectionDue, Date.now() + 15e3);
+      return false;
+    }
+  }
   async function tick(initial) {
     if (!safeReconcile()) return;
     const job = initial ? jobs2.get(slot(initial)) : [...jobs2.values()].filter((j) => eligible2(j) <= Date.now()).sort((a, b) => eligible2(a) - eligible2(b))[0];
-    if (!initial && connectionPass && connectionEnabled() && Date.now() >= connectionDue && (!preferScope || !job)) {
+    if (!initial && connectionPass && safeConnectionEnabled() && Date.now() >= connectionDue && (!preferScope || !job)) {
       const controller2 = new AbortController();
       connectionController = controller2;
       preferScope = true;
@@ -6796,7 +6840,7 @@ function catalogWorker(list, revision, build2, authority, repair, connectionPass
         clearTimeout(timer);
         timer = void 0;
         let next = uncertain ? 1e3 : 15e3;
-        if (connectionPass && connectionEnabled()) next = Math.min(next, connectionDue - Date.now());
+        if (connectionPass && safeConnectionEnabled()) next = Math.min(next, connectionDue - Date.now());
         for (const job of jobs2.values()) next = Math.min(next, eligible2(job) - Date.now());
         schedule(Math.max(1e3, next));
       });
@@ -11811,6 +11855,7 @@ async function searchSlice(read, saved, signal, indexed, limit3) {
 import { createHash as createHash28, createHmac as createHmac8, randomBytes as randomBytes10 } from "node:crypto";
 import { resolve as resolve3 } from "node:path";
 import { Type as Type5 } from "typebox";
+import { Value } from "typebox/value";
 import { root as secureRoot2 } from "@openclaw/fs-safe";
 import { readLocalFileFromRoots } from "@openclaw/fs-safe/advanced";
 
@@ -19920,13 +19965,26 @@ plugin.register = (api) => {
       return { accountId, config, policyDigest, location: location2 };
     };
     const serviceApi = api;
+    const validRouting = (config) => {
+      const routes = config.sessionAccounts;
+      if (routes === void 0) return true;
+      try {
+        if (!Value.Check(SessionAccountsSchema, routes)) return false;
+        for (const route of routes) {
+          if (!route.agentId.trim() || !route.sessionKey.trim() || !Object.hasOwn(config.accounts ?? {}, route.accountId) || routedAccountId(config, route, route.accountId) !== route.accountId) return false;
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
     const authority = () => {
       const live = api.pluginConfig;
       if (live.enabled !== true || !live.policy && !live.accounts) return;
       const stateDir = stateResolver(process.env);
       const scopes = [];
       if (live.accounts !== void 0 && (!live.accounts || Array.isArray(live.accounts) || typeof live.accounts !== "object")) return;
-      if (live.sessionAccounts !== void 0 && (!Array.isArray(live.sessionAccounts) || live.sessionAccounts.some((r) => !r?.agentId || !r.sessionKey || !r.accountId))) return;
+      if (!validRouting(live)) return;
       for (const account of [...live.policy === void 0 ? [] : ["@legacy"], ...Object.keys(live.accounts ?? {})]) {
         if (live.retiredAccountIds?.[account] === true) continue;
         const selected = selectAccount(live, account === "@legacy" ? void 0 : account);
@@ -19943,11 +20001,31 @@ plugin.register = (api) => {
     const partitions = /* @__PURE__ */ new Map();
     let turn = 0;
     const retryUntil = /* @__PURE__ */ new Map();
+    const pendingDisabled = /* @__PURE__ */ new Map();
+    const knownPolicy = (config, id4) => {
+      if (!validRouting(config)) return false;
+      if (config.retiredAccountIds?.[id4] === true) return true;
+      try {
+        readerPolicy(config, id4);
+        return true;
+      } catch {
+        return false;
+      }
+    };
     const retirePartition = (id4) => {
       const previous2 = partitions.get(id4);
       if (!previous2) return;
       try {
-        previous2.retire();
+        if (previous2.lease.sameFile?.() === false) {
+          previous2.close();
+          warnConnection2("storage");
+        } else if (knownPolicy(api.pluginConfig, id4)) previous2.retire();
+        else previous2.close();
+      } catch (error) {
+        if (api.pluginConfig.enabled === false && previous2.lease.fileId)
+          pendingDisabled.set(id4, previous2.lease.fileId);
+        warnConnection2("storage");
+        throw error;
       } finally {
         partitions.delete(id4);
         previous2.lease.close?.();
@@ -19957,29 +20035,22 @@ plugin.register = (api) => {
       const policy = validatePolicy(selectAccount(config, id4 === "@legacy" ? void 0 : id4).policy);
       const routes = config.sessionAccounts;
       if (routes === void 0) return policy;
-      const readers = /* @__PURE__ */ new Set();
-      if (id4 !== "@legacy" && Array.isArray(routes)) {
-        for (const route of routes) {
-          if (route?.accountId !== id4) continue;
-          try {
-            if (routedAccountId(config, route, id4) === id4) readers.add(route.agentId);
-          } catch {
-          }
-        }
-      }
+      if (!validRouting(config)) throw Error("unknown_authority");
+      const readers = new Set(routes.filter((route) => route.accountId === id4).map((route) => route.agentId));
       const allowed_roots = policy.services.onedrive.allowed_roots.map((root3) => ({
         ...root3,
         agents: Object.fromEntries(Object.entries(root3.agents).filter(([agent]) => readers.has(agent)))
       }));
       return { ...policy, services: { ...policy.services, onedrive: { ...policy.services.onedrive, allowed_roots } } };
     };
+    const hasReader = (config, id4) => retentionViews(readerPolicy(config, id4).services.onedrive.allowed_roots).length > 0;
     const readableConnections = (config) => {
       if (config.enabled !== true) return [];
       const ids = Object.keys(config.accounts ?? {}).filter((id4) => id4 !== "@legacy");
       if (config.policy) ids.unshift("@legacy");
       return ids.filter((id4) => {
         try {
-          return !config.retiredAccountIds?.[id4] && retentionViews(readerPolicy(config, id4).services.onedrive.allowed_roots).length > 0;
+          return !config.retiredAccountIds?.[id4] && hasReader(config, id4);
         } catch {
           return false;
         }
@@ -20141,6 +20212,31 @@ plugin.register = (api) => {
         throw error;
       }
     };
+    const cleaned = /* @__PURE__ */ new Map();
+    const reconcileConnections = () => {
+      const inventory = authority();
+      if (!inventory) return;
+      const live = api.pluginConfig;
+      const dir = inventory.stateDir;
+      const withdrawn = (config, id4) => config.retiredAccountIds?.[id4] === true || !hasReader(config, id4);
+      const ids = /* @__PURE__ */ new Set([...Object.keys(live.accounts ?? {}), ...Object.keys(live.retiredAccountIds ?? {})]);
+      if (live.policy) ids.add("@legacy");
+      for (const id4 of cleaned.keys()) if (!ids.has(id4)) cleaned.delete(id4);
+      for (const id4 of ids) {
+        try {
+          if (partitions.has(id4) || !withdrawn(live, id4)) {
+            cleaned.delete(id4);
+            continue;
+          }
+          if (cleaned.get(id4) === dir) continue;
+          retireConnectionStorage(dir, id4, () => authority()?.stateDir === dir && withdrawn(api.pluginConfig, id4));
+          cleaned.set(id4, dir);
+        } catch {
+          warnConnection2("storage");
+        }
+      }
+      return inventory;
+    };
     const worker = serviceApi.registerService ? catalogWorker(() => authority()?.scopes ?? [], (scope) => {
       if (api.pluginConfig.enabled !== true || stateResolver(process.env) !== scope.stateDir) throw Error("access_denied");
       return setupGrant(scope).policyDigest;
@@ -20186,7 +20282,7 @@ plugin.register = (api) => {
       }, () => {
         if (!current()) throw Error("access_denied");
       }));
-    }, authority, async (scope, abort, current, hint) => {
+    }, reconcileConnections, async (scope, abort, current, hint) => {
       const { accountId, config, policyDigest } = setupGrant(scope);
       const repair = { hint, repaired: false };
       await accountContext.run(accountId, () => withDrive(config, scope.agent, scope.root, "read", abort, async (root3, token2, signal) => {
@@ -20217,10 +20313,31 @@ plugin.register = (api) => {
       return repair;
     }, connectionMaintenance, () => {
       const live = api.pluginConfig;
-      if (live.enabled !== true) {
+      if (live.enabled === false) {
+        for (const [id4, fileId] of pendingDisabled) {
+          try {
+            const dir = stateResolver(process.env);
+            retireConnectionStorage(dir, id4, () => {
+              const active = api.pluginConfig;
+              return active.enabled === false && knownPolicy(active, id4) && stateResolver(process.env) === dir;
+            }, fileId);
+            pendingDisabled.delete(id4);
+          } catch {
+            warnConnection2("storage");
+          }
+        }
         for (const id4 of partitions.keys()) retirePartition(id4);
         return false;
       }
+      if (live.enabled !== true) {
+        for (const partition of partitions.values()) {
+          partition.close();
+          partition.lease.close?.();
+        }
+        partitions.clear();
+        return false;
+      }
+      pendingDisabled.clear();
       const enabled = readableConnections(live);
       for (const [id4, partition] of partitions) {
         let valid2 = false;
@@ -20232,6 +20349,7 @@ plugin.register = (api) => {
       }
       return enabled.length > 0;
     }, () => {
+      cleaned.clear();
       for (const partition of partitions.values()) {
         partition.close();
         partition.lease.close?.();

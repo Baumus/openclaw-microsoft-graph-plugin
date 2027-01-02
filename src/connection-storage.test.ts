@@ -2,7 +2,7 @@ import {it,expect} from "vitest";
 import {mkdtempSync,realpathSync,readdirSync,renameSync,symlinkSync,rmSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
-import {openConnectionStorage} from "./connection-storage.js";
+import {openConnectionStorage,retireConnectionStorage} from "./connection-storage.js";
 const key=Buffer.alloc(32,3).toString("base64url");
 it("fences key changes, replacement and close",()=>{
   const state=realpathSync(mkdtempSync(join(tmpdir(),"connection-")));
@@ -50,6 +50,43 @@ it("opens only with the token and signal from an authenticated exchange",async()
 });
 
 import {generationStore} from "./connection-store.js";
+it("452: offline retirement rechecks withdrawal, clears blocks and fences only that account",()=>{
+  const state=realpathSync(mkdtempSync(join(tmpdir(),"connection-retire-")));
+  const principal="a".repeat(64);
+  const open=(account:string)=>{
+    const storage=openConnectionStorage(state,account,key,principal);
+    const store=generationStore(storage.db,storage.key,{account,tenant:principal,principal,epoch:"v1"},()=>storage.current(key));
+    return {storage,store};
+  };
+  retireConnectionStorage(state,"missing",()=>true);
+  expect(readdirSync(state)).toEqual([]);
+  const work=open("work"),other=open("other");
+  try {
+    for(const {store} of [work,other])
+      expect(store.publish(0,Buffer.from("manifest"),[Buffer.from("synthetic block")])).toBe(true);
+    expect(()=>retireConnectionStorage(state,"work",()=>false)).toThrow();
+    expect(work.store.read().data?.toString()).toBe("manifest");
+    expect([...work.store.blocks(1,1)][0]?.toString()).toBe("synthetic block");
+    // Fail after the payload and block deletes, then retry the same retirement.
+    work.storage.db.exec("CREATE TRIGGER reject_epoch BEFORE UPDATE ON connection_identity BEGIN SELECT RAISE(ABORT,'synthetic'); END");
+    expect(()=>retireConnectionStorage(state,"work",()=>true)).toThrow();
+    expect(work.store.read().data?.toString()).toBe("manifest");
+    expect([...work.store.blocks(1,1)][0]?.toString()).toBe("synthetic block");
+    work.storage.db.exec("DROP TRIGGER reject_epoch");
+    retireConnectionStorage(state,"work",()=>true);
+    expect(work.storage.db.prepare("SELECT 1 FROM connection_blocks").get()).toBeUndefined();
+    expect(()=>work.store.publish(1,Buffer.from("stale"))).toThrow("obsolete_partition");
+    const fresh=open("work");
+    try {expect(fresh.store.read()).toEqual({revision:2,data:undefined});}
+    finally {fresh.store.close();fresh.storage.close();}
+    expect(other.store.read().data?.toString()).toBe("manifest");
+    expect([...other.store.blocks(1,1)][0]?.toString()).toBe("synthetic block");
+  } finally {
+    for(const {store,storage} of [work,other]) {store.close();storage.close();}
+    rmSync(state,{recursive:true});
+  }
+});
+
 it("retires restart identity payloads and fences old writers across identity round trips",()=>{
   const state=realpathSync(mkdtempSync(join(tmpdir(),"connection-")));
   const binding=(principal:string)=>({account:"work",tenant:principal,principal,epoch:"oauth-client-info-v1"});
