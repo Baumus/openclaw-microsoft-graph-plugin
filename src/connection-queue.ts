@@ -24,12 +24,15 @@ type Target = {drive:string; item:string};
 type Snapshot = {savedAt?:number;revision:string; checkpoint?:string; successMs:number; rows:Map<string, FeedItem>};
 const key = (t:Target) => JSON.stringify([t.drive,t.item]);
 
+type RootReset = "root_version_reset" | "root_checkpoint_reset";
+
 // One partition per immutable connection generation. No agent-facing API.
 export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLinks?:boolean;reconcileLinks?:boolean})[], current:()=>boolean,
   load:(target:Target,cursor:string|undefined,signal:AbortSignal)=>Promise<FeedPage>,
   store?:ReturnType<typeof import("./connection-store.js").generationStore>,
   children?:(url:string,signal:AbortSignal)=>Promise<unknown>, retention?:readonly RetentionView[], authority?:string,
-  narrowing?:{authority:string;roots:string[];version:number}) {
+  narrowing?:{authority:string;roots:string[];version:number},
+  onReset?:(reason:RootReset, discardedLinked:boolean)=>void) {
   const probes=new Set<string>();
   const missingFolders=new Set<string>();
   const scans=new Map<string,ReturnType<typeof folderSnapshot>>();
@@ -198,6 +201,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
     invalid=false;
   }
   function reconcile() {
+    let discardedLinked=false;
     const reachable = new Map(roots.map(t=>[key(t),t]));
     for (const [id,anchor] of reachable) {
       const snapshot = snapshots.get(id);
@@ -224,7 +228,8 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
       confirmed.delete(id);
       snapshots.delete(id);
       staged.delete(id);
-      pending.delete(id);
+      // Roots always remain reachable. Only linked Delta passes can be removed here.
+      if(pending.delete(id)) discardedLinked=true;
       scans.delete(id);
       probes.delete(id);
       missingFolders.delete(id);
@@ -241,6 +246,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
     }
     targets = reachable;
     for (const id of targets.keys()) if (!due.has(id)) due.set(id,0);
+    return discardedLinked;
   }
   reconcile();
   // Diagnostic only: a running probe is no longer eligible for edge proof.
@@ -408,10 +414,17 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
             // quarantines all dormant data before the next publication.
             if (e instanceof FeedFailure && e.status!==410) dormant.clear();
             confirmed.delete(id);
-            snapshots.delete(id);
+            const removed=snapshots.delete(id);
             revision++;
-            reconcile();
+            const discardedLinked=reconcile();
             persist();
+            if(removed && rootIds.includes(id) && onReset) {
+              try {
+                if(e instanceof RootVersionConflict) onReset("root_version_reset",discardedLinked);
+                else if(e instanceof FeedFailure && e.status===410 && prior?.checkpoint)
+                  onReset("root_checkpoint_reset",discardedLinked);
+              } catch { /* Preserve the original failure and retry schedule. */ }
+            }
           }
           if(!probing && !scan && children && e instanceof FeedFailure &&
              (e.status===403 || e.status===404) && !rootIds.includes(id) && targets.has(id) && current()) {
