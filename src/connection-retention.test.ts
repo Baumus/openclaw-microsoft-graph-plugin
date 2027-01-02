@@ -28,7 +28,7 @@ it("never restores a checkpoint over omitted siblings or orphan rows",()=>{
   expect(retainableFeeds([],source).size).toBe(0);
 });
 
-import {connectionQueue} from "./connection-queue.js";
+import {connectionQueue,FeedFailure} from "./connection-queue.js";
 import {generationStore} from "./connection-store.js";
 import {DatabaseSync} from "node:sqlite";
 it("omits a mixed feed and its cursor from actual persisted state",async()=>{
@@ -152,6 +152,37 @@ it("449: retains nested aliases only along a single reader's complete route",asy
     const stored=store.read()!.data!.toString();
     expect(stored).not.toMatch(/private|token-c/);
     expect(stored).toContain("token-b");
+    store.close();
+  } finally {db.close();}
+});
+
+it("449: drops a revoked reader's rows and checkpoint before a denied refresh",async()=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const store=generationStore(db,Buffer.alloc(32,1),{account:"a",tenant:"t",principal:"p",epoch:"e"},()=>true);
+    const signal=new AbortController().signal;
+    const remaining={root:a,allowed:(path:string)=>path==="shared"};
+    const revoked={root:a,allowed:(path:string)=>path==="withdrawn"};
+    const stored=()=>store.read()!.data!.toString();
+    await connectionQueue([a],()=>true,async()=>({
+      changes:[file("shared"),file("withdrawn")],checkpoint:"prior-token"
+    }),store,undefined,[remaining,revoked],"both")(signal);
+    expect(stored()).toContain("withdrawn");
+    expect(stored()).toContain("prior-token");
+    const denied=new FeedFailure(403,null);
+    const cursors:unknown[]=[];
+    const restarted=connectionQueue([a],()=>true,async(_,cursor)=>{
+      cursors.push(cursor);
+      throw denied;
+    },store,undefined,[remaining],"narrowed");
+    expect(stored()).not.toMatch(/withdrawn|prior-token/);
+    await expect(restarted(signal)).rejects.toBe(denied);
+    expect(cursors).toEqual([undefined]);
+    expect(stored()).not.toMatch(/withdrawn|prior-token|shared/);
+    expect(restarted.proveMiss(a,()=>true,()=>true,()=>false)).toBeUndefined();
+    const result=await restarted.candidates(a,{current:()=>true,preflight:async()=>true,
+      allowed:()=>true,revalidate:async()=>true},()=>true,10);
+    expect(result.files).toEqual([]);
     store.close();
   } finally {db.close();}
 });
