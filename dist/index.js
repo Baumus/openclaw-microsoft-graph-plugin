@@ -5372,7 +5372,7 @@ var FeedFailure = class extends Error {
   providerDelay;
 };
 var key = (t) => JSON.stringify([t.drive, t.item]);
-function connectionQueue(roots, current, load, store2, children2, retention, authority) {
+function connectionQueue(roots, current, load, store2, children2, retention, authority, narrowing) {
   const probes = /* @__PURE__ */ new Set();
   const missingFolders = /* @__PURE__ */ new Set();
   const scans = /* @__PURE__ */ new Map();
@@ -5416,6 +5416,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
   let invalid2 = false;
   const localOnly = new Set(roots.filter((r) => r.localOnly).map(key));
   const rootIds = [...new Set(roots.map(key))].sort();
+  if (narrowing && (!retention || !authority || narrowing.version !== version3 || !rootIds.every((id4) => narrowing.roots.includes(id4)))) throw Error("stale_generation");
   if (saved?.data) {
     const state = JSON.parse(saved.data.toString("utf8"));
     if (state.format === 1 && Object.hasOwn(state, "blockFeeds")) {
@@ -5423,10 +5424,11 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       state.format = 2;
       state.feeds = state.blockFeeds;
     }
-    if (retention && (!authority || state.authority !== authority)) {
+    if (narrowing && state.authority !== narrowing.authority) throw Error("stale_generation");
+    if (!narrowing && retention && (!authority || state.authority !== authority)) {
       persist();
     } else {
-      if (![1, 2].includes(state.format) || JSON.stringify(state.roots) !== JSON.stringify(rootIds) || !Array.isArray(state.feeds) || state.feeds.length > 1024) throw Error("invalid_generation");
+      if (![1, 2].includes(state.format) || JSON.stringify(state.roots) !== JSON.stringify(narrowing?.roots ?? rootIds) || !Array.isArray(state.feeds) || state.feeds.length > 1024) throw Error("invalid_generation");
       if (state.format === 2) {
         const pages2 = state.blocks ? store2.blocks(version3, state.blocks) : void 0;
         for (const feed of state.feeds) {
@@ -5456,8 +5458,18 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
       }
       checkBudget();
       revision = version3;
+      if (narrowing) {
+        const accepted = retainedRows(retention, (t) => (snapshots.get(key(t)) ?? dormant.get(key(t)))?.rows.values());
+        for (const feeds of [snapshots, dormant]) for (const [id4, s] of feeds) {
+          for (const row of s.rows.values()) if (!accepted.has(row)) {
+            feeds.delete(id4);
+            break;
+          }
+        }
+      }
     }
   }
+  if (narrowing) persist();
   function persist() {
     if (!store2) return;
     invalid2 = true;
@@ -5760,6 +5772,10 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     }
   };
   return Object.assign(run, {
+    narrowingBase() {
+      if (invalid2 || !authority || !retention) throw Error("stale_generation");
+      return { authority, roots: [...rootIds], version: version3 };
+    },
     needsReload: () => invalid2,
     // A wakeup is not evidence. Callers must rebind and prove the miss anew.
     waitForIdle(signal) {
@@ -20405,14 +20421,48 @@ plugin.register = (api) => {
         if (!lease && !config.credentialVaultKey) return { idleUntil: Date.now() + 1e4 };
         return Date.now() + 1e4;
       }
+      if (!bindPartition(id4, dir, lease, config, policy, false)) return Date.now() + 1e3;
+      const active = partitions.get(id4);
+      mark("sync");
+      const next = await active.pass(abort).catch((error) => {
+        if (active.pass.needsReload() && partitions.get(id4) === active) {
+          active.close();
+          active.lease.close?.();
+          partitions.delete(id4);
+        }
+        if (error instanceof PartialRootLinks) return Date.now();
+        if (!(error instanceof FeedFailure) || error.status !== 429) throw error;
+        retryUntil.set(id4, error.retryAt);
+        return error.retryAt;
+      });
+      return accounts.length > 1 ? Math.min(next, Date.now() + 1e3) : next;
+    };
+    const bindPartition = (id4, dir, lease, config, policy, localOnly) => {
+      const previous2 = partitions.get(id4);
+      const selector = id4 === "@legacy" ? void 0 : id4;
       const generation2 = JSON.stringify([dir, lease.tenant, lease.principal, lease.epoch, retentionAuthority(policy)]);
+      const readers = policy.services.onedrive.allowed_roots.map((r) => retentionViews([r]).length > 0);
+      let open4 = true;
       const current = () => {
         const c = api.pluginConfig;
-        return c.enabled === true && readableConnections(c).includes(id4) && stateResolver(process.env) === dir && !c.retiredAccountIds?.[id4] && isolatedGeneration(dir, id4, lease, selectAccount(c, selector).credentialVaultKey) === lease && lease.account === id4 && JSON.stringify([dir, lease.tenant, lease.principal, lease.epoch, retentionAuthority(readerPolicy(c, id4))]) === generation2;
+        return open4 && c.enabled === true && readableConnections(c).includes(id4) && stateResolver(process.env) === dir && !c.retiredAccountIds?.[id4] && isolatedGeneration(dir, id4, lease, selectAccount(c, selector).credentialVaultKey) === lease && lease.account === id4 && JSON.stringify([dir, lease.tenant, lease.principal, lease.epoch, retentionAuthority(readerPolicy(c, id4))]) === generation2;
       };
-      if (partitions.get(id4)?.generation !== generation2 || partitions.get(id4)?.lease !== lease) {
+      if (previous2?.generation === generation2 && previous2.lease === lease) {
+        if (!localOnly && current()) return true;
         retirePartition(id4);
-        if (previous2 && previous2.lease === lease && lease.close) return Date.now() + 1e3;
+        return false;
+      }
+      const narrow = previous2 && previous2.lease === lease && readers.every((v, i) => !v || previous2.readers[i]) && JSON.stringify([dir, lease.tenant, lease.principal, lease.epoch, [catalogAuthority(policy), previous2.readers]]) === previous2.generation && previous2.lease.sameFile?.() !== false && current();
+      if (narrow) {
+        previous2.close();
+        partitions.delete(id4);
+      } else {
+        retirePartition(id4);
+        if (previous2 && previous2.lease === lease && lease.close) return false;
+        if (localOnly) return false;
+      }
+      let store2;
+      try {
         const roots = policy.services.onedrive.allowed_roots.filter((r) => retentionViews([r]).length && r.drive_id && r.item_id && (r.path === "/" || r.include_descendants && r.agents_instructions === "trusted" && !r.shortcut_bindings)).map((r) => ({
           drive: r.drive_id,
           item: r.item_id,
@@ -20445,45 +20495,48 @@ plugin.register = (api) => {
             Prefer: "Include-Feature=AddToOneDrive"
           }, redirect: "error", signal: bounded2 });
           if (!response.ok) {
-            const failure2 = new FeedFailure(response.status, response.headers.get("retry-after"));
+            const failure = new FeedFailure(response.status, response.headers.get("retry-after"));
             void response.body?.cancel().catch(() => {
             });
-            throw failure2;
+            throw failure;
           }
           return boundedFeedBody(response, Math.min(4194304, config.maxReadBytes ?? 4194304));
         }));
-        try {
-          const store2 = generationStore(lease.db, lease.key, lease, current);
-          const pass = connectionQueue(
-            roots,
-            current,
-            async (target, cursor2, signal) => checkpointPage(target, await request(resumeFeedUrl(target, cursor2), signal)),
-            store2,
-            request,
-            retentionViews(policy.services.onedrive.allowed_roots),
-            // Old checkpoints cannot backfill unchanged shortcuts omitted by Graph.
-            createHash28("sha256").update("AddToOneDrive:v1:").update(generation2).digest("hex")
-          );
-          partitions.set(id4, { transportId: /* @__PURE__ */ Symbol(), generation: generation2, lease, current, pass, close: store2.close, retire: store2.retire });
-        } catch (error) {
-          lease.close?.();
-          throw error;
-        }
+        store2 = generationStore(lease.db, lease.key, lease, current);
+        const pass = connectionQueue(
+          roots,
+          current,
+          async (target, cursor2, signal) => checkpointPage(target, await request(resumeFeedUrl(target, cursor2), signal)),
+          store2,
+          request,
+          retentionViews(policy.services.onedrive.allowed_roots),
+          // Old checkpoints cannot backfill unchanged shortcuts omitted by Graph.
+          createHash28("sha256").update("AddToOneDrive:v1:").update(generation2).digest("hex"),
+          narrow ? previous2.pass.narrowingBase() : void 0
+        );
+        const dispose = store2.close;
+        partitions.set(id4, {
+          transportId: /* @__PURE__ */ Symbol(),
+          generation: generation2,
+          readers,
+          lease,
+          current,
+          pass,
+          close: () => {
+            open4 = false;
+            dispose();
+          },
+          retire: () => {
+            open4 = false;
+            store2.retire();
+          }
+        });
+        return true;
+      } catch (error) {
+        store2?.close();
+        lease.close?.();
+        throw error;
       }
-      const active = partitions.get(id4);
-      mark("sync");
-      const next = await active.pass(abort).catch((error) => {
-        if (active.pass.needsReload() && partitions.get(id4) === active) {
-          active.close();
-          active.lease.close?.();
-          partitions.delete(id4);
-        }
-        if (error instanceof PartialRootLinks) return Date.now();
-        if (!(error instanceof FeedFailure) || error.status !== 429) throw error;
-        retryUntil.set(id4, error.retryAt);
-        return error.retryAt;
-      });
-      return accounts.length > 1 ? Math.min(next, Date.now() + 1e3) : next;
     };
     const connectionMaintenance = async (abort) => {
       let stage = "policy";
@@ -20642,7 +20695,16 @@ plugin.register = (api) => {
           valid2 = enabled.includes(id4) && partition.current();
         } catch {
         }
-        if (!valid2) retirePartition(id4);
+        if (!valid2 && enabled.includes(id4) && knownPolicy(live, id4)) {
+          bindPartition(
+            id4,
+            stateResolver(process.env),
+            partition.lease,
+            selectAccount(live, id4 === "@legacy" ? void 0 : id4),
+            readerPolicy(live, id4),
+            true
+          );
+        } else if (!valid2) retirePartition(id4);
       }
       return enabled.length > 0;
     }, () => {

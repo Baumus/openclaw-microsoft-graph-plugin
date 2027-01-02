@@ -1051,3 +1051,35 @@ it("449: refreshing a linked drive fences the parent scope until publication",as
     expect(proof()).toBeDefined();
   } finally { vi.useRealTimers(); }
 });
+
+it.each(["complete","mixed","orphan"])("450: narrowing restores only complete authorized Delta bases (%s)",async mode=>{
+  const db=new DatabaseSync(":memory:");
+  try {
+    const store=generationStore(db,randomBytes(32),{account:"a",tenant:"t",principal:"p",epoch:"e"},()=>true);
+    const signal=new AbortController().signal;
+    const linked={drive:"C",item:"p"};
+    const old=connectionQueue([a,b],()=>true,async t=>({
+      changes:[{id:"one",parent:"p",name:t.drive+"-marker",folder:false},
+        ...(t===b ? [{id:"two",parent:"p",name:"alias",folder:true,target:linked}] : [])],
+      checkpoint:t.drive+"-cursor"
+    }),store,undefined,[a,b].map(root=>({root,allowed:()=>true})),"old");
+    for(let i=0;i<3;i++) await old(signal);
+    expect(store.read().data!.toString()).toContain("C-marker");
+    const load=vi.fn(async()=>({changes:[],checkpoint:"fresh"}));
+    const base=old.narrowingBase();
+    const next=connectionQueue([b],()=>true,load,store,undefined,
+      [{root:b,allowed:path=>mode==="complete" || (mode==="mixed" ? path!=="B-marker" : path!=="alias/C-marker")}],
+      "new",base);
+    const saved=store.read().data!.toString();
+    expect(saved).not.toContain("A-marker");
+    expect(saved.includes("B-cursor")).toBe(mode!=="mixed");
+    expect(saved.includes("C-cursor")).toBe(mode==="complete");
+    expect(next.proveMiss(b,()=>true,()=>true,()=>false)).toBeUndefined();
+    expect(load).not.toHaveBeenCalled();
+    expect(store.publish(base.version,Buffer.from("late"))).toBe(false);
+    expect(()=>connectionQueue([b],()=>true,load,store,undefined,[],"other",base)).toThrow("stale_generation");
+    expect(store.read().data!.toString()).toBe(saved);
+    await next(signal);
+    expect(load).toHaveBeenCalledWith(b,mode==="mixed"?undefined:"B-cursor",signal);
+  } finally {db.close();}
+});
