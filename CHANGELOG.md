@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.53
+
+- Resume staged OneDrive delta pages after throttling and distinguish linked paging from pending root reconciliation or reader changes in host-only diagnostics (#450). Private M2 acceptance remains pending.
+
 ## 3.54.0-rc.7.52
 
 - Distinguish OneDrive catalog resets and discarded linked continuations with rate-limited diagnostic labels (#450). Search behavior is unchanged; private M2 acceptance remains pending.
