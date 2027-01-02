@@ -15,6 +15,19 @@ export type FeedHost = {
   load(cursor: string | undefined, signal: AbortSignal): Promise<FeedPage>;
   commit(base: FeedBase, changes: readonly Change[], checkpoint: string, successMs: number): boolean;
 };
+export class FeedFailure extends Error {
+  readonly retryAt:number;
+  readonly providerDelay:boolean;
+  constructor(readonly status:number, header:string|null) {
+    super("feed_unavailable");
+    const value=header?.trim() ?? "";
+    this.providerDelay=!!value;
+    const now=Date.now();
+    const deadline=/^[0-9]+$/.test(value) ? now+Number(value)*1000 : Date.parse(value);
+    this.retryAt=Math.max(now+30000,Number.isNaN(deadline)?0:deadline);
+  }
+}
+
 export function stageFeed(host: FeedHost, base: FeedBase) {
   const changes = new Map<string, Change>();
   const seen = new Set<string>();
@@ -24,7 +37,7 @@ export function stageFeed(host: FeedHost, base: FeedBase) {
   let closed = false;
   let active = false;
   let deferred:{checkpoint:string;check:(signal:AbortSignal)=>Promise<Change[]|undefined>}|undefined;
-  return async function advance(signal: AbortSignal, budget: number): Promise<"pending"|"published"> {
+  return async function advance(signal: AbortSignal, budget: number): Promise<"pending"|"published"|{throttled:FeedFailure}> {
     if (closed || active || !Number.isSafeInteger(budget) || budget < 1) throw Error("invalid_feed_pass");
     active = true;
     const fence = () => {
@@ -43,7 +56,18 @@ export function stageFeed(host: FeedHost, base: FeedBase) {
         }
         if (cursor) seen.add(cursor);
         observedAt ??= Date.now();
-        const page = await host.load(cursor, signal);
+        let page:FeedPage;
+        try {
+          page = await host.load(cursor, signal);
+        } catch (error) {
+          // A validated nextLink is still unconsumed. Never suspend a first
+          // request, a supplement, or a partially applied page.
+          if (error instanceof FeedFailure && error.status===429 && bytes>0 &&
+              cursor && seen.size<=2048 && !signal.aborted && host.current()) {
+            return {throttled:error};
+          }
+          throw error;
+        }
         fence();
         bytes+=Buffer.byteLength(JSON.stringify(page));
         if(bytes>96*1024*1024 || seen.size>2048) throw Error("feed_limit");
