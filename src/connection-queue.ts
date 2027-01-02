@@ -5,20 +5,9 @@ import { randomUUID } from "node:crypto";
 import { logicalFiles } from "./connection-paths.js";
 import { connectionCoverage, type SourceEvidence } from "./connection-coverage.js";
 import { scopedCandidates, type FeedProgress, type ProjectionGap } from "./connection-view.js";
-import { partitionRows, stageFeed, type FeedItem, type FeedPage } from "./connection-feed.js";
+import { FeedFailure, partitionRows, stageFeed, type FeedItem, type FeedPage } from "./connection-feed.js";
 
-export class FeedFailure extends Error {
-  readonly retryAt:number;
-  readonly providerDelay:boolean;
-  constructor(readonly status:number, header:string|null) {
-    super("feed_unavailable");
-    const value=header?.trim() ?? "";
-    this.providerDelay=!!value;
-    const now=Date.now();
-    const deadline=/^[0-9]+$/.test(value) ? now+Number(value)*1000 : Date.parse(value);
-    this.retryAt=Math.max(now+30000,Number.isNaN(deadline)?0:deadline);
-  }
-}
+export { FeedFailure } from "./connection-feed.js";
 
 type Target = {drive:string; item:string};
 type Snapshot = {savedAt?:number;revision:string; checkpoint?:string; successMs:number; rows:Map<string, FeedItem>};
@@ -39,7 +28,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
   if(roots.length>1024) throw Error("target_limit");
   const snapshots = new Map<string, Snapshot>();
   const bootstrap = new WeakMap<Snapshot,number>();
-  const pending = new Map<string,ReturnType<typeof stageFeed>>();
+  const pending = new Map<string,{pass:ReturnType<typeof stageFeed>; paused?:AbortSignal}>();
   const due = new Map<string,number>();
   let targets = new Map<string,Target>();
   let revision = 0;
@@ -260,7 +249,13 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
     busy = true;
     try {
       if (invalid) throw Error("stale_generation");
-      if (!current() || signal.aborted) throw Error("obsolete_partition");
+      if (!current() || signal.aborted) {
+        for(const [id,entry] of pending) if(entry.paused) {
+          pending.delete(id);
+          staged.delete(id);
+        }
+        throw Error("obsolete_partition");
+      }
       if (Date.now()<throttledUntil) return throttledUntil;
       const id = [...due.keys()].find(k=>due.get(k)! <= Date.now());
       if (id !== undefined) {
@@ -328,7 +323,12 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
           if(!publish(extra,prior.checkpoint,started)) throw Error("obsolete_feed");
           return "published";
         };
-        const pass = pending.get(id) ?? (started!==undefined ? resume : stageFeed({
+        const continuation=pending.get(id);
+        if(continuation?.paused?.aborted) {
+          pending.delete(id);
+          staged.delete(id);
+        }
+        const pass = pending.get(id)?.pass ?? (started!==undefined ? resume : stageFeed({
           reserve,
           current, load:(cursor,s)=>load(target,cursor,s),
           supplement:changes=>{
@@ -361,6 +361,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
           }
         }, prior ?? {revision:"0"}));
         due.delete(id);
+        let suspended=false;
         try {
           if((probes.delete(id) || (localOnly.has(id) && !scan)) && children) {
             probingId=id;
@@ -376,18 +377,29 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
               scans.delete(id);
             }
             due.set(id,rows ? Date.now()+120000 : 0);
-          } else if (await pass(signal,1)==="pending") {
-            pending.set(id,pass);
-            due.set(id,0);
           } else {
-            staged.delete(id);
-            pending.delete(id);
-            const published=snapshots.get(id);
-            // One worker tick to start the reader, then its five-second window.
-            due.set(id,Date.now()+(published && bootstrap.has(published)?6000:120000));
+            const result=await pass(signal,1);
+            if(typeof result==="object") {
+              // Keep both the in-memory pass and its existing reservation.
+              // The ordinary failure path still fences misses and backs off.
+              suspended=pending.get(id)?.pass===pass && staged.has(id) && !invalid &&
+                targets.has(id) && snapshots.get(id)===prior && !signal.aborted && current();
+              if(suspended) pending.set(id,{pass,paused:signal});
+              throw result.throttled;
+            }
+            if(result==="pending") {
+              pending.set(id,{pass});
+              due.set(id,0);
+            } else {
+              staged.delete(id);
+              pending.delete(id);
+              const published=snapshots.get(id);
+              // One worker tick to start the reader, then its five-second window.
+              due.set(id,Date.now()+(published && bootstrap.has(published)?6000:120000));
+            }
           }
         } catch (e) {
-          staged.delete(id);
+          if(!suspended) staged.delete(id);
           scans.delete(id);
           if(e instanceof PartialRootLinks && current() && !signal.aborted)
             publish(e.changes,undefined,0);
@@ -405,7 +417,7 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
             due.set(id,0);
             return Date.now();
           }
-          pending.delete(id);
+          if(!suspended) pending.delete(id);
           if ((e instanceof RootVersionConflict && current() && !signal.aborted) ||
               (e instanceof FeedFailure && [401,403,404,410].includes(e.status))) {
             candidateRevision++;
