@@ -1502,6 +1502,20 @@ async function driveCreateFolder(root3, parentRelativePath, name3, conflictBehav
 
 // src/connection-feed.ts
 var partitionRows = 3e5;
+var FeedFailure = class extends Error {
+  constructor(status, header) {
+    super("feed_unavailable");
+    this.status = status;
+    const value = header?.trim() ?? "";
+    this.providerDelay = !!value;
+    const now = Date.now();
+    const deadline = /^[0-9]+$/.test(value) ? now + Number(value) * 1e3 : Date.parse(value);
+    this.retryAt = Math.max(now + 3e4, Number.isNaN(deadline) ? 0 : deadline);
+  }
+  status;
+  retryAt;
+  providerDelay;
+};
 function stageFeed(host, base) {
   const changes = /* @__PURE__ */ new Map();
   const seen = /* @__PURE__ */ new Set();
@@ -1530,7 +1544,15 @@ function stageFeed(host, base) {
         }
         if (cursor2) seen.add(cursor2);
         observedAt ??= Date.now();
-        const page3 = await host.load(cursor2, signal);
+        let page3;
+        try {
+          page3 = await host.load(cursor2, signal);
+        } catch (error) {
+          if (error instanceof FeedFailure && error.status === 429 && bytes > 0 && cursor2 && seen.size <= 2048 && !signal.aborted && host.current()) {
+            return { throttled: error };
+          }
+          throw error;
+        }
         fence();
         bytes += Buffer.byteLength(JSON.stringify(page3));
         if (bytes > 96 * 1024 * 1024 || seen.size > 2048) throw Error("feed_limit");
@@ -5374,20 +5396,6 @@ function connectionCoverage(sources2, discoveryComplete, now, query) {
 }
 
 // src/connection-queue.ts
-var FeedFailure = class extends Error {
-  constructor(status, header) {
-    super("feed_unavailable");
-    this.status = status;
-    const value = header?.trim() ?? "";
-    this.providerDelay = !!value;
-    const now = Date.now();
-    const deadline = /^[0-9]+$/.test(value) ? now + Number(value) * 1e3 : Date.parse(value);
-    this.retryAt = Math.max(now + 3e4, Number.isNaN(deadline) ? 0 : deadline);
-  }
-  status;
-  retryAt;
-  providerDelay;
-};
 var key = (t) => JSON.stringify([t.drive, t.item]);
 function connectionQueue(roots, current, load, store2, children2, retention, authority, narrowing, onReset) {
   const probes = /* @__PURE__ */ new Set();
@@ -5610,7 +5618,13 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     busy = true;
     try {
       if (invalid2) throw Error("stale_generation");
-      if (!current() || signal.aborted) throw Error("obsolete_partition");
+      if (!current() || signal.aborted) {
+        for (const [id5, entry] of pending) if (entry.paused) {
+          pending.delete(id5);
+          staged.delete(id5);
+        }
+        throw Error("obsolete_partition");
+      }
       if (Date.now() < throttledUntil) return throttledUntil;
       const id4 = [...due.keys()].find((k) => due.get(k) <= Date.now());
       if (id4 !== void 0) {
@@ -5679,7 +5693,12 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
           if (!publish(extra, prior.checkpoint, started)) throw Error("obsolete_feed");
           return "published";
         };
-        const pass = pending.get(id4) ?? (started !== void 0 ? resume : stageFeed({
+        const continuation2 = pending.get(id4);
+        if (continuation2?.paused?.aborted) {
+          pending.delete(id4);
+          staged.delete(id4);
+        }
+        const pass = pending.get(id4)?.pass ?? (started !== void 0 ? resume : stageFeed({
           reserve,
           current,
           load: (cursor2, s) => load(target, cursor2, s),
@@ -5710,6 +5729,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
           }
         }, prior ?? { revision: "0" }));
         due.delete(id4);
+        let suspended = false;
         try {
           if ((probes.delete(id4) || localOnly.has(id4) && !scan) && children2) {
             probingId = id4;
@@ -5725,17 +5745,25 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
               scans.delete(id4);
             }
             due.set(id4, rows ? Date.now() + 12e4 : 0);
-          } else if (await pass(signal, 1) === "pending") {
-            pending.set(id4, pass);
-            due.set(id4, 0);
           } else {
-            staged.delete(id4);
-            pending.delete(id4);
-            const published = snapshots.get(id4);
-            due.set(id4, Date.now() + (published && bootstrap.has(published) ? 6e3 : 12e4));
+            const result2 = await pass(signal, 1);
+            if (typeof result2 === "object") {
+              suspended = pending.get(id4)?.pass === pass && staged.has(id4) && !invalid2 && targets2.has(id4) && snapshots.get(id4) === prior && !signal.aborted && current();
+              if (suspended) pending.set(id4, { pass, paused: signal });
+              throw result2.throttled;
+            }
+            if (result2 === "pending") {
+              pending.set(id4, { pass });
+              due.set(id4, 0);
+            } else {
+              staged.delete(id4);
+              pending.delete(id4);
+              const published = snapshots.get(id4);
+              due.set(id4, Date.now() + (published && bootstrap.has(published) ? 6e3 : 12e4));
+            }
           }
         } catch (e) {
-          staged.delete(id4);
+          if (!suspended) staged.delete(id4);
           scans.delete(id4);
           if (e instanceof PartialRootLinks && current() && !signal.aborted)
             publish(e.changes, void 0, 0);
@@ -5753,7 +5781,7 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
             due.set(id4, 0);
             return Date.now();
           }
-          pending.delete(id4);
+          if (!suspended) pending.delete(id4);
           if (e instanceof RootVersionConflict && current() && !signal.aborted || e instanceof FeedFailure && [401, 403, 404, 410].includes(e.status)) {
             candidateRevision++;
             if (e instanceof FeedFailure && e.status !== 410) dormant.clear();
