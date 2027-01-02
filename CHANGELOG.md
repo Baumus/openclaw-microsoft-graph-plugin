@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.54.0-rc.7.52
+
+- Distinguish OneDrive catalog resets and discarded linked continuations with rate-limited diagnostic labels (#450). Search behavior is unchanged; private M2 acceptance remains pending.
+
 ## 3.54.0-rc.7.51
 
 - Keep interactive OneDrive discovery independent of background sync. Recheck access and folder instructions before returning results, including after restart (#449, #451).
