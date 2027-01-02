@@ -6217,8 +6217,8 @@ it.each([true,false])("451: registered physical budget with 100 nested matches, 
   }
 });
 
-it.each([true, false].flatMap(reverse => [true, false].map(directOnly => ({reverse, directOnly}))))(
-  "451: scoped disclosure with pending sibling $reverse $directOnly", async ({reverse, directOnly}) => {
+it.each([true, false].flatMap(reverse => [true, false].flatMap(directOnly => [false, true].map(restart => ({reverse, directOnly, restart})))))(
+  "451: scoped disclosure with pending sibling $reverse $directOnly restart=$restart", async ({reverse, directOnly, restart}) => {
     const f = managedFixture();
     if (reverse) f.root.shortcut_bindings!.reverse();
     provision(f, ["A", "B"]);
@@ -6227,9 +6227,39 @@ it.each([true, false].flatMap(reverse => [true, false].map(directOnly => ({rever
     const params = { ...ranked, relativePath: "Shared", directOnly };
     const expected = { items: [{ relative_path: "Shared/Müller-007.txt" }] };
     expect(await f.run(params), "prime").toMatchObject(expected);
+    if (restart) f.restart();
     instructions.clearSession(f.context.sessionId);
     await f.discover("Shared");
     f.calls.length = 0;
     expect(await f.run(params), "disclose").toMatchObject(expected);
     expect(f.calls.some(p => p.includes("Mirror") || p.endsWith("/children"))).toBe(false);
   });
+
+it("451: nested direct snapshot survives restart with pending sibling", async () => {
+  const f = managedFixture();
+  provision(f, ["A", "B"]);
+  const folder = { ...f.edges[0], remoteItem: undefined, id: "docs", name: "Docs",
+    parentReference: { driveId: "B", id: "b" } };
+  const hit = { ...f.files[0], parentReference: { driveId: "B", id: "docs" } };
+  const original = fetch;
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", async (input: string) => {
+    const path = decodeURIComponent(new URL(input).pathname.slice("/v1.0".length));
+    calls.push(path);
+    if (path === "/drives/B/items/b:/Docs:" || path === "/drives/B/items/docs") return Response.json(folder);
+    if (path === "/drives/B/items/docs/children") return Response.json({value:[hit]});
+    if (path === "/drives/B/items/docs:/" + hit.name + ":") return Response.json(hit);
+    return original(input);
+  });
+  await f.discover("Shared/Docs");
+  await f.discover("Mirror/Docs");
+  const params = { ...ranked, relativePath: "Shared/Docs", directOnly: true };
+  const expected = { items: [{ relative_path: "Shared/Docs/" + hit.name, verification: "live_metadata" }] };
+  expect(await f.run(params), "prime nested").toMatchObject(expected);
+  f.restart();
+  instructions.clearSession(f.context.sessionId);
+  await f.discover("Shared/Docs");
+  calls.length = 0;
+  expect(await f.run(params), "nested restart").toMatchObject(expected);
+  expect(calls.some(p => p.includes("Mirror") || p.endsWith("/children"))).toBe(false);
+});

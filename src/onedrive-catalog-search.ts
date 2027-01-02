@@ -256,7 +256,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     const scopedRead = managed && !cursor && request.mode === "filename_ranked" && !collect && !request.probe && !request.maintenance &&
       !!path && pins.some(pin => pin.path === path || path.startsWith(pin.path + "/")) &&
       pins.some(pin => !request.instructionReady?.(pin.path));
-    if (scopedRead && !host.cached) { request.unavailable?.("policy-blocked"); return; }
+
     if (scopedRead) request = { ...request, snapshotOnly: true, catalogOnly: true };
     const routePins = scopedRead ? pins.filter(pin => pin.path === path || path.startsWith(pin.path + "/")) : pins;
     const onRoute = (dir: string) => !dir || dir === path || path.startsWith(dir + "/") || dir.startsWith(path + "/");
@@ -384,25 +384,37 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
         return (maintenanceFetch ?? fetch)(url, init);
       }, undefined, undefined, undefined, false, true, undefined, pending);
     let folderRef: { drive: string; id: string } | undefined;
-    let preflightPassed = false;
-    try {
-      for (const relative of new Set(["", ...routePins.map(p => p.path), path])) {
-        if (!authorized()) return;
-        const resolved = await resolve(relative);
-        if (!resolved.metadata?.folder) return;
-        if (relative === path) folderRef = resolved.ref;
+    const preflight = async () => {
+      let found: { drive: string; id: string } | undefined;
+      let preflightPassed = false;
+      try {
+        for (const relative of new Set(["", ...routePins.map(p => p.path), path])) {
+          if (!authorized()) return;
+          const resolved = await resolve(relative);
+          if (!resolved.metadata?.folder) return;
+          if (relative === path) found = resolved.ref;
+        }
+        preflightPassed = authorized();
+        if (!preflightPassed) return;
+      } finally {
+        if (!preflightPassed) {
+          if (!blocked) request.unavailable?.("preflight_failed");
+          request.blockLiveFallback?.();
+        }
       }
-      preflightPassed = authorized();
-      if (!preflightPassed) return;
-    } finally {
-      if (!preflightPassed) {
-        if (!blocked) request.unavailable?.("preflight_failed");
-        request.blockLiveFallback?.();
-      }
-    }
-    if (!folderRef) return;
+      return found;
+    };
     const direct = !reuseRecursive && managed && request.filters.directOnly && (!!path || localDriveRoot);
-    const anchor = direct ? { drive: folderRef.drive, item: folderRef.id } : rootRef;
+    // A configured mount can locate a partition, never authorize disclosure.
+    const mount = routePins.find(pin => pin.path === path);
+    const defer = scopedRead && (!direct || !!mount);
+    if (!defer) {
+      // Nested direct slots bind the live folder ID; resolve only the acknowledged route.
+      folderRef = await preflight();
+      if (!folderRef) return;
+    }
+    const anchor = !direct ? rootRef : folderRef ? { drive: folderRef.drive, item: folderRef.id }
+      : { drive: mount!.drive_id, item: mount!.item_id };
     const directAliases = new Set([path]);
     if (direct && !scopedRead) {
       // Project the same suffix through every equivalent policy mount.
@@ -571,6 +583,11 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       }
     }
     const { status } = inspection;
+    if (defer) {
+      if (status !== "fresh") { request.unavailable?.("policy-blocked"); return; }
+      folderRef = await preflight();
+      if (!folderRef || (direct && (folderRef.drive !== anchor.drive || folderRef.id !== anchor.item))) return;
+    }
     // A non-fresh warm index must not hide an independently verified exact hit.
     if (linked && request.catalogOnly && !cursor && !blocked &&
         request.mode === "filename_ranked" && (status === "stale" || status === "rebuilding") &&

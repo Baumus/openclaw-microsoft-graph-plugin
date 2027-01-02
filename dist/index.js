@@ -8107,10 +8107,6 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     if (managed) request.blockLiveFallback?.();
     if (!binding.sessionGrant?.trim() || !binding.principal?.trim()) return;
     const scopedRead = managed && !cursor2 && request.mode === "filename_ranked" && !collect && !request.probe && !request.maintenance && !!path && pins2.some((pin) => pin.path === path || path.startsWith(pin.path + "/")) && pins2.some((pin) => !request.instructionReady?.(pin.path));
-    if (scopedRead && !host.cached) {
-      request.unavailable?.("policy-blocked");
-      return;
-    }
     if (scopedRead) request = { ...request, snapshotOnly: true, catalogOnly: true };
     const routePins = scopedRead ? pins2.filter((pin) => pin.path === path || path.startsWith(pin.path + "/")) : pins2;
     const onRoute = (dir) => !dir || dir === path || path.startsWith(dir + "/") || dir.startsWith(path + "/");
@@ -8244,34 +8240,43 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       return (maintenanceFetch ?? fetch)(url, init);
     }, void 0, void 0, void 0, false, true, void 0, pending2);
     let folderRef;
-    let preflightPassed = false;
-    try {
-      for (const relative2 of /* @__PURE__ */ new Set(["", ...routePins.map((p) => p.path), path])) {
-        if (!authorized()) return;
-        const resolved = await resolve4(relative2);
-        if (!resolved.metadata?.folder) return;
-        if (relative2 === path) folderRef = resolved.ref;
+    const preflight = async () => {
+      let found;
+      let preflightPassed = false;
+      try {
+        for (const relative2 of /* @__PURE__ */ new Set(["", ...routePins.map((p) => p.path), path])) {
+          if (!authorized()) return;
+          const resolved = await resolve4(relative2);
+          if (!resolved.metadata?.folder) return;
+          if (relative2 === path) found = resolved.ref;
+        }
+        preflightPassed = authorized();
+        if (!preflightPassed) return;
+      } finally {
+        if (!preflightPassed) {
+          if (!blocked) request.unavailable?.("preflight_failed");
+          request.blockLiveFallback?.();
+        }
       }
-      preflightPassed = authorized();
-      if (!preflightPassed) return;
-    } finally {
-      if (!preflightPassed) {
-        if (!blocked) request.unavailable?.("preflight_failed");
-        request.blockLiveFallback?.();
-      }
-    }
-    if (!folderRef) return;
+      return found;
+    };
     const direct = !reuseRecursive && managed && request.filters.directOnly && (!!path || localDriveRoot);
-    const anchor = direct ? { drive: folderRef.drive, item: folderRef.id } : rootRef;
+    const mount = routePins.find((pin) => pin.path === path);
+    const defer = scopedRead && (!direct || !!mount);
+    if (!defer) {
+      folderRef = await preflight();
+      if (!folderRef) return;
+    }
+    const anchor = !direct ? rootRef : folderRef ? { drive: folderRef.drive, item: folderRef.id } : { drive: mount.drive_id, item: mount.item_id };
     const directAliases = /* @__PURE__ */ new Set([path]);
     if (direct && !scopedRead) {
       const mounts = [{ path: "", drive_id: rootRef.drive, item_id: rootRef.item }, ...pins2];
       const base = mounts.filter((m) => !m.path || path === m.path || path.startsWith(m.path + "/")).sort((a, b) => b.path.length - a.path.length)[0];
       const suffix2 = path.slice(base.path.length).replace(/^\//, "");
-      for (const mount of mounts) {
-        if (mount.drive_id === base.drive_id && mount.item_id === base.item_id)
-          directAliases.add([mount.path, suffix2].filter(Boolean).join("/"));
-        if (mount.drive_id === anchor.drive && mount.item_id === anchor.item) directAliases.add(mount.path);
+      for (const mount2 of mounts) {
+        if (mount2.drive_id === base.drive_id && mount2.item_id === base.item_id)
+          directAliases.add([mount2.path, suffix2].filter(Boolean).join("/"));
+        if (mount2.drive_id === anchor.drive && mount2.item_id === anchor.item) directAliases.add(mount2.path);
       }
       for (const alias of directAliases) {
         if (!ready(alias) || !authorized()) return;
@@ -8459,6 +8464,14 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
       }
     }
     const { status } = inspection;
+    if (defer) {
+      if (status !== "fresh") {
+        request.unavailable?.("policy-blocked");
+        return;
+      }
+      folderRef = await preflight();
+      if (!folderRef || direct && (folderRef.drive !== anchor.drive || folderRef.id !== anchor.item)) return;
+    }
     if (linked && request.catalogOnly && !cursor2 && !blocked && request.mode === "filename_ranked" && (status === "stale" || status === "rebuilding") && authorized() && request.rankedConnectionReady?.()) request.connectionHint?.();
     if (request.probe && status !== "fresh") {
       if (!authorized()) return;
