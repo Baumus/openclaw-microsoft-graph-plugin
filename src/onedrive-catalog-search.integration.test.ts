@@ -4313,6 +4313,19 @@ it.each([
     }
     return provider(input);
   });
+  async function checkGap(gap:string){
+    expect(f.logger.info.mock.calls.flat().join("")).not.toContain("microsoft_graph_search_inconclusive");
+    const start=calls.length;
+    const miss=await f.run({mode,query:"Absent.txt",search_strategy:"fast",findAll:false});
+    expect(miss).toMatchObject({items:[],scan_complete:false});
+    expect(miss.coverage?.catalog_no_match).not.toBe(true);
+    expect(JSON.stringify(miss)).not.toMatch(/link_|progress|paging|private|incomplete_projection/);
+    expect(calls.slice(start)).toEqual([]);
+    expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({
+      event:"microsoft_graph_search_inconclusive",phase:"projection",reason:"incomplete_projection",gap,
+      ...(gap==="link_unconfirmed"?{progress:"paging"}:{}),
+    }));
+  }
   try {
     f.service().start();
     if (scenario === "paging") {
@@ -4322,14 +4335,11 @@ it.each([
       expect(f.logger.info.mock.calls.flat().join("")).not.toContain("microsoft_graph_search_inconclusive");
       calls.length=0;
       const early=await f.run({mode,query:"Atlas",search_strategy:"fast",findAll:false});
-      expect(early).toMatchObject({items:[],scan_complete:false});
+      expect(early).toMatchObject({items:[{id:"local",relative_path:"Atlas.txt"}],scan_complete:false});
       expect(early.coverage?.catalog_no_match).not.toBe(true);
-      expect(JSON.stringify(early)).not.toMatch(/link_unconfirmed|progress|paging|private/);
-      expect(calls).toEqual(["/v1.0/drives/A/items/a:/AGENTS.md:"]);
-      expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({
-        event:"microsoft_graph_search_inconclusive",phase:"projection",reason:"incomplete_projection",
-        gap:"link_unconfirmed",progress:"paging",
-      }));
+      expect(JSON.stringify(early)).not.toMatch(/link_unconfirmed|link_scan|progress|paging|private|Shared/);
+      expect(calls).toEqual(["/v1.0/drives/A/items/a:/AGENTS.md:","/v1.0/drives/A/items/a:/Atlas.txt:"]);
+      await checkGap("link_unconfirmed");
       return;
     }
     if (scenario === "scan") {
@@ -4340,13 +4350,11 @@ it.each([
         "/v1.0/drives/B/items/b/delta","/v1.0/drives/B/items/b"]);
       calls.length=0;
       const early=await f.run({mode,query:"ATLAS.txt",search_strategy:"fast",findAll:false});
-      expect(early).toMatchObject({items:[],scan_complete:false});
+      expect(early).toMatchObject({items:[{id:"local",relative_path:"Atlas.txt"}],scan_complete:false});
       expect(early.coverage?.catalog_no_match).not.toBe(true);
-      expect(JSON.stringify(early)).not.toContain("link_scan");
-      expect(calls).toEqual(["/v1.0/drives/A/items/a:/AGENTS.md:"]);
-      expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({
-        event:"microsoft_graph_search_inconclusive",phase:"projection",reason:"incomplete_projection",gap:"link_scan",
-      }));
+      expect(JSON.stringify(early)).not.toMatch(/link_unconfirmed|link_scan|progress|paging|private|Shared/);
+      expect(calls).toEqual(["/v1.0/drives/A/items/a:/AGENTS.md:","/v1.0/drives/A/items/a:/Atlas.txt:"]);
+      await checkGap("link_scan");
       await vi.advanceTimersByTimeAsync(5000);
       expect(calls).toContain("/v1.0/drives/B/items/b/children");
     } else await vi.advanceTimersByTimeAsync(10000);
@@ -4363,18 +4371,18 @@ it.each([
       return;
     }
     const expected = scenario === "scan" ? [] : ["/v1.0/drives/A/items/a:/AGENTS.md:"];
-    if (scenario === "complete" || scenario === "scan" || scenario === "malformed" || scenario === "denied")
+    if (scenario === "complete" || scenario === "scan" || scenario === "malformed" || scenario === "denied" || scenario === "missing")
       expected.push("/v1.0/drives/A/items/a:/Atlas.txt:");
     expect(calls).toEqual(expected);
     expect(result.scan_complete).toBe(false);
     expect(result.coverage?.catalog_no_match).not.toBe(true);
-    if (scenario === "complete" || scenario === "scan" || scenario === "malformed") {
+    if (scenario === "complete" || scenario === "scan" || scenario === "malformed" || scenario === "missing") {
       expect(result.items).toMatchObject([{id:"local", relative_path:"Atlas.txt"}]);
+      if(scenario==="missing") await checkGap("link_failed");
     } else {
       expect(result.items).toEqual([]);
       expect(JSON.stringify(result)).not.toMatch(/link_failed|incomplete_projection|microsoft_graph_search_inconclusive/);
       const diagnostic = {
-        missing:{phase:"projection", reason:"incomplete_projection", gap:"link_failed"},
         ambiguous:{phase:"projection", reason:"ambiguous_alias"},
         budget:{phase:"projection", reason:"budget_exhausted"},
         absent:{phase:"empty"},
@@ -4409,6 +4417,7 @@ it.each((["filename_ranked", "filename_exact"] as const).flatMap(mode =>
   const nested = {...edge, id:"nested", name:"Nested", parentReference:{driveId:"B",id:"b"}, remoteItem:sub};
   const provider = globalThis.fetch;
   const calls: string[] = [];
+  let challenge=false;
   const gone = () => Response.json({error:{code:"itemNotFound"}}, {status:404});
   vi.stubGlobal("fetch", async (input:string) => {
     const url = new URL(input);
@@ -4421,7 +4430,7 @@ it.each((["filename_ranked", "filename_exact"] as const).flatMap(mode =>
       ...local, name:"AGENTS.md", id:"rule", parentReference:{driveId:"B",id:"b"},
     });
     if (hidden && path === "A/items/a:/Team:") return Response.json(sub);
-    if (hidden && path === "A/items/a:/Team/Atlas.txt:") return Response.json(rows[1]);
+    if (hidden && path === "A/items/sub:/Atlas.txt:") return Response.json(rows[1]);
     if (path.includes("AGENTS.md")) return gone();
     if (path === "A/items/a/children") return Response.json({value:hidden ? [sub, edge] : rows});
     if (path === "A/items/a/delta") return Response.json({
@@ -4429,16 +4438,17 @@ it.each((["filename_ranked", "filename_exact"] as const).flatMap(mode =>
     });
     if (path === "B/items/b/delta") return gone();
     if (path === "B/items/b") {
-      if (fields === "id") {
-        if (scenario === "403") return Response.json({error:{code:"accessDenied"}}, {status:403});
-        if (scenario === "timeout") throw new DOMException("timeout", "TimeoutError");
-        if (hidden) return Response.json({id:"b"});
-      }
+      // Only the worker validates the missing target, never the successful search.
       return gone();
     }
-    if (path === "A/items/a:/Shared:") return Response.json(scenario === "rebound"
-      ? {...edge, remoteItem:{...edge.remoteItem, id:"replacement"}} : edge);
-    if (path === "A/items/a:/Atlas.txt:") return Response.json(local);
+    if (path === "A/items/a:/Atlas.txt:") {
+      if(!challenge) return Response.json(local);
+      if(scenario==="403") return Response.json({error:{code:"accessDenied"}},{status:403});
+      if(scenario==="timeout") throw new DOMException("timeout","TimeoutError");
+      if(scenario==="rebound") return Response.json({...local,id:"replacement"});
+      return gone();
+    }
+    if(path==="A/items/local") return gone();
     return provider(input);
   });
   try {
@@ -4458,22 +4468,37 @@ it.each((["filename_ranked", "filename_exact"] as const).flatMap(mode =>
     expect(result.scan_complete).toBe(false);
     expect(result.coverage?.status).toBe("partial");
     expect(result.coverage?.catalog_no_match).not.toBe(true);
-    const trace = ["A/items/a:/AGENTS.md:", "A/items/a:/Shared:"];
-    if (scenario !== "rebound") trace.push("B/items/b?id");
-    if (scenario === "gone") {
-      trace.push("A/items/a:/Atlas.txt:");
-      expect(result.items, JSON.stringify({calls, diagnostic:f.logger.info.mock.calls[0]?.[0]}))
-        .toMatchObject([{id:"local", relative_path:"Atlas.txt"}]);
-    } else {
-      expect(result.items).toEqual([]);
-      expect(result.continuation).toBeUndefined();
-      expect(result.truncated).toBe(false);
-      expect(f.logger.info.mock.calls.map(([line])=>JSON.parse(line))).toEqual([
-        {event:"microsoft_graph_search_inconclusive",phase:"prepare",gap:stage==="validated"?"link_missing":"link_probe"},
-        {event:"microsoft_graph",tool:"onedrive_search",agent_id:"fixture-reader",ok:true,duration_ms:0},
-      ]);
+    const name=hidden?"Team/Atlas.txt":"Atlas.txt";
+    expect(result.items).toMatchObject([{id:"local",relative_path:name,alias_paths:[name]}]);
+    expect(result.continuation).toBeUndefined();
+    expect(result.truncated).toBe(false);
+    expect(JSON.stringify(result)).not.toMatch(/Shared|Nested|link_probe|link_missing/);
+    expect(calls).toEqual(["A/items/a:/AGENTS.md:",...(hidden?
+      ["A/items/a:/Team:","A/items/sub:/Atlas.txt:"]:["A/items/a:/Atlas.txt:"])]);
+    expect(f.logger.info.mock.calls.map(([line])=>JSON.parse(line))).toEqual([
+      {event:"microsoft_graph",tool:"onedrive_search",agent_id:"fixture-reader",ok:true,duration_ms:0},
+    ]);
+    // Fail the route actually used; no probe of B can substitute for this check.
+    if(!hidden){
+      calls.length=0;
+      challenge=true;
+      const attempt=f.run({mode,query:"Atlas.txt",search_strategy:"fast",findAll:false});
+      if(scenario==="timeout") await vi.advanceTimersByTimeAsync(300);
+      const denied=await attempt;
+      expect(calls).toEqual(Array(scenario==="timeout"?3:1).fill("A/items/a:/Atlas.txt:"));
+      expect(denied).toMatchObject({items:[],truncated:false,scan_complete:false});
+      expect(denied.continuation).toBeUndefined();
+      expect(denied.coverage?.catalog_no_match).not.toBe(true);
+      expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({event:"microsoft_graph_search_inconclusive",
+        phase:"prepare",gap:stage==="validated"?"link_missing":"link_probe"}));
     }
-    expect(calls).toEqual(trace);
+    calls.length=0;
+    const miss=await f.run({mode,query:"Absent.txt",search_strategy:"fast",findAll:false});
+    expect(miss.items).toEqual([]);
+    expect(miss.coverage?.catalog_no_match).not.toBe(true);
+    expect(calls).toEqual([]);
+    expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({event:"microsoft_graph_search_inconclusive",
+      phase:"projection",reason:"incomplete_projection",gap:stage==="validated"?"link_missing":"link_probe"}));
   } finally {
     await f.service().stop();
     db.close();
@@ -4869,6 +4894,11 @@ it.each([
     else expect(found.items).toMatchObject([{relative_path:"Mirror/Müller-007.txt",
       alias_paths:["Mirror/Müller-007.txt","Shared/Müller-007.txt"]}]);
     denied=true;
+    const allowed=await search();
+    expect(allowed.items).toMatchObject([{relative_path:"Shared/Müller-007.txt",alias_paths:["Shared/Müller-007.txt"]}]);
+    expect(JSON.stringify(allowed)).not.toContain("Mirror");
+    expect(allowed.coverage.catalog_no_match).not.toBe(true);
+    f.files[0]!.eTag="changed";
     const rejected=await search();
     expect(rejected.items).toEqual([]);
     expect(rejected.coverage.catalog_no_match).not.toBe(true);
@@ -4922,7 +4952,9 @@ it("453: fast linked search withholds unproven aliases and recovers after 403 wi
       if(ms) expect(responses.at(-1)).toBe(restored ? 200 : 403);
       for(const mode of ["filename_exact","filename_ranked"]) {
         const hit=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,relativePath,mode,query:"Müller-007.txt",search_strategy:"fast",findAll:undefined,limit:100});
-        if(restored) {
+        if(ms) {
+          expect(JSON.stringify(hit)).not.toMatch(/Other|link_failed|inconclusive/);
+          expect(hit.coverage?.catalog_no_match).not.toBe(true);
           expect(hit.items).toContainEqual(expect.objectContaining({relative_path:"Shared/Müller-007.txt"}));
           const miss=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,relativePath,
             mode,query:"Absent-446.txt",search_strategy:"fast",findAll:undefined,limit:100});
@@ -5119,12 +5151,16 @@ it("446: verifies a linked hit while a real refresh holds children",async()=>{
       const exact=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,
         mode:"filename_exact",query:"Müller-007.txt",relativePath,search_strategy:"fast",findAll:false,limit:100});
       expect(exact.items,JSON.stringify(exact.coverage)).toMatchObject([{relative_path:(relativePath??"Mirror")+"/Müller-007.txt"}]);
-      expect(byId-prior).toBe(2);
+      expect(byId-prior).toBe(relativePath?1:2);
     }
     for(fault of ["403","alias","parent","drive","id","version","name","folder","revoke"]) {
       const prior=byId;
       const result=await search();
-      expect(result.items??[],fault).toEqual([]);
+      if(fault==="alias"){
+        expect(result.items).toMatchObject([{relative_path:"Shared/Müller-007.txt",alias_paths:["Shared/Müller-007.txt"]}]);
+        expect(JSON.stringify(result)).not.toContain("Mirror");
+        expect(byId-prior).toBe(1);
+      } else expect(result.items??[],fault).toEqual([]);
       expect(result.coverage?.catalog_no_match,fault).not.toBe(true);
       if(fault==="403") expect(byId).toBe(prior);
       else if(fault!=="alias") expect(byId,fault).toBeGreaterThan(prior);
@@ -5155,7 +5191,7 @@ it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["rel
   const host=await vi.importActual<typeof import("./connection-host.js")>("./connection-host.js");
   isolated.mockImplementation(host.isolatedGeneration);
   let externalRules=0,proofs=0,probes=0,rechecks=0,secondPages=0;
-  let responseStatus=404,retarget=false;
+  let retarget=false,requiredFault:number|"retarget"=0,triggered=0,otherReads=0;
   const provider=globalThis.fetch;
   const folder={id:"sub",name:"Sub",folder:{},eTag:"v1",parentReference:{driveId:"B",id:"b"}};
   const linked=f.files.slice(0,2).map(row=>({...row,parentReference:{driveId:"B",id:"sub"}}));
@@ -5163,12 +5199,21 @@ it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["rel
     .map(row=>({...row,parentReference:{driveId:"A",id:"a"}}));
   vi.stubGlobal("fetch",async(input:string)=>{
     const url=new URL(input), path=decodeURIComponent(url.pathname);
-    if(retarget && path.endsWith("/items/a:/Other:")) return Response.json({...f.edges[0]!,id:"Other",name:"Other"});
+    if(requiredFault && path.endsWith("/items/a:/Shared:")){
+      triggered++;
+      if(requiredFault===200) return Response.json({...f.edges[0],id:"replacement"});
+      if(requiredFault==="retarget") return Response.json({...f.edges[0],remoteItem:{...f.edges[0]!.remoteItem,id:"outside"}});
+      return Response.json({},{status:requiredFault});
+    }
+    if(path.endsWith("/items/a:/Other:")){
+      otherReads++;
+      if(retarget) return Response.json({...f.edges[0]!,id:"Other",name:"Other"});
+    }
     if(path.endsWith("/items/forbidden/delta")) return Response.json({}, {status:404});
     if(path.endsWith("/items/forbidden")) {
       if(url.searchParams.get("$select")==="id") rechecks++;
       else probes++;
-      return Response.json({},{status:responseStatus});
+      return Response.json({},{status:404});
     }
     if(path.endsWith("/me/drive")) {proofs++;return Response.json({id:"A",driveType:"business"});}
     if(rules && path.includes("AGENTS.md") && !path.includes("/A/items/a:/AGENTS.md:")) externalRules++;
@@ -5238,9 +5283,9 @@ it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["rel
         if(missing){
           retarget=true;
           const refused=await searchDirect();
-          expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({event:"microsoft_graph_search_inconclusive",phase:"prepare",gap:"link_missing"}));
+          expect(f.logger.info.mock.calls.flat().join("")).not.toContain("microsoft_graph_search_inconclusive");
           expect(JSON.stringify(refused)).not.toContain("microsoft_graph_search_inconclusive");
-          expect(refused.items).toEqual([]);
+          expect(refused.items).toMatchObject([{id:local[0]!.id,relative_path:local[0]!.name}]);
           expect(refused.scan_complete).not.toBe(true);
           expect(refused.coverage?.catalog_no_match).not.toBe(true);
         }
@@ -5257,22 +5302,39 @@ it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["rel
     }
     expect(externalRules).toBe(0);
     if(missing) {
-      expect(rechecks).toBeGreaterThanOrEqual(9);
+      expect(rechecks).toBe(0);
       if(strategy==="fast"){
         const before=rechecks;
         retarget=true;
         const changed=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,
           mode:"filename_ranked",query:local[0]!.name,search_strategy:"fast",findAll:false,limit:100});
-        expect(changed.items).toEqual([]);
+        expect(changed.items).toMatchObject([{id:local[0]!.id,relative_path:local[0]!.name}]);
+        expect(JSON.stringify(changed)).not.toContain("Other");
+        expect(changed.coverage?.catalog_no_match).not.toBe(true);
         expect(rechecks).toBe(before);
         retarget=false;
       }
-      if(strategy==="fast") for(responseStatus of [200,403,429,500]) {
-        const denied=await f.run({accountId:"work",location:undefined,rootLabel:f.root.label,
-          mode:"filename_ranked",query:local[0]!.name,search_strategy:"fast",findAll:false,limit:100});
-        expect(denied.items).toEqual([]);
-        expect(denied.scan_complete).not.toBe(true);
-        expect(denied.catalog_no_match).not.toBe(true);
+      if(strategy==="fast"){
+        const request={accountId:"work",location:undefined,rootLabel:f.root.label,
+          mode:"filename_ranked",query:linked[0]!.name,relativePath:"Shared",search_strategy:"fast",findAll:false,limit:100};
+        for(requiredFault of ["retarget",200,403,429,500] as const){
+          triggered=0;
+          const denied=await f.run(request);
+          expect(triggered,requiredFault.toString()).toBe(requiredFault===429?3:1);
+          expect(denied.items).toEqual([]);
+          expect(denied.scan_complete).not.toBe(true);
+          expect(denied.catalog_no_match).not.toBe(true);
+          expect(denied.coverage?.catalog_no_match).not.toBe(true);
+          expect(denied.coverage.terminal_reason).toBe("catalog_inconclusive");
+          expect(JSON.stringify(denied)).not.toMatch(/Other|replacement|outside|microsoft_graph_search_inconclusive|link_missing/);
+        }
+        expect(rechecks).toBe(0);
+        expect(otherReads).toBe(0);
+        const miss=await f.run({...request,relativePath:undefined,query:"Absent.txt"});
+        expect(miss.items).toEqual([]);
+        expect(miss.coverage?.catalog_no_match).not.toBe(true);
+        expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({event:"microsoft_graph_search_inconclusive",
+          phase:"projection",reason:"incomplete_projection",gap:"link_missing"}));
       }
     }
   } finally {mock.mockImplementation(previous);await f.service().stop();vi.useRealTimers();}
@@ -5350,8 +5412,8 @@ it.each(["revoked","identity","published","replacement"] as const)("446: registe
   }
 });
 
-it.each(["baseline","hidden","restored","revoked"] as const)(
-  "529: ranked partial pages recheck missing edge on resume: %s",async scenario=>{
+it.each(["baseline","hidden","version","revoked"] as const)(
+  "529: ranked partial pages recheck visible leaves on resume: %s",async scenario=>{
     vi.useFakeTimers();
     const f=fixture(false,true,true,{label:"documents",policyOnly:true,unpinned:true},true);
     f.root.agents_instructions="trusted";
@@ -5362,53 +5424,182 @@ it.each(["baseline","hidden","restored","revoked"] as const)(
     const edge=f.edges[0]!;
     const calls:string[]=[];
     const gone=()=>Response.json({error:{code:"itemNotFound"}},{status:404});
-    let resume=false;
+    let resume=false,triggered=0,staged=0;
     vi.stubGlobal("fetch",async(input:string)=>{
       const url=new URL(input);
       const path=decodeURIComponent(url.pathname).replace("/v1.0/drives/","");
       calls.push(path);
+      if(scenario!=="baseline" && path==="B/items/b/delta"){
+        // Nonterminal rows must not participate in ranking or cursor generation.
+        const value=Array.from({length:101},(_,i)=>({...files[0],id:"secret"+i,name:"Atlas"+i+".txt",
+          parentReference:{driveId:"B",id:"b"}}));
+        staged+=value.length;
+        return Response.json({value,"@odata.nextLink":url.origin+url.pathname+"?page=2"});
+      }
       if(path.includes("AGENTS.md")) return gone();
       if(path==="A/items/a/delta") return Response.json({
         value:[...files,edge],"@odata.deltaLink":url.origin+url.pathname+"?token=done",
       });
       if(path==="A/items/a/children") return Response.json({value:[...files,edge]});
       if(path==="B/items/b/delta") return gone();
-      if(path==="A/items/a:/Shared:"){
-        if(resume && scenario==="revoked") f.root.agents["fixture-reader"].permissions.read=false;
-        return Response.json(edge);
+      for(const file of files) if(path==="A/items/a:/"+file.name+":"){
+        if(resume && file.id==="local1"){
+          triggered++;
+          if(scenario==="revoked") f.root.agents["fixture-reader"].permissions.read=false;
+          if(scenario==="version") return Response.json({...file,eTag:"changed"});
+        }
+        return Response.json(file);
       }
-      if(path==="B/items/b") return resume && scenario==="restored"?Response.json({id:"b"}):gone();
-      if(path==="B/items/b/children") return Response.json({value:scenario==="baseline"?[]:
-        Array.from({length:101},(_,i)=>({...files[0],id:"secret"+i,name:"Atlas"+i+".txt",
-          parentReference:{driveId:"B",id:"b"}}))});
-      for(const file of files) if(path==="A/items/a:/"+file.name+":") return Response.json(file);
       throw Error("unexpected_request");
     });
     try {
       f.service().start();
       for(let i=0;i<100 && !calls.includes("B/items/b/delta");i++) await vi.advanceTimersByTimeAsync(100);
       expect(calls).toContain("B/items/b/delta");
+      expect(staged).toBe(scenario==="baseline"?0:101);
       calls.length=0;
       const params={mode:"filename_ranked",query:"Atlas",search_strategy:"fast",findAll:false,limit:1};
       const first=await f.run(params);
       expect(first).toMatchObject({items:[{id:"local0"}],truncated:true,continuation:expect.any(String),
         scan_complete:false,coverage:{status:"partial"}});
-      expect(calls).toEqual(["A/items/a:/AGENTS.md:","A/items/a:/Shared:","B/items/b",
+      expect(calls).toEqual(["A/items/a:/AGENTS.md:",
         "A/items/a:/Atlas.txt:","A/items/a:/Atlas Report.txt:"]);
       resume=true;
       calls.length=0;
       const second=await f.run({...params,continuation:first.continuation});
+      expect(triggered).toBe(1);
+      expect(calls).toEqual(["A/items/a:/Atlas.txt:","A/items/a:/Atlas Report.txt:"]);
+      expect(JSON.stringify([first,second])).not.toMatch(/Shared|secret|link_probe|link_missing/);
+      expect(first.continuation).not.toMatch(/Atlas|local/);
       expect(second.continuation).toBeUndefined();
-      if(scenario==="revoked" || scenario==="restored"){
+      if(scenario==="revoked" || scenario==="version"){
         expect(second.error).toBeTruthy();
         expect(second.items).toBeUndefined();
-        expect(calls).toEqual(scenario==="revoked"?["A/items/a:/Shared:"]:["A/items/a:/Shared:","B/items/b"]);
       } else {
         expect(second).toMatchObject({items:[{id:"local1"}],truncated:false,scan_complete:false,coverage:{status:"partial"}});
-        expect(calls).toEqual(["A/items/a:/Shared:","B/items/b","A/items/a:/Atlas.txt:","A/items/a:/Atlas Report.txt:"]);
         expect(f.logger.info.mock.calls.map(([line])=>JSON.parse(line))).toEqual(Array(2).fill({
           event:"microsoft_graph",tool:"onedrive_search",agent_id:"fixture-reader",ok:true,duration_ms:0,
         }));
       }
     } finally {await f.service().stop(); db.close(); vi.useRealTimers();}
   });
+
+it.each(["single","denied","reverse","paging","both"] as const)("M1-route: %s alternative",async scenario=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/"; delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  const db=syntheticLease(),provider=globalThis.fetch;
+  vi.stubEnv("OPENCLAW_STATE_DIR",f.stateDir);
+  f.files.splice(1);
+  Object.assign(f.files[0]!,{size:5,file:{mimeType:"text/plain"}});
+  const shared=f.edges[0]!,mirror=f.edges[1]!;
+  if(scenario==="single")f.edges.pop();
+  if(scenario==="reverse")f.edges.reverse();
+  // Mirror/AlsoShared reaches the same physical B/b as Shared. The worker has
+  // received its edge, but the C/c snapshot isn't terminal yet.
+  if(scenario==="paging"){
+    mirror.remoteItem.id="c";
+    mirror.remoteItem.parentReference.driveId="C";
+  }
+  let pages=0,denials=0,denyShared=false,revoke=false,retarget=false;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const url=new URL(input),path=decodeURIComponent(url.pathname);
+    if(path.includes("AGENTS.md"))return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(retarget && path.endsWith("/A/items/a:/Shared:"))
+      return Response.json({...shared,remoteItem:{...shared.remoteItem,id:"replacement"}});
+    if(revoke && path.endsWith("/B/items/b:/Müller-007.txt:")) f.root.agents["fixture-reader"].permissions.read=false;
+    if((denyShared && path.endsWith("/A/items/a:/Shared:")) ||
+       (scenario!=="both"&&path.endsWith("/A/items/a:/Mirror:"))){
+      denials++;return Response.json({error:{code:"accessDenied"}},{status:403});
+    }
+    if(path.endsWith("/C/items/c/delta")){
+      pages++;
+      const nested={...shared,id:"AlsoShared",name:"AlsoShared",parentReference:{driveId:"C",id:"c"}};
+      return Response.json({value:pages===1?[nested]:[],"@odata.nextLink":url.origin+url.pathname+"?page="+(pages+1)});
+    }
+    return provider(input);
+  });
+  try{
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    if(scenario==="paging")expect(pages).toBeGreaterThan(1);
+    f.calls.length=0;
+    const params={accountId:"work",location:undefined,rootLabel:f.root.label,
+      mode:"filename_exact",query:"Müller-007.txt",search_strategy:"fast",findAll:false};
+    for(const mode of ["filename_ranked","filename_exact"]){
+      const result=await f.run({...params,mode});
+      const paths=scenario==="both"?["Mirror/Müller-007.txt","Shared/Müller-007.txt"]:["Shared/Müller-007.txt"];
+      expect(result.items).toMatchObject([{id:"f0",relative_path:paths[0],alias_paths:paths}]);
+      if(scenario!=="both")expect(JSON.stringify(result)).not.toContain("Mirror");
+      if(scenario==="denied"||scenario==="reverse")expect(denials).toBeGreaterThan(0);
+      expect(await f.download(result.items[0])).toMatchObject({ok:true,bytes:5});
+      expect(result.coverage?.catalog_no_match).not.toBe(true);
+    }
+    expect(f.calls.filter(p=>p.endsWith("/children")||p.endsWith("/delta"))).toEqual([]);
+    expect(await f.otherSearch(params)).toMatchObject({ok:false,error:"access_denied"});
+    if(scenario==="paging"){
+      const absent=await f.run({...params,query:"Absent.txt"});
+      expect(absent.items).toEqual([]);
+      expect(absent.coverage?.catalog_no_match).not.toBe(true);
+    }
+    if(scenario==="denied"){
+      const direct=await f.run({...params,relativePath:"Mirror"});
+      expect(direct.items??[]).toEqual([]);
+      expect(direct.coverage?.catalog_no_match).not.toBe(true);
+      expect(await f.download({accountId:"work",root_label:f.root.label,relative_path:"Mirror/Müller-007.txt"})).toMatchObject({ok:false});
+      denyShared=true;
+      const none=await f.run(params);
+      expect(none.items).toEqual([]);
+      expect(none.coverage?.catalog_no_match).not.toBe(true);
+      denyShared=false;
+      retarget=true;
+      const changed=await f.run(params);
+      expect(changed.items).toEqual([]);
+      expect(changed.coverage?.catalog_no_match).not.toBe(true);
+      retarget=false;
+      revoke=true;
+      const revoked=await f.run(params);
+      expect(f.root.agents["fixture-reader"].permissions.read).toBe(false);
+      expect(revoked.items??[]).toEqual([]);
+      expect(revoked.coverage?.catalog_no_match).not.toBe(true);
+    }
+  }finally{await f.service().stop();db.close();vi.useRealTimers();}
+});
+
+it("M1-route: rechecks the last allowed route on resume",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,undefined,true);
+  f.root.path="/"; delete f.root.shortcut_bindings;
+  f.root.agents_instructions="trusted";
+  const db=syntheticLease(),provider=globalThis.fetch;
+  f.files.splice(2);
+  f.files[0]!.name="Atlas.txt";
+  f.files[1]!.name="Atlas Report.txt";
+  let revoked=false,denials=0;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const path=decodeURIComponent(new URL(input).pathname);
+    if(path.includes("AGENTS.md"))return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(path.endsWith("/A/items/a:/Mirror:") || (revoked && path.endsWith("/A/items/a:/Shared:"))){
+      if(revoked && path.endsWith("/A/items/a:/Shared:"))denials++;
+      return Response.json({error:{code:"accessDenied"}},{status:403});
+    }
+    return provider(input);
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    const params={accountId:"work",location:undefined,rootLabel:f.root.label,
+      mode:"filename_ranked",query:"Atlas",search_strategy:"fast",findAll:false,limit:1};
+    const first=await f.run(params);
+    expect(first).toMatchObject({items:[{relative_path:"Shared/Atlas.txt"}],continuation:expect.any(String),truncated:true});
+    expect(JSON.stringify(first)).not.toContain("Mirror");
+    revoked=true;
+    const second=await f.run({...params,continuation:first.continuation});
+    expect(denials).toBeGreaterThan(0);
+    expect(second.error).toBeTruthy();
+    expect(second.items).toBeUndefined();
+    expect(second.continuation).toBeUndefined();
+    expect(second.coverage?.catalog_no_match).not.toBe(true);
+  }finally{await f.service().stop();db.close();vi.useRealTimers();}
+});

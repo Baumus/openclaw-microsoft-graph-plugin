@@ -50,7 +50,10 @@ const scopes = ["","Shared","Shared/parent"];
 const cases = [false,true].flatMap(partial=>scopes.flatMap(relativePath=>
   ["filename_ranked","filename_exact"].map(mode=>({partial,relativePath,mode,nested:false}))));
 cases.push({partial:true,relativePath:"Shared",mode:"filename_ranked",nested:true});
-it.each(cases)("446 partial=$partial $mode /$relativePath nested=$nested",async ({partial,relativePath,mode,nested})=>{
+// An independent denied feed is not a fallback trigger. A file first
+// visible in children (not yet in Delta) still exercises the live budgets.
+it.each(cases.flatMap(c=>(c.partial?[false,true]:[false]).map(late=>({...c,late}))))(
+  "446 partial=$partial $mode /$relativePath nested=$nested late=$late",async ({partial,relativePath,mode,nested,late})=>{
   vi.useFakeTimers();
   publishedFeed.mockClear();
   const policy=graphPolicyFixture();
@@ -85,6 +88,11 @@ it.each(cases)("446 partial=$partial $mode /$relativePath nested=$nested",async 
     if(path==="/drives/B/items/p/children")return Response.json({value:[files[1]]});
     if(path==="/drives/B/items/p:/One.xlsx:" || path==="/drives/B/items/b:/parent/One.xlsx:")return Response.json(files[1]);
     if(partial && ["/drives/C/items/c/delta","/drives/C/items/c/children"].includes(path))return Response.json({error:{code:"accessDenied"}},{status:403});
+    if(late && path==="/drives/B/items/b/delta"){
+      const cursor=new URL(url.pathname,url.origin);
+      cursor.searchParams.set("token","synthetic");
+      return Response.json({value:[sub],"@odata.deltaLink":cursor.href});
+    }
     for(const i of [0,1,2]){
       const base="/drives/"+drives[i]+"/items/"+parent(i).id;
       const value=i===1?[sub,files[1]]:i?[files[i]]:[rule,files[0],...links];
@@ -153,7 +161,7 @@ it.each(cases)("446 partial=$partial $mode /$relativePath nested=$nested",async 
       calls.length=0;
     }
     const result = (await search.execute("search",params)).details;
-    if(partial && relativePath && mode==="filename_ranked"){
+    if(late && relativePath && mode==="filename_ranked"){
       const a="/drives/A/items/a", b="/drives/B/items/b", p="/drives/B/items/p";
       const link=[a+":/Shared:",b], parent=[...link,b+":/parent:"];
       expect(calls).toEqual([a,a+"/children",...link,a,...link,
@@ -168,15 +176,24 @@ it.each(cases)("446 partial=$partial $mode /$relativePath nested=$nested",async 
     expect(calls.filter(p=>p.endsWith("/delta"))).toEqual([]);
     expect(result.coverage.status).toBe("partial");
     expect(result.scan_complete).not.toBe(true);
-    const liveFallback=partial && mode==="filename_ranked";
+    const liveFallback=late && mode==="filename_ranked";
     if(liveFallback) expect(listings.length).toBeGreaterThan(0);
     else expect(listings).toEqual([]);
-    if(!partial || (liveFallback && relativePath)){
+    if(partial && !late){
+      expect(calls).toEqual([...(mode==="filename_exact" && !relativePath?["/drives/A/items/a","/drives/A/items/a"]:[]),
+        "/drives/A/items/a:/Shared:","/drives/B/items/b",
+        "/drives/B/items/b:/parent:","/drives/B/items/p:/One.xlsx:"]);
+      expect(JSON.stringify(result)).not.toMatch(/Mirror|Second.pdf/);
+    }
+    if(!late || (liveFallback && relativePath)){
       expect(result.items).toMatchObject([{id:"f1",name:"One.xlsx",relative_path:"Shared/parent/One.xlsx",verification:"live_metadata"}]);
       expect(calls).toContain("/drives/B/items/p:/One.xlsx:");
     } else {
       expect(result.items).toEqual([]);
     }
-    expect(result.coverage?.catalog_no_match).not.toBe(true);
+    // Only the acknowledged B subtree has a terminal snapshot without the late file.
+    if(late && relativePath && mode==="filename_exact")
+      expect(result.coverage).toMatchObject({catalog_no_match:true,catalog_as_of:expect.any(String)});
+    else expect(result.coverage?.catalog_no_match).not.toBe(true);
   } finally {await service.stop();db.close();vi.useRealTimers();}
 });

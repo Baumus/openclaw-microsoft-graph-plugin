@@ -42,7 +42,7 @@ it.each([false,true])("selects the strongest verified alias regardless of traver
   expect(hits).toMatchObject([{relative_path:"Shared Archive/hit",alias_paths:["Shared Archive/hit","Shared/hit"]}]);
 });
 
-it.each(["incomplete","ambiguous"] as const)("projection withholds %s hints before provider effects",async cause=>{
+it.each(["incomplete","ambiguous"] as const)("M1-route: projection %s keeps identity proof mandatory",async cause=>{
   const {scopedCandidates}=await import("./connection-view.js");
   const file={id:"f",parent:"r",name:"hit",version:"v",folder:false};
   const link={id:"l",parent:"r",name:"link",folder:true,target:{drive:"b",item:"missing"}};
@@ -52,11 +52,43 @@ it.each(["incomplete","ambiguous"] as const)("projection withholds %s hints befo
   const prepare=vi.fn(async()=>true);
   vi.mocked(resolveOneDriveShortcutPath).mockClear();
   const phases:string[]=[];
+  if(cause==="incomplete") vi.mocked(resolveOneDriveShortcutPath).mockResolvedValueOnce({
+    ref:{drive:"d",id:"f"},metadata:{id:"f",file:{},name:"hit",eTag:"v",parentReference:{id:"r"}}
+  } as Awaited<ReturnType<typeof resolveOneDriveShortcutPath>>);
   const hits=await exactConnectionHits({candidates} as ReturnType<typeof connectionQueue>,
     {drive_id:"d",item_id:"r",path:"/",label:"root",include_descendants:true,permissions:{read:true,write:false,delete:false},agents:{}},
     "mock",new AbortController().signal,"hit",()=>true,prepare,"",false,false,(p,reason)=>phases.push(reason??p));
+  if(cause==="incomplete"){
+    expect(hits).toMatchObject([{relative_path:"hit",alias_paths:["hit"]}]);
+    expect(prepare).toHaveBeenCalledWith([""]);
+    expect(resolveOneDriveShortcutPath).toHaveBeenCalledTimes(1);
+    expect(phases).toEqual(["projection","prepare","verify"]);
+    return;
+  }
   expect(hits).toEqual([]);
   expect(prepare).not.toHaveBeenCalled();
   expect(resolveOneDriveShortcutPath).not.toHaveBeenCalled();
-  expect(phases).toEqual(["projection",cause==="ambiguous"?"ambiguous_alias":"incomplete_projection"]);
+  expect(phases).toEqual(["projection","ambiguous_alias"]);
+});
+
+it.each([true,false])("M1-route: missing instruction acknowledgement excludes only its path, reverse=%s",async reverse=>{
+  const root={drive:"d",item:"r"},signal=new AbortController().signal;
+  const aliases=["ready","pending"];
+  if(reverse)aliases.reverse();
+  const queue=connectionQueue([root],()=>true,async t=>({checkpoint:"done",changes:t.drive==="d"?
+    aliases.map(id=>({id,name:id,parent:"r",folder:true,target:{drive:"b",item:"a"}})):
+    [{id:"f",parent:"a",name:"hit",version:"v",folder:false}]}));
+  await queue(signal);
+  await queue(signal);
+  const resolve=vi.mocked(resolveOneDriveShortcutPath);
+  resolve.mockClear();
+  resolve.mockResolvedValueOnce({ref:{drive:"b",id:"f"},metadata:{
+    id:"f",file:{},name:"hit",eTag:"v",parentReference:{id:"a"}}} as Awaited<ReturnType<typeof resolveOneDriveShortcutPath>>);
+  const prepare=vi.fn(async(dirs:string[])=>!dirs.includes("pending"));
+  const hits=await exactConnectionHits(queue,{drive_id:"d",item_id:"r",path:"/",label:"root",include_descendants:true,
+    permissions:{read:true,write:false,delete:false},agents:{}},"mock",signal,"hit",()=>true,prepare);
+  expect(prepare).toHaveBeenCalledWith(["","pending"]);
+  expect(prepare).toHaveBeenCalledWith(["","ready"]);
+  expect(resolve.mock.calls.map(call=>call[1])).toEqual(["ready/hit"]);
+  expect(hits).toMatchObject([{relative_path:"ready/hit",alias_paths:["ready/hit"]}]);
 });
