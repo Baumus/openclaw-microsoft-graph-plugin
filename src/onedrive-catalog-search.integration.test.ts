@@ -5924,3 +5924,112 @@ it.each(["success", "error", "abort", "shutdown"])("450: %s releases worker reso
     expect(vi.getTimerCount()).toBe(registeredTimers);
   } finally { release(); await f.service().stop(); storage.close(); vi.useRealTimers(); }
 });
+
+it("451: confirmed nested rule changes withhold only affected connection hits during cached acknowledgement",async()=>{
+  vi.useFakeTimers();
+  const f=fixture(false,false,true,{label:"documents",policyOnly:true,unpinned:true},true);
+  f.root.agents_instructions="trusted";
+  const db=syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const provider=globalThis.fetch;
+  const calls:string[]=[];
+  const root={...f.files[0],name:"AGENTS.md",id:"root-rule",size:5,eTag:'"root-v1"'};
+  const folder={id:"local",name:"Local",folder:{},parentReference:root.parentReference,eTag:"v1"};
+  const rule={...root,id:"nested-rule",parentReference:{driveId:"A",id:"local"},eTag:'"nested-v1"'};
+  const visible={...f.files[0],name:"Report451.txt"};
+  const protectedFile={...visible,id:"protected",parentReference:rule.parentReference};
+  let revision=0;
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const path=decodeURIComponent(new URL(input).pathname);
+    calls.push(path);
+    if(path.endsWith("/a:/AGENTS.md:")) return Response.json(root);
+    if(path.endsWith("/a:/Local:")) return Response.json(folder);
+    if(path.endsWith("/local:/AGENTS.md:")) return Response.json(rule);
+    if(path.endsWith("/root-rule/content")) return new Response("rules",{headers:{etag:root.eTag}});
+    if(path.endsWith("/nested-rule/content")) return new Response("local",{headers:{etag:rule.eTag}});
+    if(path.endsWith("/a:/Report451.txt:")) return Response.json(visible);
+    if(path.endsWith("/local:/Report451.txt:")) return Response.json(protectedFile);
+    if(path.endsWith("/a/delta")) return Response.json({
+      value:++revision===1?[root,folder,rule,visible,protectedFile]:[{...rule,eTag:'"nested-v2"'}],
+      "@odata.deltaLink":input.split("?")[0]+"?token="+revision});
+    return provider(input);
+  });
+  const search=()=>f.run({mode:"filename_exact",query:visible.name,findAll:false});
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000); expect(revision).toBe(1);
+    const challenge=await f.acknowledge({relativeDirectory:"Local"});
+    expect(challenge.acknowledgementRequired).toBe(true);
+    expect(await f.acknowledge({relativeDirectory:"Local",acknowledgement:challenge.acknowledgement}))
+      .toMatchObject({acknowledgementRequired:false});
+    expect((await search()).items.map((item:any)=>item.relative_path).sort()).toEqual(["Local/Report451.txt","Report451.txt"]);
+    await vi.advanceTimersByTimeAsync(130000); expect(revision).toBe(2);
+    calls.length=0;
+    const result=await search();
+    expect(result.items.map((item:any)=>item.relative_path)).toEqual(["Report451.txt"]);
+    expect(JSON.stringify(result)).not.toContain("Local/");
+    expect(result.continuation).toBeUndefined();
+    expect(calls).toEqual(["/v1.0/drives/A/items/a:/Report451.txt:"]);
+  } finally { await f.service().stop(); db.close(); vi.useRealTimers(); }
+});
+
+it.each([true,false])("451: registered physical budget with 100 nested matches, trusted rule present=%s", async present=>{
+  vi.useFakeTimers();
+  const f=fixture(false,true,true,{label:"documents",policyOnly:true,unpinned:true},true);
+  f.root.agents_instructions="trusted";
+  const db=syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const visible={...f.files[0]!,id:"visible",name:"Atlas.txt",parentReference:{driveId:"A",id:"a"}};
+  const folder={id:"vault-id",name:"Vault",folder:{},eTag:'"folder-v1"',parentReference:visible.parentReference};
+  const parentReference={driveId:"A",id:folder.id};
+  const instructions="Private fixture instructions";
+  const rule={...visible,id:"vault-rule",name:"AGENTS.md",parentReference,size:instructions.length,eTag:'"rule-v1"'};
+  const nested=Array.from({length:100},(_,i)=>({...visible,id:"hidden-"+i,name:"Atlas-"+i+".txt",parentReference}));
+  const root={...visible,id:"root-rule",name:"AGENTS.md",size:5,eTag:'"root-v1"'};
+  const rows=[root,folder,...(present?[rule]:[]),...nested,visible];
+  const provider=globalThis.fetch;
+  const calls:string[]=[];
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const url=new URL(input);
+    const path=decodeURIComponent(url.pathname).replace("/v1.0/drives/A/items/","");
+    calls.push(path);
+    if(path==="a:/AGENTS.md:") return Response.json(root);
+    if(path==="root-rule/content") return new Response("rules",{headers:{etag:root.eTag}});
+    if(path==="a/delta") return Response.json({value:rows,"@odata.deltaLink":url.origin+url.pathname+"?token=done"});
+    if(path==="a:/Vault:") return Response.json(folder);
+    if(present && path==="a:/Vault/AGENTS.md:") return Response.json(rule);
+    if(present && path==="a:/Vault/AGENTS.md:/content") return new Response(instructions,{headers:{etag:rule.eTag}});
+    if(path.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
+    if(path==="a:/Atlas.txt:") return Response.json(visible);
+    return provider(input);
+  });
+  publishedFeed.mockClear();
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(calls).toContain("a/delta");
+    expect(publishedFeed).toHaveBeenCalled();
+    // A missing root stops discovery. Acknowledge only the root, never Vault.
+    const challenge=await f.acknowledge({relativeDirectory:""});
+    expect(challenge.acknowledgementRequired).toBe(true);
+    expect(await f.acknowledge({relativeDirectory:"",acknowledgement:challenge.acknowledgement}))
+      .toMatchObject({acknowledgementRequired:false});
+    calls.length=0;
+    const result=await f.run({mode:"filename_ranked",query:"Atlas",search_strategy:"fast",findAll:false});
+    expect(calls).toEqual(["a:/Vault/AGENTS.md:/content",...(present?["a:/Atlas.txt:"]:[])]);
+    expect(result).toMatchObject({ok:true,truncated:false,scan_complete:false,match_satisfied:present,
+      items:present?[{id:"visible",name:"Atlas.txt",relative_path:"Atlas.txt",alias_paths:["Atlas.txt"],
+        verification:"live_metadata"}]:[]});
+    expect(result.coverage?.catalog_no_match).not.toBe(true);
+    expect(JSON.stringify(result)).not.toMatch(/vault|hidden-|Atlas-|AGENTS\.md|Private fixture|rule-v1|continuation|\b10[01]\b/i);
+    // Without nested instructions the same 101 identities must overflow;
+    // silently dropping even one matching file would invalidate this control.
+    if(!present) expect(f.logger.info).toHaveBeenCalledWith(JSON.stringify({
+      event:"microsoft_graph_search_inconclusive",phase:"projection",reason:"budget_exhausted",
+    }));
+  } finally {
+    await f.service().stop();
+    db.close();
+    vi.useRealTimers();
+  }
+});

@@ -24,6 +24,7 @@ type View={
   uniquePhysical?:boolean;
   // Only for hits with independent end-to-end live proof of each matching path.
   independentRoutes?:boolean;
+  preflightRoute?:(path:string)=>Promise<boolean>;
   prepareRoutes?:(paths:string[])=>Promise<boolean>;
   preflight:(root:Target)=>Promise<boolean>;
   source:(target:Target)=>Iterable<FeedItem>|undefined;
@@ -42,6 +43,7 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
     if(!Number.isSafeInteger(limit)||limit<1||limit>100||!view.current()) return deny();
     if(await view.preflight(root)!==true || !view.current()) return deny();
     const independent=view.independentRoutes && view.uniquePhysical && !view.requireComplete;
+    const preflightRoute=independent ? view.preflightRoute : undefined;
     const files:FileRef[]=[];
     const seen=new Set<string>();
     const key=(file:FileRef)=>JSON.stringify([file.driveId,file.itemId]);
@@ -73,7 +75,7 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
       if(!match(file.path)) return;
       if(view.uniquePhysical){
         identities.add(key(file));
-        if(identities.size>limit || output.size>=200) throw routeLimit;
+        if((identities.size>limit && !preflightRoute) || output.size>=200) throw routeLimit;
         if(independent) routes.push(file);
       } else {
         if(routes.length>=limit) return;
@@ -97,6 +99,22 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
       if(aliasFailure) return deny(aliasFailure);
     }
     if(routes.length && view.prepareRoutes && (!await view.prepareRoutes(routes.map(f=>f.path)) || !view.current())) return deny();
+    // Keep the hard route and directory caps above. On overflow, count
+    // only instruction-ready identities before any live file verification.
+    if(preflightRoute && identities.size>limit){
+      identities.clear();
+      let ready=0;
+      for(const file of routes){
+        const permitted=await preflightRoute(file.path);
+        if(!view.current()) return deny();
+        if(permitted!==true) continue;
+        identities.add(key(file));
+        if(identities.size>limit) return deny("budget_exhausted");
+        routes[ready++]=file;
+      }
+      if(!ready) return deny();
+      routes.length=ready;
+    }
     // Strict readers veto the identity. Independent hits discard only the
     // failed path; session and revision drift still invalidate the whole view.
     const rejected=new Set<string>();

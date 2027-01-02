@@ -2736,10 +2736,9 @@ const plugin = defineToolPlugin({
               const reader=connectionReaders.get(api)?.(account ?? "@legacy",bounded,token);
               phase=reader?"filters":"reader";
               if(reader && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced) {
-                const checked:string[][]=[];
+                const checked:Array<()=>boolean>=[];
                 const valid=()=>ready() && connectionReaders.get(api)?.(account ?? "@legacy",bounded,token)===reader &&
-                  checked.every(relativeDirectories=>oneDriveAgentsSessionCache.cachedAcknowledgement({sessionId,agentId:agent,rootPin,
-                    relativeDirectories})==="ready");
+                  checked.every(check=>check());
                 const hits=await exactConnectionHits(reader,root,token,bounded,exact,valid,async directories=>{
                   const size=ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES;
                   for(let i=0;i<directories.length;i+=size){
@@ -2752,13 +2751,19 @@ const plugin = defineToolPlugin({
                         return driveReadInstructionsCandidate(root,relative,token,ONEDRIVE_AGENTS_MAX_FILE_BYTES,
                           signal?AbortSignal.any([bounded,signal]):bounded,fetch);
                       }});
-                    if(!valid() || oneDriveAgentsSessionCache.cachedAcknowledgement({
-                      sessionId,agentId:agent,rootPin,relativeDirectories:batch})!=="ready") return false;
-                    checked.push(batch);
+                    const readyBatch=()=>oneDriveAgentsSessionCache.cachedAcknowledgement({
+                      sessionId,agentId:agent,rootPin,relativeDirectories:batch})==="ready";
+                    if(!valid() || !readyBatch()) return false;
+                    checked.push(readyBatch);
                   }
                   return valid();
                 },path,directOnly,ranked && search_strategy==="fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query),(value,reason,gap,progress)=>{
                   phase=value;projectionReason=reason;projectionGap=gap;feedProgress=progress;
+                },rule=>{
+                  const matches=()=>oneDriveAgentsSessionCache.acknowledgedVersion({sessionId,agentId:agent,rootPin,...rule});
+                  if(!matches()) return false;
+                  checked.push(matches);
+                  return true;
                 });
                 if(hits.length && valid()) {
                   const digest=createHmac("sha256",searchEpochKey)

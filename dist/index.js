@@ -1678,6 +1678,7 @@ async function scopedCandidates(root3, view, match, limit3) {
     if (!Number.isSafeInteger(limit3) || limit3 < 1 || limit3 > 100 || !view.current()) return deny();
     if (await view.preflight(root3) !== true || !view.current()) return deny();
     const independent = view.independentRoutes && view.uniquePhysical && !view.requireComplete;
+    const preflightRoute = independent ? view.preflightRoute : void 0;
     const files = [];
     const seen = /* @__PURE__ */ new Set();
     const key4 = (file) => JSON.stringify([file.driveId, file.itemId]);
@@ -1705,7 +1706,7 @@ async function scopedCandidates(root3, view, match, limit3) {
       if (!match(file.path)) return;
       if (view.uniquePhysical) {
         identities.add(key4(file));
-        if (identities.size > limit3 || output.size >= 200) throw routeLimit;
+        if (identities.size > limit3 && !preflightRoute || output.size >= 200) throw routeLimit;
         if (independent) routes.push(file);
       } else {
         if (routes.length >= limit3) return;
@@ -1729,6 +1730,20 @@ async function scopedCandidates(root3, view, match, limit3) {
       if (aliasFailure) return deny(aliasFailure);
     }
     if (routes.length && view.prepareRoutes && (!await view.prepareRoutes(routes.map((f) => f.path)) || !view.current())) return deny();
+    if (preflightRoute && identities.size > limit3) {
+      identities.clear();
+      let ready = 0;
+      for (const file of routes) {
+        const permitted = await preflightRoute(file.path);
+        if (!view.current()) return deny();
+        if (permitted !== true) continue;
+        identities.add(key4(file));
+        if (identities.size > limit3) return deny("budget_exhausted");
+        routes[ready++] = file;
+      }
+      if (!ready) return deny();
+      routes.length = ready;
+    }
     const rejected = /* @__PURE__ */ new Set();
     for (const file of routes) {
       const identity2 = JSON.stringify([file.driveId, file.itemId]);
@@ -3328,12 +3343,13 @@ async function inspectDelete(root3, path, folder, token2, signal) {
 }
 
 // src/connection-hits.ts
-async function exactConnectionHits(queue, root3, token2, signal, exact, current, prepare2, directory = "", directOnly = false, ranked = false, phase) {
+async function exactConnectionHits(queue, root3, token2, signal, exact, current, prepare2, directory = "", directOnly = false, ranked = false, phase, acknowledged) {
   const score = ranked ? routeRanker(exact) : void 0;
   const prefix = directory ? directory + "/" : "";
   const matches4 = (path) => path.startsWith(prefix) && (!directOnly || !path.slice(prefix.length).includes("/")) && (score ? Number.isFinite(score(path)) : fold2(path.slice(path.lastIndexOf("/") + 1)) === exact);
   const pins2 = [];
   const rows = /* @__PURE__ */ new Map();
+  const nestedRules = /* @__PURE__ */ new Map();
   const routes = /* @__PURE__ */ new Map();
   const identity2 = (file) => JSON.stringify([file.driveId, file.itemId]);
   const verified = /* @__PURE__ */ new Map();
@@ -3350,11 +3366,37 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
     return fetch(url, init);
   };
   const fold2 = (s) => s.normalize("NFC").toLocaleLowerCase("en-US");
+  const preflightRoute = async (path) => {
+    const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+    if (!prepared.has(parent)) {
+      prepared.set(parent, false);
+      try {
+        const chain = ancestors(path);
+        if (!current() || !await prepare2(chain)) return false;
+        if (root3.agents_instructions === "trusted") {
+          let drive = root3.drive_id;
+          for (const directory2 of chain) {
+            drive = rows.get(directory2)?.target?.drive ?? drive;
+            const rules = nestedRules.get(directory2);
+            if (!rules) continue;
+            if (rules.length !== 1) return false;
+            const relativePath = rules[0];
+            const rule = rows.get(relativePath);
+            if (!acknowledged?.({ relativePath, drive, item: rule.id, version: rule.version })) return false;
+          }
+        }
+        prepared.set(parent, true);
+      } catch {
+        return false;
+      }
+    }
+    return prepared.get(parent) === true && current();
+  };
   let projecting = true;
   phase?.("projection");
   const result2 = await queue.candidates({ drive: root3.drive_id, item: root3.item_id }, {
     onFailure: (reason, gap, progress) => {
-      if (projecting) phase?.("projection", reason, gap, progress);
+      if (projecting || reason === "budget_exhausted") phase?.("projection", reason, gap, progress);
       else if (gap) phase?.("prepare", void 0, gap);
     },
     current,
@@ -3364,6 +3406,12 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
     allowed: (path, row) => {
       if (rows.has(path)) throw ambiguousAlias;
       rows.set(path, row);
+      if (!row.folder && path.includes("/") && fold2(row.name) === "agents.md") {
+        const parent = path.slice(0, path.lastIndexOf("/"));
+        const rules = nestedRules.get(parent) ?? [];
+        rules.push(path);
+        nestedRules.set(parent, rules);
+      }
       if (row.target) {
         const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
         const enclosing = pins2.filter((p) => parent === p.path || parent.startsWith(p.path + "/")).sort((a, b) => b.path.length - a.path.length)[0];
@@ -3377,6 +3425,7 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
       }
       return true;
     },
+    preflightRoute,
     prepareRoutes: async (paths2) => {
       projecting = false;
       for (const path of paths2) {
@@ -3388,13 +3437,7 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
     revalidate: async (file) => {
       phase?.("prepare");
       try {
-        const parent = file.path.slice(0, Math.max(0, file.path.lastIndexOf("/")));
-        if (!prepared.has(parent)) {
-          prepared.set(parent, false);
-          if (!current() || !await prepare2(ancestors(file.path))) return false;
-          prepared.set(parent, true);
-        }
-        if (!prepared.get(parent) || !current()) return false;
+        if (!await preflightRoute(file.path) || !current()) return false;
         phase?.("verify");
         const row = rows.get(file.path);
         if (!row?.version) return false;
@@ -16347,12 +16390,7 @@ var plugin = defineToolPlugin({
               phase = reader ? "filters" : "reader";
               if (reader && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced) {
                 const checked = [];
-                const valid2 = () => ready() && connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2) === reader && checked.every((relativeDirectories) => oneDriveAgentsSessionCache.cachedAcknowledgement({
-                  sessionId,
-                  agentId: agent,
-                  rootPin,
-                  relativeDirectories
-                }) === "ready");
+                const valid2 = () => ready() && connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2) === reader && checked.every((check4) => check4());
                 const hits = await exactConnectionHits(reader, root3, token2, bounded2, exact, valid2, async (directories) => {
                   const size = ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES;
                   for (let i = 0; i < directories.length; i += size) {
@@ -16378,13 +16416,14 @@ var plugin = defineToolPlugin({
                         );
                       }
                     });
-                    if (!valid2() || oneDriveAgentsSessionCache.cachedAcknowledgement({
+                    const readyBatch = () => oneDriveAgentsSessionCache.cachedAcknowledgement({
                       sessionId,
                       agentId: agent,
                       rootPin,
                       relativeDirectories: batch
-                    }) !== "ready") return false;
-                    checked.push(batch);
+                    }) === "ready";
+                    if (!valid2() || !readyBatch()) return false;
+                    checked.push(readyBatch);
                   }
                   return valid2();
                 }, path, directOnly, ranked && search_strategy === "fast" && !/\.[\p{L}\p{N}]{1,12}$/u.test(search.query), (value, reason, gap, progress) => {
@@ -16392,6 +16431,11 @@ var plugin = defineToolPlugin({
                   projectionReason = reason;
                   projectionGap = gap;
                   feedProgress = progress;
+                }, (rule) => {
+                  const matches4 = () => oneDriveAgentsSessionCache.acknowledgedVersion({ sessionId, agentId: agent, rootPin, ...rule });
+                  if (!matches4()) return false;
+                  checked.push(matches4);
+                  return true;
                 });
                 if (hits.length && valid2()) {
                   const digest6 = createHmac8("sha256", searchEpochKey).update(JSON.stringify([reader.pageGeneration(), hits])).digest("hex");

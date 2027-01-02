@@ -164,3 +164,21 @@ it("projection distinguishes exhausted traversal from missing coverage",async()=
   expect(projectionFailure(walk,false)).toBeUndefined();
   expect(projectionFailure(walk,false,true)).toBe("budget_exhausted");
 });
+
+it.each(["revoked","route cap","none ready"] as const)("451: overflow preflight fails closed on %s",async cause=>{
+  const v=fixture();
+  let active=true;
+  const preflightRoute=vi.fn(async()=>{
+    if(cause==="revoked") active=false;
+    return cause!=="none ready";
+  });
+  const result=await scopedCandidates(root,{
+    ...v,current:()=>active,uniquePhysical:true,independentRoutes:true,preflightRoute,
+    source:()=>Array.from({length:cause==="route cap"?201:2},(_,i)=>({
+      id:String(i),parent:"root",name:String(i),folder:false
+    }))
+  },()=>true,1);
+  expect(result).toEqual({status:"unavailable",files:[]});
+  expect(preflightRoute).toHaveBeenCalledTimes(cause==="route cap"?0:cause==="revoked"?1:2);
+  expect(v.revalidate).not.toHaveBeenCalled();
+});
