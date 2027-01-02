@@ -278,8 +278,14 @@ it.each(["success","wrong-drive","probe-403","page-403"])("449: registered trust
   try {
     await service.start();
     // Observe the next cycle too: a denied page must discard the queued nested folder.
-    for(let i=0;i<180 && calls.length<=expected.length;i++){
-      await vi.advanceTimersByTimeAsync(calls.length>=expected.length?1000:100);
+    // Real storage I/O during discovery must not consume the refresh clock budget.
+    for(let i=0;i<180 && calls.length<expected.length;i++){
+      await vi.advanceTimersByTimeAsync(100);
+      await new Promise(resolve=>pause(resolve,10));
+    }
+    expect(calls).toEqual(expected);
+    for(let i=0;i<180 && calls.length===expected.length;i++){
+      await vi.advanceTimersByTimeAsync(1000);
       await new Promise(resolve=>pause(resolve,10));
     }
     expect(calls).toEqual([...expected,probe]);
