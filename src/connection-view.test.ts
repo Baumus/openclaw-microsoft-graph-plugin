@@ -182,3 +182,25 @@ it.each(["revoked","route cap","none ready"] as const)("451: overflow preflight 
   expect(preflightRoute).toHaveBeenCalledTimes(cause==="route cap"?0:cause==="revoked"?1:2);
   expect(v.revalidate).not.toHaveBeenCalled();
 });
+
+it.each(["route cap","directory cap","revoked","none ready"] as const)(
+  "451: directory preflight rejects overflow on %s before live verification",async cause=>{
+    const v=fixture(),onFailure=vi.fn();
+    let active=true;
+    const preflightRoute=vi.fn(async()=>{
+      if(cause==="revoked") active=false;
+      return cause!=="none ready";
+    });
+    // 201 aliases, only 67 physical files: the route cap must stand independently.
+    const result=await scopedCandidates(root,{
+      ...v,onFailure,current:()=>active,uniquePhysical:true,independentRoutes:true,
+      preflightRoute,directoryScopedPreflight:true,allowed:()=>true,
+      source:t=>t.drive==="a"?Array.from({length:cause==="directory cap"?102:3},(_,i)=>({
+        id:String(i),name:String(i),parent:"root",folder:true,target:{drive:"b",item:"remote"}
+      })):Array.from({length:67},(_,i)=>({id:String(i),name:String(i),parent:"remote",folder:false}))
+    },()=>true,100);
+    expect(result).toEqual({status:"unavailable",files:[]});
+    expect(onFailure).toHaveBeenCalledWith(cause.endsWith("cap")?"budget_exhausted":"unknown");
+    expect(preflightRoute).toHaveBeenCalledTimes(cause==="directory cap"?0:cause==="revoked"?1:3);
+    expect(v.revalidate).not.toHaveBeenCalled();
+  });
