@@ -28,7 +28,13 @@ export class FeedFailure extends Error {
   }
 }
 
-export function stageFeed(host: FeedHost, base: FeedBase) {
+export type PagingSample={pages:"few"|"several"|"many";age:"recent"|"extended"|"long"};
+type FeedPass={
+  (signal:AbortSignal,budget:number):Promise<"pending"|"published"|{throttled:FeedFailure}>;
+  paging?(now:number):PagingSample|undefined;
+};
+
+export function stageFeed(host: FeedHost, base: FeedBase):FeedPass {
   const changes = new Map<string, Change>();
   const seen = new Set<string>();
   let cursor = base.checkpoint;
@@ -37,7 +43,8 @@ export function stageFeed(host: FeedHost, base: FeedBase) {
   let closed = false;
   let active = false;
   let deferred:{checkpoint:string;check:(signal:AbortSignal)=>Promise<Change[]|undefined>}|undefined;
-  return async function advance(signal: AbortSignal, budget: number): Promise<"pending"|"published"|{throttled:FeedFailure}> {
+  let accepted=0;
+  const advance:FeedPass=async (signal,budget)=>{
     if (closed || active || !Number.isSafeInteger(budget) || budget < 1) throw Error("invalid_feed_pass");
     active = true;
     const fence = () => {
@@ -80,6 +87,7 @@ export function stageFeed(host: FeedHost, base: FeedBase) {
         if (page.next !== undefined) {
           if (!page.next || page.checkpoint !== undefined || seen.has(page.next)) throw Error("invalid_feed_page");
           cursor = page.next;
+          accepted++;
           continue;
         }
         if ("partial" in page && page.partial===true) {
@@ -91,6 +99,7 @@ export function stageFeed(host: FeedHost, base: FeedBase) {
         if (!page.checkpoint) throw Error("missing_checkpoint");
         fence();
         const check=host.supplement?.([...changes.values()]);
+        accepted++;
         if(check){deferred={checkpoint:page.checkpoint,check};continue;}
         closed = true;
         if (!host.commit(base, [...changes.values()], page.checkpoint, observedAt)) throw Error("obsolete_feed");
@@ -105,4 +114,13 @@ export function stageFeed(host: FeedHost, base: FeedBase) {
       if (closed) { changes.clear(); seen.clear(); }
     }
   };
+  advance.paging=now=>{
+    if(closed || !accepted || observedAt===undefined || now<observedAt) return;
+    // Diagnostic bands only; never used for freshness or scheduling.
+    const elapsed=now-observedAt;
+    if(accepted<10 && elapsed<60_000) return; // ordinary early paging
+    return {pages:accepted<10?"few":accepted<100?"several":"many",
+      age:elapsed<60_000?"recent":elapsed<300_000?"extended":"long"};
+  };
+  return advance;
 }

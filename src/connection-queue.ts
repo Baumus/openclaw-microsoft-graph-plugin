@@ -546,7 +546,8 @@ export function connectionQueue(roots:(Target & {localOnly?:boolean;discoverLink
         if(!targets.has(id)) return "unscheduled";
         const now=Date.now();
         if(throttledUntil>now || (due.get(id)??0)>now) return "backoff";
-        if(pending.has(id)) return "paging";
+        const continuation=pending.get(id);
+        if(continuation) return continuation.pass.paging?.(now) ?? "paging";
         if(!due.has(id)) return "loading";
         return snapshots.has(id) ? "restored" : "queued";
       };

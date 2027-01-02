@@ -36,12 +36,17 @@ function resetDiagnostics(info) {
 function logInconclusive(info, phase, reason, gap, progress) {
   try {
     if (!phases.includes(phase)) return;
+    const state = phase === "projection" && reason === "incomplete_projection" && gap === "link_unconfirmed" ? progress : void 0;
+    const { pages: pages2, age } = state && typeof state === "object" ? state : { pages: void 0, age: void 0 };
+    const sampled = (pages2 === "few" || pages2 === "several" || pages2 === "many") && (age === "recent" || age === "extended" || age === "long");
     info(JSON.stringify({
       event: "microsoft_graph_search_inconclusive",
       phase,
       reason: phase === "projection" && reason && reasons.includes(reason) ? reason : void 0,
       gap: (phase === "projection" || phase === "prepare") && gap && gaps.includes(gap) ? gap : void 0,
-      progress: phase === "projection" && reason === "incomplete_projection" && gap === "link_unconfirmed" && progress && states.includes(progress) ? progress : void 0
+      progress: sampled ? "paging" : state && states.includes(state) ? state : void 0,
+      pass_pages: sampled ? pages2 : void 0,
+      pass_age: sampled ? age : void 0
     }));
   } catch {
   }
@@ -1525,7 +1530,8 @@ function stageFeed(host, base) {
   let closed = false;
   let active = false;
   let deferred;
-  return async function advance(signal, budget) {
+  let accepted = 0;
+  const advance = async (signal, budget) => {
     if (closed || active || !Number.isSafeInteger(budget) || budget < 1) throw Error("invalid_feed_pass");
     active = true;
     const fence = () => {
@@ -1565,6 +1571,7 @@ function stageFeed(host, base) {
         if (page3.next !== void 0) {
           if (!page3.next || page3.checkpoint !== void 0 || seen.has(page3.next)) throw Error("invalid_feed_page");
           cursor2 = page3.next;
+          accepted++;
           continue;
         }
         if ("partial" in page3 && page3.partial === true) {
@@ -1576,6 +1583,7 @@ function stageFeed(host, base) {
         if (!page3.checkpoint) throw Error("missing_checkpoint");
         fence();
         const check4 = host.supplement?.([...changes.values()]);
+        accepted++;
         if (check4) {
           deferred = { checkpoint: page3.checkpoint, check: check4 };
           continue;
@@ -1596,6 +1604,16 @@ function stageFeed(host, base) {
       }
     }
   };
+  advance.paging = (now) => {
+    if (closed || !accepted || observedAt === void 0 || now < observedAt) return;
+    const elapsed = now - observedAt;
+    if (accepted < 10 && elapsed < 6e4) return;
+    return {
+      pages: accepted < 10 ? "few" : accepted < 100 ? "several" : "many",
+      age: elapsed < 6e4 ? "recent" : elapsed < 3e5 ? "extended" : "long"
+    };
+  };
+  return advance;
 }
 
 // src/connection-paths.ts
@@ -5899,7 +5917,8 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         if (!targets2.has(id4)) return "unscheduled";
         const now = Date.now();
         if (throttledUntil > now || (due.get(id4) ?? 0) > now) return "backoff";
-        if (pending.has(id4)) return "paging";
+        const continuation2 = pending.get(id4);
+        if (continuation2) return continuation2.pass.paging?.(now) ?? "paging";
         if (!due.has(id4)) return "loading";
         return snapshots.has(id4) ? "restored" : "queued";
       };
