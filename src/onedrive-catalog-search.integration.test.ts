@@ -5862,6 +5862,73 @@ it.each(["single","denied","reverse","paging","both"] as const)("M1-route: %s al
   }finally{await f.service().stop();db.close();vi.useRealTimers();}
 });
 
+it("451: revoking one alias during pagination preserves independently verified access to the same item", async () => {
+  vi.useFakeTimers();
+  const f = fixture(false, true, true, undefined, true);
+  f.root.path = "/";
+  delete f.root.shortcut_bindings;
+  f.root.agents_instructions = "trusted";
+  const db = syntheticLease(), provider = globalThis.fetch;
+  f.files.splice(2);
+  f.files[0]!.name = "Atlas.txt";
+  f.files[1]!.name = "Atlas Report.txt";
+  let revoked = false, denials = 0;
+  vi.stubGlobal("fetch", async (input: string) => {
+    const path = decodeURIComponent(new URL(input).pathname);
+    if (path.includes("AGENTS.md")) return Response.json({ error: { code: "itemNotFound" } }, { status: 404 });
+    if (revoked && path.endsWith("/A/items/a:/Mirror:")) {
+      denials++;
+      return Response.json({ error: { code: "accessDenied" } }, { status: 403 });
+    }
+    return provider(input);
+  });
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    const params = { accountId: "work", location: undefined, rootLabel: f.root.label,
+      mode: "filename_ranked", query: "Atlas", search_strategy: "fast", findAll: false, limit: 1 };
+    const first = await f.run(params);
+    expect(first).toMatchObject({ items: [{ id: "f0", alias_paths: ["Mirror/Atlas.txt", "Shared/Atlas.txt"] }],
+      continuation: expect.any(String), truncated: true });
+
+    revoked = true;
+    const resumed = await f.run({ ...params, continuation: first.continuation });
+    expect(denials).toBeGreaterThan(0);
+    expect(resumed.error).toBeTruthy();
+    expect(resumed.items).toBeUndefined();
+    expect(resumed.continuation).toBeUndefined();
+
+    denials = 0;
+    const denied = await f.run({ ...params, relativePath: "Mirror" });
+    expect(denials).toBeGreaterThan(0);
+    expect(denied.items ?? []).toEqual([]);
+    expect(denied.continuation).toBeUndefined();
+    for (const result of [resumed, denied]) {
+      expect(result.coverage?.catalog_no_match).not.toBe(true);
+      expect(JSON.stringify(result)).not.toContain("Mirror");
+    }
+
+    const download = await f.download({ accountId: "work", root_label: f.root.label, relative_path: "Mirror/Atlas.txt" });
+    expect(download).toMatchObject({ ok: false });
+    expect(JSON.stringify(download)).not.toContain("Mirror");
+    expect(f.calls).not.toContain("/drives/B/items/f0/content");
+
+    const retry = await f.run({ ...params, limit: 2 });
+    expect(retry.items).toMatchObject([
+      { id: "f0", alias_paths: ["Shared/Atlas.txt"] },
+      { id: "f1", alias_paths: ["Shared/Atlas Report.txt"] },
+    ]);
+    expect(JSON.stringify(retry)).not.toContain("Mirror");
+
+    f.calls.length = 0;
+    const fresh = await f.run({ ...params, relativePath: "Shared" });
+    expect(fresh.items).toMatchObject([{ id: "f0", relative_path: "Shared/Atlas.txt", alias_paths: ["Shared/Atlas.txt"] }]);
+    expect(f.calls).toContain("/drives/A/items/a:/Shared:");
+    expect(f.calls).toContain("/drives/B/items/b:/Atlas.txt:");
+    expect(JSON.stringify(fresh)).not.toContain("Mirror");
+  } finally { await f.service().stop(); db.close(); vi.useRealTimers(); }
+});
+
 it("M1-route: rechecks the last allowed route on resume",async()=>{
   vi.useFakeTimers();
   const f=fixture(false,true,true,undefined,true);
