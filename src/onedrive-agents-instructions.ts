@@ -305,7 +305,7 @@ export class OneDriveAgentsSessionCache {
     return created;
   }
 
-  private async candidate(root: RootCache, relativePath: string, load: LoadCandidate, signal: AbortSignal | undefined): Promise<{ entry: CacheEntry; source: "cache" | "coalesced" | "load" }> {
+  private async candidate(root: RootCache, relativePath: string, load: LoadCandidate, signal: AbortSignal | undefined, check?: () => void): Promise<{ entry: CacheEntry; source: "cache" | "coalesced" | "load" }> {
     signal?.throwIfAborted();
     const cached = root.entries.get(relativePath);
     if (cached) return { entry: cached, source: "cache" };
@@ -317,7 +317,9 @@ export class OneDriveAgentsSessionCache {
     if (root.abortController.signal.aborted) onRootAbort();
     else root.abortController.signal.addEventListener("abort", onRootAbort, { once: true });
     const pending = (async () => {
-      const entry = decodeInstruction(relativePath, await load(relativePath, controller.signal));
+      const bytes = await load(relativePath, controller.signal);
+      check?.();
+      const entry = decodeInstruction(relativePath, bytes);
       if (root.closed) throw new Error("instruction_session_ended");
       if (root.firstContentLoadAt === undefined) root.firstContentLoadAt = root.lastAccess;
       root.entries.set(relativePath, entry);
@@ -368,6 +370,7 @@ export class OneDriveAgentsSessionCache {
   }
 
   async discoverMany(params: {
+    check?: () => void;
     sessionId: string;
     agentId: string;
     rootPin: string;
@@ -385,7 +388,8 @@ export class OneDriveAgentsSessionCache {
     const paths = candidatePathsForDirectories(directories);
     const relativeDirectory = directories[0];
     const root = this.root(sessionId, agentId, rootPin, params.now ?? Date.now());
-    const rootResult = await this.candidate(root, paths[0], load, signal);
+    const rootResult = await this.candidate(root, paths[0], load, signal, params.check);
+    params.check?.();
     this.assertActive(root);
     if (!rootResult.entry.present) {
       return {
@@ -396,7 +400,8 @@ export class OneDriveAgentsSessionCache {
       };
     }
     const parallelism = Math.max(1, Math.min(params.parallelism ?? ONEDRIVE_AGENTS_MAX_PARALLEL, ONEDRIVE_AGENTS_MAX_PARALLEL));
-    const nested = await mapBounded(paths.slice(1), parallelism, (path) => this.candidate(root, path, load, signal));
+    const nested = await mapBounded(paths.slice(1), parallelism, (path) => this.candidate(root, path, load, signal, params.check));
+    params.check?.();
     this.assertActive(root);
     const resolved = [rootResult, ...nested];
     const outputBytes = resolved.reduce((total, { entry }) => total + (entry.present ? entry.bytes : 0), 0);
