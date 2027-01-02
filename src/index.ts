@@ -55,7 +55,7 @@ import { prepareMailDelta } from "./mail-delta.js";
 import { ContinuationStore, normalizedCriteria, type ContinuationBinding } from "./continuation.js";
 import { boundedCollectionOutput, modelTextBytes } from "./collection-output.js";
 import { authorizeOperation, authorizeRoot, GraphPolicySchema, mailDeltaResource, mailDeltaScope, normalizeRelativePath, validatePolicy, type AllowedRoot, type GraphPolicy, type OneDriveOperation } from "./policy.js";
-import { base64DecodedByteLengthStrict, base64JsonResponseLimit, canonicalGraphContinuation, validTransferContentType, decodeBase64Strict, DIRECT_ATTACHMENT_MAX_BYTES, driveDelete, driveList, driveListContinuation, driveMetadataUpdate, drivePath, driveRead, driveReadInstructionsCandidate, driveSearchPath, driveSearchScoped, driveWriteSource, graphOperationSignal, graphRequest, normalizeDriveSearch, ONEDRIVE_READ_MAX_BYTES, ONEDRIVE_SIMPLE_UPLOAD_MAX_BYTES, ONEDRIVE_WRITE_MAX_BYTES, OUTLOOK_ATTACHMENT_MAX_BYTES, safeId, TODO_ATTACHMENT_MAX_BYTES, uploadAttachmentSession, validateDriveFolderInput, validateDriveMetadataInput, validateDriveWriteBytes, type DriveUploadSource } from "./graph.js";
+import { base64DecodedByteLengthStrict, base64JsonResponseLimit, canonicalGraphContinuation, validTransferContentType, decodeBase64Strict, DIRECT_ATTACHMENT_MAX_BYTES, driveDelete, driveList, driveListContinuation, driveMetadataUpdate, drivePath, driveRead, driveReadInstructionsCandidate, driveReadResolvedInstruction, driveSearchPath, driveSearchScoped, driveWriteSource, graphOperationSignal, graphRequest, normalizeDriveSearch, ONEDRIVE_READ_MAX_BYTES, ONEDRIVE_SIMPLE_UPLOAD_MAX_BYTES, ONEDRIVE_WRITE_MAX_BYTES, OUTLOOK_ATTACHMENT_MAX_BYTES, safeId, TODO_ATTACHMENT_MAX_BYTES, uploadAttachmentSession, validateDriveFolderInput, validateDriveMetadataInput, validateDriveWriteBytes, type DriveUploadSource } from "./graph.js";
 import { ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES, ONEDRIVE_AGENTS_MAX_FILE_BYTES, ONEDRIVE_AGENTS_MAX_PARALLEL, OneDriveAgentsSessionCache, oneDriveAgentsSessionCache } from "./onedrive-agents-instructions.js";
 
 import { MAX_REPLY_HISTORY_BYTES, prependReplyHtml, replyFragment } from "./mail-reply.js";
@@ -830,7 +830,7 @@ async function oneDriveAgentsInstructionsForDirectories(config: RuntimeConfig, c
           const localOnly = { ...root, shortcut_bindings: [] };
           const target = await resolveOneDriveShortcutPath(localOnly, relativePath, accessToken, providerBounded);
           if (!target.metadata?.file) return null;
-          return driveReadInstructionsCandidate(root, relativePath, accessToken, ONEDRIVE_AGENTS_MAX_FILE_BYTES, providerBounded, fetch, target.pathname);
+          return driveReadResolvedInstruction(root, relativePath, accessToken, ONEDRIVE_AGENTS_MAX_FILE_BYTES, providerBounded, fetch, target);
         } catch (error) { if (error instanceof Error && error.message === "item_not_found") return null; throw error; }
       }
       return candidateReader(root, relativePath, accessToken, ONEDRIVE_AGENTS_MAX_FILE_BYTES, providerBounded);
@@ -2791,13 +2791,16 @@ const plugin = defineToolPlugin({
                       if(missingRules.size<=ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES) missingRules.add(relative);
                     }
                     return visible;
-                  },relative=>{
+                  },(relative,drive,row)=>{
                     const name=fold(relative.slice(relative.lastIndexOf("/")+1));
                     if (name===exact) return true;
                     if (name!=="agents.md") return false;
+                    if(relative!=="AGENTS.md") return !oneDriveAgentsSessionCache.acknowledgedVersion({
+                      sessionId,agentId:agent,rootPin,relativePath:relative,drive,item:row.id,version:row.version
+                    });
                     // A cached absent root short-circuits descendant discovery.
                     // Only an acknowledged, present root rule may clear this guard.
-                    return relative!=="AGENTS.md" || oneDriveAgentsSessionCache.cachedAcknowledgement({
+                    return oneDriveAgentsSessionCache.cachedAcknowledgement({
                       sessionId,agentId:agent,rootPin,relativeDirectories:[""],requirePresentRoot:true
                     })!=="ready";
                   },proof=>{limited=proof;},{directory:path,directOnly:!!directOnly});
@@ -2923,7 +2926,7 @@ const plugin = defineToolPlugin({
                     try {
                       const local = await resolveOneDriveShortcutPath({ ...root, shortcut_bindings: [] }, relative, token, guard, liveFetch);
                       if (!local.metadata?.file) return null;
-                      return await driveReadInstructionsCandidate(root, relative, token, ONEDRIVE_AGENTS_MAX_FILE_BYTES, guard, liveFetch, local.pathname);
+                      return await driveReadResolvedInstruction(root, relative, token, ONEDRIVE_AGENTS_MAX_FILE_BYTES, guard, liveFetch, local);
                     } catch (error) {
                       if (error instanceof Error && error.message === "item_not_found") return null;
                       throw error;

@@ -1285,6 +1285,17 @@ async function driveReadInstructionsCandidate(root3, relativePath, token2, maxBy
     throw error;
   }
 }
+async function driveReadResolvedInstruction(root3, relativePath, token2, maxBytes3, signal, fetchFn, target) {
+  const version3 = target.metadata.eTag;
+  let witnessed = false;
+  const bytes = await driveReadInstructionsCandidate(root3, relativePath, token2, maxBytes3, signal, async (input, init) => {
+    const response = await fetchFn(input, init);
+    witnessed = response.status === 200 && !response.headers.has("content-range") && response.headers.get("etag") === version3;
+    return response;
+  }, target.pathname);
+  if (!bytes || !witnessed || typeof version3 !== "string" || version3.length > 1024 || !/^"[^"\x00-\x20\x7f]+"$/.test(version3)) return bytes;
+  return { bytes, binding: { drive: target.ref.drive, item: target.ref.id, version: version3 } };
+}
 function canonicalDriveUploadUrl(value) {
   if (typeof value !== "string" || value.length < 1 || value.length > 8192 || value.includes("\\") || /[\u0000-\u001f\u007f]/.test(value)) throw new Error("invalid_provider_response");
   let url;
@@ -6914,7 +6925,8 @@ function candidatePathsForDirectories(relativeDirectories) {
   }
   return [...paths2];
 }
-function decodeInstruction(relativePath, bytes) {
+function decodeInstruction(relativePath, candidate) {
+  const { bytes, binding } = candidate && !(candidate instanceof Uint8Array) ? candidate : { bytes: candidate, binding: void 0 };
   if (bytes === null) return { present: false, relativePath };
   if (bytes.byteLength > ONEDRIVE_AGENTS_MAX_FILE_BYTES) throw new Error("instruction_file_too_large");
   let content;
@@ -6925,6 +6937,7 @@ function decodeInstruction(relativePath, bytes) {
   }
   return {
     present: true,
+    binding,
     relativePath,
     content,
     bytes: bytes.byteLength,
@@ -7005,6 +7018,14 @@ var OneDriveAgentsSessionCache = class {
       return receiptMatches(receiptForChain(root3, chainHash), params.acknowledgement) ? "ready" : "invalid";
     }
     return chain.every((entry) => root3.acknowledgedEntries.has(`${entry.relativePath}\0${entry.sha256}`)) ? "ready" : "discover";
+  }
+  /** Match only a witnessed read of this exact logical rule, never an absent cache entry. */
+  acknowledgedVersion(params) {
+    const { sessionId, agentId, rootPin, relativePath, drive, item: item2, version: version3 } = params;
+    const directory = relativePath.slice(0, relativePath.lastIndexOf("/"));
+    if (!version3 || relativePath !== directory + "/AGENTS.md" || this.cachedAcknowledgement({ sessionId, agentId, rootPin, relativeDirectories: [directory], requirePresentRoot: true }) !== "ready") return false;
+    const entry = this.roots.get(rootCacheKey(sessionId, agentId, rootPin))?.entries.get(relativePath);
+    return !!entry?.present && entry.binding?.drive === drive && entry.binding.item === item2 && entry.binding.version === version3;
   }
   prune(now) {
     for (const root3 of [...this.roots.values()]) {
@@ -14322,7 +14343,7 @@ async function oneDriveAgentsInstructionsForDirectories(config, context, params,
           const localOnly = { ...root3, shortcut_bindings: [] };
           const target = await resolveOneDriveShortcutPath(localOnly, relativePath, accessToken, providerBounded);
           if (!target.metadata?.file) return null;
-          return driveReadInstructionsCandidate(root3, relativePath, accessToken, ONEDRIVE_AGENTS_MAX_FILE_BYTES, providerBounded, fetch, target.pathname);
+          return driveReadResolvedInstruction(root3, relativePath, accessToken, ONEDRIVE_AGENTS_MAX_FILE_BYTES, providerBounded, fetch, target);
         } catch (error) {
           if (error instanceof Error && error.message === "item_not_found") return null;
           throw error;
@@ -16372,11 +16393,20 @@ var plugin = defineToolPlugin({
                     }
                     return visible;
                   },
-                  (relative2) => {
+                  (relative2, drive, row) => {
                     const name3 = fold2(relative2.slice(relative2.lastIndexOf("/") + 1));
                     if (name3 === exact) return true;
                     if (name3 !== "agents.md") return false;
-                    return relative2 !== "AGENTS.md" || oneDriveAgentsSessionCache.cachedAcknowledgement({
+                    if (relative2 !== "AGENTS.md") return !oneDriveAgentsSessionCache.acknowledgedVersion({
+                      sessionId,
+                      agentId: agent,
+                      rootPin,
+                      relativePath: relative2,
+                      drive,
+                      item: row.id,
+                      version: row.version
+                    });
+                    return oneDriveAgentsSessionCache.cachedAcknowledgement({
                       sessionId,
                       agentId: agent,
                       rootPin,
@@ -16550,7 +16580,7 @@ var plugin = defineToolPlugin({
                     try {
                       const local = await resolveOneDriveShortcutPath({ ...root3, shortcut_bindings: [] }, relative2, token2, guard, liveFetch);
                       if (!local.metadata?.file) return null;
-                      return await driveReadInstructionsCandidate(root3, relative2, token2, ONEDRIVE_AGENTS_MAX_FILE_BYTES, guard, liveFetch, local.pathname);
+                      return await driveReadResolvedInstruction(root3, relative2, token2, ONEDRIVE_AGENTS_MAX_FILE_BYTES, guard, liveFetch, local);
                     } catch (error) {
                       if (error instanceof Error && error.message === "item_not_found") return null;
                       throw error;

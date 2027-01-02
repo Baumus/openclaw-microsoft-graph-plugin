@@ -5632,3 +5632,51 @@ it("M1-route: rechecks the last allowed route on resume",async()=>{
     expect(second.coverage?.catalog_no_match).not.toBe(true);
   }finally{await f.service().stop();db.close();vi.useRealTimers();}
 });
+
+it.each(["unchanged","changed","replaced","new","unacknowledged","missing version","missing content tag","raced read","expired"])(
+  "451: nested instruction dated miss: %s", async scenario=>{
+  vi.useFakeTimers();
+  const f=fixture(false,false,true,{label:"documents",policyOnly:true,unpinned:true},true);
+  f.root.agents_instructions="trusted";
+  const db=syntheticLease();
+  isolated.mockReturnValue(Object.freeze({account:"@legacy",tenant:"demo",principal:"fixture",epoch:"one",db,key:randomBytes(32)}));
+  const provider=globalThis.fetch;
+  const calls:string[]=[];
+  const root={...f.files[0],name:"AGENTS.md",id:"root-rule",size:5,eTag:'"root-v1"'};
+  const folder={id:"local",name:"Local",folder:{},parentReference:root.parentReference,eTag:"v1"};
+  const rule={...root,id:"nested-rule",parentReference:{driveId:"A",id:"local"},eTag:'"nested-v1"'};
+  const delta={...rule,id:scenario==="replaced"?"replacement":rule.id,
+    eTag:scenario==="changed"?'"nested-v2"':scenario==="missing version"?undefined:rule.eTag};
+  vi.stubGlobal("fetch",async(input:string)=>{
+    const path=decodeURIComponent(new URL(input).pathname);
+    calls.push(path);
+    if(path.endsWith("/a:/AGENTS.md:")) return Response.json(root);
+    if(path.endsWith("/a:/Local:")) return Response.json(folder);
+    if(path.endsWith("/local:/AGENTS.md:")) return scenario==="new"
+      ? Response.json({error:{code:"itemNotFound"}},{status:404}) : Response.json(rule);
+    if(path.endsWith("/root-rule/content")) return new Response("rules",{headers:{etag:root.eTag}});
+    if(path.endsWith("/nested-rule/content")) return new Response("local",{headers:scenario==="missing content tag"
+      ? {} : {etag:scenario==="raced read"?'"other"':rule.eTag}});
+    if(path.endsWith("/a/delta")) return Response.json({value:[root,folder,delta],"@odata.deltaLink":new URL(input).origin+new URL(input).pathname+"?token=done"});
+    return provider(input);
+  });
+  const miss=()=>f.run({mode:"filename_exact",query:"Absent451.pdf",findAll:false});
+  try {
+    f.service().start();
+    await vi.advanceTimersByTimeAsync(10000);
+    calls.length=0; // Isolate registered tool calls from background inventory.
+    const challenge=await f.acknowledge({relativeDirectory:"Local"});
+    expect(challenge.acknowledgementRequired).toBe(true);
+    if(scenario!=="unacknowledged") expect(await f.acknowledge({relativeDirectory:"Local",acknowledgement:challenge.acknowledgement}))
+      .toMatchObject({acknowledgementRequired:false});
+    expect(calls.filter(path=>path.endsWith("/children"))).toEqual([]);
+    if(scenario==="expired") vi.setSystemTime(Date.now()+24*60*60*1000);
+    calls.length=0;
+    const result=await miss();
+    if(scenario==="unchanged") {
+      expect(result.coverage).toMatchObject({catalog_status:"synced",catalog_no_match:true,catalog_as_of:expect.any(String)});
+      expect(calls).toEqual([]);
+    } else expect(result.coverage?.catalog_no_match).not.toBe(true);
+    expect(calls.filter(path=>path.endsWith("/children"))).toEqual([]);
+  } finally { await f.service().stop(); db.close(); vi.useRealTimers(); }
+});
