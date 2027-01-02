@@ -33,10 +33,15 @@ export function logInconclusive(info:(line:string)=>void,
   phase:Phase,reason?:ProjectionReason,gap?:ProjectionGap,progress?:FeedProgress) {
   try {
     if(!phases.includes(phase)) return;
+    const state=phase==="projection" && reason==="incomplete_projection" && gap==="link_unconfirmed"
+      ? progress : undefined;
+    const {pages,age}=state && typeof state==="object" ? state : {pages:undefined,age:undefined};
+    const sampled=(pages==="few" || pages==="several" || pages==="many") &&
+      (age==="recent" || age==="extended" || age==="long");
     info(JSON.stringify({event:"microsoft_graph_search_inconclusive",phase,
       reason:phase==="projection" && reason && reasons.includes(reason)?reason:undefined,
       gap:(phase==="projection" || phase==="prepare") && gap && gaps.includes(gap)?gap:undefined,
-      progress:phase==="projection" && reason==="incomplete_projection" && gap==="link_unconfirmed" &&
-        progress && states.includes(progress)?progress:undefined}));
+      progress:sampled?"paging":state && states.includes(state)?state:undefined,
+      pass_pages:sampled?pages:undefined,pass_age:sampled?age:undefined}));
   } catch { /* Diagnostics cannot change the result. */ }
 }

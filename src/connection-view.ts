@@ -1,9 +1,9 @@
 import {logicalFiles} from "./connection-paths.js";
-import {partitionRows,type FeedItem} from "./connection-feed.js";
+import {partitionRows,type FeedItem,type PagingSample} from "./connection-feed.js";
 
 type Target={drive:string;item:string};
 type FileRef={driveId:string;itemId:string;path:string};
-export type FeedProgress="queued"|"loading"|"paging"|"backoff"|"unscheduled"|"restored";
+export type FeedProgress="queued"|"loading"|"paging"|"backoff"|"unscheduled"|"restored"|PagingSample;
 export type ProjectionGap=`${"root"|"link"}_${"unconfirmed"|"missing"|"probe"|"scan"|"failed"|"other"}`;
 export type ProjectionReason="incomplete_projection"|"ambiguous_alias"|"budget_exhausted"|"stale_revision"|"unknown";
 export const ambiguousAlias=Symbol("ambiguous_alias");
