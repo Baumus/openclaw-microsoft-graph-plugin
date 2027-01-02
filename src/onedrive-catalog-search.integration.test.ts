@@ -5531,6 +5531,9 @@ it.each(["single","denied","reverse","paging","both"] as const)("M1-route: %s al
     f.service().start();
     await vi.advanceTimersByTimeAsync(10000);
     if(scenario==="paging")expect(pages).toBeGreaterThan(1);
+    const revision=()=>db.prepare("SELECT rev FROM connection_v1").get()?.rev;
+    const beforeHits=scenario==="paging"?revision():undefined;
+    const beforePages=pages;
     f.calls.length=0;
     const params={accountId:"work",location:undefined,rootLabel:f.root.label,
       mode:"filename_exact",query:"Müller-007.txt",search_strategy:"fast",findAll:false};
@@ -5547,6 +5550,13 @@ it.each(["single","denied","reverse","paging","both"] as const)("M1-route: %s al
     expect(await f.otherSearch(params)).toMatchObject({ok:false,error:"access_denied"});
     if(scenario==="paging"){
       const absent=await f.run({...params,query:"Absent.txt"});
+      expect(beforeHits).toBeDefined();
+      expect(revision()).toBe(beforeHits);
+      expect(pages).toBe(beforePages);
+      expect(absent.error).toBeUndefined();
+      expect(absent.coverage?.catalog_status).toBe("partial");
+      expect(absent.coverage?.catalog_as_of).toBeUndefined();
+      expect(f.calls.filter(p=>p.endsWith("/children")||p.endsWith("/delta")||p.includes("/search("))).toEqual([]);
       expect(absent.items).toEqual([]);
       expect(absent.coverage?.catalog_no_match).not.toBe(true);
     }
