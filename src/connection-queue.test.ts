@@ -157,6 +157,10 @@ it.each(["expiry","pending","error"] as const)("451: suppresses a prior miss on 
       else await pass(signal);
     }
     expect(miss()).toBeUndefined();
+    const limited=vi.fn();
+    expect(pass.proveMiss(a,()=>true,()=>true,()=>false,limited)).toBeUndefined();
+    if(fault==="expiry") expect(limited.mock.calls).toEqual([[{status:"stale",reason:"overdue",oldest:start}]]);
+    else expect(limited).not.toHaveBeenCalled();
   } finally {vi.useRealTimers();}
 });
 

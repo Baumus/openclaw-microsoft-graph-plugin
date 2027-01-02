@@ -5,6 +5,12 @@ Only report it when coverage.catalog_no_match is true. Include the requested sco
 filters and coverage.catalog_as_of (UTC). No implication of global uniqueness.
 Live metadata verification still applies to every returned candidate.
 
+For an exact connection search, `catalog_oldest_contribution` (UTC) dates
+only the oldest known valid contribution when coverage is partial
+(`incomplete_coverage`) or stale (`overdue`). It is not a scope timestamp
+or a negative result. Do not infer absence from either status. A busy
+worker cannot certify a miss.
+
 ## Evidence and bounds
 
 - onedrive-sync.ts persists complete targets only after the round ends, excluding

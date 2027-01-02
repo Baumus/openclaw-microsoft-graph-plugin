@@ -5170,14 +5170,23 @@ function replaceOneDriveCatalog(scope, data) {
 
 // src/connection-coverage.ts
 function connectionCoverage(sources2, discoveryComplete, now, query) {
-  if (!sources2.some((s) => s.kind !== "gap")) return { status: "unavailable" };
-  if (!discoveryComplete || !Number.isSafeInteger(now)) return { status: "partial" };
+  if (!sources2.some((s) => s.kind !== "gap")) return { status: "unavailable", reason: "no_inventory" };
+  const validClock = Number.isSafeInteger(now);
+  let complete = discoveryComplete && validClock;
   let oldest = Infinity;
   for (const s of sources2) {
-    if (s.kind !== "delta" || !s.terminal || !s.generation || s.generation !== s.checkpointGeneration || !Number.isSafeInteger(s.successMs) || s.successMs <= 0 || s.successMs > now) return { status: "partial" };
+    if (!validClock || s.kind !== "delta" || !s.terminal || !s.generation || s.generation !== s.checkpointGeneration || !Number.isSafeInteger(s.successMs) || s.successMs <= 0 || s.successMs > now) {
+      complete = false;
+      continue;
+    }
     oldest = Math.min(oldest, s.successMs);
   }
-  if (now - oldest >= catalogFreshMs) return { status: "stale" };
+  if (!complete) return {
+    status: "partial",
+    reason: "incomplete_coverage",
+    ...Number.isFinite(oldest) ? { oldest } : {}
+  };
+  if (now - oldest >= catalogFreshMs) return { status: "stale", reason: "overdue", oldest };
   if (query.deterministic && query.exhausted && !query.anyHit)
     return { status: "synced", oldest, noMatch: true };
   return { status: "synced", oldest };
@@ -5602,10 +5611,10 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
     },
     // Host-only: a miss over the entire reachable tree implies a miss in
     // any narrower authorized projection. Never disclose a hit or its path.
-    proveMiss(root3, authorized, allowed, match, onStale, scope) {
+    proveMiss(root3, authorized, allowed, match, onLimited, scope) {
       const start2 = revision;
-      const ready = () => !invalid2 && !busy && revision === start2 && current() && authorized() && rootIds.includes(key(root3)) && confirmed.has(key(root3));
-      if (!ready()) return void 0;
+      const ready = () => !invalid2 && revision === start2 && current() && authorized() && rootIds.includes(key(root3)) && confirmed.has(key(root3));
+      if (!ready() || busy && !onLimited) return void 0;
       const directory = scope?.directory ?? "";
       const prefix = directory ? directory + "/" : "";
       let reached = 0, matched = false;
@@ -5633,9 +5642,9 @@ function connectionQueue(roots, current, load, store2, children2, retention, aut
         matched ||= match(file.path, file.driveId, row);
       });
       if (reached !== 1) return void 0;
-      if (!tree.complete || matched || !ready()) return void 0;
-      const proof = connectionCoverage(evidence, true, Date.now(), { deterministic: true, exhausted: true, anyHit: false });
-      if (proof.status === "stale") onStale?.();
+      if (matched || !ready()) return void 0;
+      const proof = connectionCoverage(evidence, tree.complete && !busy, Date.now(), { deterministic: true, exhausted: true, anyHit: false });
+      if (proof.status === "stale" || proof.status === "partial") onLimited?.(proof);
       return proof.status === "synced" && proof.noMatch ? proof.oldest : void 0;
     },
     pageGeneration: () => instance + ":" + revision,
@@ -16341,9 +16350,10 @@ var plugin = defineToolPlugin({
                 }
               }
               if (resume) throw Error("invalid_continuation");
-              let expiredProof = false;
+              let limited;
               const missingRules = /* @__PURE__ */ new Set();
               const checkMiss = () => {
+                limited = void 0;
                 let completeScope = true;
                 const oldest2 = ranked || pinnedFolder || scopedExact && oneDriveAgentsSessionCache.cachedAcknowledgement({ sessionId, agentId: agent, rootPin, relativeDirectories: ["", path] }) !== "ready" ? void 0 : reader?.proveMiss(
                   { drive: root3.drive_id, item: root3.item_id },
@@ -16374,8 +16384,8 @@ var plugin = defineToolPlugin({
                       requirePresentRoot: true
                     }) !== "ready";
                   },
-                  () => {
-                    expiredProof = true;
+                  (proof) => {
+                    limited = proof;
                   },
                   { directory: path, directOnly: !!directOnly }
                 );
@@ -16391,7 +16401,7 @@ var plugin = defineToolPlugin({
                 }
               }
               let oldest = checkMiss();
-              if (oldest === void 0 && !expiredProof && missingRules.size > 0 && missingRules.size <= ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES && reader && scopedExact && !ranked && ready() && !requestReason) {
+              if (oldest === void 0 && !limited && missingRules.size > 0 && missingRules.size <= ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES && reader && scopedExact && !ranked && ready() && !requestReason) {
                 const directories = [...missingRules];
                 const parents = directories.map((d) => d.slice(0, Math.max(0, d.lastIndexOf("/"))));
                 const sameReader = () => ready() && connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2) === reader;
@@ -16430,12 +16440,19 @@ var plugin = defineToolPlugin({
                   }
                 }
               }
-              if (expiredProof && ready()) {
+              if (limited && ready() && (limited.status === "stale" || cached || search_strategy === "fast" || ordinaryFilename && search_strategy === void 0)) {
+                if (!cached && limited.status === "partial" && search_strategy === "fast")
+                  logInconclusive((line) => api.logger.info(line), phase, projectionReason, projectionGap, feedProgress);
                 return {
                   ok: true,
                   operation: "search",
                   root_label: rootLabel2,
-                  ...searchPage({ ...hintPage, coverage: { ...hintPage.coverage, catalog_status: "stale" } }),
+                  ...searchPage({ ...hintPage, coverage: {
+                    ...hintPage.coverage,
+                    catalog_status: limited.status,
+                    catalog_reason: limited.reason,
+                    ...limited.oldest !== void 0 ? { catalog_oldest_contribution: new Date(limited.oldest).toISOString() } : {}
+                  } }),
                   ...accountScopedParams({ location: location2 })
                 };
               }

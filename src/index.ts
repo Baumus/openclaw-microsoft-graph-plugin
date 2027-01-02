@@ -2773,9 +2773,10 @@ const plugin = defineToolPlugin({
                 }
               }
               if(resume) throw Error("invalid_continuation");
-              let expiredProof=false;
+              let limited: {status:"partial"|"stale";reason:string;oldest?:number}|undefined;
               const missingRules=new Set<string>();
               const checkMiss=()=>{
+                limited=undefined;
                 let completeScope=true;
                 const oldest=ranked || pinnedFolder || (scopedExact && (oneDriveAgentsSessionCache.cachedAcknowledgement({sessionId,agentId:agent,rootPin,relativeDirectories:["",path]})!=="ready")) ? undefined : reader?.proveMiss(
                   {drive:root.drive_id,item:root.item_id},()=>ready() && completeScope,
@@ -2799,7 +2800,7 @@ const plugin = defineToolPlugin({
                     return relative!=="AGENTS.md" || oneDriveAgentsSessionCache.cachedAcknowledgement({
                       sessionId,agentId:agent,rootPin,relativeDirectories:[""],requirePresentRoot:true
                     })!=="ready";
-                  },()=>{expiredProof=true;},{directory:path,directOnly:!!directOnly});
+                  },proof=>{limited=proof;},{directory:path,directOnly:!!directOnly});
                 return completeScope ? oldest : undefined;
               };
               if(reader && !ranked && !pinnedFolder && scopedExact && ready()) {
@@ -2814,7 +2815,7 @@ const plugin = defineToolPlugin({
               let oldest=checkMiss();
               // Resolve at most one bounded batch under already checked parents.
               // Never infer acknowledgement from Delta or enumerate the folder.
-              if(oldest===undefined && !expiredProof && missingRules.size>0 &&
+              if(oldest===undefined && !limited && missingRules.size>0 &&
                   missingRules.size<=ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES && reader &&
                   scopedExact && !ranked && ready() && !requestReason) {
                 const directories=[...missingRules];
@@ -2839,9 +2840,15 @@ const plugin = defineToolPlugin({
                   }
                 }
               }
-              if(expiredProof && ready()) {
+              // A partial observation must not preempt a permitted live fallback.
+              if(limited && ready() && (limited.status==="stale" || cached || search_strategy==="fast" ||
+                  (ordinaryFilename && search_strategy===undefined))) {
+                if(!cached && limited.status==="partial" && search_strategy==="fast")
+                  logInconclusive(line=>api.logger.info(line),phase,projectionReason,projectionGap,feedProgress);
                 return {ok:true,operation:"search",root_label:rootLabel,
-                  ...searchPage({...hintPage,coverage:{...hintPage.coverage,catalog_status:"stale"}}),
+                  ...searchPage({...hintPage,coverage:{...hintPage.coverage,catalog_status:limited.status,
+                    catalog_reason:limited.reason,
+                    ...(limited.oldest!==undefined ? {catalog_oldest_contribution:new Date(limited.oldest).toISOString()} : {})}}),
                   ...accountScopedParams({location})};
               }
               if(oldest!==undefined && ready()) {
