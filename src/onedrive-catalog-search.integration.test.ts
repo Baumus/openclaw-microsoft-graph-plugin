@@ -5426,8 +5426,8 @@ it.each([["fast",false,false],["reliable",false,false],["fast",true,false],["rel
   } finally {mock.mockImplementation(previous);await f.service().stop();vi.useRealTimers();}
 });
 
-it.each(["revoked","identity","published","replacement"] as const)("446: registered idle recheck on %s",async mode=>{
-  vi.useFakeTimers();
+it.each(["blocked","revoked","identity","published","replacement"] as const)("446: registered nonblocking miss on %s",async mode=>{
+  vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout","setInterval","clearInterval"]});
   const queues=await import("./connection-queue.js");
   const factory=vi.spyOn(queues,"connectionQueue");
   const f=fixture(false,false,true,{label:"documents",policyOnly:true,unpinned:true},true);
@@ -5438,6 +5438,8 @@ it.each(["revoked","identity","published","replacement"] as const)("446: registe
   let hold=false,entered=false;
   let release!:()=>void;
   const gate=new Promise<void>(resolve=>{release=resolve;});
+  let resume!:()=>void;
+  const projection=new Promise<void>(resolve=>{resume=resolve;});
   vi.stubGlobal("fetch",async(input:string)=>{
     if(input.includes("AGENTS.md")) return Response.json({error:{code:"itemNotFound"}},{status:404});
     if(hold && new URL(input).pathname.endsWith("/children")) {
@@ -5455,8 +5457,6 @@ it.each(["revoked","identity","published","replacement"] as const)("446: registe
     expect((await search()).coverage).toMatchObject({catalog_no_match:true});
     const pass=factory.mock.results.at(-1)!.value;
     const wait=vi.spyOn(pass,"waitForIdle");
-    // Control the continuation separately from the real bounded queue timer.
-    if(mode==="replacement") wait.mockImplementationOnce(()=>gate);
     hold=true;
     if(mode==="published") f.files.push({...f.files[0]!,id:"incoming",name:query});
     const signal=new AbortController().signal;
@@ -5465,9 +5465,28 @@ it.each(["revoked","identity","published","replacement"] as const)("446: registe
     const active=Promise.allSettled([pass(signal)]);
     await vi.advanceTimersByTimeAsync(1);
     expect(entered).toBe(true);
+    // Pause the real candidate projection before its result reaches the caller.
+    // The blocked control has no foreground gate and no clock advance.
+    let projected=false;
+    const candidates=pass.candidates;
+    vi.spyOn(pass,"candidates").mockImplementationOnce(async(...args:Parameters<typeof candidates>)=>{
+      const result=await candidates(...args);
+      projected=true;
+      if(mode!=="blocked") await projection;
+      return result;
+    });
     const pending=search();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(wait.mock.results.at(-1)?.value).toBeDefined();
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    expect(projected).toBe(true);
+    if(mode==="blocked") {
+      const result=await Promise.race([pending,new Promise<never>((_,reject)=>
+        setImmediate(()=>reject(Error("search waited for the blocked feed"))))]);
+      expect(result).toMatchObject({items:[],scan_complete:false,match_satisfied:false,
+        coverage:{status:"partial",terminal_reason:"catalog_inconclusive",catalog_status:"unavailable",catalog_reason:"unsupported"}});
+      expect(result.coverage?.catalog_no_match).toBeUndefined();
+      expect(result.coverage?.catalog_as_of).toBeUndefined();
+      expect(wait).not.toHaveBeenCalled();
+    }
     if(mode==="replacement") {
       f.replaceRegistration();
       f.service().start();
@@ -5483,12 +5502,14 @@ it.each(["revoked","identity","published","replacement"] as const)("446: registe
     const [outcome]=await active;
     if(mode==="revoked") expect(outcome).toMatchObject({status:"rejected",reason:expect.objectContaining({message:"obsolete_feed"})});
     else expect(outcome.status).toBe("fulfilled");
+    resume();
     const result=await pending;
     expect(result.coverage?.catalog_no_match).not.toBe(true);
     if(mode==="published") expect((await search()).items).toContainEqual(expect.objectContaining({relative_path:query}));
     else if(mode==="replacement") expect(result).toMatchObject({items:[],scan_complete:false,coverage:{terminal_reason:"catalog_inconclusive"}});
-    else expect(result.error).toBe("access_denied");
+    else if(mode!=="blocked") expect(result.error).toBe("access_denied");
   } finally {
+    resume();
     release();
     if(originalService!==f.service()) await originalService.stop();
     await f.service().stop();
