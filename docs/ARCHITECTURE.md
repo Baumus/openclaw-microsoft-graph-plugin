@@ -621,12 +621,14 @@ npm test -- src/connection-{route,hits,view,queue,diagnostic}.test.ts src/onedri
 5. For eligible deterministic misses only, index.ts checkMiss relies on queue
    proveMiss and connectionCoverage: one reached scope, complete current
    checkpoints, no match and fresh evidence. Return the oldest proof time,
-   not live absence. After bounded waitForIdle, recheck authority and reader
-   identity and recompute proof. Ranked results cannot prove absence.
+   not live absence. After candidate projection, recheck authority and
+   reader identity. Use current evidence without waiting for background work:
+   a refreshing contributing feed cannot prove absence. Ranked results
+   cannot prove absence either.
 
 Registered regression anchors in onedrive-catalog-search.integration.test.ts:
 "446: registered default" (hit and dated miss), "446: nine ranked" (identity),
-"453: fast linked" (unproven route), "446: registered idle" (replacement,
+"453: fast linked" (unproven route), "446: registered nonblocking" (replacement,
 revocation and publication). These synthetic checks do not qualify live coverage.
 
 Host-only diagnosis: follow onFailure from scopedCandidates to

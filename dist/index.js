@@ -16590,6 +16590,7 @@ var plugin = defineToolPlugin({
               const exact = fold2(search.query);
               const reader = connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2);
               phase = reader ? "filters" : "reader";
+              const projectionGeneration = reader?.pageGeneration();
               if (reader && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced) {
                 const checked = [];
                 const valid2 = () => ready() && connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2) === reader && checked.every((check4) => check4());
@@ -16712,16 +16713,14 @@ var plugin = defineToolPlugin({
                 );
                 return completeScope ? oldest2 : void 0;
               };
-              if (reader && !ranked && !pinnedFolder && scopedExact && ready()) {
-                const wait = reader.waitForIdle(bounded2);
-                if (wait) {
-                  await wait;
-                  bounded2.throwIfAborted();
-                  if (!ready() || connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2) !== reader)
-                    throw Error("access_denied");
-                }
+              let canProve = true;
+              if (reader && !ranked && !pinnedFolder && scopedExact) {
+                bounded2.throwIfAborted();
+                const bound = connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2);
+                if (!ready() || !bound) throw Error("access_denied");
+                canProve = bound === reader && reader.pageGeneration() === projectionGeneration;
               }
-              let oldest = checkMiss();
+              let oldest = canProve ? checkMiss() : void 0;
               if (oldest === void 0 && !limited && missingRules.size > 0 && missingRules.size <= ONEDRIVE_AGENTS_MAX_BATCH_DIRECTORIES && reader && scopedExact && !ranked && ready() && !requestReason) {
                 const directories = [...missingRules];
                 const parents = directories.map((d) => d.slice(0, Math.max(0, d.lastIndexOf("/"))));

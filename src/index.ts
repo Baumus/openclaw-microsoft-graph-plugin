@@ -2777,6 +2777,7 @@ const plugin = defineToolPlugin({
               const exact=fold(search.query);
               const reader=connectionReaders.get(api)?.(account ?? "@legacy",bounded,token);
               phase=reader?"filters":"reader";
+              const projectionGeneration=reader?.pageGeneration();
               if(reader && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced) {
                 const checked:Array<()=>boolean>=[];
                 const valid=()=>ready() && connectionReaders.get(api)?.(account ?? "@legacy",bounded,token)===reader &&
@@ -2855,16 +2856,16 @@ const plugin = defineToolPlugin({
                   },proof=>{limited=proof;},{directory:path,directOnly:!!directOnly});
                 return completeScope ? oldest : undefined;
               };
-              if(reader && !ranked && !pinnedFolder && scopedExact && ready()) {
-                const wait=reader.waitForIdle(bounded);
-                if(wait) {
-                  await wait;
-                  bounded.throwIfAborted();
-                  if(!ready() || connectionReaders.get(api)?.(account ?? "@legacy",bounded,token)!==reader)
-                    throw Error("access_denied");
-                }
+              // Projection may have yielded. Rebind before proving a miss, but
+              // never wait for maintenance: proveMiss fences refreshing feeds.
+              let canProve=true;
+              if(reader && !ranked && !pinnedFolder && scopedExact) {
+                bounded.throwIfAborted();
+                const bound=connectionReaders.get(api)?.(account ?? "@legacy",bounded,token);
+                if(!ready() || !bound) throw Error("access_denied");
+                canProve=bound===reader && reader.pageGeneration()===projectionGeneration;
               }
-              let oldest=checkMiss();
+              let oldest=canProve ? checkMiss() : undefined;
               // Resolve at most one bounded batch under already checked parents.
               // Never infer acknowledgement from Delta or enumerate the folder.
               if(oldest===undefined && !limited && missingRules.size>0 &&
