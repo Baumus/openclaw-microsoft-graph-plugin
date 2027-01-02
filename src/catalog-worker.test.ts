@@ -162,3 +162,24 @@ it("449: one timer starts host maintenance without scopes, aborts on stop and re
     expect(pass).toHaveBeenCalledTimes(2);
   } finally { await worker.service.stop(); vi.useRealTimers(); }
 });
+
+it.each([1,2])("1032: contains enablement failure on call %i and retries",async(failAt)=>{
+  vi.useFakeTimers();
+  let checks=0,passes=0;
+  const worker=catalogWorker(()=>[],()=>"rev",async()=>({state:"failed"}),undefined,undefined,
+    async()=>{passes++;return Date.now()+1000;},()=>{
+      if(++checks===failAt) throw Error("synthetic");
+      return true;
+    });
+  try {
+    worker.service.start();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(passes).toBe(failAt-1);
+    await vi.advanceTimersByTimeAsync(65000);
+    expect(passes).toBeGreaterThan(failAt-1);
+    await worker.service.stop();
+    const stopped=checks;
+    await vi.advanceTimersByTimeAsync(65000);
+    expect(checks).toBe(stopped);
+  } finally {await worker.service.stop();vi.useRealTimers();}
+});

@@ -82,13 +82,52 @@ evidence is stale. An unresolved branch makes usable evidence partial; no usable
 inventory means unavailable. A previous hit precludes a miss on the last page.
 Ordinary misses never launch recursive inventory or rebuilding.
 
-Connection pilot: measure freshness from the first request, publishing only
-after terminal success. Each encrypted generation holds at most 32 MiB of
-plaintext. On store reads and publications, discard that partition’s payload if inactive for
-24 hours or dated in the future, retaining revision tombstones to fence stale
-writers. This is lazy logical eviction, not secure erasure or an absolute
-disk cap. Host cleanup of sidecars, tombstones and backups remains a deployment
-prerequisite. No legacy catalog is imported.
+### Shared storage and cleanup
+
+Measure freshness from the first request, publishing only after terminal
+success. Freshness is separate from restart retention. The automatic queue
+limits a partition to 1,024 roots and up to 1,024 targets, 300,000 rows and
+96 MiB of charged row/checkpoint and staging data (including dormant bases).
+These are accounting limits, not process memory or disk caps. The encrypted
+store allows 32 MiB of plaintext for the compact payload or manifest, **plus**
+up to 4,096 encrypted blocks of at most 512 KiB each, 512 MiB aggregate
+plaintext. The queue budget still applies. These are not the separate
+16 MiB scoped snapshot limits above.
+
+Restart state binds the root IDs and authority digest to complete Delta
+bases: drive/item IDs, opaque checkpoint, optional saved time, and rows
+with item and parent IDs, basename, folder flag and, when needed, version,
+shortcut target drive/item and listing-only marker. Parent chains reconstruct
+paths; no full path, web URL, file body, query history or miss cache is
+needed. Mixed filtered bases lose their checkpoint; staged pages and standalone
+folder scans are memory-only. Restored feeds cannot prove current coverage.
+Unreachable links drop out at reconciliation and publication.
+
+On store reads and publications, discard the generation payload and blocks
+at 24 hours since writing or on clock rollback. Restore skips individual
+feeds aged 24 hours or dated in the future (saved time or generation write
+time). This is lazy eviction, not a wall-clock deletion guarantee. No legacy
+catalog is imported.
+
+The registered worker reconciles without a search, including after restart.
+A confirmed last-reader withdrawal or explicit account retirement clears
+the account's stored payloads and blocks locally, even with no open lease
+or provider request. Missing or invalid inventory is not proof of withdrawal.
+Malformed or ambiguous session bindings quarantine the view without deleting
+stored data; a valid explicit empty binding list withdraws all readers.
+Successful dormant cleanup is cached per account and state directory for the
+worker lifetime. Stop the worker before restoring files to the same directory
+and restart it afterwards; an in-place restore may otherwise escape cleanup.
+Storage failures retry on reconciliation. Revision tombstones and the host
+identity epoch fence late writes; identity fingerprints, revisions, timestamps
+and retry deadlines are scheduling or fencing state, not item data.
+The host owns the private state directory and microsoft-graph-connections
+subdirectory (0700), account SQLite files and rollback journals (0600).
+WAL/SHM are refused. Logical cleanup is not secure erasure; operators must
+protect and expire backups and any diagnostic copies separately. See the
+[operator trust boundary](ARCHITECTURE.md#operator-trust-boundary-variant-c-2026-12-29).
+
+### Folder fallback
 
 The isolated pilot tries a folder listing after HTTP 501 from Delta.
 For linked targets only, a Delta 403/404 requires an independent successful
@@ -99,8 +138,7 @@ by ID. Shortcuts schedule separate feeds. A completed listing replaces prior
 rows in memory only; it has no Delta checkpoint and cannot certify a miss.
 A restart discards staged listings. Only validated opaque Delta tokens
 are stored; the current target supplies the endpoint on resume. Unsupported
-checkpoint shapes cannot establish dated misses. Runtime retirement removes
-the addressed partition, not historical partitions or host key material. Other provider-specific unsupported
+checkpoint shapes cannot establish dated misses. Retirement does not remove host key material. Other provider-specific unsupported
 responses are not yet qualified for fallback.
 
 The original #446 exact-name pilot is not the current routing limit.

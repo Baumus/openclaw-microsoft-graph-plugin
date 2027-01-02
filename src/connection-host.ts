@@ -6,6 +6,8 @@ export type ConnectionLease = Readonly<{
   db:import("node:sqlite").DatabaseSync;
   key:Buffer;
   close?:()=>void;
+  fileId?:string;
+  sameFile?:()=>boolean;
   valid?:(value:unknown)=>boolean;
 }>;
 
@@ -19,5 +21,5 @@ export function isolatedGeneration(state:string,account:string,existing?:Connect
   if(!principal || !/^[0-9a-f]{64}$/.test(principal)) return;
   const storage=openConnectionStorage(state,account,value,principal);
   return Object.freeze({account,tenant:principal,principal,epoch:"oauth-client-info-v1",
-    db:storage.db,key:storage.key,valid:storage.current,close:storage.close});
+    db:storage.db,key:storage.key,fileId:storage.fileId,sameFile:storage.sameFile,valid:storage.current,close:storage.close});
 }

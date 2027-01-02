@@ -1,6 +1,7 @@
 import {createHash,createHmac} from "node:crypto";
 import {closeSync,lstatSync,mkdirSync,openSync,realpathSync} from "node:fs";
 import {isAbsolute,join} from "node:path";
+import {retireAccountGenerations} from "./connection-store.js";
 import {decodeVaultKey} from "./credential-vault.js";
 
 // Host-private storage, not a boundary against privileged operator shells.
@@ -21,9 +22,18 @@ function derive(value:unknown,account:string) {
 }
 export function openConnectionStorage(state:string,account:string,value:unknown,principal:string) {
   if(!/^[0-9a-f]{64}$/.test(principal)) throw Error("invalid_connection_identity");
+  return connectionFile(state,account,{principal,value})!;
+}
+
+// No lease, credentials or identity proof for cleanup. Never create a file.
+export function retireConnectionStorage(state:string,account:string,withdrawn:()=>boolean,fileId?:string) {
+  connectionFile(state,account,{withdrawn,fileId});
+}
+
+function connectionFile(state:string,account:string,mode:{principal:string;value:unknown}|{withdrawn:()=>boolean;fileId?:string|undefined}) {
   if(!account.trim() || !isAbsolute(state) || realpathSync(state)!==state || !check(state,true))
     throw Error("unsafe_connection_store");
-  const key=derive(value,account);
+  let derived:Buffer|undefined;
   const dir=join(state,"microsoft-graph-connections");
   const path=join(dir,createHash("sha256").update(account).digest("hex")+".sqlite");
   const identity=()=>{
@@ -34,8 +44,15 @@ export function openConnectionStorage(state:string,account:string,value:unknown,
   };
   let db:import("node:sqlite").DatabaseSync|undefined;
   try {
-    if(!check(dir,true)) mkdirSync(dir,{mode:0o700});
-    if(!identity()) closeSync(openSync(path,"wx",0o600));
+    if("principal" in mode) derived=derive(mode.value,account);
+    if(!check(dir,true)) {
+      if("withdrawn" in mode) return;
+      mkdirSync(dir,{mode:0o700});
+    }
+    if(!identity()) {
+      if("withdrawn" in mode) return;
+      closeSync(openSync(path,"wx",0o600));
+    }
     const id=identity();
     if(!id) throw Error("unsafe_connection_store");
     const {DatabaseSync}=process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
@@ -45,6 +62,17 @@ export function openConnectionStorage(state:string,account:string,value:unknown,
       throw Error("unsafe_connection_store");
     // Persist the active identity across restarts. Preserve revision tombstones:
     // an old writer must not regain a zero-revision publication opportunity.
+    if("withdrawn" in mode) {
+      handle.exec("BEGIN IMMEDIATE");
+      if((mode.fileId !== undefined && mode.fileId !== id) || identity()!==id || !mode.withdrawn()) throw Error("unknown_authority");
+      retireAccountGenerations(handle);
+      handle.exec("UPDATE connection_identity SET epoch=epoch+1 WHERE singleton=1");
+      handle.exec("COMMIT");
+      handle.close();
+      return;
+    }
+    const {principal}=mode;
+    const key=derived!;
     handle.exec("BEGIN IMMEDIATE");
     let epoch:number;
     try {
@@ -55,17 +83,19 @@ export function openConnectionStorage(state:string,account:string,value:unknown,
         epoch++;
         if(!Number.isSafeInteger(epoch)) throw Error("invalid_connection_epoch");
         const tables=handle.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row=>row.name);
-        if(tables.includes("connection_v1"))
-          handle.exec("UPDATE connection_v1 SET payload=NULL,rev=rev+1 WHERE payload IS NOT NULL");
+        retireAccountGenerations(handle);
         if(tables.includes("connection_retry")) handle.exec("DELETE FROM connection_retry");
         handle.prepare("INSERT INTO connection_identity VALUES (1,?,?) ON CONFLICT(singleton) DO UPDATE SET principal=excluded.principal,epoch=excluded.epoch").run(principal,epoch);
       }
       handle.exec("COMMIT");
     } catch(error) {handle.exec("ROLLBACK");throw error;}
     let closed=false;
-    return {db:handle,key,current:(candidate:unknown)=>{
+    const sameFile = () => {
+      try { return !closed && identity() === id; } catch { return false; }
+    };
+    return {db:handle,key,fileId:id,sameFile,current:(candidate:unknown)=>{
       try {
-        if(closed || identity()!==id) return false;
+        if(!sameFile()) return false;
         const active=handle.prepare("SELECT principal,epoch FROM connection_identity WHERE singleton=1").get();
         if(active?.principal!==principal || Number(active?.epoch)!==epoch) return false;
         const test=derive(candidate,account);
@@ -78,7 +108,7 @@ export function openConnectionStorage(state:string,account:string,value:unknown,
       handle.close();
     }};
   } catch {
-    key.fill(0);
+    derived?.fill(0);
     db?.close();
     throw Error("connection_store_unavailable");
   }

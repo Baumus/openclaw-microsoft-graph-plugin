@@ -1,5 +1,5 @@
 import {it,expect,vi,afterEach} from "vitest";
-import {readFileSync,mkdirSync,mkdtempSync,realpathSync,rmSync,existsSync,readdirSync} from "node:fs";
+import {renameSync,copyFileSync,readFileSync,mkdirSync,mkdtempSync,realpathSync,rmSync,existsSync,readdirSync} from "node:fs";
 import {inspect} from "node:util";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -33,7 +33,7 @@ function inspectFixture(path:string,key:string) {
 }
 const dirs:string[]=[];
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();for(const d of dirs.splice(0))rmSync(d,{recursive:true,force:true});});
-it.each(["readers","metadata","start","route-oauth","route-fetch","first-route","revoke-oauth","stop-oauth","revoke-fetch","stop-fetch","restart","drive-restart","drive-revoke-oauth","drive-revoke-proof"])("registered connection service: %s",async(mode)=>{
+it.each(["active-invalid","disabled-retry","moved-db","failed-retirement","offline-reader","offline-route","offline-invalid","offline-malformed","readers","metadata","start","route-oauth","route-fetch","first-route","revoke-oauth","stop-oauth","revoke-fetch","stop-fetch","restart","drive-restart","drive-revoke-oauth","drive-revoke-proof"])("registered connection service: %s",async(mode)=>{
   const outer=realpathSync(mkdtempSync(join(process.platform==="linux"?"/tmp":tmpdir(),"connection-service-")));dirs.push(outer);
   const state=join(outer,"private");mkdirSync(state,{mode:0o700});
   vi.stubEnv("OPENCLAW_STATE_DIR",state);
@@ -84,9 +84,9 @@ it.each(["readers","metadata","start","route-oauth","route-fetch","first-route",
     }
     if(mode==="readers" && !url.pathname.endsWith("/delta"))return Response.json({},{status:404});
     graphCalls++;
-    if(mode.endsWith("-fetch"))await pending;
+    if(mode.endsWith("-fetch") || (mode==="moved-db" && graphCalls===2))await pending;
     if(second)return Response.json({},{status:503});
-    const value=mode==="metadata" || mode==="readers"?[{id:"allowed",name:"keep.xlsx",file:{mimeType:"DISCARD_MIME"},
+    const value=mode.startsWith("offline-") || mode==="metadata" || mode==="readers"?[{id:"allowed",name:"keep.xlsx",file:{mimeType:"DISCARD_MIME"},
       parentReference:{driveId:"synthetic-drive",id:"synthetic-root",path:"DISCARD_PATH"},
       webUrl:"DISCARD_URL",description:"DISCARD_BODY",eTag:"v1"}]:[];
     url.searchParams.set("token","synthetic");
@@ -95,7 +95,7 @@ it.each(["readers","metadata","start","route-oauth","route-fetch","first-route",
   entry.register(api as any);
   expect(service).toBeDefined();
   const sleep=setTimeout;
-  vi.useFakeTimers({toFake:mode==="readers"?["Date","setTimeout","clearTimeout"]:["setTimeout","clearTimeout"]});
+  vi.useFakeTimers({toFake:["readers","active-invalid","disabled-retry","moved-db","failed-retirement"].includes(mode)?["Date","setTimeout","clearTimeout"]:["setTimeout","clearTimeout"]});
   try {
     await service.start();
     if(mode==="first-route"){
@@ -147,6 +147,65 @@ it.each(["readers","metadata","start","route-oauth","route-fetch","first-route",
       return;
     }
     await until(()=>count()===1);
+    if(mode==="moved-db"){
+      const file=join(directory,files[0]!);
+      await service.stop();
+      const prepare=vi.spyOn(DatabaseSync.prototype,"prepare");
+      try {
+        await service.start();
+        await vi.advanceTimersByTimeAsync(1000);
+        await until(()=>graphCalls===2);
+        const handle=prepare.mock.contexts[prepare.mock.calls.findIndex(([sql])=>sql.includes("SELECT principal,epoch"))] as DatabaseSync;
+        expect(handle.isOpen).toBe(true);
+        renameSync(file,file+".moved");
+        copyFileSync(file+".moved",file);
+        const saved=readFileSync(file);
+        prepare.mockClear();
+        unblock();
+        await until(()=>!handle.isOpen);
+        expect(prepare.mock.calls.some(([sql])=>sql.endsWith("WHERE id=? AND payload IS NOT NULL"))).toBe(false);
+        expect(readFileSync(file)).toEqual(saved);
+        expect(readFileSync(file+".moved")).toEqual(saved);
+        for(let i=0;i<8 && graphCalls===2;i++){
+          await vi.advanceTimersByTimeAsync(15000);
+          await new Promise(r=>sleep(r,50));
+        }
+        await until(()=>graphCalls>2);
+        await service.stop();
+        checkMarkers();
+      } finally {prepare.mockRestore();}
+      return;
+    }
+    if(mode==="active-invalid"){
+      const file=join(directory,files[0]!);
+      const saved=inspectFixture(file,key);
+      const before=requests;
+      Object.assign(policy.rules,{default:"allow"});
+      await vi.advanceTimersByTimeAsync(65000);
+      expect(requests).toBe(before);
+      expect(count()).toBe(1);
+      expect(inspectFixture(file,key)).toEqual(saved);
+      checkMarkers();
+      return;
+    }
+    if(mode==="failed-retirement" || mode==="disabled-retry"){
+      const db=new DatabaseSync(join(directory,files[0]!));
+      try {
+        db.exec("CREATE TRIGGER reject_cleanup BEFORE UPDATE ON connection_v1 BEGIN SELECT RAISE(ABORT,'DISCARD'||'_RETIRE'); END");
+        if(mode==="disabled-retry") config.enabled=false;
+        else root.agents={};
+        const before=requests;
+        await vi.advanceTimersByTimeAsync(16000);
+        expect(count()).toBe(1);
+        expect(logs.join(" ")).toContain("storage");
+        db.exec("DROP TRIGGER reject_cleanup");
+        await vi.advanceTimersByTimeAsync(65000);
+        expect(count()).toBe(0);
+        expect(requests).toBe(before);
+        checkMarkers();
+      } finally {db.close();}
+      return;
+    }
     if(mode==="readers"){
       const file=join(directory,files[0]!);
       const original=inspectFixture(file,key);
@@ -208,7 +267,54 @@ it.each(["readers","metadata","start","route-oauth","route-fetch","first-route",
       }
       return;
     }
+    if(mode==="offline-malformed"){
+      const before=requests;
+      config.sessionAccounts=[route,route];
+      await vi.advanceTimersByTimeAsync(65000);
+      expect(requests).toBe(before);
+      expect(count()).toBe(1);
+    }
     await service.stop();
+    if(mode.startsWith("offline-")){
+      const file=join(directory,files[0]!);
+      const saved=inspectFixture(file,key);
+      expect(JSON.stringify(saved.feeds)).toContain("keep.xlsx");
+      const before=requests;
+      if(mode==="offline-malformed"){
+        Object.assign(config.accounts,{other:policy});
+        for(const routes of [
+          {}, [null], [{...route,accountId:"missing"}], [{...route,agentId:7}], [{...route,sessionKey:7}], [{...route,accountId:7}],
+          [{...route,agentId:" "}], [{...route,sessionKey:" "}], [{...route,accountId:" "}],
+          [route,route], [route,{...route,accountId:"other"}],
+        ]) {
+          config.sessionAccounts=[];
+          service=undefined;
+          entry.register({...api} as any);
+          Object.assign(config,{sessionAccounts:routes});
+          await service.start();
+          await vi.advanceTimersByTimeAsync(65000);
+          await service.stop();
+          expect(requests,JSON.stringify(routes)).toBe(before);
+          expect(count(),JSON.stringify(routes)).toBe(1);
+          expect(inspectFixture(file,key)).toEqual(saved);
+        }
+        checkMarkers();
+        return;
+      }
+      if(mode==="offline-route") config.sessionAccounts=[];
+      else root.agents={};
+      service=undefined;
+      entry.register({...api} as any);
+      if(mode==="offline-invalid") Object.assign(policy.rules,{default:"allow"});
+      await service.start();
+      await vi.advanceTimersByTimeAsync(65000);
+      await service.stop();
+      expect(requests).toBe(before);
+      if(mode==="offline-invalid") expect(inspectFixture(file,key)).toEqual(saved);
+      else expect(count()).toBe(0);
+      checkMarkers();
+      return;
+    }
     if(mode==="metadata"){
       const saved=inspectFixture(join(directory,files[0]!),key);
       expect(Object.keys(saved).sort()).toEqual(["authority","feeds","format","roots"]);
