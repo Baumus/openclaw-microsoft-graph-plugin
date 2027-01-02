@@ -760,6 +760,7 @@ type OneDriveAgentsDependencies = {
   candidateReader?: typeof driveReadInstructionsCandidate;
   cache?: OneDriveAgentsSessionCache;
   expectedRoot?: OneDriveApprovalRoot;
+  guard?: (label: string) => ReturnType<typeof directReadGuard>;
 };
 
 /** Execute the read-only AGENTS.md preflight with authorization ahead of credentials and Graph. */
@@ -803,6 +804,8 @@ async function oneDriveAgentsInstructionsForDirectories(config: RuntimeConfig, c
       chain: [],
     };
   }
+  const { check, guardedFetch = fetch } = dependencies.guard?.(params.rootLabel) ?? {};
+  check?.();
   const rootPin = instructionRootPin(root);
   let tokenPromise: Promise<string> | undefined;
   const token = (loadSignal?: AbortSignal) => tokenPromise ??= (async () => {
@@ -815,6 +818,7 @@ async function oneDriveAgentsInstructionsForDirectories(config: RuntimeConfig, c
     return tokenForAuthorizedOperation({ config, policy, allowedScopes: SCOPES.onedrive_read, signal: providerBounded, stateDir: stateDirForVault(), requestTimeoutMs });
   })();
   return cache.discoverMany({
+    check,
     sessionId: context.sessionId, agentId: context.agentId, rootPin,
     rootLabel: params.rootLabel, relativeDirectories,
     acknowledgement: params.acknowledgement,
@@ -826,19 +830,21 @@ async function oneDriveAgentsInstructionsForDirectories(config: RuntimeConfig, c
       if (root.shortcut_bindings?.some(pin => relativePath.startsWith(pin.path + "/"))) return null;
       // Never fetch the inspected entry as an automatic instruction, even on a cache miss.
       if (params.inspection?.toLowerCase() === relativePath.toLowerCase()) throw new Error("onedrive_agents_instructions_required");
+      check?.();
       const accessToken = await token(loadSignal);
+      check?.();
       if (followsOneDriveShortcuts(root) && !dependencies.candidateReader) {
         try {
           // Trusted instructions are local even on legacy whole-drive roots.
           const localOnly = { ...root, shortcut_bindings: [] };
-          const target = await resolveOneDriveShortcutPath(localOnly, relativePath, accessToken, providerBounded);
+          const target = await resolveOneDriveShortcutPath(localOnly, relativePath, accessToken, providerBounded, guardedFetch);
           if (!target.metadata?.file) return null;
-          return driveReadResolvedInstruction(root, relativePath, accessToken, ONEDRIVE_AGENTS_MAX_FILE_BYTES, providerBounded, fetch, target);
+          return driveReadResolvedInstruction(root, relativePath, accessToken, ONEDRIVE_AGENTS_MAX_FILE_BYTES, providerBounded, guardedFetch, target);
         } catch (error) { if (error instanceof Error && error.message === "item_not_found") return null; throw error; }
       }
-      return candidateReader(root, relativePath, accessToken, ONEDRIVE_AGENTS_MAX_FILE_BYTES, providerBounded);
+      return candidateReader(root, relativePath, accessToken, ONEDRIVE_AGENTS_MAX_FILE_BYTES, providerBounded, guardedFetch);
     }),
-  });
+  }).finally(check);
 }
 
 const INSTRUCTION_GATED_ONEDRIVE_TOOLS = new Set([
@@ -959,7 +965,7 @@ export async function enforceOneDriveInstructionPreflight(
 // withDrive: instruction discovery takes its own concurrency slots.
 function directReadGuard(config: RuntimeConfig, api: { pluginConfig?: unknown },
   context: { agentId?: string; sessionKey?: string; assertInvocationCurrent?: () => void },
-  tool: "onedrive_read" | "onedrive_download", label: string) {
+  tool: string, label: string) {
   const account = accountContext.getStore();
   const agent = context.agentId;
   const bound = config.sessionAccounts !== undefined;
@@ -1000,11 +1006,11 @@ function directReadGuard(config: RuntimeConfig, api: { pluginConfig?: unknown },
 
 async function preflightLogicalRead(config: RuntimeConfig, context: OneDriveAgentsRuntimeContext,
   tool: "onedrive_search" | "onedrive_list" | "onedrive_read" | "onedrive_download",
-  params: Record<string, unknown> & { rootLabel: string }, signal?: AbortSignal) {
+  params: Record<string, unknown> & { rootLabel: string }, signal?: AbortSignal, guard?: ReturnType<typeof directReadGuard>) {
   if (config.enabled !== true) throw new Error("connector_disabled");
   const root = authorizeRoot(validatePolicy(config.policy), context.agentId, params.rootLabel, "read");
   if ((tool === "onedrive_list" && root.agents_instructions === "trusted") || followsOneDriveShortcuts(root) || (tool === "onedrive_search" && (params.location !== undefined || params.mode === "auto" || root.agents_instructions === "trusted")) || (tool === "onedrive_read" && params.mode === "metadata"))
-    await enforceOneDriveInstructionExecution(config, context, tool, params, signal);
+    await enforceOneDriveInstructionExecution(config, context, tool, params, signal, { guard: guard && (() => guard) });
 }
 
 export async function enforceOneDriveInstructionExecution(
@@ -3050,30 +3056,39 @@ const plugin = defineToolPlugin({
       accountTool({ name: "onedrive_list", label: "OneDrive List", optional: true, description: "List direct children to discover an exact folder path for onedrive_search. Continue only as needed.", parameters: listSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_list", listSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativePath = "", limit, continuation, agentsInstructionAck }, signal) => {
         const path = normalizeRelativePath(relativePath);
         const max = boundedLimit(limit);
-        const trace = oneDriveRequestTrace(event => api.logger.info(event), "list", accountContext.getStore(), rootLabel, path);
         const binding = continuationBinding(toolContext.agentId, "onedrive", "list", rootLabel, criteriaFor({ rootLabel, relativePath, limit }, { relativePath: path, limit: max }));
         const verified = continuation ? continuationStore.verify(continuation, binding) : undefined;
+        if (config.enabled !== true) throw new Error("connector_disabled");
+        const guard = directReadGuard(config, api, toolContext, "onedrive_list", rootLabel);
+        const trace = oneDriveRequestTrace(event => api.logger.info(event), "list", accountContext.getStore(), rootLabel, path, guard.guardedFetch);
         let providerPath: string | undefined;
-        await preflightLogicalRead(config, toolContext, "onedrive_list", { rootLabel, relativePath: path, agentsInstructionAck }, signal);
-        let shortcutState: Record<string, unknown> | undefined;
-        return withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
-          const expectedPath = drivePath(root, path, "/children");
-          if (followsOneDriveShortcuts(root)) {
-            const page = await listOneDriveShortcuts(root, path, token, max, shortcutState, bounded, trace);
-            return { ok: true, operation: "list", root_label: rootLabel, ...publicStatePage(page, binding, expectedPath) };
-          }
-          const page = providerPath ? await driveListContinuation(root, path, token, max, providerPath, bounded, trace) : await driveList(root, path, token, max, bounded, trace);
-          return { ok: true, operation: "list", root_label: rootLabel, ...publicPage(page, binding, expectedPath) };
-        }, (root) => { if (verified) {
-          const expectedPath = drivePath(root, path, "/children");
-          if (followsOneDriveShortcuts(root)) shortcutState = continuationStore.continuationState(verified, expectedPath);
-          else providerPath = continuationStore.providerPath(verified, expectedPath);
-        } });
+        try {
+          await preflightLogicalRead(config, toolContext, "onedrive_list", { rootLabel, relativePath: path, agentsInstructionAck }, signal, guard);
+          let shortcutState: Record<string, unknown> | undefined;
+          return await withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
+            const expectedPath = drivePath(root, path, "/children");
+            if (followsOneDriveShortcuts(root)) {
+              const page = await listOneDriveShortcuts(root, path, token, max, shortcutState, bounded, trace);
+              guard.check();
+              return { ok: true, operation: "list", root_label: rootLabel, ...publicStatePage(page, binding, expectedPath) };
+            }
+            const page = providerPath ? await driveListContinuation(root, path, token, max, providerPath, bounded, trace) : await driveList(root, path, token, max, bounded, trace);
+            guard.check();
+            return { ok: true, operation: "list", root_label: rootLabel, ...publicPage(page, binding, expectedPath) };
+          }, (root) => {
+            guard.check();
+            if (!verified) return;
+            const expectedPath = drivePath(root, path, "/children");
+            if (followsOneDriveShortcuts(root)) shortcutState = continuationStore.continuationState(verified, expectedPath);
+            else providerPath = continuationStore.providerPath(verified, expectedPath);
+          });
+        } finally { guard.check(); }
       }) }),
       accountTool({ name: "onedrive_read", label: "OneDrive Read", optional: true, description: TOOL_GUIDANCE.onedrive_read, parameters: readSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_read", readSchema, toolContext.agentId, toolContext.sessionId, api.logger, async (params, signal) => {
         const { rootLabel, relativePath, mode } = params;
-        const { check, guardedFetch } = directReadGuard(config, api, toolContext, "onedrive_read", rootLabel);
-        await preflightLogicalRead(config, toolContext, "onedrive_read", params, signal);
+        const guard = directReadGuard(config, api, toolContext, "onedrive_read", rootLabel);
+        const { check, guardedFetch } = guard;
+        await preflightLogicalRead(config, toolContext, "onedrive_read", params, signal, guard);
         try {
           return await withDrive(config, toolContext.agentId, rootLabel, "read", signal, async (root, token, bounded) => {
             const path = normalizeRelativePath(relativePath);
@@ -3088,8 +3103,9 @@ const plugin = defineToolPlugin({
         try { config = folderAccess(accountConfig, toolContext.agentId, "onedrive_download", params.rootLabel); }
         catch { throw new Error("access_denied"); }
         const { rootLabel, relativePath, sandboxCopy, bindVersion, agentsInstructionAck } = params;
-        const { check, guardedFetch } = directReadGuard(config, api, toolContext, "onedrive_download", rootLabel);
-        await preflightLogicalRead(config, toolContext, "onedrive_download", params, signal);
+        const guard = directReadGuard(config, api, toolContext, "onedrive_download", rootLabel);
+        const { check, guardedFetch } = guard;
+        await preflightLogicalRead(config, toolContext, "onedrive_download", params, signal, guard);
         let rollbackSandbox: (() => Promise<void>) | undefined;
         let cancelAdmission: (() => void) | undefined;
         let rollbackTransfer: (() => Promise<void>) | undefined;
@@ -3366,7 +3382,11 @@ const plugin = defineToolPlugin({
       accountTool({ name: "outlook_contacts_write", label: "Outlook Contacts Write", optional: true, description: TOOL_GUIDANCE.outlook_contacts_write, parameters: contactsWriteSchema, factory: ({ config, toolContext, api }) => concrete("outlook_contacts_write", contactsWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => contactsWrite(config, toolContext.agentId, params, signal), undefined, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
       accountTool({ name: "microsoft_todo_read", label: "Microsoft To Do Read", optional: true, description: "Use aggregate_open_tasks for a compact cross-list overview of open tasks, ordered by earliest due date; limit defaults to 5 (max 20). Check completeness and coverageOutputLimited before making global claims. Use get_task with exact listId/taskId for details. Also supports single-list reads and search, checklists, linked resources, and attachments.", parameters: todoReadSchema, factory: ({ config, toolContext, api }) => concrete("microsoft_todo_read", todoReadSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => todoRead(config, toolContext.agentId, params, signal)) }),
       accountTool({ name: "microsoft_todo_write", label: "Microsoft To Do Write", optional: true, description: 'Create tasks with an exact listId or listSelector:"default" (default selection requires read and create access and resolves before approval). Owned non-shared list/task settings, checklist, linked-resource, and private-media attachment mutations up to 25 MB. Warning-level actions use configurable native approval; critical actions default to native allow-once approval.', parameters: todoWriteSchema, factory: ({ config, toolContext, api }) => concrete("microsoft_todo_write", todoWriteSchema, toolContext.agentId, toolContext.sessionId, api.logger, (params, signal) => todoWrite(config, toolContext.agentId, toolContext.workspaceDir, params, signal), undefined, () => sessionIdentityCurrent(api.runtime?.agent?.session?.getSessionEntryAsync, toolContext.agentId, toolContext.sessionKey, toolContext.sessionId)) }),
-      accountTool({ name: "onedrive_agents_instructions", label: "OneDrive AGENTS.md Instructions", optional: true, description: "Batch-discover the bounded root-to-directory AGENTS.md chain for a centrally trusted OneDrive root. Ordinary OneDrive tools invoke this preflight automatically and require a session-bound acknowledgement before proceeding.", parameters: agentsInstructionsSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_agents_instructions", agentsInstructionsSchema, toolContext.agentId, toolContext.sessionId, api.logger, ({ rootLabel, relativeDirectory = "", acknowledgement }, signal) => oneDriveAgentsInstructions(config, { agentId: toolContext.agentId, sessionId: toolContext.sessionId }, { rootLabel, relativeDirectory, acknowledgement }, signal)) }),
+      accountTool({ name: "onedrive_agents_instructions", label: "OneDrive AGENTS.md Instructions", optional: true, description: "Batch-discover the bounded root-to-directory AGENTS.md chain for a centrally trusted OneDrive root. Ordinary OneDrive tools invoke this preflight automatically and require a session-bound acknowledgement before proceeding.", parameters: agentsInstructionsSchema, factory: ({ config, toolContext, api }) => concrete("onedrive_agents_instructions", agentsInstructionsSchema, toolContext.agentId, toolContext.sessionId, api.logger, async ({ rootLabel, relativeDirectory = "", acknowledgement }, signal) => {
+        return oneDriveAgentsInstructions(config, toolContext, { rootLabel, relativeDirectory, acknowledgement }, signal, {
+          guard: label => directReadGuard(config, api, toolContext, "onedrive_agents_instructions", label),
+        });
+      }) }),
       accountTool({ name: "microsoft_graph_capabilities", label: "Microsoft Graph Capabilities", optional: true, description: TOOL_GUIDANCE.microsoft_graph_capabilities, parameters: Type.Object({}, { additionalProperties: false }), factory: ({ config, toolContext, api }) => concrete("microsoft_graph_capabilities", Type.Object({}, { additionalProperties: false }), toolContext.agentId, toolContext.sessionId, api.logger, async () => {
         const selected = accountContext.getStore();
         const describe = (caps: ReturnType<typeof callerCapabilities>, cfg: RuntimeConfig, account?: string) => {
@@ -5579,6 +5599,7 @@ export async function beforeMicrosoftGraphToolCall(
   onCleanupDeferred: () => void = () => undefined,
   lookupSession: SessionEntryLookup | undefined = undefined,
   diagnosticLogger?: Logger,
+  api: { pluginConfig?: unknown } = { pluginConfig: runtimeConfig },
 ) {
   if (!Object.hasOwn(TOOL_GUIDANCE, event.toolName)) return;
   const { accountId: requested, ...accountParams } = callParams(event.params);
@@ -5589,7 +5610,7 @@ export async function beforeMicrosoftGraphToolCall(
     if(event.toolName.startsWith("onedrive_")) runtimeConfig=accountContext.run(accountId as string|undefined,
       ()=>folderAccess(runtimeConfig,ctx.agentId,event.toolName,accountParams.rootLabel));
   } catch { return { block: true, blockReason: event.toolName === "onedrive_search" && accountParams.mode === "auto" ? "access_denied: " + selectorHint : "access_denied" }; }
-  return accountContext.run(accountId as string | undefined, () => beforeAccountToolCall(runtimeConfig, { ...event, params: accountParams }, ctx, instructionDependencies, warningApprovalTrustStore, approvalSnapshots, onCleanupDeferred, lookupSession, diagnosticLogger));
+  return accountContext.run(accountId as string | undefined, () => beforeAccountToolCall(runtimeConfig, { ...event, params: accountParams }, ctx, instructionDependencies, warningApprovalTrustStore, approvalSnapshots, onCleanupDeferred, lookupSession, diagnosticLogger, api));
 }
 
 async function beforeAccountToolCall(
@@ -5601,7 +5622,8 @@ async function beforeAccountToolCall(
   approvalSnapshots: NativeApprovalSnapshotStore,
   onCleanupDeferred: () => void,
   lookupSession: SessionEntryLookup | undefined,
-  diagnosticLogger?: Logger,
+  diagnosticLogger: Logger | undefined,
+  api: { pluginConfig?: unknown },
 ) {
   const accountId = accountContext.getStore();
   if (event.toolName === documentTool && (!runtimeConfig.enabled || !ctx.sessionKey || !ctx.agentId ||
@@ -5904,7 +5926,8 @@ async function beforeAccountToolCall(
       event.toolName,
       params,
       ctx.abortSignal,
-      { ...instructionDependencies, expectedRoot: expectedRoot ?? instructionDependencies.expectedRoot },
+      { ...instructionDependencies, expectedRoot: expectedRoot ?? instructionDependencies.expectedRoot,
+        guard: label => directReadGuard(runtimeConfig, api, ctx, event.toolName, label) },
     );
     if (instructionGate) {
       approvalDiagnostic(diagnosticLogger, event.toolName, event.toolCallId, "instruction_gate", { category: approvalDiagnosticCategory(instructionGate.blockReason) });
@@ -6550,7 +6573,7 @@ plugin.register = (api) => {
     "before_tool_call",
     async (event, ctx) => {
       try {
-        const outcome = await beforeMicrosoftGraphToolCall(runtimeConfig, event, ctx, {}, warningApprovalTrustStore, nativeApprovalSnapshots, () => api.logger.warn(STAGING_CLEANUP_DEFERRED), api.runtime?.agent?.session?.getSessionEntryAsync, api.logger);
+        const outcome = await beforeMicrosoftGraphToolCall(runtimeConfig, event, ctx, {}, warningApprovalTrustStore, nativeApprovalSnapshots, () => api.logger.warn(STAGING_CLEANUP_DEFERRED), api.runtime?.agent?.session?.getSessionEntryAsync, api.logger, api);
         approvalDiagnostic(api.logger, event.toolName, event.toolCallId, "hook_result", {
           blocked: outcome?.block === true, approval_requested: !!outcome?.requireApproval,
           category: approvalDiagnosticCategory(outcome?.blockReason),

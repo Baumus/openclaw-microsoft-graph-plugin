@@ -10,6 +10,7 @@ import { graphPolicyFixture } from "./fixtures/graph-access-policy.js";
 import { accountStateDir } from "./accounts.js";
 import { createVaultCredential, refreshVaultCredential, replaceVaultCredentialAfterReauthorization, vaultRecordBinding } from "./credential-vault.js";
 import { openConnectionStorage } from "./connection-storage.js";
+import { ContinuationStore } from "./continuation.js";
 import entry from "./index.js";
 
 vi.mock("./credential.js", () => ({
@@ -364,3 +365,82 @@ it.each(["finish denial", "journal denial", "journal failure", "replacement", "p
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+for (const operation of ["instructions", "hook", "preflight", "list", "resume"]) {
+  it.each(["legacy revoke", "named switch", "named unchanged"])("451: disclosure " + operation + " during %s", async change => {
+    const dir = await mkdtemp(join(tmpdir(), "disclosure-"));
+    try {
+      vi.spyOn(pluginState, "getResolvePluginStateDir").mockReturnValue(() => dir);
+      const policy = graphPolicyFixture();
+      const root = policy.services.onedrive.allowed_roots[0];
+      const listing = operation === "list" || operation === "resume";
+      if (listing) delete root.agents_instructions;
+      const ctx = { agentId: "fixture-reader", sessionKey: "fixture-session", sessionId: dir };
+      const route = { agentId: ctx.agentId, sessionKey: ctx.sessionKey, accountId: "work" };
+      const pluginConfig = { enabled: true, policy, ...(change.startsWith("named") ? {
+        accounts: { work: policy, other: structuredClone(policy) }, sessionAccounts: [route],
+      } : {}) };
+      const factories: any[] = [];
+      const hooks: Record<string, Function> = {};
+      entry.register({
+        pluginConfig, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        on: (name: string, handler: Function) => { hooks[name] = handler; },
+        registerTool: (factory: any) => factories.push(typeof factory === "function" ? factory : factory.create),
+      } as any);
+      const toolName = operation === "instructions" ? "onedrive_agents_instructions" : "onedrive_list";
+      const tool = factories.map(factory => factory(ctx)).find(tool => tool?.name === toolName);
+      const params: { rootLabel: string; continuation?: string } = { rootLabel: root.label };
+      const call = () => operation === "hook" ? hooks.before_tool_call({ toolName, params }, ctx)
+        : tool.execute("fixture", params);
+      const paused = latch(), resume = latch();
+      const issue = vi.spyOn(ContinuationStore.prototype, "issue");
+      let pause = operation !== "resume";
+      const provider = vi.spyOn(globalThis, "fetch").mockImplementation(async url => {
+        const body = !listing ? "hidden instruction" : JSON.stringify({ value: [{ id: "hidden-item", name: "hidden.txt", file: {},
+          parentReference: { driveId: root.drive_id, id: root.item_id } }],
+          "@odata.nextLink": String(url).split("?")[0] + "?$skiptoken=hidden-page" });
+        // Reroute after fetch returns headers, while Graph is reading the body.
+        if (pause && change === "named switch") return new Response(new ReadableStream({
+          async pull(controller) {
+            paused.resolve();
+            await resume.promise;
+            controller.enqueue(new TextEncoder().encode(body));
+            controller.close();
+          },
+        }, { highWaterMark: 0 }));
+        if (pause) { paused.resolve(); await resume.promise; }
+        return new Response(body);
+      });
+      if (!pause) {
+        params.continuation = (await call()).details.continuation;
+        expect(params.continuation).toEqual(expect.any(String));
+        issue.mockClear();
+        pause = true;
+      }
+      const pending = call();
+      await Promise.race([paused.promise, pending.then(() => { throw Error("provider not reached"); })]);
+      if (change === "legacy revoke") root.agents[ctx.agentId].permissions.read = false;
+      if (change === "named switch") route.accountId = "other";
+      resume.resolve();
+      const response = await pending;
+      if (change === "named unchanged") {
+        expect(JSON.stringify(response)).toContain(listing ? "hidden.txt" : "hidden instruction");
+        if (listing) expect(response.details.continuation).toEqual(expect.any(String));
+      } else {
+        expect.soft(operation === "hook" ? response : response.details).toEqual(operation === "hook"
+          ? { block: true, blockReason: "access_denied" } : { ok: false, error: "access_denied",
+            code: "access_denied", phase: "failed", failureCategory: "local_policy", retrySafety: "safe",
+            mutationApplied: false, nextAction: expect.stringContaining("microsoft_graph_capabilities") });
+        expect.soft(issue).not.toHaveBeenCalled();
+        expect.soft(JSON.stringify(response)).not.toMatch(/hidden|continuation|acknowledgement|cacheHit|scanned/);
+        if (!listing) {
+          route.accountId = "work";
+          root.agents[ctx.agentId].permissions.read = true;
+          provider.mockResolvedValueOnce(new Response("fresh instruction"));
+          expect(JSON.stringify(await call())).toContain("fresh instruction");
+        }
+      }
+      hooks.session_end({}, ctx);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+}
