@@ -93,13 +93,14 @@ it.each([true,false])("M1-route: missing instruction acknowledgement excludes on
   expect(hits).toMatchObject([{relative_path:"ready/hit",alias_paths:["ready/hit"]}]);
 });
 
-it.each([false,true])("451: protected matches do not consume the physical budget, reverse=%s",async reverse=>{
+it.each([[100,false],[100,true],[200,false],[200,true]] as const)(
+  "451: %i protected matches do not consume the physical or route budget, reverse=%s",async(count,reverse)=>{
   const root={drive:"d",item:"r"},signal=new AbortController().signal;
   const folders=["a","protected"];
   if(reverse) folders.reverse();
   const queue=connectionQueue([root],()=>true,async()=>({checkpoint:"done",changes:[
     ...folders.map(id=>({id,name:id,parent:"r",folder:true})),
-    ...Array.from({length:100},(_,i)=>({id:"hidden"+i,name:"hit "+i,parent:"protected",version:"v",folder:false})),
+    ...Array.from({length:count},(_,i)=>({id:"hidden"+i,name:"hit "+i,parent:"protected",version:"v",folder:false})),
     {id:"f",name:"hit",parent:"a",version:"v",folder:false},
   ]}));
   await queue(signal);

@@ -25,6 +25,8 @@ type View={
   // Only for hits with independent end-to-end live proof of each matching path.
   independentRoutes?:boolean;
   preflightRoute?:(path:string)=>Promise<boolean>;
+  // Only when preflight and preparation depend solely on the parent chain.
+  directoryScopedPreflight?:boolean;
   prepareRoutes?:(paths:string[])=>Promise<boolean>;
   preflight:(root:Target)=>Promise<boolean>;
   source:(target:Target)=>Iterable<FeedItem>|undefined;
@@ -71,17 +73,30 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
       decisions[slot]=decisions[slot]!|mask;
       return true;
     },undefined,undefined,visit,indexes);
+    const parent=(path:string)=>path.slice(0,Math.max(0,path.lastIndexOf("/")));
+    const samples=new Map<string,string>();
+    let overflow=false;
+    const retain=(file:FileRef,checkIdentity:boolean)=>{
+      identities.add(key(file));
+      if((checkIdentity && identities.size>limit) || output.size>=200) throw routeLimit;
+      if(independent) routes.push(file);
+      output.add(routeKey(file));
+    };
     const projected=walk(file=>{
       if(!match(file.path)) return;
       if(view.uniquePhysical){
-        identities.add(key(file));
-        if((identities.size>limit && !preflightRoute) || output.size>=200) throw routeLimit;
-        if(independent) routes.push(file);
-      } else {
-        if(routes.length>=limit) return;
+        // Keep only one representative per directory beyond the route cap.
+        // Preparation still checks the full ancestor union before any I/O.
+        if(preflightRoute && view.directoryScopedPreflight){
+          samples.set(parent(file.path),file.path);
+          if(samples.size>101) throw routeLimit;
+          if(routes.length>=200){overflow=true;return;}
+        }
+        retain(file,!preflightRoute);
+      } else if(routes.length<limit){
         routes.push(file);
+        output.add(routeKey(file));
       }
-      output.add(routeKey(file));
     });
     if(!view.current()) return deny();
     if(independent && projected.exhausted) return deny("budget_exhausted");
@@ -98,10 +113,25 @@ export async function scopedCandidates(root:Target,view:View,match:(path:string)
       const aliasFailure=projectionFailure(aliases,!!view.requireComplete,true);
       if(aliasFailure) return deny(aliasFailure);
     }
-    if(routes.length && view.prepareRoutes && (!await view.prepareRoutes(routes.map(f=>f.path)) || !view.current())) return deny();
-    // Keep the hard route and directory caps above. On overflow, count
-    // only instruction-ready identities before any live file verification.
-    if(preflightRoute && identities.size>limit){
+    const paths=overflow ? [...samples.values()] : routes.map(f=>f.path);
+    if(paths.length && view.prepareRoutes && (!await view.prepareRoutes(paths) || !view.current())) return deny();
+    if(preflightRoute && overflow){
+      const ready=new Set<string>();
+      for(const [directory,path] of samples){
+        const permitted=await preflightRoute(path);
+        if(!view.current()) return deny();
+        if(permitted===true) ready.add(directory);
+      }
+      if(!ready.size) return deny();
+      identities.clear();
+      routes.length=0;
+      output.clear();
+      const replay=walk(file=>{
+        if(ready.has(parent(file.path)) && match(file.path)) retain(file,true);
+      },true);
+      if(replay.exhausted) return deny("budget_exhausted");
+      if(replayed!==checked || !routes.length || !view.current()) return deny();
+    } else if(preflightRoute && identities.size>limit){
       identities.clear();
       let ready=0;
       for(const file of routes){

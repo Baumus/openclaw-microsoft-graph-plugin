@@ -1702,17 +1702,31 @@ async function scopedCandidates(root3, view, match, limit3) {
       decisions[slot2] = decisions[slot2] | mask;
       return true;
     }, void 0, void 0, visit, indexes);
+    const parent = (path) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+    const samples = /* @__PURE__ */ new Map();
+    let overflow = false;
+    const retain = (file, checkIdentity) => {
+      identities.add(key4(file));
+      if (checkIdentity && identities.size > limit3 || output.size >= 200) throw routeLimit;
+      if (independent) routes.push(file);
+      output.add(routeKey2(file));
+    };
     const projected = walk((file) => {
       if (!match(file.path)) return;
       if (view.uniquePhysical) {
-        identities.add(key4(file));
-        if (identities.size > limit3 && !preflightRoute || output.size >= 200) throw routeLimit;
-        if (independent) routes.push(file);
-      } else {
-        if (routes.length >= limit3) return;
+        if (preflightRoute && view.directoryScopedPreflight) {
+          samples.set(parent(file.path), file.path);
+          if (samples.size > 101) throw routeLimit;
+          if (routes.length >= 200) {
+            overflow = true;
+            return;
+          }
+        }
+        retain(file, !preflightRoute);
+      } else if (routes.length < limit3) {
         routes.push(file);
+        output.add(routeKey2(file));
       }
-      output.add(routeKey2(file));
     });
     if (!view.current()) return deny();
     if (independent && projected.exhausted) return deny("budget_exhausted");
@@ -1729,8 +1743,25 @@ async function scopedCandidates(root3, view, match, limit3) {
       const aliasFailure = projectionFailure(aliases, !!view.requireComplete, true);
       if (aliasFailure) return deny(aliasFailure);
     }
-    if (routes.length && view.prepareRoutes && (!await view.prepareRoutes(routes.map((f) => f.path)) || !view.current())) return deny();
-    if (preflightRoute && identities.size > limit3) {
+    const paths2 = overflow ? [...samples.values()] : routes.map((f) => f.path);
+    if (paths2.length && view.prepareRoutes && (!await view.prepareRoutes(paths2) || !view.current())) return deny();
+    if (preflightRoute && overflow) {
+      const ready = /* @__PURE__ */ new Set();
+      for (const [directory, path] of samples) {
+        const permitted = await preflightRoute(path);
+        if (!view.current()) return deny();
+        if (permitted === true) ready.add(directory);
+      }
+      if (!ready.size) return deny();
+      identities.clear();
+      routes.length = 0;
+      output.clear();
+      const replay = walk((file) => {
+        if (ready.has(parent(file.path)) && match(file.path)) retain(file, true);
+      }, true);
+      if (replay.exhausted) return deny("budget_exhausted");
+      if (replayed !== checked || !routes.length || !view.current()) return deny();
+    } else if (preflightRoute && identities.size > limit3) {
       identities.clear();
       let ready = 0;
       for (const file of routes) {
@@ -3426,6 +3457,7 @@ async function exactConnectionHits(queue, root3, token2, signal, exact, current,
       return true;
     },
     preflightRoute,
+    directoryScopedPreflight: true,
     prepareRoutes: async (paths2) => {
       projecting = false;
       for (const path of paths2) {
