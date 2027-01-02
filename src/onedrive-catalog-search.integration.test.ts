@@ -2674,7 +2674,35 @@ it("453: fast reports a busy folder without waiting for maintenance",async()=>{
  }finally{release();await vi.advanceTimersByTimeAsync(100);await f.service().stop();vi.useRealTimers();}
 });
 
-it("waits for active maintenance before ranking a live verified file", async () => {
+const foregroundCases = [
+  {mode:"filename_ranked"}, {mode:"filename_ranked", search_strategy:"reliable"},
+  {mode:"auto"}, {mode:"auto", search_strategy:"reliable"},
+];
+
+it.each(foregroundCases.flatMap(params => [true, false].map(enabled => ({enabled, params}))))(
+  "451: prompt cold lookup without acquisition %j", async ({enabled, params}) => {
+  vi.useFakeTimers();
+  const f = fixture(enabled, false, true, undefined, true);
+  delete f.root.shortcut_bindings;
+  f.root.path = "/";
+  f.root.agents_instructions = "trusted";
+  const pin = {...f.context, rootLabel:f.root.label, relativeDirectory:"",
+    rootPin:JSON.stringify(["A", "a", "work"]), load:async () => Buffer.from("synthetic")};
+  const receipt = await instructions.discover(pin);
+  if (receipt.acknowledgement) await instructions.discover({...pin, acknowledgement:receipt.acknowledgement});
+  try {
+    f.service().start();
+    const result = await f.run({accountId:"work", rootLabel:f.root.label, location:undefined, ...params, findAll:false, limit:1});
+    expect(f.calls.filter(p => p.endsWith("/children") || p.endsWith("/delta"))).toEqual([]);
+    expect(result).toMatchObject({items:[], scan_complete:false, coverage:{
+      status:"partial", catalog_reason:enabled ? "snapshot_missing" : "queued", terminal_reason:"catalog_unavailable",
+    }});
+    expect(result.coverage.catalog_no_match).toBeUndefined();
+    expect(result.next_action).toBe(enabled ? "narrow" : "literal_fallback");
+  } finally { await f.service().stop(); vi.useRealTimers(); }
+});
+
+it.each(foregroundCases)("451: prompt busy lookup then live verified warm hit %j", async params => {
   vi.useFakeTimers();
   const f = fixture(false, false, true, {label:"library",policyOnly:true}, true);
   delete f.root.shortcut_bindings;
@@ -2695,12 +2723,20 @@ it("waits for active maintenance before ranking a live verified file", async () 
     f.service().start();
     await vi.advanceTimersByTimeAsync(1500);
     expect(pages).toBe(1);
-    const search = f.run({mode:"filename_ranked",findAll:false,limit:1});
+    const lookup = () => f.run({...params, findAll:false, limit:1});
+    let result: Awaited<ReturnType<typeof lookup>> | undefined;
+    const search = lookup().then(value => { result = value; });
     await vi.advanceTimersByTimeAsync(50);
     expect(pages).toBe(1);
+    expect(result).toMatchObject({items:[], scan_complete:false, coverage:{
+      status:"partial", catalog_reason:"busy", terminal_reason:"catalog_unavailable",
+    }});
+    await search;
+    expect(result!.coverage.catalog_no_match).toBeUndefined();
+    expect(result!.next_action).toBe("narrow");
     release();
     await vi.advanceTimersByTimeAsync(100);
-    expect(await search).toMatchObject({freshness:"catalog_snapshot",items:[{id:"f0"}]});
+    expect(await lookup()).toMatchObject({freshness:"catalog_snapshot",items:[{id:"f0"}]});
   } finally { release(); globalThis.fetch=original; await f.service()?.stop(); vi.useRealTimers(); }
 });
 

@@ -8023,6 +8023,7 @@ async function catalogSearch(api, request) {
         return searchPartition(api, request, false, void 0, direct);
     }
   }
+  if (!local && !request.cursor && !request.catalogOnly && (request.discovery || request.mode === "filename_ranked")) return;
   const combined = await searchPartition(api, request, true, void 0, local);
   if (combined || request.cursor || !local || !request.current()) return combined;
   return searchPartition(api, request, false, void 0, anchor);
@@ -8059,32 +8060,16 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     return binding.current?.() === true && digest3(confirmedFeeds(binding.directory, binding.key, account, root3, agent)) === digest3(binding.subtreeFeeds);
   };
   const lock = JSON.stringify([account, root3.label]);
-  const readers = host.maintenanceWaiters?.get(lock);
-  if (readers && !request.maintenanceBusy && !collect && !request.probe && !signal.aborted && readers.size < 16) {
-    await new Promise((resolve4) => {
-      const wake = () => {
-        readers.delete(wake);
-        clearTimeout(timer);
-        signal.removeEventListener("abort", wake);
-        resolve4();
-      };
-      const timer = setTimeout(wake, 16e3);
-      readers.add(wake);
-      signal.addEventListener("abort", wake, { once: true });
-    });
-    signal.throwIfAborted();
-    if (!request.current() || !currentBinding()) throw Error("access_denied");
-  }
   if (host.busy.has(lock)) {
     timing("stage=lock outcome=busy");
-    if (readers) request.maintenanceBusy?.();
+    if (host.maintenanceLocks?.has(lock)) request.maintenanceBusy?.();
     request.unavailable?.("busy");
     request.probe?.({ state: "refreshing" });
     if (managed || request.discovery || request.mode === "filename_ranked") request.blockLiveFallback?.();
     return;
   }
   host.busy.add(lock);
-  if (collect) (host.maintenanceWaiters ??= /* @__PURE__ */ new Map()).set(lock, /* @__PURE__ */ new Set());
+  if (collect) (host.maintenanceLocks ??= /* @__PURE__ */ new Set()).add(lock);
   try {
     const rootRef = { drive: root3.drive_id, item: root3.item_id };
     const pins2 = root3.shortcut_bindings ?? [];
@@ -8661,11 +8646,7 @@ async function searchPartition(api, request, linked, capture, localSnapshot, cap
     return;
   } finally {
     host.busy.delete(lock);
-    if (collect) {
-      const waiting = host.maintenanceWaiters?.get(lock);
-      host.maintenanceWaiters?.delete(lock);
-      waiting?.forEach((wake) => wake());
-    }
+    if (collect) host.maintenanceLocks?.delete(lock);
     if (!request.current()) throw Error("access_denied");
   }
 }
@@ -16494,22 +16475,9 @@ var plugin = defineToolPlugin({
           const ordinaryFilename = enumerate && !ranked && !discovery && !search.exhaustive && (!searchState || !!resume) && !directOnly && catalogWorkers.has(api) && ["filename_exact", "filename_stem", "filename_contains"].includes(search.mode);
           if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog || resume)) {
             const rootPin = root3.agents_instructions === "trusted" ? instructionRootPin(root3) : void 0;
-            if ((ranked || discovery) && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey && toolContext.sessionId && (searchMode2 === "managed" || searchMode2 === "legacy") && localCatalogRoot(root3, account) && rootPin && !bounded2.aborted && oneDriveAgentsSessionCache.cachedAcknowledgement({
-              sessionId: toolContext.sessionId,
-              agentId: agent,
-              rootPin,
-              relativeDirectories: ["", path]
-            }) === "ready") {
-              await catalogWorkers.get(api)?.startQueued({
-                stateDir: getResolvePluginStateDir()(),
-                account: account ?? "@legacy",
-                agent,
-                root: rootLabel2
-              });
-              bounded2.throwIfAborted();
-              if (!current()) throw Error("access_denied");
-            }
-            if (current() && connectionReaders.has(api)) await driveProof(bounded2, token2);
+            bounded2.throwIfAborted();
+            if (!current()) throw Error("access_denied");
+            if (connectionReaders.has(api)) await driveProof(bounded2, token2);
             const explicitFilename = search_strategy === "reliable" && root3.path === "/" && /\.[\p{L}\p{N}]{1,12}$/u.test(search.query);
             const preferExact = ranked && (search_strategy === void 0 || explicitFilename) && !discovery && !search.exhaustive && !variants?.length && (!searchState || !!resume) && !root3.shortcut_bindings && root3.agents_instructions === "trusted" && root3.include_descendants && !fileExtension && !modifiedAfter && !modifiedBefore && !fileExtensions && !fileName && !enhanced && catalogWorkers.has(api) && (searchMode2 === "managed" || searchMode2 === "legacy") && !!connectionReaders.get(api)?.(account ?? "@legacy", bounded2, token2);
             const lookupCatalog = () => catalogSearch(api, {

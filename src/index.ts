@@ -2688,19 +2688,10 @@ const plugin = defineToolPlugin({
             ["filename_exact", "filename_stem", "filename_contains"].includes(search.mode);
           if (enumerate && search_strategy !== "exhaustive" && (!searchState || searchState.catalog || resume)) {
             const rootPin = root.agents_instructions === "trusted" ? instructionRootPin(root) : undefined;
-            if ((ranked || discovery) && !searchState && search_strategy !== "fast" && agent && toolContext.sessionKey &&
-                toolContext.sessionId && (searchMode === "managed" || searchMode === "legacy") &&
-                localCatalogRoot(root, account) && rootPin && !bounded.aborted &&
-                oneDriveAgentsSessionCache.cachedAcknowledgement({
-                  sessionId: toolContext.sessionId, agentId: agent, rootPin, relativeDirectories: ["", path],
-                }) === "ready") {
-              await catalogWorkers.get(api)?.startQueued({
-                stateDir: getResolvePluginStateDir()!(), account: account ?? "@legacy", agent, root: rootLabel,
-              });
-              bounded.throwIfAborted();
-              if (!current()) throw Error("access_denied");
-            }
-            if (current() && connectionReaders.has(api)) await driveProof(bounded,token);
+            // Acquisition belongs to the worker. Use only evidence already available.
+            bounded.throwIfAborted();
+            if (!current()) throw Error("access_denied");
+            if (connectionReaders.has(api)) await driveProof(bounded,token);
             // Reliable full-name searches can try the verified connection first.
             // A miss still runs lookupCatalog. Fast retains its warm-index guards.
             const explicitFilename = search_strategy==="reliable" &&

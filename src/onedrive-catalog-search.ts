@@ -28,7 +28,7 @@ type Host = {
   stateDir?: () => string;
   bindings: Binding[];
   busy: Set<string>;
-  maintenanceWaiters?: Map<string, Set<() => void>>;
+  maintenanceLocks?: Set<string>;
   sessions?: Map<string, { sessionKey: string; sessionId: string }>;
   cached?: { linkedPins?: AllowedRoot["shortcut_bindings"]; linkedHint?: string; generation: string; context: string; items: CatalogSnapshot["items"]; targets: CatalogSnapshot["targets"]; find: ReturnType<typeof filenameIndex>; timer: NodeJS.Timeout };
 };
@@ -173,6 +173,10 @@ export async function catalogSearch(api: object, request: CatalogRequest) {
         return searchPartition(api, request, false, undefined, direct);
     }
   }
+  // No usable local projection: don't enumerate mounts to bootstrap a lookup.
+  // Catalog-only reads still need their connection hint; resumes keep their ordering.
+  if (!local && !request.cursor && !request.catalogOnly &&
+      (request.discovery || request.mode === "filename_ranked")) return;
   const combined = await searchPartition(api, request, true, undefined, local);
   if (combined || request.cursor || !local || !request.current()) return combined;
   return searchPartition(api, request, false, undefined, anchor);
@@ -220,33 +224,16 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
       === digest(binding.subtreeFeeds);
   };
   const lock = JSON.stringify([account, root.label]);
-  // Only yield to a maintenance owner, never queue behind other interactive reads.
-  const readers = host.maintenanceWaiters?.get(lock);
-  if (readers && !request.maintenanceBusy && !collect && !request.probe && !signal.aborted && readers.size < 16) {
-    await new Promise<void>(resolve => {
-      const wake = () => {
-        readers.delete(wake);
-        clearTimeout(timer);
-        signal.removeEventListener("abort", wake);
-        resolve();
-      };
-      const timer = setTimeout(wake, 16_000);
-      readers.add(wake);
-      signal.addEventListener("abort", wake, {once:true});
-    });
-    signal.throwIfAborted();
-    if (!request.current() || !currentBinding()) throw Error("access_denied");
-  }
   if (host.busy.has(lock)) {
     timing("stage=lock outcome=busy");
-    if (readers) request.maintenanceBusy?.();
+    if (host.maintenanceLocks?.has(lock)) request.maintenanceBusy?.();
     request.unavailable?.("busy");
     request.probe?.({ state: "refreshing" });
     if (managed || request.discovery || request.mode === "filename_ranked") request.blockLiveFallback?.();
     return;
   }
   host.busy.add(lock);
-  if (collect) (host.maintenanceWaiters ??= new Map()).set(lock, new Set());
+  if (collect) (host.maintenanceLocks ??= new Set()).add(lock);
   try {
     const rootRef = { drive: root.drive_id, item: root.item_id };
     const pins = root.shortcut_bindings ?? [];
@@ -798,11 +785,7 @@ async function searchPartition(api: object, request: CatalogRequest, linked: boo
     return;
   } finally {
     host.busy.delete(lock);
-    if (collect) {
-      const waiting = host.maintenanceWaiters?.get(lock);
-      host.maintenanceWaiters?.delete(lock);
-      waiting?.forEach(wake => wake());
-    }
+    if (collect) host.maintenanceLocks?.delete(lock);
     if (!request.current()) throw Error("access_denied");
   }
 }
