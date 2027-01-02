@@ -37,11 +37,25 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
   };
   const fold=(s:string)=>s.normalize("NFC").toLocaleLowerCase("en-US");
 
+  const preflightRoute=async(path:string)=>{
+    const parent=path.slice(0,Math.max(0,path.lastIndexOf("/")));
+    if(!prepared.has(parent)){
+      prepared.set(parent,false);
+      try {
+        if(!current() || !await prepare(ancestors(path))) return false;
+        prepared.set(parent,true);
+      } catch {
+        return false;
+      }
+    }
+    return prepared.get(parent)===true && current();
+  };
+
   let projecting=true;
   phase?.("projection");
   const result=await queue.candidates({drive:root.drive_id,item:root.item_id},{
     onFailure:(reason,gap,progress)=>{
-      if(projecting) phase?.("projection",reason,gap,progress);
+      if(projecting || reason==="budget_exhausted") phase?.("projection",reason,gap,progress);
       else if(gap) phase?.("prepare",undefined,gap);
     },
     current,uniquePhysical:true,independentRoutes:true,preflight:async()=>current(),
@@ -57,6 +71,7 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
       }
       return true;
     },
+    preflightRoute,
     prepareRoutes:async paths=>{
       projecting=false;
       for(const path of paths){
@@ -68,13 +83,7 @@ export async function exactConnectionHits(queue:ReturnType<typeof connectionQueu
     revalidate:async file=>{
       phase?.("prepare");
       try {
-        const parent=file.path.slice(0,Math.max(0,file.path.lastIndexOf("/")));
-        if(!prepared.has(parent)){
-          prepared.set(parent,false);
-          if(!current() || !await prepare(ancestors(file.path))) return false;
-          prepared.set(parent,true);
-        }
-        if(!prepared.get(parent) || !current()) return false;
+        if(!await preflightRoute(file.path) || !current()) return false;
         phase?.("verify");
         const row=rows.get(file.path);
         if(!row?.version) return false;

@@ -92,3 +92,25 @@ it.each([true,false])("M1-route: missing instruction acknowledgement excludes on
   expect(resolve.mock.calls.map(call=>call[1])).toEqual(["ready/hit"]);
   expect(hits).toMatchObject([{relative_path:"ready/hit",alias_paths:["ready/hit"]}]);
 });
+
+it.each([false,true])("451: protected matches do not consume the physical budget, reverse=%s",async reverse=>{
+  const root={drive:"d",item:"r"},signal=new AbortController().signal;
+  const folders=["a","protected"];
+  if(reverse) folders.reverse();
+  const queue=connectionQueue([root],()=>true,async()=>({checkpoint:"done",changes:[
+    ...folders.map(id=>({id,name:id,parent:"r",folder:true})),
+    ...Array.from({length:100},(_,i)=>({id:"hidden"+i,name:"hit "+i,parent:"protected",version:"v",folder:false})),
+    {id:"f",name:"hit",parent:"a",version:"v",folder:false},
+  ]}));
+  await queue(signal);
+  const resolve=vi.mocked(resolveOneDriveShortcutPath);
+  resolve.mockClear();
+  const prepare=vi.fn(async(dirs:string[])=>!dirs.includes("protected"));
+  const hits=await exactConnectionHits(queue,{drive_id:"d",item_id:"r",path:"/",label:"root",include_descendants:true,
+    permissions:{read:true,write:false,delete:false},agents:{}},"mock",signal,"hit",()=>true,prepare,"",false,true);
+  expect(hits).toMatchObject([{relative_path:"a/hit",alias_paths:["a/hit"]}]);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(prepare).toHaveBeenCalledWith(["","protected"]);
+  expect(prepare).toHaveBeenCalledWith(["","a"]);
+  expect(resolve.mock.calls.map(call=>call[1])).toEqual(["a/hit"]);
+});
